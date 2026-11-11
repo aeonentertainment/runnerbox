@@ -14,6 +14,8 @@ export const LauncherConfig = type({
   name: "/^[a-z0-9][a-z0-9-]*$/",
   scope: type({ "+": "reject", org: "/^[A-Za-z0-9-]+$/" }).or({ "+": "reject", repo: type(REPO_NAME) }),
   label: "/^[\\w.-]+$/",
+  // Off by default, so `up` refuses a scope that a public repository's jobs could reach.
+  allowPublicRepos: "boolean = false",
   slots: "1 <= number.integer <= 64",
   image: "/^[a-z0-9][a-z0-9._\\/:@-]*$/",
   // Must be readable only by its owner. It's read again for each job, so it can be rotated in place.

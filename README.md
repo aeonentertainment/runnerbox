@@ -41,6 +41,7 @@ Copy [`runnerbox.example.json`](runnerbox.example.json) to start. To run it as a
 
 - `name` prefixes this install's containers and runners, so give each install on a VM its own.
 - `scope` is `{ "org": "name" }` or `{ "repo": "owner/name" }`. Prefer the narrowest one that works.
+- `allowPublicRepos` is `false` unless you set it. While it's off, `up` checks GitHub before every job and starts no runner for a public repository, or for an org whose default runner group allows public repositories. If the check itself fails, no runner starts either.
 - `tokenFile` must have `600` permissions. Use a fine-grained token that can only do this: "Self-hosted runners: Read and write" on the organization, or "Administration: Read and write" on one repository. The repository permission can do far more than mint runners, so an org token is safer when you have an org. There's no fallback to your `gh` login.
 - `vm.knownHostsFile` must already hold the VM's host key. SSH refuses to connect otherwise.
 - `env` sets environment variables in every job's container. Test runners size their worker counts from the VM's CPUs, not the container's share, so cap them here.
@@ -76,7 +77,7 @@ Use tagged releases only.
 
 ## Security
 
-Read the [threat model](docs/threat-model.md) before you run this. Never use these runners with a public repository.
+Read the [threat model](docs/threat-model.md) before you run this. Never use these runners with a public repository. `up` refuses one unless you set `allowPublicRepos`.
 
 ## License
 

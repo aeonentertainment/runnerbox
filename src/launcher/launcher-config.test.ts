@@ -9,6 +9,10 @@ test("the example config is valid", async () => {
   assert.equal((await example()).name, "example");
 });
 
+test("public repositories are refused unless the config says otherwise", async () => {
+  assert.equal((await example()).allowPublicRepos, false);
+});
+
 test("a typo in a limit is rejected, not ignored", async () => {
   const config = await example();
   const result = LauncherConfig({ ...config, limits: { ...config.limits, memmory: "1g" } });

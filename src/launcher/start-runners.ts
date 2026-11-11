@@ -1,4 +1,5 @@
 import { setTimeout as wait } from "node:timers/promises";
+import { refusePublicScope } from "../github/public-scope.ts";
 import { mintRegistration } from "../github/runner-registration.ts";
 import { runInVm } from "../vm/run-in-vm.ts";
 import { dockerRunCommand } from "./docker-command.ts";
@@ -10,13 +11,12 @@ export async function startRunners(configPath: string) {
   const config = await loadLauncherConfig(configPath);
 
   await runSlots(config.name, config.slots, {
-    mint: async (runnerName) =>
-      mintRegistration({
-        scope: config.scope,
-        token: await readTokenFile(config.tokenFile),
-        runnerName,
-        label: config.label,
-      }),
+    // Checked for every job, because a repository can be made public while this is running.
+    mint: async (runnerName) => {
+      const token = await readTokenFile(config.tokenFile);
+      if (!config.allowPublicRepos) await refusePublicScope(config.scope, token);
+      return mintRegistration({ scope: config.scope, token, runnerName, label: config.label });
+    },
     runContainer: (slot, secret) =>
       runInVm({ vm: config.vm, command: dockerRunCommand(config, slot), secret }),
     wait: async (ms) => void (await wait(ms)),
