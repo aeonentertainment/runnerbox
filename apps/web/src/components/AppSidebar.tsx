@@ -2,7 +2,7 @@ import type { InboxItem } from "@runnerbox/contracts";
 import { Button } from "./ui/button.tsx";
 import { Link, useParams, useRouterState } from "@tanstack/react-router";
 import { Activity, ChevronRight, Gauge, ListTree, Server, Settings } from "lucide-react";
-import { useDesktopUpdates } from "../hooks/useDesktopUpdates.ts";
+import { UpdateEverything } from "./update/UpdateEverything.tsx";
 import { useInbox } from "../hooks/useInbox.ts";
 import { useMonitors } from "../hooks/useMonitors.ts";
 import { useRunnerState } from "../hooks/useRunnerState.ts";
@@ -40,7 +40,6 @@ function SidebarMenuBadge({ className, ...props }: React.ComponentProps<"span">)
 // list of threads: each item shows its state without opening it.
 export function AppSidebar({ onOpenCommand }: { onOpenCommand: () => void }) {
   const inbox = useInbox().data;
-  const updates = useDesktopUpdates();
   const unread = new Set(useMonitors().status?.unread ?? []);
   const path = useRouterState({ select: (state) => state.location.pathname });
   const installs = useRunnerState();
@@ -133,11 +132,7 @@ export function AppSidebar({ onOpenCommand }: { onOpenCommand: () => void }) {
         ) : null}
       </SidebarContent>
       <SidebarFooter>
-        {updates?.state.status === "ready" ? (
-          <Button variant="ghost" size="xs" className="justify-start" title={`runnerbox ${updates.state.pending ?? ""} is downloaded`} onClick={() => void updates.actions.install()}>
-            Restart to update
-          </Button>
-        ) : null}
+        <UpdateEverything />
         <div className="flex items-center justify-between">
           <RangePicker />
           <Button variant="ghost-muted" size="xs" onClick={onOpenCommand} aria-label="Jump to a page, item or run" title="Jump to a page, item or run">

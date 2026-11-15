@@ -22,6 +22,8 @@ export function useProviders() {
   const refresh = () => Promise.all(["providers", "accounts", "threads.harnesses"].map((key) => queryClient.invalidateQueries({ queryKey: [environmentId, key] })));
   // An older server runs Claude alone, and takes it as `accounts.save` names it.
   const save = (input: SaveProviderAccount) =>
-    runtime.run(environmentId, (client) => (capabilities.providers ? client["providers.save"](input) : client["accounts.save"]({ ...input, driver: "claude" })));
+    capabilities.providers
+      ? runtime.run(environmentId, (client) => client["providers.save"](input))
+      : runtime.run(environmentId, (client) => client["accounts.save"]({ ...input, driver: "claude" }));
   return { providers, loaded, error: capabilities.providers ? current.error : accounts.error, refresh, save, environmentId };
 }
