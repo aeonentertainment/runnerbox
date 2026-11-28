@@ -69,7 +69,7 @@ docker build -t runnerbox-dev image/dev   # in the VM, optional: one image for m
 node runnerbox.js up --config /path/to/config.json   # on the host, never inside the VM
 ```
 
-`runnerbox-dev` adds what most projects' jobs use to the base: Node with pnpm, bun and EAS, Python with uv, Rust, Playwright's system libraries (not its browsers), gh and the AWS CLI. With it, one kind can serve every repository, and only a project with heavier needs builds its own image `FROM` it.
+`runnerbox-dev` adds what most projects' jobs use to the base: Node with pnpm, bun and EAS, Python with uv, Rust and cmake, Playwright's system libraries (not its browsers), gh and the AWS CLI. With it, one kind can serve every repository, and only a project with heavier needs builds its own image `FROM` it.
 
 Copy [`runnerbox.example.json`](runnerbox.example.json) to start. To run it as a service, use [`deploy/runnerbox@.service`](deploy/runnerbox@.service).
 

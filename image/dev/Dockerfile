@@ -1,5 +1,5 @@
 # runnerbox-base plus the tools most projects' jobs reach for, so one image serves every repo a
-# machine runs CI for: Node with pnpm, bun and EAS, Python with uv, Rust, Playwright's system
+# machine runs CI for: Node with pnpm, bun and EAS, Python with uv, Rust and cmake, Playwright's system
 # libraries, gh and the AWS CLI. Projects with heavier needs start FROM this or the base instead.
 # Browsers aren't included, since each project pins its own Playwright. Build it after the base:
 #   docker build -t runnerbox-dev image/dev
@@ -23,7 +23,7 @@ ARG AWS_CLI_VERSION=2.42.5
 ARG AWS_CLI_SHA256=7694a5b0bdd31ddccdbe9c103849cfe1a2aa4b4768e803a50ae94610aa970800
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential pkg-config git-lfs python3 python3-venv python3-pip \
+    build-essential cmake pkg-config git-lfs python3 python3-venv python3-pip \
   && rm -rf /var/lib/apt/lists/*
 # The base keeps Node in the tool cache for setup-node; this puts it on PATH and global npm
 # packages in /usr/local, so jobs that don't run setup-node still have it.
