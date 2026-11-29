@@ -7,6 +7,7 @@ import {
   parseLoad1,
   parseMeminfo,
 } from "./machine-sample.ts";
+import type { Thermal } from "./host-thermal.ts";
 import type { Machine, Sample } from "./sample-record.ts";
 
 // One SSH call reads everything from the VM. Disk is Docker's own filesystem when it has one apart
@@ -23,6 +24,8 @@ export type MachineText = { meminfo: string; loadavg: string; stat: string; df?:
 
 type SamplerActions = {
   readHost: () => Promise<MachineText>;
+  // The host's temperatures, fans and clock. A failed read leaves them out.
+  readThermal?: () => Promise<Thermal>;
   // VM_SAMPLE_COMMAND's output.
   readVm: () => Promise<string>;
   append: (sample: Sample) => Promise<void>;
@@ -40,7 +43,7 @@ export function splitSections(output: string) {
 
 // Takes one sample each time it's called. CPU is busy time since the previous call, so the first
 // sample of each machine has none.
-export function createSampler({ readHost, readVm, append, now }: SamplerActions) {
+export function createSampler({ readHost, readThermal, readVm, append, now }: SamplerActions) {
   const previous: { host?: CpuCounters; vm?: CpuCounters } = {};
 
   function machine(which: "host" | "vm", text: Partial<MachineText>): Machine | undefined {
@@ -55,11 +58,15 @@ export function createSampler({ readHost, readVm, append, now }: SamplerActions)
   }
 
   return async function sample() {
-    const [hostText, vmOutput] = await Promise.all([readHost().catch(() => undefined), readVm().catch(() => undefined)]);
+    const [hostText, thermal, vmOutput] = await Promise.all([
+      readHost().catch(() => undefined),
+      (readThermal?.() ?? Promise.resolve({})).catch(() => ({})),
+      readVm().catch(() => undefined),
+    ]);
     const record: Sample = { time: new Date(now()).toISOString() };
 
     const host = hostText && machine("host", hostText);
-    if (host) record.host = host;
+    if (host) record.host = { ...host, ...thermal };
     if (vmOutput !== undefined) {
       const sections = splitSections(vmOutput);
       const vm = machine("vm", sections);

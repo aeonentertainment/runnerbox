@@ -9,6 +9,12 @@ export const MachineRecord = type({
   "cpuBusyPercent?": "number",
   "diskTotalMiB?": "number",
   "diskUsedMiB?": "number",
+  // The host's alone, when it reports them: CPU and NVMe temperature, the fastest fan, the cores'
+  // average clock.
+  "cpuTempC?": "number",
+  "nvmeTempC?": "number",
+  "fanRpm?": "number",
+  "cpuMHz?": "number",
 });
 
 export const ContainerRecord = type({ name: "string", cpuPercent: "number", memMiB: "number" });

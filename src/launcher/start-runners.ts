@@ -19,6 +19,7 @@ import { startChanges } from "../changes/start-changes.ts";
 import { listenForControl } from "../control/socket.ts";
 import { startReproduce } from "../reproduce/start-reproduce.ts";
 import { createContainerSampler, CONTAINERS_COMMAND } from "../tracking/container-sampler.ts";
+import { readThermal } from "../tracking/host-thermal.ts";
 import { createRotatingLog } from "../tracking/rotating-log.ts";
 import { createSampler, VM_SAMPLE_COMMAND } from "../tracking/sampler.ts";
 import { stateDir } from "../tracking/state-dir.ts";
@@ -394,6 +395,7 @@ function startSampler(config: VmInstall, containers: { start: () => void; ours: 
       stat: (await readProc("stat")).split("\n")[0] ?? "",
       df: await promisify(execFile)("df", ["-Pk", "/"], { timeout: 10_000 }).then(({ stdout }) => stdout, () => ""),
     }),
+    readThermal: () => readThermal(),
     readVm: () => readFromVm({ vm: config.vm, command: VM_SAMPLE_COMMAND }),
     append: async (record) => {
       if (containers && record.containers?.some(({ name }) => containers.ours(name))) containers.start();
