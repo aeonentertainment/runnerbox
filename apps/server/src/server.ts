@@ -1,3 +1,4 @@
+import * as MachineSetup from "./setup/MachineSetup.ts";
 import * as RegistrarSocket from "./registrar/RegistrarSocket.ts";
 import * as RunnerRegistrar from "./registrar/RunnerRegistrar.ts";
 import * as AlertDelivery from "./alerts/AlertDelivery.ts";
@@ -110,6 +111,7 @@ export const layerCore = (input: ServicesInput) =>
     Layer.provide(LocalEndpoint.layer(input.host)),
     // The inbox counts the open pull requests a failing check blocks, from the reviews' list.
     Layer.provideMerge(Inbox.layer.pipe(Layer.provideMerge(InboxState.layer))),
+    Layer.provideMerge(MachineSetup.layer),
     Layer.provideMerge(RegistrarSocket.layer.pipe(Layer.provideMerge(RunnerRegistrar.layer))),
     Layer.provideMerge(Layer.mergeAll(JobHistory.layer, DailyTotals.layer, LauncherLogs.layer, RunnersExplained.layer, DailyHealth.layer, CloudLink.layer, Layer.mergeAll(Reviews.layer.pipe(Layer.provide(PullChecks.layer)), MoveCi.layer, JobLogs.layer, Reruns.layer, RunnerQueue.layer).pipe(Layer.provideMerge(GitHub.layer), Layer.provideMerge(GitHubSignIn.layer)), ReviewBot.layer)),
     // Below the inbox, which shows the fix a rule proposed for an item.
