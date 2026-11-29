@@ -13,6 +13,7 @@ import { CHANNELS } from "./ipc/channels.ts";
 import { createTunnels } from "./ssh/tunnels.ts";
 import { DesktopUpdates, layer as desktopUpdatesLayer } from "./updates/DesktopUpdates.ts";
 import { layer as electronUpdaterLayer } from "./updates/electronUpdaterLive.ts";
+import { isRecoverable, reloadSchedule } from "./window/rendererRecovery.ts";
 
 // The desktop app is only a client: it serves the bundled web UI from disk and keeps saved
 // environments. Every server it shows is reached over that server's own HTTP and WebSocket.
@@ -211,10 +212,35 @@ function createWindow() {
     if (opensInBrowser(url)) void shell.openExternal(url);
     return { action: "deny" };
   });
-  void window.loadURL(DEV_URL ?? `${ORIGIN}/index.html`);
+  const url = DEV_URL ?? `${ORIGIN}/index.html`;
+  // A crashed page reloads instead of leaving the window blank.
+  const nextReload = reloadSchedule();
+  window.webContents.on("render-process-gone", (_event, { reason, exitCode }) => {
+    if (!isRecoverable(reason)) return;
+    const reloadInMs = nextReload(Date.now());
+    console.warn(`The page's renderer is gone (${reason}, exit code ${exitCode}). Reloading in ${reloadInMs} ms.`);
+    setTimeout(() => {
+      if (!window.isDestroyed()) void window.loadURL(url);
+    }, reloadInMs);
+  });
+  void window.loadURL(url);
 }
 
+// A second launch focuses this app's window instead of starting another copy, which would open
+// its own tunnels and run its own update checks.
+function focusWindow() {
+  const [window] = BrowserWindow.getAllWindows();
+  if (!window) return createWindow();
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+}
+
+if (!app.requestSingleInstanceLock()) app.quit();
+else app.on("second-instance", () => app.isReady() && focusWindow());
+
 app.whenReady().then(() => {
+  if (!app.hasSingleInstanceLock()) return;
   session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback, details) => callback(permitted(permission, details.requestingUrl)));
   session.defaultSession.setPermissionCheckHandler((_webContents, permission, requestingOrigin) => permitted(permission, `${requestingOrigin}/`));
   serveBundledUi();

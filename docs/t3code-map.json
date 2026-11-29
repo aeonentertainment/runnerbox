@@ -150,6 +150,7 @@
     "apps/desktop/src/connect.ts": {"relation":"follows","upstream":["apps/desktop/src/app/DesktopClerk.ts","apps/desktop/src/app/ClerkTokenStore.ts"],"commit":"3a8c250cb0c8056f2f563091fd412fe5db809fa1"},
     "apps/desktop/src/ssh/command.ts": {"relation":"follows","upstream":"packages/ssh/src/command.ts","commit":"3a8c250cb0c8056f2f563091fd412fe5db809fa1"},
     "apps/desktop/src/ssh/tunnels.ts": {"relation":"follows","upstream":"packages/ssh/src/tunnel.ts","commit":"3a8c250cb0c8056f2f563091fd412fe5db809fa1"},
+    "apps/desktop/src/window/rendererRecovery.ts": {"relation":"follows","upstream":"apps/desktop/src/window/DesktopWindow.ts","commit":"36f4801cb326b7091e4f3a1d4e858e0a937a5393"},
     "apps/desktop/src/updates/DesktopUpdates.ts": {"relation":"follows","commit":"bc647ed53595888efacdd8ca435967d48888a952"},
     "apps/desktop/src/updates/ElectronUpdater.ts": {"relation":"follows","upstream":"apps/desktop/src/electron/ElectronUpdater.ts","commit":"bc647ed53595888efacdd8ca435967d48888a952"},
     "apps/desktop/src/updates/channel.ts": {"relation":"follows","upstream":"apps/desktop/src/updates/updateChannels.ts","commit":"bc647ed53595888efacdd8ca435967d48888a952"},
