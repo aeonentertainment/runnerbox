@@ -80,7 +80,10 @@ virsh vol-resize "$NAME.qcow2" ${diskGiB}G --pool "$POOL"
 virsh vol-create-as "$POOL" "$NAME-seed.iso" "$(stat -c %s seed.iso)" --format raw
 virsh vol-upload --pool "$POOL" "$NAME-seed.iso" seed.iso
 
+# Free page reporting hands memory the guest frees back to the host. Without it, memory a job once
+# touched stays with the VM after the job ends, and the host's own services get pushed into swap.
 virt-install --name "$NAME" --memory ${memoryMiB} --vcpus ${cpus} --cpu host-passthrough --osinfo ubuntu24.04 --import \
+  --memballoon model=virtio,freePageReporting=on \
   --disk "vol=$POOL/$NAME.qcow2,bus=virtio" --disk "vol=$POOL/$NAME-seed.iso,device=cdrom" \
   --network "network=$NETWORK,model=virtio,mac=$MAC,filterref=$FILTER" \
   --graphics none --noautoconsole --autostart
