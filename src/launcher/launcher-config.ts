@@ -61,7 +61,10 @@ const Install = {
   name: "/^[a-z0-9][a-z0-9-]{0,19}$/",
   scope: type({ "+": "reject", org: "/^[A-Za-z0-9-]+$/" }).or({ "+": "reject", repo: type(REPO_NAME) }),
   // Must be readable only by its owner. It's read again for each job, so it can be rotated in place.
-  tokenFile: AbsolutePath,
+  "tokenFile?": AbsolutePath,
+  // Registers runners through `runnerbox serve`'s GitHub App sign-in instead of a token file.
+  // Orgs only, and the App needs the org's "Self-hosted runners" permission.
+  "githubApp?": "true",
   // Off by default, so `up` refuses a scope that a public repository's jobs could reach.
   allowPublicRepos: "boolean = false",
 } as const;
@@ -147,6 +150,8 @@ export function parseLauncherConfig(value: unknown): LauncherConfig {
     const repeated = values.find((each, index) => values.indexOf(each) !== index);
     if (repeated) throw new Error(`two runners have the ${field} "${repeated}".`);
   }
+  if ((config.tokenFile === undefined) === (config.githubApp === undefined)) throw new Error("set one of tokenFile or githubApp, for how runners register.");
+  if (config.githubApp && !("org" in config.scope)) throw new Error("githubApp registers runners for an org. A repository's scope needs a tokenFile.");
   if ("vm" in config) checkJobVms(config, (problem) => new Error(problem));
   return config;
 }
