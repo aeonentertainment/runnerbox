@@ -58,6 +58,7 @@ export const layer = RunnerboxToolkit.toLayer(
       machine_samples: ({ days, maxPoints }) => launcher.samples(days, maxPoints).pipe(toFailure),
       runner_state: () => runners.current.pipe(toFailure),
       setup_check: () => setup.check,
+      cpu_use: () => setup.cpuUse,
       review_insights: ({ days }) => reviews.insights(days).pipe(Effect.mapError((error) => ({ message: error.message }))),
       flaky_tests: ({ days }) => flaky.list(days).pipe(toFailure),
       job_log: ({ repo, jobId }) => jobLogs.read(repo, jobId).pipe(Effect.map(forAgent), Effect.mapError((error) => ({ message: error.message }))),
