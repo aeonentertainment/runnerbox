@@ -93,6 +93,10 @@ export const VmInstall = type({
     addresses: Ipv4.array().atLeastLength(1),
   },
   runners: RunnerType.array().atLeastLength(1),
+  // Shares `slots` across the kinds by demand, each kind's own `slots` becoming its most. Each kind
+  // keeps `warm` runners waiting (1 unless set), plus one for each job queued for its label, which
+  // `runnerbox serve` reads from GitHub. Without this, every slot keeps a runner waiting.
+  "pool?": { "+": "reject", slots: "1 <= number.integer <= 256", "warm?": "0 <= number.integer <= 8" },
   // Lets `runnerbox serve` ask for a throwaway container on a kind's image, with a commit's files,
   // to rerun a failing step in. `sourceTokenFile` holds a token that can only read the code
   // (Contents: read), never the token that mints runners. Without this block there's no socket.
@@ -168,6 +172,7 @@ export async function loadLauncherConfig(path: string): Promise<LauncherConfig> 
 // What the schema can't say about an install's job VMs. Throws what `fail` makes of the first problem.
 function checkJobVms(config: VmInstall, fail: (problem: string) => Error) {
   const { jobVms, runners } = config;
+  if (jobVms && config.pool) throw fail("pool doesn't work with `jobVms` yet: each job VM is tied to its slot's address.");
   if (!jobVms) {
     if (runners.some((runner) => runner.vm)) throw fail("a runner has `vm`, which needs `jobVms`.");
     // Jobs sharing a VM can reach each other through one container escape, and on a public

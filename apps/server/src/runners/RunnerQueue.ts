@@ -23,7 +23,18 @@ const OFF: QueueView = { status: "off", reason: null, waiting: [], running: [], 
 // The jobs GitHub has queued for this machine's labels, and the ones its runners are running. It calls GitHub only while someone watches
 // `changes`, and for a minute after the last one leaves, with the read-only token from report.env,
 // or else the server's GitHub App sign-in.
-export class RunnerQueue extends Context.Service<RunnerQueue, { readonly changes: Stream.Stream<QueueView> }>()("runnerbox/server/RunnerQueue") {}
+export class RunnerQueue extends Context.Service<
+  RunnerQueue,
+  {
+    readonly changes: Stream.Stream<QueueView>;
+    // How many jobs wait for each label, for an install with a pool, or null when the last good
+    // look is too old or there's none. Asking counts as watching, so the poll keeps going.
+    readonly demand: Effect.Effect<Readonly<Record<string, number>> | null>;
+  }
+>()("runnerbox/server/RunnerQueue") {}
+
+// A look older than this is too stale to size a pool by.
+const DEMAND_FRESH_MS = 120_000;
 
 const make = Effect.gen(function* () {
   const config = yield* QueueConfig;
@@ -157,7 +168,17 @@ const make = Effect.gen(function* () {
     }),
   );
 
-  return RunnerQueue.of({ changes });
+  const demand = Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    yield* Ref.set(lastLeft, now);
+    const { status, waiting, checkedAt } = yield* SubscriptionRef.get(view);
+    if (status === "off" || checkedAt === null || now - Date.parse(checkedAt) > DEMAND_FRESH_MS) return null;
+    const counts: Record<string, number> = {};
+    for (const job of waiting) counts[job.label] = (counts[job.label] ?? 0) + 1;
+    return counts;
+  });
+
+  return RunnerQueue.of({ changes, demand });
 });
 
 export const layer = Layer.effect(RunnerQueue, make);

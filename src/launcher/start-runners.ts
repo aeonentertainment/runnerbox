@@ -8,6 +8,7 @@ import { buildInVm } from "../image/build-in-vm.ts";
 import { hashContext } from "../image/context-hash.ts";
 import { createImageKeeper } from "../image/image-keeper.ts";
 import { registrarFor } from "../registrar/registrar-for.ts";
+import { serveDemand } from "../registrar/serve-demand.ts";
 import { createSharedBuilds } from "../image/shared-builds.ts";
 import { withRebuildPeriod } from "../image/rebuild-period.ts";
 import { parseProbe, probeCommand, type Tool } from "../image/tool-probe.ts";
@@ -29,6 +30,7 @@ import { loadLauncherConfig, type MemoryFloor, type RunnerType, type VmInstall }
 import { checkMemoryFloor, memAvailableMiB, vmStatAvailableMiB } from "./memory-floor.ts";
 import { createMemoryLine } from "./memory-line.ts";
 import { memoryMiB } from "./memory-size.ts";
+import { createPool } from "./pool.ts";
 import { runSlots } from "./run-slots.ts";
 import { runWithSecret } from "./run-with-secret.ts";
 import { withStderrFile } from "./stderr-file.ts";
@@ -97,6 +99,17 @@ export async function startRunners(configPath: string) {
     ], starting);
   const joinLine = createMemoryLine(roomForJob);
   const registrar = registrarFor(config, stateDir());
+  // Shares the slots across kinds by how many jobs `runnerbox serve` sees queued for each label.
+  const pool =
+    "vm" in config && config.pool
+      ? createPool({
+          slots: config.pool.slots,
+          warm: config.pool.warm ?? 1,
+          kinds: config.runners,
+          demand: serveDemand(stateDir(), config.runners.map((runner) => runner.label)),
+          now: Date.now,
+        })
+      : null;
   const remove = registrar.remove;
 
   // Slots waiting for memory, which a reproduce container yields to.
@@ -164,7 +177,9 @@ export async function startRunners(configPath: string) {
   // Watches a runner's output for the job it takes, for the live state file.
   const jobNamesFor = (kind: string, slot: number) => (line: string) => {
     const job = jobFromRunnerLine(line);
-    if (job) slotState.job(kind, slot, job);
+    if (!job) return;
+    slotState.job(kind, slot, job);
+    pool?.started(kind, slot);
   };
 
   const startSlots = (
@@ -179,6 +194,7 @@ export async function startRunners(configPath: string) {
       {
         // Checked before every registration, because a repository can be made public while this runs.
         mint: (runnerName) => registrar.mint(runnerName, runner.label),
+        ...(pool ? { pool: { admit: (slot: number) => pool.admit(runner.name, slot), leave: (slot: number) => pool.leave(runner.name, slot), surplus: (slot: number) => pool.surplus(runner.name, slot) } } : {}),
         runContainer: async (slot, registration, image) => {
           const path = join(stateDir(), config.name, "stderr", `${runner.name}-${slot}`);
           const { result: exitCode, lastLine } = await withStderrFile(path, (stderr) => job.run(slot, registration, image, stderr));

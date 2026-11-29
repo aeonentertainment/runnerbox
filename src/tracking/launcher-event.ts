@@ -12,7 +12,7 @@ export const LauncherEventRecord = type({
   runner: "string",
   exitCode: "number | null",
   // Why the slot removed this runner unused, if it did, so its time was waiting, not work.
-  released: "false | 'memory' | 'image'",
+  released: "false | 'memory' | 'image' | 'surplus'",
   "runnerType?": "string",
   // The image tag the runner's container ran, so a reproduce can use the same one. Older lines
   // don't have it.

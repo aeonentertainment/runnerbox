@@ -223,3 +223,20 @@ test("a slot reports each phase it passes through, for the live state file", asy
   await runSlots("box", 1, actions);
   assert.deepEqual(phases, ["1 waiting short", "1 minting", "1 registered", "1 busy", "1 stopped"]);
 });
+
+test("in a pool, a slot registers only once admitted, gives its place back after, and gives way when spare", async () => {
+  const { actions, events, phases, recorded } = fakes({ waitsBeforeStop: 3 });
+  const asked = ["no job is waiting for example-linux", null];
+  const pool = {
+    admit: async (slot: number) => (events.push(`admit ${slot}`), asked.shift() ?? null),
+    leave: (slot: number) => void events.push(`leave ${slot}`),
+    surplus: (_slot: number) => true,
+  };
+  await assert.rejects(runSlots("box", 1, { ...actions, pool }), Stop);
+
+  assert.deepEqual(events.slice(0, 4), ["admit 1", "wait 5000", "admit 1", "mint box-1-1700000000"]);
+  assert.ok(phases.includes("1 stopped Spare: no job is waiting for example-linux."));
+  assert.ok(events.includes("log slot 1: removed idle box-1-1700000000: another kind needs its place in the pool"));
+  assert.ok(events.indexOf("leave 1") > events.indexOf("release 7"));
+  assert.equal(recorded.find((event) => event.event === "runner")?.released, "surplus");
+});
