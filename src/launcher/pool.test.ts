@@ -11,7 +11,7 @@ const kinds = [
 function pool({ slots = 5, warm = 1, waiting = new Map<string, number>() as Map<string, number> | null } = {}) {
   const clock = { now: 0 };
   const state = { waiting };
-  const made = createPool({ slots, warm, kinds, demand: async () => state.waiting, now: () => clock.now });
+  const made = createPool({ slots: () => slots, warm, kinds, demand: async () => state.waiting, now: () => clock.now });
   return { pool: made, state, later: () => void (clock.now += 60_000) };
 }
 
@@ -60,7 +60,22 @@ test("without demand, every kind may fill its own slots, so CI never drops to th
 
 test("demand is read once for every slot that asks at the same moment", async () => {
   let reads = 0;
-  const p = createPool({ slots: 5, warm: 1, kinds, now: () => 0, demand: async () => (reads++, new Map()) });
+  const p = createPool({ slots: () => 5, warm: 1, kinds, now: () => 0, demand: async () => (reads++, new Map()) });
   await Promise.all([p.admit("linux", 1), p.admit("linux", 2), p.admit("light", 1)]);
   assert.equal(reads, 1);
+});
+
+test("when quiet hours shrink the pool, idle runners beyond it give their places up, and busy ones finish", async () => {
+  const slots = { now: 4 };
+  const p = createPool({ slots: () => slots.now, warm: 2, kinds, now: () => 0, demand: async () => new Map() });
+  for (const slot of [1, 2]) assert.equal(await p.admit("linux", slot), null);
+  for (const slot of [1, 2]) assert.equal(await p.admit("light", slot), null);
+  p.started("linux", 1);
+  slots.now = 2;
+  // Four runners in a pool of two: two must go, and the busy one isn't among them.
+  const leaving = [p.surplus("linux", 1), p.surplus("linux", 2), p.surplus("light", 1), p.surplus("light", 2)];
+  assert.deepEqual(leaving, [false, true, true, false]);
+  assert.match((await p.admit("light", 3)) ?? "", /pool's 2 slots/);
+  slots.now = 0;
+  assert.match((await p.admit("light", 3)) ?? "", /quiet hours/);
 });

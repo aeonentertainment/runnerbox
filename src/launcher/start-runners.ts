@@ -32,6 +32,7 @@ import { checkMemoryFloor, memAvailableMiB, vmStatAvailableMiB } from "./memory-
 import { createMemoryLine } from "./memory-line.ts";
 import { memoryMiB } from "./memory-size.ts";
 import { createPool } from "./pool.ts";
+import { poolSlots } from "./quiet-hours.ts";
 import { runSlots } from "./run-slots.ts";
 import { runWithSecret } from "./run-with-secret.ts";
 import { withStderrFile } from "./stderr-file.ts";
@@ -111,7 +112,7 @@ export async function startRunners(configPath: string) {
   const pool =
     "vm" in config && config.pool
       ? createPool({
-          slots: config.pool.slots,
+          slots: poolSlots(config.pool.slots, config.pool.quietHours),
           warm: config.pool.warm ?? 1,
           kinds: config.runners,
           demand: serveDemand(stateDir(), config.runners.map((runner) => ({ name: runner.name, want: { label: runner.label, ...scopeOf(runner) } }))),

@@ -74,6 +74,9 @@ const Install = {
 
 // An install whose jobs run in containers inside a VM. Unknown keys are errors, so a typo in a
 // limit can't silently run jobs without it.
+// A time of day, such as 09:00.
+const Clock = "/^([01][0-9]|2[0-3]):[0-5][0-9]$/";
+
 export const VmInstall = type({
   "+": "reject",
   ...Install,
@@ -99,7 +102,14 @@ export const VmInstall = type({
   // Shares `slots` across the kinds by demand, each kind's own `slots` becoming its most. Each kind
   // keeps `warm` runners waiting (1 unless set), plus one for each job queued for its label, which
   // `runnerbox serve` reads from GitHub. Without this, every slot keeps a runner waiting.
-  "pool?": { "+": "reject", slots: "1 <= number.integer <= 256", "warm?": "0 <= number.integer <= 8" },
+  "pool?": {
+    "+": "reject",
+    slots: "1 <= number.integer <= 256",
+    "warm?": "0 <= number.integer <= 8",
+    // Fewer slots in a daily window, in the host's local time, such as office hours, so the machine
+    // runs cooler and quieter. A window past midnight, such as 22:00 to 06:00, works too.
+    "quietHours?": { "+": "reject", from: Clock, to: Clock, slots: "0 <= number.integer <= 256" },
+  },
   // Lets `runnerbox serve` ask for a throwaway container on a kind's image, with a commit's files,
   // to rerun a failing step in. `sourceTokenFile` holds a token that can only read the code
   // (Contents: read), never the token that mints runners. Without this block there's no socket.
