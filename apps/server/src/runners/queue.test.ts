@@ -9,6 +9,7 @@ import type { QueueView } from "@runnerbox/contracts";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";
+import { TEST_APP, USER_TOKEN, writeGitHubSession } from "../testing/githubSession.ts";
 import { startTestServer } from "../testing/testServer.ts";
 import { createGitHubReader } from "../github/githubReader.ts";
 import type { JobRecord } from "runnerbox/src/tracking/job-record.ts";
@@ -49,6 +50,8 @@ async function fakeGitHub() {
   };
   const body = (path: string) =>
     releases[path] ??
+    // A signed-in server lists the App's installations; this one has none.
+    (path.startsWith("/user/installations") ? { total_count: 0, installations: [] } : null) ??
     (path.startsWith("/repos/owner/name/actions/runs?status=queued")
       ? { workflow_runs: [{ id: 1, created_at: "2026-11-15T12:00:00Z" }] }
       : path.startsWith("/repos/owner/name/actions/runs/1/jobs")
@@ -86,10 +89,15 @@ async function reportEnv(name: string, mode = 0o600) {
   return path;
 }
 
-// A server whose queue poll talks to the stand-in, and a way to watch its queue.
-async function setup(envMode = 0o600) {
+// A server whose queue poll talks to the stand-in, and a way to watch its queue. `signedIn` gives it
+// no report.env and signs it in to GitHub through the App instead.
+async function setup(envMode = 0o600, { signedIn = false } = {}) {
   const github = await fakeGitHub();
-  const server = await startTestServer({ queue: { apiBase: github.apiBase, reportEnvPath: await reportEnv(`report-${Math.random()}.env`, envMode), timing: TIMING } });
+  const reportEnvPath = signedIn ? join(dir, "missing.env") : await reportEnv(`report-${Math.random()}.env`, envMode);
+  const server = await startTestServer({
+    queue: { apiBase: github.apiBase, reportEnvPath, timing: TIMING, ...(signedIn ? { loginBase: github.apiBase, app: TEST_APP } : {}) },
+    ...(signedIn ? { prepare: (stateDir: string) => writeGitHubSession(stateDir) } : {}),
+  });
   const { code } = await server.createPairingCode(["history:read", "runners:read"]);
   const { token } = await Effect.runPromise(pairWithCode(server.baseUrl, code, "test"));
   const views: QueueView[] = [];
@@ -180,6 +188,20 @@ test("a short budget slows the poll, a nearly spent one stops it, and Retry-Afte
     await limited.stop(fiber);
   } finally {
     await limited.close();
+  }
+});
+
+test("without a report.env, the queue reads GitHub with the server's App sign-in", async () => {
+  const { github, views, watch, stop, close } = await setup(0o600, { signedIn: true });
+  try {
+    const fiber = watch();
+    await until(() => views.at(-1)?.status === "watching", "the first poll");
+    assert.deepEqual(views.at(-1)?.waiting.map(({ job }) => job), ["test"]);
+    const runs = github.requests.filter((request) => request.path.includes("/actions/runs"));
+    assert.ok(runs.length > 0 && runs.every((request) => request.auth === `Bearer ${USER_TOKEN}`));
+    await stop(fiber);
+  } finally {
+    await close();
   }
 });
 
