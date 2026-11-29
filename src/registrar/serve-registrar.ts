@@ -1,12 +1,6 @@
-import { lstat } from "node:fs/promises";
-import { connect } from "node:net";
-import { dirname } from "node:path";
-import { type } from "arktype";
-import { RegistrarAnswer, type RegistrarRequest, registrarSocketPath } from "./protocol.ts";
+import { registrarSocketPath } from "./protocol.ts";
 import type { Registrar } from "./registrar.ts";
-
-const MAX_ANSWER_BYTES = 64 * 1024;
-const TIMEOUT_MS = 60_000;
+import { askServe as ask } from "./serve-socket.ts";
 
 type ServeInstall = { org: string; allowPublicRepos: boolean; stateDir: string };
 
@@ -29,34 +23,4 @@ export function serveRegistrar({ org, allowPublicRepos, stateDir }: ServeInstall
       return answer.busy;
     },
   };
-}
-
-async function ask(path: string, request: RegistrarRequest) {
-  await ownedByMe(dirname(path));
-  await ownedByMe(path);
-  const line = await new Promise<string>((resolve, reject) => {
-    const socket = connect(path);
-    let received = "";
-    socket.setEncoding("utf8");
-    socket.setTimeout(TIMEOUT_MS, () => socket.destroy(new Error("runnerbox serve didn't answer in time")));
-    socket.on("error", (error) => reject(new Error(`Can't reach runnerbox serve to register runners: ${error.message}`)));
-    socket.on("data", (chunk: string) => {
-      received += chunk;
-      if (received.length > MAX_ANSWER_BYTES) socket.destroy(new Error("runnerbox serve's answer is too large"));
-    });
-    socket.on("end", () => resolve(received));
-    socket.end(`${JSON.stringify(request)}\n`);
-  });
-  const answer = RegistrarAnswer(JSON.parse(line));
-  if (answer instanceof type.errors) throw new Error(`runnerbox serve's answer isn't valid: ${answer.summary}`);
-  if (!answer.ok) throw new Error(answer.error);
-  return answer;
-}
-
-// The socket and its directory must be this user's alone, so another user can't answer in serve's place.
-async function ownedByMe(path: string) {
-  const { uid, mode } = await lstat(path).catch(() => {
-    throw new Error(`${path} doesn't exist. Is runnerbox serve running and signed in to GitHub?`);
-  });
-  if (uid !== process.getuid?.() || (mode & 0o077) !== 0) throw new Error(`${path} isn't this user's alone, so up won't use it.`);
 }

@@ -8,6 +8,7 @@ const NEXT_RUNNER_MS = 5_000;
 // retrying right away would mint a registration every few seconds.
 const FAST_FAILURE_MS = 60_000;
 const CHECK_MS = 15_000;
+const POOL_CHECK_MS = 5_000;
 
 type SlotActions = {
   mint: (runnerName: string) => Promise<{ runnerId: number; jitConfig: string }>;
@@ -31,6 +32,9 @@ type SlotActions = {
   stopping: () => boolean;
   // What the slot is doing now, for the live state file. Optional, since nothing depends on it.
   report?: (slot: number, phase: SlotPhase, details?: { runner?: string; detail?: string }) => void;
+  // With a pool: why the slot can't register a runner yet, or null once it has a place; giving the
+  // place back; and whether its idle runner should give way to a kind the full pool keeps waiting.
+  pool?: { admit: (slot: number) => Promise<string | null>; leave: (slot: number) => void; surplus: (slot: number) => boolean };
 };
 
 // Keeps `slots` runners waiting for jobs, each with a single-use registration minted here on the
@@ -55,7 +59,21 @@ async function runSlot(installName: string, slot: number, actions: SlotActions, 
   const report = actions.report ?? (() => {});
   const iso = (ms: number) => new Date(ms).toISOString();
 
+  const { pool } = actions;
   while (!stopping()) {
+    if (pool) {
+      let unneeded = await pool.admit(slot);
+      while (unneeded && !stopping()) {
+        // Not a fault, and not waiting for memory, so it reads as a quiet, stopped slot.
+        report(slot, "stopped", { detail: `Spare: ${unneeded}.` });
+        await wait(POOL_CHECK_MS);
+        unneeded = await pool.admit(slot);
+      }
+      if (stopping()) {
+        if (!unneeded) pool.leave(slot);
+        break;
+      }
+    }
     // A runner takes any job it's offered, so the only time to hold a job back is before registering.
     const turn = joinLine();
     let waitedFor = await turn.room();
@@ -71,7 +89,10 @@ async function runSlot(installName: string, slot: number, actions: SlotActions, 
       if (!stopping()) log(`slot ${slot}: memory is back above the floor`);
     }
     turn.leave();
-    if (stopping()) return report(slot, "stopped");
+    if (stopping()) {
+      pool?.leave(slot);
+      return report(slot, "stopped");
+    }
 
     const runnerName = `${installName}-${slot}-${Math.floor(now() / 1000)}`;
     report(slot, "minting", { runner: runnerName });
@@ -81,6 +102,7 @@ async function runSlot(installName: string, slot: number, actions: SlotActions, 
       return null;
     });
     if (!registration) {
+      pool?.leave(slot);
       report(slot, "backoff", { detail: "Couldn't get a registration from GitHub." });
       await wait(MINT_RETRY_MS);
       continue;
@@ -88,6 +110,7 @@ async function runSlot(installName: string, slot: number, actions: SlotActions, 
     // A drain that began while this mint was in flight couldn't see this runner to remove it.
     if (stopping()) {
       await release(registration.runnerId);
+      pool?.leave(slot);
       return report(slot, "stopped");
     }
 
@@ -97,20 +120,21 @@ async function runSlot(installName: string, slot: number, actions: SlotActions, 
     // An idle runner is removed when memory drops, so the slot waits again, or when the image changes,
     // so the next job gets it. A refusal means it took a job, which a JIT runner never gives back.
     const startedImage = image();
-    let released: false | "memory" | "image" = false;
+    let released: false | "memory" | "image" | "surplus" = false;
     let busy = false;
     const stopWatching = every(CHECK_MS, async () => {
       if (busy || released) return;
       const newImage = image() === startedImage ? null : image();
       const short = newImage ? null : await roomForJob();
-      if (!newImage && !short) return;
+      const surplus = !newImage && !short && (pool?.surplus(slot) ?? false);
+      if (!newImage && !short && !surplus) return;
       if (!(await release(registration.runnerId))) {
         busy = true;
         report(slot, "busy", { runner: runnerName });
         return;
       }
-      released = newImage ? "image" : "memory";
-      log(`slot ${slot}: removed idle ${runnerName}: ${newImage ? `new containers use ${newImage}` : short}`);
+      released = newImage ? "image" : short ? "memory" : "surplus";
+      log(`slot ${slot}: removed idle ${runnerName}: ${newImage ? `new containers use ${newImage}` : (short ?? "another kind needs its place in the pool")}`);
     });
     const { exitCode, lastLine } = await runContainer(slot, registration.jitConfig, startedImage);
     stopWatching();
@@ -119,6 +143,7 @@ async function runSlot(installName: string, slot: number, actions: SlotActions, 
     // otherwise stay listed as offline.
     if (!released) await release(registration.runnerId);
     registered.delete(slot);
+    pool?.leave(slot);
     // A released runner exits fast on purpose, so that isn't a broken VM.
     const brokenFast = !released && exitCode !== 0 && now() - startedAt < FAST_FAILURE_MS;
     // Kept only then, so the app can say why the runner never took a job.

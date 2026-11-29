@@ -1,0 +1,66 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createPool } from "./pool.ts";
+
+const kinds = [
+  { name: "linux", label: "example-linux", slots: 4 },
+  { name: "light", label: "example-light", slots: 3 },
+];
+
+// A pool whose demand is whatever `waiting` holds when it's read, and a clock tests move on.
+function pool({ slots = 5, warm = 1, waiting = new Map<string, number>() as Map<string, number> | null } = {}) {
+  const clock = { now: 0 };
+  const state = { waiting };
+  const made = createPool({ slots, warm, kinds, demand: async () => state.waiting, now: () => clock.now });
+  return { pool: made, state, later: () => void (clock.now += 60_000) };
+}
+
+test("each kind keeps its warm runners, plus one for each job waiting for its label", async () => {
+  const { pool: p, state, later } = pool();
+  assert.equal(await p.admit("linux", 1), null);
+  assert.match((await p.admit("linux", 2)) ?? "", /no job is waiting for example-linux/);
+  state.waiting = new Map([["example-linux", 2]]);
+  later();
+  assert.equal(await p.admit("linux", 2), null);
+  assert.equal(await p.admit("linux", 3), null);
+  assert.match((await p.admit("linux", 4)) ?? "", /no job is waiting/);
+  // A runner that took a job no longer counts as waiting, so another can register.
+  p.started("linux", 1);
+  assert.equal(await p.admit("linux", 4), null);
+  assert.match((await p.admit("linux", 5)) ?? "", /all 4 of linux's slots/);
+});
+
+test("together the kinds stay within the pool, and a full pool takes an idle runner back for a kind with jobs", async () => {
+  const { pool: p, state, later } = pool({ slots: 3, waiting: new Map([["example-light", 2]]) });
+  assert.equal(await p.admit("light", 1), null);
+  assert.equal(await p.admit("light", 2), null);
+  assert.equal(await p.admit("light", 3), null);
+  // Light took the whole pool, so linux's warm runner waits, and asking marks the spare one.
+  assert.match((await p.admit("linux", 1)) ?? "", /pool's 3 slots are in use/);
+  assert.equal(p.surplus("light", 3), false, "light needs warm 1 plus 2 waiting, so none is spare");
+  // One takes a job, but the queue still counts it until the next look, so nothing is spare yet.
+  p.started("light", 1);
+  assert.equal(p.surplus("light", 3), false);
+  // The next look finds nothing waiting: light needs only its warm runner, so one idle runner is spare.
+  state.waiting = new Map();
+  later();
+  assert.match((await p.admit("linux", 1)) ?? "", /pool's 3 slots/);
+  assert.equal(p.surplus("light", 3), true);
+  assert.equal(p.surplus("light", 2), false, "the other idle runner stays as light's warm one");
+  assert.equal(p.surplus("light", 1), false, "a runner on a job is never taken back");
+  p.leave("light", 3);
+  assert.equal(await p.admit("linux", 1), null);
+});
+
+test("without demand, every kind may fill its own slots, so CI never drops to the warm runners", async () => {
+  const { pool: p } = pool({ slots: 10, waiting: null });
+  for (const slot of [1, 2, 3, 4]) assert.equal(await p.admit("linux", slot), null);
+  assert.match((await p.admit("linux", 5)) ?? "", /all 4 of linux's slots/);
+});
+
+test("demand is read once for every slot that asks at the same moment", async () => {
+  let reads = 0;
+  const p = createPool({ slots: 5, warm: 1, kinds, now: () => 0, demand: async () => (reads++, new Map()) });
+  await Promise.all([p.admit("linux", 1), p.admit("linux", 2), p.admit("light", 1)]);
+  assert.equal(reads, 1);
+});

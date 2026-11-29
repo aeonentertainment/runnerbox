@@ -15,7 +15,8 @@ export const LauncherEvent = Schema.Union([
     slot: Schema.Number,
     runner: Schema.String,
     exitCode: Schema.NullOr(Schema.Number),
-    released: Schema.Union([Schema.Literal(false), Schema.Literals(["memory", "image"])]),
+    // `surplus`: a pool took the idle runner back for a kind with jobs waiting. Older apps fail on it.
+    released: Schema.Union([Schema.Literal(false), Schema.Literals(["memory", "image", "surplus"])]),
     // The image tag the runner's container ran on, when `up` recorded it.
     image: Schema.optionalKey(Schema.String),
     // The kind's container limits when it ran, when `up` recorded them.

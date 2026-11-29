@@ -7,9 +7,11 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import { registrarSocketPath } from "runnerbox/src/registrar/protocol.ts";
+import { serveDemand } from "runnerbox/src/registrar/serve-demand.ts";
 import { serveRegistrar } from "runnerbox/src/registrar/serve-registrar.ts";
 import * as ServerPaths from "../config/ServerPaths.ts";
 import { GitHubSignIn } from "../github/GitHubSignIn.ts";
+import { RunnerQueue } from "../runners/RunnerQueue.ts";
 import * as RegistrarSocket from "./RegistrarSocket.ts";
 import { make, RunnerRegistrar, type RunnerCalls } from "./RunnerRegistrar.ts";
 
@@ -49,10 +51,19 @@ function fakeCalls({ publicOrg = false } = {}) {
   return { calls, seen };
 }
 
+// A queue whose last look found these jobs waiting, by label, or none yet.
+const queue = (waiting: Record<string, number> | null) => Layer.succeed(RunnerQueue, RunnerQueue.of({ changes: Stream.empty, demand: Effect.succeed(waiting) }));
+
 // Runs serve's socket for one test, in its own state directory, and hands `up`'s client to `use`.
-async function withServe(name: string, token: string | null, calls: RunnerCalls, use: (registrar: ReturnType<typeof serveRegistrar>, stateDir: string) => Promise<void>) {
+async function withServe(
+  name: string,
+  token: string | null,
+  calls: RunnerCalls,
+  use: (registrar: ReturnType<typeof serveRegistrar>, stateDir: string) => Promise<void>,
+  waiting: Record<string, number> | null = null,
+) {
   const stateDir = join(dir, name);
-  const registrar = Layer.effect(RunnerRegistrar, make(calls)).pipe(Layer.provide(signedIn(token)));
+  const registrar = Layer.effect(RunnerRegistrar, make(calls)).pipe(Layer.provide(Layer.mergeAll(signedIn(token), queue(waiting))));
   const layer = RegistrarSocket.layer.pipe(Layer.provide(Layer.mergeAll(registrar, ServerPaths.layer(stateDir))));
   await Effect.runPromise(Effect.scoped(Layer.build(layer).pipe(Effect.andThen(Effect.promise(() => use(serveRegistrar({ org: "example-org", allowPublicRepos: false, stateDir }), stateDir))))));
 }
@@ -87,4 +98,15 @@ test("signed out, serve answers why instead of registering", async () => {
 test("without serve running, up says where it looked", async () => {
   const registrar = serveRegistrar({ org: "example-org", allowPublicRepos: false, stateDir: join(dir, "nobody") });
   await assert.rejects(registrar.mint("box-linux-1", "example-linux"), /Is runnerbox serve running/);
+});
+
+test("a pool hears how many jobs wait for each of its labels, and nothing when serve doesn't know", async () => {
+  await withServe("demand", null, fakeCalls().calls, async (_registrar, stateDir) => {
+    const demand = serveDemand(stateDir, ["example-linux", "example-light"]);
+    assert.deepEqual(await demand(), new Map([["example-linux", 3], ["example-light", 0]]));
+  }, { "example-linux": 3, other: 9 });
+  await withServe("no-demand", null, fakeCalls().calls, async (_registrar, stateDir) => {
+    assert.equal(await serveDemand(stateDir, ["example-linux"])(), null);
+  });
+  assert.equal(await serveDemand(join(dir, "nobody"), ["example-linux"])(), null);
 });
