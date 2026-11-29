@@ -3,12 +3,11 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { promisify } from "node:util";
-import { refusePublicScope } from "../github/public-scope.ts";
-import { anyRunnerBusy, mintRegistration, removeRunner } from "../github/runner-registration.ts";
 import { installPaths } from "../host/install-paths.ts";
 import { buildInVm } from "../image/build-in-vm.ts";
 import { hashContext } from "../image/context-hash.ts";
 import { createImageKeeper } from "../image/image-keeper.ts";
+import { registrarFor } from "../registrar/registrar-for.ts";
 import { createSharedBuilds } from "../image/shared-builds.ts";
 import { withRebuildPeriod } from "../image/rebuild-period.ts";
 import { parseProbe, probeCommand, type Tool } from "../image/tool-probe.ts";
@@ -35,7 +34,6 @@ import { runWithSecret } from "./run-with-secret.ts";
 import { withStderrFile } from "./stderr-file.ts";
 import { jobFromRunnerLine } from "./runner-output.ts";
 import { createSlotState, type RunsIn } from "./slot-state.ts";
-import { readTokenFile } from "./token-file.ts";
 
 const IMAGE_CHECK_MS = 5 * 60_000;
 const IMAGE_RETRY_MS = 60_000;
@@ -98,8 +96,8 @@ export async function startRunners(configPath: string) {
         : []),
     ], starting);
   const joinLine = createMemoryLine(roomForJob);
-  const remove = async (runnerId: number) =>
-    removeRunner({ scope: config.scope, token: await readTokenFile(config.tokenFile), runnerId });
+  const registrar = registrarFor(config, stateDir());
+  const remove = registrar.remove;
 
   // Slots waiting for memory, which a reproduce container yields to.
   const waitingSlots = new Set<string>();
@@ -117,8 +115,7 @@ export async function startRunners(configPath: string) {
   const changes =
     "vm" in config && config.changes
       ? startChanges(config, configPath, {
-          busy: async () =>
-            anyRunnerBusy({ scope: config.scope, token: await readTokenFile(config.tokenFile), runnerIds: registered.flatMap((slots) => [...slots.values()]) }),
+          busy: () => registrar.anyBusy(registered.flatMap((slots) => [...slots.values()])),
           drain,
         })
       : null;
@@ -181,11 +178,7 @@ export async function startRunners(configPath: string) {
       runner.slots,
       {
         // Checked before every registration, because a repository can be made public while this runs.
-        mint: async (runnerName) => {
-          const token = await readTokenFile(config.tokenFile);
-          if (!config.allowPublicRepos) await refusePublicScope(config.scope, token);
-          return mintRegistration({ scope: config.scope, token, runnerName, label: runner.label });
-        },
+        mint: (runnerName) => registrar.mint(runnerName, runner.label),
         runContainer: async (slot, registration, image) => {
           const path = join(stateDir(), config.name, "stderr", `${runner.name}-${slot}`);
           const { result: exitCode, lastLine } = await withStderrFile(path, (stderr) => job.run(slot, registration, image, stderr));

@@ -9,11 +9,13 @@ import { readTokenFile } from "../launcher/token-file.ts";
 
 const MAX_TARBALL_BYTES = 512 * 1024 * 1024;
 
-// Reads the source token, and refuses the file that mints runners, by path or by contents.
-export async function readSourceToken(sourceTokenFile: string, mintingTokenFile: string) {
+// Reads the source token, and refuses the file that mints runners, by path or by contents. An
+// install that registers through the GitHub App has no such file.
+export async function readSourceToken(sourceTokenFile: string, mintingTokenFile: string | undefined) {
   const same = "reproduce.sourceTokenFile must not be the token that mints runners. Give it a token that can only read code (Contents: read).";
-  if ((await realpath(sourceTokenFile)) === (await realpath(mintingTokenFile).catch(() => null))) throw new Error(same);
   const token = await readTokenFile(sourceTokenFile);
+  if (mintingTokenFile === undefined) return token;
+  if ((await realpath(sourceTokenFile)) === (await realpath(mintingTokenFile).catch(() => null))) throw new Error(same);
   if (token === (await readTokenFile(mintingTokenFile).catch(() => null))) throw new Error(same);
   return token;
 }

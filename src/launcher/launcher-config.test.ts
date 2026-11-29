@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { type } from "arktype";
-import { LauncherConfig, loadLauncherConfig } from "./launcher-config.ts";
+import { LauncherConfig, loadLauncherConfig, parseLauncherConfig } from "./launcher-config.ts";
 
 const dir = await mkdtemp(join(tmpdir(), "runnerbox-config-"));
 after(() => rm(dir, { recursive: true }));
@@ -27,6 +27,16 @@ test("the example config is valid", async () => {
 
 test("public repositories are refused unless the config says otherwise", async () => {
   assert.equal((await example()).allowPublicRepos, false);
+});
+
+test("runners register with a token file or the GitHub App, never both, and the App only for an org", async () => {
+  const { tokenFile, ...withoutToken } = await example();
+  assert.ok(tokenFile);
+  const scope = { org: "example" };
+  assert.equal(parseLauncherConfig({ ...withoutToken, scope, githubApp: true }).githubApp, true);
+  assert.throws(() => parseLauncherConfig(withoutToken), /one of tokenFile or githubApp/);
+  assert.throws(() => parseLauncherConfig({ ...withoutToken, scope, tokenFile, githubApp: true }), /one of tokenFile or githubApp/);
+  assert.throws(() => parseLauncherConfig({ ...withoutToken, scope: { repo: "owner/name" }, githubApp: true }), /needs a tokenFile/);
 });
 
 test("a typo in a limit is rejected, not ignored", async () => {
