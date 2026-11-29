@@ -20,7 +20,7 @@ const signedIn = (token: string | null) =>
   Layer.succeed(
     GitHubSignIn,
     GitHubSignIn.of({
-      app: { clientId: "Iv1.test", slug: "example-app", name: "Example App" },
+      app: { slug: "example-app", name: "Example App" },
       status: Effect.succeed({ account: token ? "octocat" : null, pending: null, failure: null, epoch: 0 }),
       start: Effect.void,
       cancel: Effect.void,
