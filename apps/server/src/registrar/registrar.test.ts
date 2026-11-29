@@ -51,8 +51,9 @@ function fakeCalls({ publicOrg = false } = {}) {
   return { calls, seen };
 }
 
-// A queue whose last look found these jobs waiting, by label, or none yet.
-const queue = (waiting: Record<string, number> | null) => Layer.succeed(RunnerQueue, RunnerQueue.of({ changes: Stream.empty, demand: Effect.succeed(waiting) }));
+type Waiting = ReadonlyArray<{ repo: string; label: string }> | null;
+// A queue whose last look found these jobs waiting, or none yet.
+const queue = (waiting: Waiting) => Layer.succeed(RunnerQueue, RunnerQueue.of({ changes: Stream.empty, demand: Effect.succeed(waiting) }));
 
 // Runs serve's socket for one test, in its own state directory, and hands `up`'s client to `use`.
 async function withServe(
@@ -60,7 +61,7 @@ async function withServe(
   token: string | null,
   calls: RunnerCalls,
   use: (registrar: ReturnType<typeof serveRegistrar>, stateDir: string) => Promise<void>,
-  waiting: Record<string, number> | null = null,
+  waiting: Waiting = null,
 ) {
   const stateDir = join(dir, name);
   const registrar = Layer.effect(RunnerRegistrar, make(calls)).pipe(Layer.provide(Layer.mergeAll(signedIn(token), queue(waiting))));
@@ -100,13 +101,25 @@ test("without serve running, up says where it looked", async () => {
   await assert.rejects(registrar.mint("box-linux-1", "example-linux"), /Is runnerbox serve running/);
 });
 
-test("a pool hears how many jobs wait for each of its labels, and nothing when serve doesn't know", async () => {
+test("a pool hears how many jobs wait for each kind, by its label in its own org, and nothing when serve doesn't know", async () => {
+  const kinds = [
+    { name: "linux", want: { label: "example-linux", org: "example-org" } },
+    { name: "other", want: { label: "example-linux", org: "second-org" } },
+    { name: "light", want: { label: "example-light", org: "example-org" } },
+    { name: "one", want: { label: "example-linux", repo: "owner/name" } },
+  ];
+  const jobs = [
+    { repo: "Example-Org/app", label: "example-linux" },
+    { repo: "example-org/web", label: "example-linux" },
+    { repo: "second-org/api", label: "example-linux" },
+    { repo: "owner/name", label: "example-linux" },
+    { repo: "example-org/app", label: "ubuntu-24.04" },
+  ];
   await withServe("demand", null, fakeCalls().calls, async (_registrar, stateDir) => {
-    const demand = serveDemand(stateDir, ["example-linux", "example-light"]);
-    assert.deepEqual(await demand(), new Map([["example-linux", 3], ["example-light", 0]]));
-  }, { "example-linux": 3, other: 9 });
+    assert.deepEqual(await serveDemand(stateDir, kinds)(), new Map([["linux", 2], ["other", 1], ["light", 0], ["one", 1]]));
+  }, jobs);
   await withServe("no-demand", null, fakeCalls().calls, async (_registrar, stateDir) => {
-    assert.equal(await serveDemand(stateDir, ["example-linux"])(), null);
+    assert.equal(await serveDemand(stateDir, kinds)(), null);
   });
-  assert.equal(await serveDemand(join(dir, "nobody"), ["example-linux"])(), null);
+  assert.equal(await serveDemand(join(dir, "nobody"), kinds)(), null);
 });

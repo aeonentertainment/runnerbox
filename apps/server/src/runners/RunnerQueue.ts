@@ -27,9 +27,9 @@ export class RunnerQueue extends Context.Service<
   RunnerQueue,
   {
     readonly changes: Stream.Stream<QueueView>;
-    // How many jobs wait for each label, for an install with a pool, or null when the last good
-    // look is too old or there's none. Asking counts as watching, so the poll keeps going.
-    readonly demand: Effect.Effect<Readonly<Record<string, number>> | null>;
+    // The jobs waiting for this machine's labels, for an install with a pool, or null when the last
+    // good look is too old or there's none. Asking counts as watching, so the poll keeps going.
+    readonly demand: Effect.Effect<ReadonlyArray<{ readonly repo: string; readonly label: string }> | null>;
   }
 >()("runnerbox/server/RunnerQueue") {}
 
@@ -173,9 +173,7 @@ const make = Effect.gen(function* () {
     yield* Ref.set(lastLeft, now);
     const { status, waiting, checkedAt } = yield* SubscriptionRef.get(view);
     if (status === "off" || checkedAt === null || now - Date.parse(checkedAt) > DEMAND_FRESH_MS) return null;
-    const counts: Record<string, number> = {};
-    for (const job of waiting) counts[job.label] = (counts[job.label] ?? 0) + 1;
-    return counts;
+    return waiting;
   });
 
   return RunnerQueue.of({ changes, demand });

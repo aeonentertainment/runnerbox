@@ -19,7 +19,7 @@ test("each kind keeps its warm runners, plus one for each job waiting for its la
   const { pool: p, state, later } = pool();
   assert.equal(await p.admit("linux", 1), null);
   assert.match((await p.admit("linux", 2)) ?? "", /no job is waiting for example-linux/);
-  state.waiting = new Map([["example-linux", 2]]);
+  state.waiting = new Map([["linux", 2]]);
   later();
   assert.equal(await p.admit("linux", 2), null);
   assert.equal(await p.admit("linux", 3), null);
@@ -31,7 +31,7 @@ test("each kind keeps its warm runners, plus one for each job waiting for its la
 });
 
 test("together the kinds stay within the pool, and a full pool takes an idle runner back for a kind with jobs", async () => {
-  const { pool: p, state, later } = pool({ slots: 3, waiting: new Map([["example-light", 2]]) });
+  const { pool: p, state, later } = pool({ slots: 3, waiting: new Map([["light", 2]]) });
   assert.equal(await p.admit("light", 1), null);
   assert.equal(await p.admit("light", 2), null);
   assert.equal(await p.admit("light", 3), null);

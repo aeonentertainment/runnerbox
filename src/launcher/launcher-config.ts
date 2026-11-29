@@ -23,6 +23,9 @@ const RunnerType = type({
   // `-`, which joins it to the install's name, so `<install>-<kind>` can't match another install's.
   name: "/^[a-z0-9]{1,20}$/",
   label: "/^[\\w.-]+$/",
+  // Registers this kind's runners for this org instead of the install's scope, so one machine can
+  // serve several orgs. Needs `githubApp`, whose sign-in reaches every org it's installed on.
+  "org?": "/^[A-Za-z0-9-]{1,39}$/",
   // How many of this type's runners wait for jobs at once.
   slots: "1 <= number.integer <= 64",
   // A prebuilt image's reference, or a build context on the host that `up` builds in the VM and
@@ -156,6 +159,7 @@ export function parseLauncherConfig(value: unknown): LauncherConfig {
   }
   if ((config.tokenFile === undefined) === (config.githubApp === undefined)) throw new Error("set one of tokenFile or githubApp, for how runners register.");
   if (config.githubApp && !("org" in config.scope)) throw new Error("githubApp registers runners for an org. A repository's scope needs a tokenFile.");
+  if (!config.githubApp && config.runners.some((runner) => "org" in runner && runner.org)) throw new Error("a runner's own org needs githubApp, since a token file reaches one scope.");
   if ("vm" in config) checkJobVms(config, (problem) => new Error(problem));
   return config;
 }
