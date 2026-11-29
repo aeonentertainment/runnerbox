@@ -72,3 +72,10 @@ test("an agent reads whether the machine is ready for runnerbox, step by step, w
   assert.deepEqual(report.steps.map((step: { id: string }) => step.id), ["machine", "network", "vm-tools", "updates"]);
   assert.equal(typeof report.ready, "boolean");
 });
+
+test("an agent reads who uses the machine's CPU, in cores", async () => {
+  const { request } = await mcpSession(await server.mintMcpToken());
+  const { body } = await request("tools/call", { name: "cpu_use", arguments: {} });
+  const users = body.result.structuredContent?.result ?? body.result.structuredContent ?? JSON.parse(body.result.content[0].text);
+  assert.ok(Array.isArray(users) && users.every((user: { cores: number }) => user.cores >= 0));
+});

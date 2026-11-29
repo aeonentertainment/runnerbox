@@ -1,3 +1,4 @@
+import { CpuUser } from "./setup.ts";
 import { FlakyTests } from "./flakyTests.ts";
 import { AlertRule, AlertsError, AlertsView } from "./alerts.ts";
 import { RerunError } from "./jobRerun.ts";
@@ -98,6 +99,7 @@ export const RPC_METHODS = {
   runnersSubscribeQueue: "runners.subscribeQueue",
   runnersExplain: "runners.explain",
   runnersHealth: "runners.health",
+  runnersCpuUse: "runners.cpuUse",
   accessSessions: "access.sessions",
   accessCreatePairingCode: "access.createPairingCode",
   accessRevokeSession: "access.revokeSession",
@@ -252,6 +254,8 @@ export const RunnerboxRpcGroup = RpcGroup.make(
   // Each install's health per day over the last `days`: whether it took jobs, telling off from
   // down, its lowest free VM memory, and its jobs. Kept by day after minute samples are gone.
   Rpc.make(RPC_METHODS.runnersHealth, { payload: { days: Days }, success: Schema.Array(MachineHealth), error: ReadError }),
+  // Who uses this machine's CPU now, read over two seconds.
+  Rpc.make(RPC_METHODS.runnersCpuUse, { success: Schema.Array(CpuUser) }),
   Rpc.make(RPC_METHODS.accessSessions, { success: Schema.Array(SessionSummary), error: AuthorizationError }),
   Rpc.make(RPC_METHODS.accessCreatePairingCode, {
     payload: { scopes: Schema.Array(AuthScopeSchema) },
@@ -442,6 +446,7 @@ export const RPC_SCOPES = {
   [RPC_METHODS.runnersExplain]: ["history:read", "runners:read"],
   // Jobs failed because of the machine are the job history's verdict.
   [RPC_METHODS.runnersHealth]: ["history:read", "runners:read"],
+  [RPC_METHODS.runnersCpuUse]: RUNNERS,
   [RPC_METHODS.accessSessions]: ACCESS,
   [RPC_METHODS.accessCreatePairingCode]: ACCESS,
   [RPC_METHODS.accessRevokeSession]: ACCESS,

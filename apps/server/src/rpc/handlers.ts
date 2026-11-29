@@ -15,6 +15,7 @@ import * as InboxState from "../inbox/InboxState.ts";
 import * as LauncherLogs from "../runners/LauncherLogs.ts";
 import * as RunnerQueue from "../runners/RunnerQueue.ts";
 import * as RunnersExplained from "../runners/RunnersExplained.ts";
+import * as MachineSetup from "../setup/MachineSetup.ts";
 import * as RunnerState from "../runners/RunnerState.ts";
 import * as DailyHealth from "../runners/DailyHealth.ts";
 import * as Monitors from "../monitors/Monitors.ts";
@@ -46,6 +47,7 @@ export const layer = (session: Session, answered: ReadonlyArray<string> = Object
       const dailyTotals = yield* DailyTotals.DailyTotals;
       const launcher = yield* LauncherLogs.LauncherLogs;
       const runnerState = yield* RunnerState.RunnerState;
+      const machine = yield* MachineSetup.MachineSetup;
       const queue = yield* RunnerQueue.RunnerQueue;
       const explained = yield* RunnersExplained.RunnersExplained;
       const health = yield* DailyHealth.DailyHealth;
@@ -115,6 +117,7 @@ export const layer = (session: Session, answered: ReadonlyArray<string> = Object
         "runners.events": ({ days }) => launcher.events(days).pipe(toWire),
         "runners.samples": ({ days, maxPoints }) => launcher.samples(days, maxPoints).pipe(toWire),
         "runners.state": () => runnerState.current.pipe(toWire),
+        "runners.cpuUse": () => machine.cpuUse,
         "runners.explain": ({ days }) => explained.explain(days).pipe(toWire),
         "runners.health": ({ days }) => health.report(days).pipe(toWire),
         "runners.subscribeState": () => runnerState.changes.pipe(Stream.mapError((error) => new StateReadError({ what: error.what }))),

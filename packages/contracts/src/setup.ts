@@ -20,3 +20,12 @@ export type SetupStep = typeof SetupStep.Type;
 // The machine is ready when nothing is fixable or failed.
 export const SetupReport = Schema.Struct({ ready: Schema.Boolean, steps: Schema.Array(SetupStep) });
 export type SetupReport = typeof SetupReport.Type;
+
+// Who uses the host's CPU now, in cores, from cgroup v2: each VM, system service and the owner's
+// own services, the busiest first, then what none of them accounts for.
+export const CpuUser = Schema.Struct({
+  name: Schema.String,
+  kind: Schema.Literals(["vm", "service", "user-service", "session", "rest"]),
+  cores: Schema.Number,
+});
+export type CpuUser = typeof CpuUser.Type;
