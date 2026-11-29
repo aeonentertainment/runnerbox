@@ -62,6 +62,22 @@ printf 'APT::Periodic::Update-Package-Lists "1";\\nAPT::Periodic::Unattended-Upg
     sudo: true,
     script: () => `printf 'Unattended-Upgrade::Automatic-Reboot "true";\\nUnattended-Upgrade::Automatic-Reboot-Time "04:00";\\n' > /etc/apt/apt.conf.d/52runnerbox-reboot`,
   },
+  // Boost and the CPU's energy preference decide most of a busy machine's heat. Quiet turns boost
+  // off and prefers saving power, kept across restarts by systemd-tmpfiles; jobs run a little slower.
+  "power-quiet": {
+    title: "Run the CPU quietly: boost off, energy preference power",
+    sudo: true,
+    script: () => `printf '%s\\n' 'w /sys/devices/system/cpu/cpufreq/boost - - - - 0' 'w /sys/devices/system/cpu/cpufreq/policy*/energy_performance_preference - - - - power' > /etc/tmpfiles.d/runnerbox-power.conf
+systemd-tmpfiles --create /etc/tmpfiles.d/runnerbox-power.conf`,
+  },
+  "power-balanced": {
+    title: "Run the CPU as the system does by default: boost on, energy preference balance_performance",
+    sudo: true,
+    script: () => `rm -f /etc/tmpfiles.d/runnerbox-power.conf
+[ -w /sys/devices/system/cpu/cpufreq/boost ] && echo 1 > /sys/devices/system/cpu/cpufreq/boost
+for preference in /sys/devices/system/cpu/cpufreq/policy*/energy_performance_preference; do [ -w "$preference" ] && echo balance_performance > "$preference"; done
+true`,
+  },
 } satisfies Record<string, { title: string; sudo: boolean; script: (user: string) => string }>;
 
 export type FixId = keyof typeof FIXES;
