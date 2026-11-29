@@ -10,7 +10,10 @@ export type Demand = () => Promise<ReadonlyMap<string, number> | null>;
 
 const DEMAND_FRESH_MS = 10_000;
 
-export function createPool({ slots, warm, kinds, demand, now }: { slots: number; warm: number; kinds: ReadonlyArray<Kind>; demand: Demand; now: () => number }) {
+// How many slots the pool has at a moment, so quiet hours can lower it.
+export type PoolSlots = (now: number) => number;
+
+export function createPool({ slots: slotsAt, warm, kinds, demand, now }: { slots: PoolSlots; warm: number; kinds: ReadonlyArray<Kind>; demand: Demand; now: () => number }) {
   const byName = new Map(kinds.map((kind) => [kind.name, { kind, registered: new Set<number>(), busy: new Set<number>(), leaving: new Set<number>(), asking: 0 }]));
   let known: { at: number; waiting: ReadonlyMap<string, number> | null } = { at: Number.NEGATIVE_INFINITY, waiting: null };
   let reading: Promise<void> | null = null;
@@ -50,9 +53,10 @@ export function createPool({ slots, warm, kinds, demand, now }: { slots: number;
         each.asking = 0;
         return `no job is waiting for ${each.kind.label}`;
       }
+      const slots = slotsAt(now());
       if (total() >= slots) {
         each.asking = 1;
-        return `the pool's ${slots} slots are in use`;
+        return slots === 0 ? "quiet hours: the pool has no slots now" : `the pool's ${slots} slots are in use`;
       }
       each.asking = 0;
       each.registered.add(slot);
@@ -71,12 +75,16 @@ export function createPool({ slots, warm, kinds, demand, now }: { slots: number;
       each.busy.delete(slot);
       each.leaving.delete(slot);
     },
-    // Whether this slot's idle runner should give its place to a kind the full pool keeps waiting.
-    // A yes counts the runner as leaving at once, so a second idle one of its kind stays.
+    // Whether this slot's idle runner should give its place up: to a kind the full pool keeps
+    // waiting, or because quiet hours left the pool with fewer slots than runners. A yes counts the
+    // runner as leaving at once, so a second idle one of its kind stays.
     surplus: (kind: string, slot: number) => {
       const each = state(kind);
-      if (!each.registered.has(slot) || each.busy.has(slot) || each.leaving.has(slot) || idle(each) <= need(each)) return false;
-      if (total() < slots || ![...byName.values()].some((other) => other !== each && other.asking > 0)) return false;
+      if (!each.registered.has(slot) || each.busy.has(slot) || each.leaving.has(slot)) return false;
+      const slots = slotsAt(now());
+      const over = total() - [...byName.values()].reduce((sum, other) => sum + other.leaving.size, 0) > slots;
+      const yields = idle(each) > need(each) && total() >= slots && [...byName.values()].some((other) => other !== each && other.asking > 0);
+      if (!over && !yields) return false;
       each.leaving.add(slot);
       return true;
     },
