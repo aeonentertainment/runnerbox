@@ -9,6 +9,7 @@ import * as Proposals from "../proposals/Proposals.ts";
 import * as LauncherLogs from "../runners/LauncherLogs.ts";
 import * as Reviews from "../reviews/Reviews.ts";
 import * as RunnerState from "../runners/RunnerState.ts";
+import * as MachineSetup from "../setup/MachineSetup.ts";
 import { RunnerboxToolkit } from "./tools.ts";
 
 // An agent gets the end of a log, where a job fails, and every section's title and errors, so one
@@ -43,6 +44,7 @@ export const layer = RunnerboxToolkit.toLayer(
     const reviews = yield* Reviews.Reviews;
     const jobLogs = yield* JobLogs.JobLogs;
     const flaky = yield* FlakyTests.FlakyTests;
+    const setup = yield* MachineSetup.MachineSetup;
     return {
       list_repos: () => history.repos.pipe(toFailure),
       ci_inbox: ({ days }) => inbox.list(days).pipe(toFailure),
@@ -55,6 +57,7 @@ export const layer = RunnerboxToolkit.toLayer(
       launcher_events: ({ days }) => launcher.events(days).pipe(toFailure),
       machine_samples: ({ days, maxPoints }) => launcher.samples(days, maxPoints).pipe(toFailure),
       runner_state: () => runners.current.pipe(toFailure),
+      setup_check: () => setup.check,
       review_insights: ({ days }) => reviews.insights(days).pipe(Effect.mapError((error) => ({ message: error.message }))),
       flaky_tests: ({ days }) => flaky.list(days).pipe(toFailure),
       job_log: ({ repo, jobId }) => jobLogs.read(repo, jobId).pipe(Effect.map(forAgent), Effect.mapError((error) => ({ message: error.message }))),

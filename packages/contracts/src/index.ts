@@ -25,3 +25,4 @@ export * from "./jobLog.ts";
 export * from "./jobRerun.ts";
 export * from "./alerts.ts";
 export * from "./flakyTests.ts";
+export * from "./setup.ts";
