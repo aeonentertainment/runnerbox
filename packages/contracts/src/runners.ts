@@ -36,6 +36,11 @@ export const Machine = Schema.Struct({
   swapUsedMiB: Schema.Number,
   load1: Schema.Number,
   cpuBusyPercent: Schema.optionalKey(Schema.Number),
+  // The host's alone, when it reports them. Missing from an older `up`.
+  cpuTempC: Schema.optionalKey(Schema.Number),
+  nvmeTempC: Schema.optionalKey(Schema.Number),
+  fanRpm: Schema.optionalKey(Schema.Number),
+  cpuMHz: Schema.optionalKey(Schema.Number),
 });
 
 export const MachineSample = Schema.Struct({
