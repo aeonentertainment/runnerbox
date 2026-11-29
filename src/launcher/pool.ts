@@ -1,11 +1,11 @@
 // Shares one install's slots across its kinds by demand. Each kind keeps `warm` runners waiting,
-// plus one for each job queued for its label, up to its own `slots`, and every kind together stays
+// plus one for each job queued for its label in its org, up to its own `slots`, and every kind together stays
 // within the pool's `slots`. When the pool is full and another kind needs a slot, an idle runner
 // beyond its kind's need gives its slot up. Without demand, as when `runnerbox serve` can't say,
 // every kind may fill its own slots, so CI never drops to the warm runners alone.
 
 type Kind = { name: string; label: string; slots: number };
-// Jobs GitHub has queued for each label, or null when that isn't known.
+// Jobs GitHub has queued for each kind, by name, or null when that isn't known.
 export type Demand = () => Promise<ReadonlyMap<string, number> | null>;
 
 const DEMAND_FRESH_MS = 10_000;
@@ -24,7 +24,7 @@ export function createPool({ slots, warm, kinds, demand, now }: { slots: number;
   const idle = (each: ReturnType<typeof state>) => each.registered.size - each.busy.size - each.leaving.size;
   // How many idle runners this kind should keep: its warm ones plus its queued jobs, or all its
   // slots when demand isn't known.
-  const need = (each: ReturnType<typeof state>) => (known.waiting === null ? each.kind.slots : warm + (known.waiting.get(each.kind.label) ?? 0));
+  const need = (each: ReturnType<typeof state>) => (known.waiting === null ? each.kind.slots : warm + (known.waiting.get(each.kind.name) ?? 0));
 
   // Reads demand at most every DEMAND_FRESH_MS, shared by every slot. A failed read is unknown.
   const refresh = async () => {

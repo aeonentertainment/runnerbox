@@ -98,7 +98,14 @@ export async function startRunners(configPath: string) {
         : []),
     ], starting);
   const joinLine = createMemoryLine(roomForJob);
-  const registrar = registrarFor(config, stateDir());
+  // Each kind's registrar: the install's scope, or the kind's own org.
+  const scopeOf = (runner: (typeof config.runners)[number]) => ("org" in runner && runner.org ? { org: runner.org } : config.scope);
+  const registrars = config.runners.map((runner) => registrarFor({ ...config, scope: scopeOf(runner) }, stateDir()));
+  const registrarAt = (index: number) => {
+    const registrar = registrars[index];
+    if (!registrar) throw new Error(`no registrar for runner type ${index}`);
+    return registrar;
+  };
   // Shares the slots across kinds by how many jobs `runnerbox serve` sees queued for each label.
   const pool =
     "vm" in config && config.pool
@@ -106,11 +113,10 @@ export async function startRunners(configPath: string) {
           slots: config.pool.slots,
           warm: config.pool.warm ?? 1,
           kinds: config.runners,
-          demand: serveDemand(stateDir(), config.runners.map((runner) => runner.label)),
+          demand: serveDemand(stateDir(), config.runners.map((runner) => ({ name: runner.name, want: { label: runner.label, ...scopeOf(runner) } }))),
           now: Date.now,
         })
       : null;
-  const remove = registrar.remove;
 
   // Slots waiting for memory, which a reproduce container yields to.
   const waitingSlots = new Set<string>();
@@ -128,7 +134,8 @@ export async function startRunners(configPath: string) {
   const changes =
     "vm" in config && config.changes
       ? startChanges(config, configPath, {
-          busy: () => registrar.anyBusy(registered.flatMap((slots) => [...slots.values()])),
+          busy: async () =>
+            (await Promise.all(registered.map((slots, index) => (slots.size > 0 ? registrarAt(index).anyBusy([...slots.values()]) : false)))).some(Boolean),
           drain,
         })
       : null;
@@ -137,9 +144,9 @@ export async function startRunners(configPath: string) {
 
   // A runner still waiting for a job would otherwise stay listed until GitHub notices it's gone.
   async function removeWaitingRunners() {
-    const runnerIds = registered.flatMap((slots) => [...slots.values()]);
+    const runnerIds = registered.flatMap((slots, index) => [...slots.values()].map((runnerId) => ({ runnerId, remove: registrarAt(index).remove })));
     await Promise.all(
-      runnerIds.map(async (runnerId) => {
+      runnerIds.map(async ({ runnerId, remove }) => {
         try {
           await remove(runnerId);
           console.log(`removed runner ${runnerId}`);
@@ -193,7 +200,7 @@ export async function startRunners(configPath: string) {
       runner.slots,
       {
         // Checked before every registration, because a repository can be made public while this runs.
-        mint: (runnerName) => registrar.mint(runnerName, runner.label),
+        mint: (runnerName) => registrarAt(index).mint(runnerName, runner.label),
         ...(pool ? { pool: { admit: (slot: number) => pool.admit(runner.name, slot), leave: (slot: number) => pool.leave(runner.name, slot), surplus: (slot: number) => pool.surplus(runner.name, slot) } } : {}),
         runContainer: async (slot, registration, image) => {
           const path = join(stateDir(), config.name, "stderr", `${runner.name}-${slot}`);
@@ -203,7 +210,7 @@ export async function startRunners(configPath: string) {
         image: job.image,
         roomForJob: () => roomForJob(floor),
         joinLine: () => joinLine(floor),
-        release: (runnerId) => remove(runnerId).then(() => true, () => false),
+        release: (runnerId) => registrarAt(index).remove(runnerId).then(() => true, () => false),
         every,
         wait: async (ms) => void (await wait(ms)),
         now: Date.now,

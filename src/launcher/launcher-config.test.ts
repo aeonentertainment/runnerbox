@@ -39,6 +39,15 @@ test("runners register with a token file or the GitHub App, never both, and the 
   assert.throws(() => parseLauncherConfig({ ...withoutToken, scope: { repo: "owner/name" }, githubApp: true }), /needs a tokenFile/);
 });
 
+test("a kind can register for its own org only through the GitHub App", async () => {
+  const withToken = await example();
+  const { tokenFile: _, ...withoutToken } = withToken;
+  const second = withToken.runners.map((runner) => ({ ...runner, org: "second-org" }));
+  const parsed = parseLauncherConfig({ ...withoutToken, scope: { org: "example" }, githubApp: true, runners: second });
+  assert.deepEqual(parsed.runners.map((runner) => ("org" in runner ? runner.org : null)), ["second-org"]);
+  assert.throws(() => parseLauncherConfig({ ...withToken, runners: second }), /needs githubApp/);
+});
+
 test("a typo in a limit is rejected, not ignored", async () => {
   const [runner] = (await example()).runners;
   assert.ok(LauncherConfig(await withRunner({ limits: { ...runner?.limits, memmory: "1g" } })) instanceof type.errors);
