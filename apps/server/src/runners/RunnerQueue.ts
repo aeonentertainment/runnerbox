@@ -7,6 +7,7 @@ import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { createGitHubReader } from "../github/githubReader.ts";
+import { GitHubSignIn } from "../github/GitHubSignIn.ts";
 import { readReportToken } from "../github/reportToken.ts";
 import * as StateLogs from "../history/StateLogs.ts";
 import { afterPoll, type Outcome, reposToPoll, runIds, runningJobs, usualTimes, waitingJobs } from "./queueRules.ts";
@@ -20,7 +21,8 @@ const ACTIVE_DAYS = 14;
 const OFF: QueueView = { status: "off", reason: null, waiting: [], running: [], resumesAt: null, reposLeftOut: 0, runsLeftOut: 0, checkedAt: null };
 
 // The jobs GitHub has queued for this machine's labels, and the ones its runners are running. It calls GitHub only while someone watches
-// `changes`, and for a minute after the last one leaves, with the read-only token from report.env.
+// `changes`, and for a minute after the last one leaves, with the read-only token from report.env,
+// or else the server's GitHub App sign-in.
 export class RunnerQueue extends Context.Service<RunnerQueue, { readonly changes: Stream.Stream<QueueView> }>()("runnerbox/server/RunnerQueue") {}
 
 const make = Effect.gen(function* () {
@@ -28,6 +30,7 @@ const make = Effect.gen(function* () {
   const logs = yield* StateLogs.StateLogs;
   const runnerState = yield* RunnerState.RunnerState;
   const releases = yield* ToolReleases.ToolReleases;
+  const signedIn = yield* GitHubSignIn;
   const github = createGitHubReader(config.apiBase);
   const view = yield* SubscriptionRef.make(OFF);
   const watchers = yield* Ref.make(0);
@@ -49,7 +52,9 @@ const make = Effect.gen(function* () {
 
   // One look at GitHub. Returns how long to wait before the next.
   const poll = Effect.gen(function* () {
-    const read = yield* Effect.promise(() => readReportToken(config.reportEnvPath));
+    const fromFile = yield* Effect.promise(() => readReportToken(config.reportEnvPath));
+    const signInToken = "refused" in fromFile && signedIn.app !== null ? yield* signedIn.token.pipe(Effect.orElseSucceed(() => null)) : null;
+    const read = signInToken !== null ? { token: signInToken } : "refused" in fromFile ? { refused: `${fromFile.refused}, and the server isn't signed in to GitHub` } : fromFile;
     if ("refused" in read) {
       if ((yield* Ref.get(lastRefusal)) !== read.refused) yield* Effect.logWarning(`queue: not checking GitHub: ${read.refused}`);
       yield* Ref.set(lastRefusal, read.refused);
