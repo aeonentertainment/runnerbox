@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { homedir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import serverPackage from "../apps/server/package.json" with { type: "json" };
 import { SERVER_COMMANDS } from "../apps/server/src/commandNames.ts";
@@ -6,7 +8,8 @@ import { releaseRepository } from "../apps/server/src/update/releaseRepository.t
 import { createGitHubClient, REPO_NAME, resolveToken } from "./github/github-client.ts";
 import { renderHost } from "./host/render-host.ts";
 import { checkMachine, isReady } from "./setup/check-machine.ts";
-import { FIXES, fixScript, isFixId } from "./setup/fixes.ts";
+import { FIXES, fixScript, isFixId, isScriptFix, USER_FIXES } from "./setup/fixes.ts";
+import { switchServeToRelease } from "./setup/serve-release.ts";
 import { formatSetup } from "./setup/format-setup.ts";
 import { runFix } from "./setup/run-fix.ts";
 import { createLocalProbe } from "./setup/probe.ts";
@@ -31,7 +34,7 @@ import { loadVmConfig } from "./vm/vm-config.ts";
 const USAGE = `Usage:
   runnerbox up --config <file>
   runnerbox setup check [--json]
-  runnerbox setup fix <fix> [--print]
+  runnerbox setup fix <fix> [--print] [--release <version>]
   runnerbox vm render --config <file> --out <dir>
   runnerbox host render --config <file> --out <dir>
   runnerbox report --repo <owner/name> [options]
@@ -43,6 +46,7 @@ up: keeps runners waiting for jobs in the VM until stopped.
 setup check: reads whether this machine is ready to host runnerbox's VM, and why not. Changes nothing.
 setup fix: runs one fix that setup check names, as root through sudo. --print shows its script instead.
   Without a terminal, the first line of stdin is the sudo password, or empty when sudo needs none.
+  serve-from-release needs no sudo: it moves serve from a checkout onto a signed release.
 vm render: writes the VM's cloud-init seed, firewall and a create.sh to run on the host.
 host render: for an install whose jobs run on this Mac's own OS, writes a setup.sh to run with sudo.
 summary: markdown from the local logs alone: the slowest jobs, what \`up\` did, and how close
@@ -59,6 +63,9 @@ Report options:
                        without its trailing numbers, which tells launchers apart
   --offline            Report from the local log without calling GitHub
   --help               Show this message`;
+
+// The checkout this runs from: two levels above src/cli.ts.
+const checkoutDir = () => fileURLToPath(new URL("..", import.meta.url));
 
 async function main() {
   // The server's commands take their own options, so they're handed over before parsing ours.
@@ -81,6 +88,7 @@ async function main() {
       redact: { type: "boolean", default: false },
       json: { type: "boolean", default: false },
       print: { type: "boolean", default: false },
+      release: { type: "string" },
       help: { type: "boolean", default: false },
       version: { type: "boolean", default: false },
     },
@@ -101,8 +109,15 @@ async function main() {
 
   if (positionals[0] === "setup" && positionals[1] === "fix" && positionals.length === 3) {
     const id = positionals[2] ?? "";
-    if (!isFixId(id)) throw new Error(`No fix called "${id}". Fixes: ${Object.keys(FIXES).join(", ")}.`);
+    if (!isFixId(id)) throw new Error(`No fix called "${id}". Fixes: ${[...Object.keys(FIXES), ...Object.keys(USER_FIXES)].join(", ")}.`);
     const probe = createLocalProbe();
+    if (!isScriptFix(id)) {
+      if (values.print) return console.log(USER_FIXES[id].steps.map((step, index) => `${index + 1}. ${step}`).join("\n"));
+      // A release already updates itself; only a checkout has this to do.
+      if (releaseRepository !== null) throw new Error("This runnerbox is already a release, which updates itself.");
+      await switchServeToRelease({ checkout: checkoutDir(), home: homedir(), node: process.execPath, ...(values.release ? { version: values.release } : {}), log: (line) => console.log(line) });
+      return;
+    }
     if (values.print) return process.stdout.write(fixScript(id, probe.user));
     console.error(`${FIXES[id].title}, as root.`);
     const code = await runFix({ id, user: probe.user, input: process.stdin });

@@ -1,10 +1,10 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
-import { fixScript, type FixId } from "./fixes.ts";
+import { fixScript, type ScriptFixId } from "./fixes.ts";
 
 type Input = Readable & { isTTY?: boolean };
-type Run = { id: FixId; user: string; input: Input; sudoBinary?: string };
+type Run = { id: ScriptFixId; user: string; input: Input; sudoBinary?: string };
 
 // Runs a fix's script as root and returns its exit code. In a terminal, sudo asks for the password
 // itself. Otherwise, as over the app's SSH, the first line of stdin is the password: it goes to

@@ -69,7 +69,7 @@ test("an agent reads whether the machine is ready for runnerbox, step by step, w
   const { request } = await mcpSession(await server.mintMcpToken());
   const { body } = await request("tools/call", { name: "setup_check", arguments: {} });
   const report = body.result.structuredContent ?? JSON.parse(body.result.content[0].text);
-  assert.deepEqual(report.steps.map((step: { id: string }) => step.id), ["machine", "network", "vm-tools", "updates"]);
+  assert.deepEqual(report.steps.map((step: { id: string }) => step.id), ["machine", "network", "vm-tools", "updates", "runnerbox"]);
   assert.equal(typeof report.ready, "boolean");
 });
 

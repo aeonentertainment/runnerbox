@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { after, test } from "node:test";
-import { FIXES, fixScript, isFixId } from "./fixes.ts";
+import { FIXES, fixScript, isScriptFix } from "./fixes.ts";
 import { runFix } from "./run-fix.ts";
 
 const dir = await mkdtemp(join(tmpdir(), "runnerbox-fix-"));
@@ -13,7 +13,7 @@ after(() => rm(dir, { recursive: true }));
 
 test("every fix is a script bash can parse, and a username that could inject is refused", () => {
   for (const id of Object.keys(FIXES)) {
-    assert.ok(isFixId(id));
+    assert.ok(isScriptFix(id));
     execFileSync("bash", ["-n"], { input: fixScript(id, "owner") });
   }
   assert.throws(() => fixScript("linger", "owner; reboot"));
