@@ -80,15 +80,32 @@ true`,
   },
 } satisfies Record<string, { title: string; sudo: boolean; script: (user: string) => string }>;
 
-export type FixId = keyof typeof FIXES;
+// Fixes that run as the user, in runnerbox itself rather than as a script, since they download
+// and check a release. `steps` is what `--print` shows in place of a script.
+export const USER_FIXES = {
+  "serve-from-release": {
+    title: "Run runnerbox serve from a signed release that updates itself, instead of a checkout",
+    sudo: false,
+    steps: [
+      "Download the newest nightly runnerbox.js, or --release's, from the checkout's origin repository",
+      "Check its sha256 against the release's, and its signature against the checkout's release-keys.json",
+      "Put it in ~/.local/share/runnerbox/release, and point runnerbox-serve.service and ~/.local/bin/runnerbox at it",
+      "Keep the old unit as runnerbox-serve.service.checkout, turn off runnerbox-update.timer, and restart serve",
+    ],
+  },
+} as const;
 
-// What a check names as its fix, so its sudo flag always matches the script's.
-export const fixFor = (id: FixId): SetupFix => ({ id, sudo: FIXES[id].sudo });
+export type ScriptFixId = keyof typeof FIXES;
+export type FixId = ScriptFixId | keyof typeof USER_FIXES;
 
-export const isFixId = (id: string): id is FixId => Object.hasOwn(FIXES, id);
+// What a check names as its fix, so its sudo flag always matches the fix's.
+export const fixFor = (id: FixId): SetupFix => ({ id, sudo: isScriptFix(id) ? FIXES[id].sudo : USER_FIXES[id].sudo });
+
+export const isScriptFix = (id: string): id is ScriptFixId => Object.hasOwn(FIXES, id);
+export const isFixId = (id: string): id is FixId => isScriptFix(id) || Object.hasOwn(USER_FIXES, id);
 
 // The script a fix runs, with `set -e` so a failed step stops it.
-export function fixScript(id: FixId, user: string) {
+export function fixScript(id: ScriptFixId, user: string) {
   if (!/^[a-z_][a-z0-9_-]{0,31}$/.test(user)) throw new Error(`"${user}" isn't a username setup fixes can use.`);
   return `set -eu\n${FIXES[id].script(user)}\n`;
 }

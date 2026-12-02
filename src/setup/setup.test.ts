@@ -43,6 +43,7 @@ const READY: Machine = {
     "id -nG owner": { stdout: "owner sudo libvirt kvm\n" },
     "virsh -c qemu:///system pool-info default": { stdout: "Name:           default\nState:          running\nAutostart:      yes\n" },
     "loginctl show-user owner -p Linger": { stdout: "Linger=yes\n" },
+    "systemctl --user show runnerbox-serve.service -p LoadState -p ExecStart": { stdout: "LoadState=loaded\nExecStart={ path=/usr/bin/node ; argv[]=/usr/bin/node runnerbox.js serve ; }\n" },
   },
 };
 
@@ -121,4 +122,14 @@ test("libvirt refusing a session that predates the group reads as waiting, not a
     "/home/owner",
   );
   assert.equal(verdicts(steps).pool, "skipped");
+});
+
+test("serve from a checkout is fixable without sudo, and one from a release is fine", async () => {
+  const checkout = await checkMachine(
+    probe({ ...READY, commands: { ...READY.commands, "systemctl --user show runnerbox-serve.service -p LoadState -p ExecStart": { stdout: "LoadState=loaded\nExecStart={ path=/opt/node ; argv[]=/opt/node src/main.ts serve ; }\n" } } }),
+    "/home/owner",
+  );
+  const check = checkout.flatMap((step) => step.checks).find((each) => each.id === "serve-release");
+  assert.deepEqual([check?.verdict, check?.fix], ["fixable", { id: "serve-from-release", sudo: false }]);
+  assert.equal(verdicts(await checkMachine(probe(READY), "/home/owner"))["serve-release"], "ok");
 });
