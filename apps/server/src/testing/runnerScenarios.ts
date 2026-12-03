@@ -21,6 +21,10 @@ const KINDS = [
   { name: "light", label: "example-linux-light", slots: 3, runsIn: "container" as const, memoryFloor: { hostMiB: 512, vmMiB: 1024 } },
 ];
 
+// The steps every fixture job has, and each one's share of the job's time, so a running job's
+// steps have usual times to be measured against.
+export const STEP_SHARES = [["Set up job", 0.02], ["Checkout", 0.03], ["Install dependencies", 0.2], ["Test", 0.55], ["Build", 0.19], ["Post Checkout", 0.01]] as const;
+
 type Line = LauncherEvent & { time: string };
 
 export async function writeRunnerScenario(dir: string, now: number, scenario: RunnerScenario) {
@@ -35,7 +39,7 @@ export async function writeRunnerScenario(dir: string, now: number, scenario: Ru
     const jobStart = start + 20_000;
     events.push({ time: iso(jobStart + jobMs), event: "runner", runnerType: kind, slot, runner, startedAt: iso(start), durationMs: jobMs + 25_000, exitCode: 0, released: false, limits: { memoryMiB: 6144, cpus: 4 } });
     jobId += 1;
-    jobs.push({ v: 1, repo: REPO, workflow: "ci", job: name, jobId, runId: jobId, attempt: 1, branch: "main", conclusion, runner, labels: ["self-hosted", `example-${kind}`], createdAt: iso(jobStart - 5_000), startedAt: iso(jobStart), completedAt: iso(jobStart + jobMs), steps: [] });
+    jobs.push({ v: 1, repo: REPO, workflow: "ci", job: name, jobId, runId: jobId, attempt: 1, branch: "main", conclusion, runner, labels: ["self-hosted", `example-${kind}`], createdAt: iso(jobStart - 5_000), startedAt: iso(jobStart), completedAt: iso(jobStart + jobMs), steps: STEP_SHARES.map(([step, share]) => ({ name: step, conclusion: "success", ms: Math.round(jobMs * share) })) });
   };
   const stepAside = (kind: string, slot: number, start: number, ms: number, released: boolean) => {
     if (released) events.push({ time: iso(start), event: "runner", runnerType: kind, slot, runner: `${INSTALL}-${kind}-${slot}-${Math.floor((start - 4 * MINUTE) / 1000)}`, startedAt: iso(start - 4 * MINUTE), durationMs: 4 * MINUTE, exitCode: 0, released: "memory" });
@@ -54,6 +58,14 @@ export async function writeRunnerScenario(dir: string, now: number, scenario: Ru
   const live = createSlotState(join(dir, INSTALL, "state.json"), INSTALL, KINDS, () => Date.now() - behind, FLOOR);
   for (const kind of ["linux", "docker", "light"]) live.image(kind, `app-${kind}:3f9a1c2b7d4e`, null);
   const ready = (kind: string, slots: number[]) => slots.forEach((slot) => live.slot(kind, slot, "registered", { runner: `${INSTALL}-${kind}-${slot}-${Math.floor(now / 1000) - 600}` }));
+  // The runners on a job now, for the stand-in GitHub to answer as running them.
+  const running: { runner: string; job: string; startedAt: string }[] = [];
+  const busy = (kind: string, slot: number, secondsAgo: number, job: string) => {
+    const runner = `${INSTALL}-${kind}-${slot}-${Math.floor(now / 1000) - secondsAgo - 10}`;
+    live.slot(kind, slot, "busy", { runner });
+    live.job(kind, slot, job);
+    running.push({ runner, job, startedAt: iso(now - secondsAgo * 1000) });
+  };
   let availableNow = 11_000;
   let containers: { name: string; cpuPercent: number; memMiB: number }[] = [];
 
@@ -66,10 +78,8 @@ export async function writeRunnerScenario(dir: string, now: number, scenario: Ru
       stepAside(docker ? "docker" : "light", docker ? 1 : index % 3, now - 31 * MINUTE + index * 2 * MINUTE, MINUTE + (index % 3) * 10_000, index % 4 === 0);
     }
     behind = 2 * MINUTE + 10_000;
-    live.slot("linux", 1, "busy", { runner: `${INSTALL}-linux-1-${Math.floor(now / 1000) - 140}` });
-    live.job("linux", 1, "ci / test");
-    live.slot("linux", 2, "busy", { runner: `${INSTALL}-linux-2-${Math.floor(now / 1000) - 130}` });
-    live.job("linux", 2, "ci / integration (node 22, ubuntu)");
+    busy("linux", 1, 130, "ci / test");
+    busy("linux", 2, 120, "ci / integration (node 22, ubuntu)");
     behind = 70_000;
     live.slot("docker", 1, "waiting", { detail: "The VM has 1.8 GB free. Runnerbox keeps 2.0 GB free before it starts another runner." });
     behind = 0;
@@ -122,5 +132,5 @@ export async function writeRunnerScenario(dir: string, now: number, scenario: Ru
     await writeFile(join(dir, INSTALL, "containers.ndjson"), ndjson(readings), { mode: 0o600 });
   }
   await writeFile(join(dir, `${REPO.replace("/", "__")}.ndjson`), ndjson(jobs), { mode: 0o600 });
-  return live;
+  return { heartbeat: live.heartbeat, running };
 }

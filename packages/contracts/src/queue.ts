@@ -12,6 +12,22 @@ export const WaitingJob = Schema.Struct({
 });
 export type WaitingJob = typeof WaitingJob.Type;
 
+// Where a job or a step stands, as GitHub tells it. `other` ended without passing or failing: it was
+// skipped or cancelled.
+export const RunningState = Schema.Literals(["waiting", "running", "passed", "failed", "other"]);
+export type RunningState = typeof RunningState.Type;
+
+// One step of a running job. `usualMs` is the step's typical time in this machine's job history, or
+// null when it has none. The name is the repo's own text.
+export const RunningStep = Schema.Struct({
+  name: Schema.String,
+  state: RunningState,
+  startedAt: Schema.NullOr(Schema.String),
+  completedAt: Schema.NullOr(Schema.String),
+  usualMs: Schema.NullOr(Schema.Number),
+});
+export type RunningStep = typeof RunningStep.Type;
+
 // A job one of this machine's runners is running, as GitHub tells it. `ref` is the pull request,
 // "#482", or else the branch. `usualMs` is the job's typical time in this machine's job history,
 // or null when it has none.
@@ -24,6 +40,11 @@ export const RunningJob = Schema.Struct({
   since: Schema.String,
   url: Schema.NullOr(Schema.String),
   usualMs: Schema.NullOr(Schema.Number),
+  // GitHub's id for the job, its steps, and every job of its run, itself included, wherever each
+  // runs. Missing from an older server.
+  jobId: Schema.optionalKey(Schema.Number),
+  steps: Schema.optionalKey(Schema.Array(RunningStep)),
+  run: Schema.optionalKey(Schema.Array(Schema.Struct({ jobId: Schema.Number, job: Schema.String, state: RunningState }))),
 });
 export type RunningJob = typeof RunningJob.Type;
 

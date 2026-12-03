@@ -50,7 +50,7 @@ const make = Effect.gen(function* () {
   const lastRefusal = yield* Ref.make<string | null>(null);
   const { timing } = config;
 
-  // The repos with job history, the most recently active first, and each job's usual time.
+  // The repos with job history, the most recently active first, and each job's and step's usual time.
   const activity = Effect.gen(function* () {
     const since = (yield* Clock.currentTimeMillis) - ACTIVE_DAYS * DAY_MS;
     const repos = yield* logs.repos;
@@ -59,7 +59,7 @@ const make = Effect.gen(function* () {
       repos: each.map(({ repo, jobs }) => ({ repo, lastAt: Math.max(0, ...jobs.map((job) => Date.parse(job.createdAt))) })),
       usual: usualTimes(each.flatMap(({ jobs }) => jobs)),
     };
-  }).pipe(Effect.orElseSucceed(() => ({ repos: [], usual: new Map<string, number>() })));
+  }).pipe(Effect.orElseSucceed(() => ({ repos: [], usual: usualTimes([]) })));
 
   // One look at GitHub. Returns how long to wait before the next.
   const poll = Effect.gen(function* () {

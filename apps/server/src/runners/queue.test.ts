@@ -297,6 +297,35 @@ test("a job this machine's runner is running carries its pull request or branch,
   assert.deepEqual(running.map(({ runner, job, ref, since, url, usualMs }) => [runner, job, ref, since, url, usualMs]), [["example-linux-1", "test", "#482", "2026-11-15T12:01:00Z", null, 6 * 60_000]]);
 });
 
+test("a running job carries its steps with their usual times, and where every job of its run stands", () => {
+  const passed = (seconds: number): JobRecord => ({
+    v: 1, repo: "owner/name", workflow: "ci", job: "test", jobId: seconds, runId: seconds, attempt: 1, branch: "main", conclusion: "success", runner: "example-linux-1", labels: ["example-linux"],
+    createdAt: "2026-11-15T10:00:00Z", startedAt: "2026-11-15T10:00:00Z", completedAt: "2026-11-15T10:05:00Z",
+    steps: [{ name: "Checkout", conclusion: "success", ms: 2000 }, { name: "Test", conclusion: "success", ms: seconds * 1000 }],
+  });
+  const job = (id: number, name: string, status: string, conclusion: string | null, steps: unknown[]) => ({ id, name, workflow_name: "ci", status, conclusion, labels: ["example-linux"], created_at: "2026-11-15T12:00:00Z", started_at: "2026-11-15T12:01:00Z", runner_name: name === "test" ? "example-linux-1" : null, steps });
+  const body = {
+    jobs: [
+      job(1, "build", "completed", "success", []),
+      job(2, "test", "in_progress", null, [
+        { name: "Checkout", status: "completed", conclusion: "success", number: 1, started_at: "2026-11-15T12:01:00Z", completed_at: "2026-11-15T12:01:02Z" },
+        { name: "Test", status: "in_progress", conclusion: null, number: 2, started_at: "2026-11-15T12:01:02Z", completed_at: null },
+        { name: "s".repeat(300), status: "queued", conclusion: null, number: 3 },
+      ]),
+      job(3, "old", "completed", "cancelled", []),
+      job(4, "release", "queued", null, []),
+    ],
+  };
+  const [running] = runningJobs("owner/name", body, new Set(["example-linux-1"]), null, usualTimes([passed(100), passed(200), passed(300)]));
+  assert.equal(running?.jobId, 2);
+  assert.deepEqual(running?.steps?.map(({ name, state, startedAt, completedAt, usualMs }) => [name.length, state, startedAt, completedAt, usualMs]), [
+    [8, "passed", "2026-11-15T12:01:00Z", "2026-11-15T12:01:02Z", 2000],
+    [4, "running", "2026-11-15T12:01:02Z", null, 200_000],
+    [100, "waiting", null, null, null],
+  ]);
+  assert.deepEqual(running?.run, [{ jobId: 1, job: "build", state: "passed" }, { jobId: 2, job: "test", state: "running" }, { jobId: 3, job: "old", state: "other" }, { jobId: 4, job: "release", state: "waiting" }]);
+});
+
 test("a job's names are cut short and its link kept only for a github.com page", () => {
   const body = {
     jobs: [

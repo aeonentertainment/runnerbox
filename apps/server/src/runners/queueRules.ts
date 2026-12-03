@@ -1,4 +1,4 @@
-import type { QueueStatus, RunningJob, WaitingJob } from "@runnerbox/contracts";
+import type { QueueStatus, RunningJob, RunningState, WaitingJob } from "@runnerbox/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { REPO_NAME } from "runnerbox/src/github/github-client.ts";
@@ -31,12 +31,16 @@ const Runs = Schema.Struct({
     }),
   ),
 });
+const Text = Schema.optionalKey(Schema.NullOr(Schema.String));
 const Jobs = Schema.Struct({
   jobs: Schema.Array(
     Schema.Struct({
+      id: Schema.optionalKey(Schema.Number),
       name: Schema.String,
       workflow_name: Schema.optionalKey(Schema.NullOr(Schema.String)),
       status: Schema.String,
+      conclusion: Text,
+      steps: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.Struct({ name: Schema.String, status: Schema.String, conclusion: Text, started_at: Text, completed_at: Text })))),
       labels: Schema.Array(Schema.String),
       created_at: Schema.String,
       started_at: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -72,30 +76,47 @@ function cut(text: string) {
 
 const jobKey = (repo: string, workflow: string | null, job: string) => `${repo}\0${workflow ?? ""}\0${job}`;
 
-// Each job's typical time in the job log, from the runs that passed, keyed as `runningJobs` looks it up.
+// Each job's typical time in the job log, and each of its steps', from the runs that passed. Worked
+// out only for a job that's asked about, since few of the log's jobs are running at once.
 export function usualTimes(jobs: ReadonlyArray<JobRecord>) {
-  const passed = jobs.filter((job) => job.conclusion === "success");
-  return new Map(
-    [...Map.groupBy(passed, (job) => jobKey(job.repo, job.workflow, job.job))].flatMap(([key, runs]) => {
-      const typical = median(runs.map((run) => elapsedMs(run.startedAt, run.completedAt)).filter(present));
-      return typical === null ? [] : [[key, typical] as const];
-    }),
-  );
+  const passed = Map.groupBy(jobs.filter((job) => job.conclusion === "success"), (job) => jobKey(job.repo, job.workflow, job.job));
+  return (repo: string, workflow: string | null, job: string) => {
+    const runs = passed.get(jobKey(repo, workflow, job)) ?? [];
+    const steps = Map.groupBy(runs.flatMap((run) => run.steps.filter((step) => step.conclusion === "success")), (step) => step.name);
+    return {
+      ms: median(runs.map((run) => elapsedMs(run.startedAt, run.completedAt)).filter(present)),
+      step: (name: string) => median((steps.get(name) ?? []).map((step) => step.ms).filter(present)),
+    };
+  };
+}
+export type UsualTimes = ReturnType<typeof usualTimes>;
+
+// A job's or a step's state, from GitHub's status and conclusion.
+function stateOf(status: string, conclusion: string | null | undefined): RunningState {
+  if (status === "in_progress") return "running";
+  if (status !== "completed") return "waiting";
+  if (conclusion === "success") return "passed";
+  return conclusion === "failure" || conclusion === "timed_out" ? "failed" : "other";
 }
 
-// The jobs in one run's reply that one of `runners` is running now, each with its run's `ref` and
-// its usual time. Names are cut short, and a URL is kept only when it's a github.com page.
-export function runningJobs(repo: string, body: unknown, runners: ReadonlySet<string>, ref: string | null, usual: ReadonlyMap<string, number>): RunningJob[] {
+// The jobs in one run's reply that one of `runners` is running now, each with its run's `ref`, its
+// usual time, its steps and the run's jobs. Names are cut short, and a URL is kept only when it's a
+// github.com page.
+export function runningJobs(repo: string, body: unknown, runners: ReadonlySet<string>, ref: string | null, usual: UsualTimes): RunningJob[] {
   return Option.match(Schema.decodeUnknownOption(Jobs)(body), {
     onNone: () => [],
-    onSome: ({ jobs }) =>
-      jobs.flatMap((job) => {
+    onSome: ({ jobs }) => {
+      const run = jobs.flatMap((job) => (job.id === undefined ? [] : [{ jobId: job.id, job: cut(job.name), state: stateOf(job.status, job.conclusion) }]));
+      return jobs.flatMap((job) => {
         const runner = job.runner_name;
         if (job.status !== "in_progress" || !runner || !runners.has(runner)) return [];
         const workflow = job.workflow_name ?? null;
         const url = job.html_url?.startsWith("https://github.com/") ? job.html_url : null;
-        return [{ runner, repo, workflow: workflow === null ? null : cut(workflow), job: cut(job.name), ref, since: job.started_at ?? job.created_at, url, usualMs: usual.get(jobKey(repo, workflow, job.name)) ?? null }];
-      }),
+        const typical = usual(repo, workflow, job.name);
+        const steps = (job.steps ?? []).map((step) => ({ name: cut(step.name), state: stateOf(step.status, step.conclusion), startedAt: step.started_at ?? null, completedAt: step.completed_at ?? null, usualMs: typical.step(step.name) }));
+        return [{ runner, repo, workflow: workflow === null ? null : cut(workflow), job: cut(job.name), ref, since: job.started_at ?? job.created_at, url, usualMs: typical.ms, ...(job.id === undefined ? {} : { jobId: job.id }), steps, run }];
+      });
+    },
   });
 }
 

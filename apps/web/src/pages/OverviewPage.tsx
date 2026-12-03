@@ -1,4 +1,5 @@
 import { useNavigate } from "@tanstack/react-router";
+import { LiveJobDialog } from "../components/job/LiveJobDialog.tsx";
 import { JobsEachDay } from "../components/overview/JobsEachDay.tsx";
 import { OverviewInbox } from "../components/overview/OverviewInbox.tsx";
 import { OverviewTotals } from "../components/overview/OverviewTotals.tsx";
@@ -58,6 +59,7 @@ export function OverviewPage() {
           <ReviewTime days={current} usual={usual.typicalReviewMs} range={words.now} />
         </div>
       </PageBody>
+      <LiveJobDialog />
     </>
   );
 }
