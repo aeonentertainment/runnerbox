@@ -9,7 +9,8 @@
 // it on the same port for that (fakeUpdates.ts). Stamp apps/server's version below the app's to
 // see the app offer it.
 // `--runners` puts the install in one of the Runners page's cases: busy, quiet, failing,
-// rebuilding or no-samples.
+// rebuilding or no-samples. Its busy runners' jobs are ones the stand-in GitHub names, so their
+// bays open the running job's dialog.
 // It writes fixtures under <dir>, prints a pairing code, and runs until stopped. Never point it
 // at a real state directory. Keep <dir> short: the reproduce socket's path must fit in about
 // 100 characters.
@@ -63,13 +64,14 @@ if (values.runners !== undefined && !scenario) {
   process.exit(2);
 }
 // Its state is rewritten like a running `up`'s, so it never reads as stale.
-if (scenario) setInterval((await writeRunnerScenario(stateDir, Date.now(), scenario)).heartbeat, 10_000);
+const runners = scenario ? await writeRunnerScenario(stateDir, Date.now(), scenario) : null;
+if (runners) setInterval(runners.heartbeat, 10_000);
 // Its queue poll asks a local stand-in for GitHub, with a made-up token in a file beside the
 // fixtures, and never reads a real report.env or reaches GitHub.
 // Its first pull request is a real branch of a small repository made beside the fixtures, so a
 // review really fetches and reads it.
 const reviewed = makeReviewFixture(join(resolve(target), "git"));
-const fakeGitHub = await startFakeGitHub(Date.now(), reviewed);
+const fakeGitHub = await startFakeGitHub(Date.now(), reviewed, runners?.running);
 const fakeReportEnv = join(resolve(target), "report.env");
 await writeFile(fakeReportEnv, "GITHUB_TOKEN=not-a-real-token\n", { mode: 0o600 });
 // It starts signed in to the stand-in as octocat, with reviews on for owner/name. Signing out and

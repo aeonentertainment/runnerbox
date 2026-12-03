@@ -9,6 +9,8 @@ import { createServer } from "node:http";
 // asks for a code. owner/other isn't set up for Move CI until something POSTs `/fake/commit`, which
 // commits its patch as someone would; posting again takes it back out.
 // `code` is the first pull request's real commits and diff, from reviewFixture.ts, so it can be reviewed.
+// `running` are a runners scenario's busy runners: owner/runners then has one run going, with a job
+// on each of them partway through its steps, one that passed elsewhere and one still queued.
 // A failing test job's log, in GitHub's format.
 const SAMPLE_LOG = [
   "2026-11-20T10:00:00.0000000Z Current runner version: '2.330.0'",
@@ -29,8 +31,32 @@ const SAMPLE_LOG = [
   "",
 ].join("\n");
 
-export async function startFakeGitHub(now: number, code?: { readonly baseSha: string; readonly headSha: string; readonly diff: string }) {
+export async function startFakeGitHub(now: number, code?: { readonly baseSha: string; readonly headSha: string; readonly diff: string }, running: ReadonlyArray<{ readonly runner: string; readonly job: string; readonly startedAt: string }> = []) {
   const ago = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
+  // A job on one of `running`, started when its runner took it: set up and checked out, and now
+  // installing or, past 45 seconds, testing.
+  const runningJob = (each: (typeof running)[number], index: number) => {
+    const start = Date.parse(each.startedAt);
+    const at = (seconds: number) => new Date(start + seconds * 1000).toISOString();
+    const done = (name: string, from: number, to: number) => ({ name, status: "completed", conclusion: "success", started_at: at(from), completed_at: at(to) });
+    const going = (name: string, from: number) => ({ name, status: "in_progress", conclusion: null, started_at: at(from), completed_at: null });
+    const waiting = (name: string) => ({ name, status: "queued", conclusion: null, started_at: null, completed_at: null });
+    const testing = now - start > 45_000;
+    return {
+      id: 2101 + index,
+      name: each.job,
+      workflow_name: "ci",
+      status: "in_progress",
+      conclusion: null,
+      labels: ["self-hosted", "example-linux"],
+      created_at: at(-5),
+      started_at: each.startedAt,
+      runner_name: each.runner,
+      html_url: `https://github.com/owner/runners/actions/runs/21/job/${2101 + index}`,
+      steps: [done("Set up job", 0, 4), done("Checkout", 4, 6), ...(testing ? [done("Install dependencies", 6, 45), going("Test", 45)] : [going("Install dependencies", 6), waiting("Test")]), waiting("Build"), waiting("Post Checkout")],
+    };
+  };
+  const elsewhere = (id: number, name: string, status: string, conclusion: string | null) => ({ id, name, workflow_name: "ci", status, conclusion, labels: ["ubuntu-24.04"], created_at: ago(4) });
   const runs = { workflow_runs: [{ id: 7, created_at: ago(6) }, { id: 8, created_at: ago(2) }] };
   let jobs = 0;
   const job = (name: string, label: string, minutes: number, run: number) => ({
@@ -59,6 +85,12 @@ export async function startFakeGitHub(now: number, code?: { readonly baseSha: st
       ? { "/repos/owner/name/pulls/41": { ...first, state: "open", body: "A job stayed assigned to a runner that had gone.\n\nNow it waits again.", base: { ref: "main", sha: code.baseSha }, additions: 7, deletions: 3, changed_files: 1 } }
       : {}),
     "/repos/owner/name/actions/runs?status=queued&per_page=20": runs,
+    ...(running.length > 0
+      ? {
+          "/repos/owner/runners/actions/runs?status=in_progress&per_page=20": { workflow_runs: [{ id: 21, created_at: ago(4), head_branch: "fix/queue", pull_requests: [{ number: 482 }] }] },
+          "/repos/owner/runners/actions/runs/21/jobs?filter=latest&per_page=100": { jobs: [elsewhere(2100, "lint", "completed", "success"), ...running.map(runningJob), elsewhere(2199, "release", "queued", null)] },
+        }
+      : {}),
     "/repos/owner/name/actions/runs/7/jobs?filter=latest&per_page=100": { jobs: [job("e2e", "example-linux", 6, 7), { ...job("lint", "ubuntu-24.04", 6, 7), labels: ["ubuntu-24.04"] }] },
     "/repos/owner/name/actions/runs/8/jobs?filter=latest&per_page=100": { jobs: [job("integration", "example-docker", 2, 8)] },
     // Pull request 40's checks: one passed on a hosted runner, one still running.

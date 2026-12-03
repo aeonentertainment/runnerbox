@@ -7,6 +7,9 @@ export function formatDuration(ms: number | null | undefined) {
   return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
 }
 
+// A usual time, as rounded as a target needs to be: "40s", "6m".
+export const formatUsual = (ms: number) => (ms < 60_000 ? formatDuration(ms) : `${Math.round(ms / 60_000)}m`);
+
 export function formatAge(iso: string | null | undefined, now = Date.now()) {
   if (!iso) return "-";
   const minutes = Math.max(0, Math.round((now - Date.parse(iso)) / 60_000));

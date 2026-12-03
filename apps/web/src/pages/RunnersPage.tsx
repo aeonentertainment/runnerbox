@@ -1,6 +1,7 @@
 import { RUNNERS_QUESTION } from "@runnerbox/contracts";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useStore } from "zustand";
+import { LiveJobDialog } from "../components/job/LiveJobDialog.tsx";
 import { Episodes } from "../components/runners/Episodes.tsx";
 import { LastHour, lastHourNote } from "../components/runners/LastHour.tsx";
 import { MachineFilter } from "../components/runners/MachineFilter.tsx";
@@ -150,6 +151,7 @@ function Runners({ machines, picked, onPick, ask }: { machines: ReadonlyArray<Ru
           <Episodes episodes={episodes} />
         </section>
       ) : null}
+      <LiveJobDialog />
     </>
   );
 }
