@@ -3,6 +3,7 @@ import type { ListedPull } from "./autoReview.ts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { COMMIT_ID } from "./gitObjects.ts";
+import { baseName } from "./statusContext.ts";
 
 const TITLE_CHARS = 200;
 export const NAME_CHARS = 100;
@@ -60,7 +61,7 @@ export function pullsOf(repo: string, body: unknown): ReadonlyArray<ListedPull> 
         title: oneLine(pull.title, TITLE_CHARS),
         author: oneLine(pull.user?.login ?? "ghost", NAME_CHARS),
         branch: oneLine(pull.head.ref, NAME_CHARS),
-        base: oneLine(pull.base.ref, NAME_CHARS),
+        base: baseName(pull.base.ref),
         headSha: COMMIT_ID.test(pull.head.sha) ? pull.head.sha : "",
         draft: pull.draft ?? false,
         openedAt: pull.created_at,
@@ -86,7 +87,7 @@ export function pullToReview(repo: string, body: unknown): PullToReview | null {
     title: oneLine(pull.title, TITLE_CHARS),
     author: oneLine(pull.user?.login ?? "ghost", NAME_CHARS),
     branch: oneLine(pull.head.ref, NAME_CHARS),
-    base: oneLine(pull.base.ref, NAME_CHARS),
+    base: baseName(pull.base.ref),
     headSha: pull.head.sha,
     baseSha: pull.base.sha,
     draft: pull.draft ?? false,

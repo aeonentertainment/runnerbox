@@ -33,19 +33,23 @@ const TIMING = { pollMs: 50, slowMs: 300, maxBackoffMs: 400, idleMs: 200, checkM
 const until = async (done: () => boolean) => {
   for (let tries = 0; tries < 200 && !done(); tries += 1) await new Promise((resolve) => setTimeout(resolve, 25));
 };
+// The review script with nothing to fix.
+const CLEAN_SCRIPT: ReadonlyArray<FakeStep> = REVIEW_SCRIPT.map((step) => (step.tool === "submit_review" ? { ...step, input: { ...step.input, findings: [] } } : step));
+// What GitHub shows last in each context, as [state, description].
+const latest = (statuses: ReadonlyArray<{ readonly context: string; readonly state: string; readonly description: string }>) => Object.fromEntries(statuses.map(({ context, state, description }) => [context, [state, description]]));
 
 const forkHead = (index: number) => (0x1000 + index).toString(16).padStart(40, "0");
 
 // A stand-in for GitHub's API: the App installed on owner/name, with pull request 7 open on the
 // fixture's branch, and 8, unlisted, on the base commit. `script` changes pull request 7 between
 // requests: its head commit, its base, when it was opened, whether it's a draft, a bot's or from a
-// fork. With `twin`, a fork's pull request 8 is listed on 7's head, and `forks` lists that many
+// fork. `twin` names a base for a fork's pull request 8 listed on 7's head, and `forks` lists that many
 // more forks' pull requests after 7, each on its own `forkHead`, 100 to a page. A status is refused
 // with 403, as to an App without the permission, under `statusRefused`, and fails with 502 under
 // `statusDown`; `statusAsks` counts the statuses asked for, taken or not. `onDiff` runs when a
 // review asks for its diff. It answers only the signed-in user's token.
 async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
-  const script = { head: code.headSha, base: code.baseSha, baseRef: "main", openedAt: "2020-01-01T10:00:00Z", draft: false, bot: false, fork: false, twin: false, forks: 0, commentGone: false, statusRefused: false, statusDown: false, statusAsks: 0, onDiff: null as (() => void) | null };
+  const script = { head: code.headSha, base: code.baseSha, baseRef: "main", openedAt: "2020-01-01T10:00:00Z", draft: false, bot: false, fork: false, twin: null as string | null, forks: 0, commentGone: false, statusRefused: false, statusDown: false, statusAsks: 0, onDiff: null as (() => void) | null };
   // Every comment written to pull request 7, as GitHub would see them: made, or rewritten by its ID.
   const comments: Array<{ readonly wrote: string; readonly body: string }> = [];
   // Every review left on pull request 7's lines, as sent.
@@ -95,7 +99,7 @@ async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
     if (path.startsWith("/user/installations/11/repositories?")) return json(200, { total_count: 1, repositories: [{ full_name: "owner/name" }] });
     if (path.startsWith("/repos/owner/name/pulls?")) {
       const fork = (number: number, sha: string) => ({ ...pull, number, head: { ...pull.head, sha, repo: { full_name: "someone/name" } } });
-      const listed = [pull, ...(script.twin ? [fork(8, pull.head.sha)] : []), ...Array.from({ length: script.forks }, (_, index) => fork(100 + index, forkHead(index)))];
+      const listed = [pull, ...(script.twin === null ? [] : [{ ...fork(8, pull.head.sha), base: { ...pull.base, ref: script.twin } }]), ...Array.from({ length: script.forks }, (_, index) => fork(100 + index, forkHead(index)))];
       const page = Number(new URLSearchParams(path.split("?")[1]).get("page") ?? "1");
       return json(200, listed.slice((page - 1) * 100, page * 100));
     }
@@ -297,7 +301,7 @@ test("a finished review is posted on the pull request as one comment, which the 
     assert.match(String(github.lineReviews[0]?.comments[0]?.body), /^\*\*P1\*\* A waiting job has no label\n/);
     assert.equal(first.postedInline?.length, 1);
     // The commit's check went pending while it was reviewed, then failing for the P1, linking to the comment.
-    assert.deepEqual(github.statuses.map(({ sha, state, context, target_url }) => [sha, state, context, target_url]), [[first.headSha, "pending", "RunnerBox review", undefined], [first.headSha, "failure", "RunnerBox review", first.comment?.url]]);
+    assert.deepEqual(github.statuses.map(({ sha, state, context, target_url }) => [sha, state, context, target_url]), [[first.headSha, "pending", "RunnerBox review / main", undefined], [first.headSha, "failure", "RunnerBox review / main", first.comment?.url]]);
     assert.match(github.statuses[1]?.description ?? "", /^Fix 1 before merging, confidence \d of 5$/);
 
     // The next review rewrites that comment, so the pull request holds one.
@@ -446,27 +450,46 @@ test("a pull request moved to another base is reviewed again, pending until that
   }
 });
 
-test("two pull requests on one commit give it one status a pass, the less favourable, and one whose reviews can't be read doesn't hold up the other", async () => {
-  const { github, server, session, close } = await start(REVIEW_SCRIPT);
-  const states = () => github.statuses.map(({ state, description }) => [state, description]);
+test("a review into a scratch branch never answers the check for main, though a fork's pull request into main has the same commit", async () => {
+  const { github, server, session, ended, close } = await start(CLEAN_SCRIPT);
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    // Someone who can push opens 7 into a scratch branch, and it's reviewed with nothing to fix.
+    github.script.baseRef = "scratch";
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    assert.equal((await ended()).state, "done");
+    await until(() => github.statuses.length === 2);
+    // A fork's pull request of the same commit into main: main's context is its own, and it's not reviewed.
+    github.script.twin = "main";
+    await server.checkReviews();
+    assert.deepEqual(latest(github.statuses), {
+      "RunnerBox review / scratch": ["success", "Nothing to fix before merging, confidence 3 of 5"],
+      "RunnerBox review / main": ["error", "Not reviewed: from a fork. Review it in RunnerBox"],
+    });
+  } finally {
+    await close();
+  }
+});
+
+test("a fork's pull request opened on a commit already reviewed into the same base can't turn its check red, and one whose reviews can't be read doesn't hold up the other", async () => {
+  const { github, provider, server, session, ended, close } = await start(CLEAN_SCRIPT);
   const eight = join(server.stateDir, ".server", "reviews", "owner", "name", "8.json");
   try {
     await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
-    await session(ALL_SCOPES, (client) => client["reviews.setRules"]({ rules: { ...DEFAULT_REVIEW_RULES, skipAuthors: ["someone"] } }));
-    // Pull request 8, a fork's on 7's head, has a file that isn't reviews: 7 is still settled.
-    github.script.twin = true;
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    assert.equal((await ended()).state, "done");
+    await until(() => github.statuses.length === 2);
+    // Pull request 8, a fork's of 7's head into main, has a file that isn't reviews: 7 is still settled.
+    github.script.twin = "main";
     await mkdir(dirname(eight), { recursive: true });
     await writeFile(eight, "not json");
     await server.checkReviews();
-    assert.deepEqual(states(), [["success", "Not reviewed: the owner's rules skip this author"]]);
-    // Once 8 can be read, the commit gets the worse of the two, set once.
+    // Once 8 can be read, 7's review speaks for it: the same code into the same branch.
     await rm(eight);
     await server.checkReviews();
     await server.checkReviews();
-    assert.deepEqual(states().slice(1), [["error", "Not reviewed: from a fork. Review it in RunnerBox"]]);
-    github.script.twin = false;
-    await server.checkReviews();
-    assert.deepEqual(states().slice(2), [["success", "Not reviewed: the owner's rules skip this author"]]);
+    assert.deepEqual(latest(github.statuses), { "RunnerBox review / main": ["success", "Nothing to fix before merging, confidence 3 of 5"] });
+    assert.deepEqual([github.statuses.length, provider.inputs.length], [2, 1]);
   } finally {
     await close();
   }
@@ -509,7 +532,7 @@ test("a repository where GitHub refuses every status, as it does an App without 
       asked.push(github.script.statusAsks);
     }
     assert.deepEqual(asked, [1, 1, 2, 2, 2, 2, 2, 2]);
-    assert.match((await problem()) ?? "", /^GitHub refuses the RunnerBox review status on owner\/name, .*Commit statuses: Read and write\.$/);
+    assert.match((await problem()) ?? "", /^GitHub refuses the RunnerBox review statuses on owner\/name, .*Commit statuses: Read and write\.$/);
     // A review's own status isn't asked for there either, and the review says why.
     await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
     assert.match((await ended()).statusProblem ?? "", /Commit statuses: Read and write/);
@@ -529,9 +552,9 @@ test("a repository where GitHub refuses every status, as it does an App without 
   }
 });
 
-test("a review whose pull request moved to another base while it ran leaves the head pending, and the next pass reviews it into the new base", async () => {
+test("a review whose pull request moved to another base while it ran answers only the old base's check, and the next pass reviews it into the new one under its own", async () => {
   const { code, github, provider, server, session, ended, close } = await start(REVIEW_SCRIPT);
-  const states = () => github.statuses.map(({ state, description }) => [state, description]);
+  const contexts = (context: string) => github.statuses.filter((status) => status.context === context).map(({ state }) => state);
   try {
     await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
     // Moved once the review has read the pull request and is under way.
@@ -543,15 +566,13 @@ test("a review whose pull request moved to another base while it ran leaves the 
     const old = await ended();
     assert.deepEqual([old.state, old.base], ["done", "main"]);
     await until(() => github.statuses.length === 2);
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    // Its finding is never the head's status: only pending, until it's reviewed into the new base.
-    assert.deepEqual(states(), [["pending", "Reviewing"], ["pending", "Moved to another base while reviewed: waits to be reviewed there"]]);
+    assert.deepEqual([contexts("RunnerBox review / main"), contexts("RunnerBox review / release")], [["pending", "failure"], []]);
 
     await server.checkReviews();
     const again = await ended();
     assert.deepEqual([again.base, again.headSha, provider.inputs.length], ["release", code.headSha, 2]);
-    await until(() => states().at(-1)?.[0] === "failure");
-    assert.equal(states().at(-1)?.[0], "failure");
+    await until(() => contexts("RunnerBox review / release").at(-1) === "failure");
+    assert.deepEqual([contexts("RunnerBox review / main"), contexts("RunnerBox review / release").at(-1)], [["pending", "failure"], "failure"]);
   } finally {
     await close();
   }

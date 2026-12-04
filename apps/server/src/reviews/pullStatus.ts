@@ -1,10 +1,10 @@
 import type { Review, ReviewError } from "@runnerbox/contracts";
 import type { NotReviewed } from "./autoReview.ts";
 
-// What the `RunnerBox review` commit status says on a pull request's head, for each way a head on a
-// repository with reviews on can go, so a branch rule that requires it never waits on a head
-// nothing will settle, and never passes one the owner would expect reviewed. Descriptions are the
-// server's own words, never text from the pull request.
+// What the `RunnerBox review / <base>` commit status says on a pull request's head, for each way a
+// head on a repository with reviews on can go, so a branch rule that requires it never waits on a
+// head nothing will settle, and never passes one the owner would expect reviewed. Descriptions are
+// the server's own words, never text from the pull request.
 //
 // pending: this server settles it on its own, soon. success: reviewed with nothing to fix, or
 // written by an author the owner's rules skip, the one choice that names who may pass unreviewed.
@@ -21,13 +21,14 @@ export const QUEUED: CommitStatus = { state: "pending", description: "Queued beh
 export const REVIEWING: CommitStatus = { state: "pending", description: "Reviewing" };
 export const DAY_LIMIT: CommitStatus = { state: "pending", description: "Queued: the day's automatic reviews have all started" };
 export const DIDNT_FINISH: CommitStatus = { state: "error", description: "The review didn't finish" };
-export const MOVED: CommitStatus = { state: "pending", description: "Moved to another base while reviewed: waits to be reviewed there" };
 // What a pending status this server set becomes once the repository's reviews, posting or status is turned off.
 export const TURNED_OFF: CommitStatus = { state: "error", description: "Not settled: RunnerBox's status was turned off for this repository" };
 
-// Least favourable first: two pull requests on one commit get the status the worse of them would.
+// Least favourable first. Two reviews of one head into one base give it the worse of their words,
+// and two reasons it wasn't reviewed the better (ReviewStatus.ts).
 const ORDER: ReadonlyArray<CommitStatus["state"]> = ["failure", "error", "pending", "success"];
 export const worse = (a: CommitStatus, b: CommitStatus) => (ORDER.indexOf(b.state) < ORDER.indexOf(a.state) ? b : a);
+export const better = (a: CommitStatus, b: CommitStatus) => (ORDER.indexOf(b.state) > ORDER.indexOf(a.state) ? b : a);
 
 // A head the pass leaves alone. Null where there's no commit to set it on, or the review of it sets its own.
 export function skippedStatus(why: NotReviewed): CommitStatus | null {

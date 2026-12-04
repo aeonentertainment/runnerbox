@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import type { ReviewError, ReviewsView } from "@runnerbox/contracts";
+import type { Review, ReviewError, ReviewsView } from "@runnerbox/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -71,20 +71,28 @@ const make = Effect.gen(function* () {
     const settings = yield* reviews.settings;
     const token = (yield* github.reach.pipe(Effect.orElseSucceed(() => null)))?.token ?? null;
     const on = (repo: string) => settings.repos.includes(repo) && settings.post.includes(repo) && settings.rules.status;
-    const headOf = (pull: ListedPull) => ({ repo: pull.repo, number: pull.number, sha: pull.headSha });
-    const mark = (pull: ListedPull, status: CommitStatus | null) => (status !== null && pull.headSha !== "" && on(pull.repo) ? statuses.claim(headOf(pull), status) : Effect.void);
-    const consider = (pull: ListedPull) =>
+    const headOf = (pull: ListedPull) => ({ repo: pull.repo, number: pull.number, sha: pull.headSha, base: pull.base });
+    const mark = (pull: ListedPull, status: CommitStatus | null, reviewed = false) => (status !== null && pull.headSha !== "" && on(pull.repo) ? statuses.claim(headOf(pull), status, reviewed) : Effect.void);
+    // Every open pull request's kept reviews. One whose file can't be read is left for the next pass.
+    const loaded = yield* Effect.forEach(pulls, (pull) => store.list(pull.repo, pull.number).pipe(Effect.option, Effect.map((kept) => [pull, kept] as const)));
+    // A review of a head into a base speaks for every open pull request of that head into that base:
+    // they merge the same code into the same branch.
+    const reviewsOf = Map.groupBy(
+      loaded.flatMap(([, kept]) => Option.getOrElse(kept, () => [])),
+      (review) => JSON.stringify([review.repo, review.headSha, review.base]),
+    );
+    const consider = (pull: ListedPull, kept: ReadonlyArray<Review>) =>
       Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
-        const kept = yield* store.list(pull.repo, pull.number);
-        const why = whyNotReviewed(pull, { since: since[pull.repo], reviews: kept, now, rules });
         // A review sets its own status while it runs. Once it has ended, the pass says it too, so
-        // one that a restart cut short, or that GitHub refused, is still settled.
-        if (why === "reviewed") {
-          const review = reviewOf(pull, kept);
-          if (review !== undefined && !(yield* runs.running(pull.repo, pull.number))) yield* mark(pull, settledStatus(review));
+        // one that a restart cut short, or that GitHub refused, is still settled. A reviewed head is
+        // never reviewed again for another pull request, and its review outranks why it was skipped.
+        const review = reviewOf(pull, [...kept, ...(reviewsOf.get(JSON.stringify([pull.repo, pull.headSha, pull.base])) ?? [])].toSorted((a, b) => b.startedAt.localeCompare(a.startedAt)));
+        if (review !== undefined) {
+          if (!(yield* runs.running(pull.repo, pull.number))) yield* mark(pull, settledStatus(review), true);
           return;
         }
+        const why = whyNotReviewed(pull, { since: since[pull.repo], reviews: kept, now, rules });
         if (why !== null) return yield* mark(pull, skippedStatus(why));
         const { recent, room } = yield* budget;
         if (!room) return yield* mark(pull, DAY_LIMIT);
@@ -98,7 +106,7 @@ const make = Effect.gen(function* () {
         yield* fs.makeDirectory(serverDir, { recursive: true, mode: 0o700 }).pipe(Effect.andThen(writeFileAtomic(fs, path, `${JSON.stringify({ v: 1, started: [...recent, new Date(now).toISOString()] })}\n`)));
       });
     // One pull request whose reviews can't be read is left for the next pass, not the rest with it.
-    yield* Effect.forEach(pulls, (pull) => consider(pull).pipe(Effect.ignore), { discard: true });
+    yield* Effect.forEach(loaded, ([pull, kept]) => (Option.isSome(kept) ? consider(pull, kept.value).pipe(Effect.ignore) : Effect.void), { discard: true });
     if (token !== null) yield* statuses.settle(token, pulls.filter((pull) => pull.headSha !== "").map(headOf), on);
   });
   // A pass that fails, with GitHub down or a file unreadable, is tried again in a minute.
@@ -106,7 +114,7 @@ const make = Effect.gen(function* () {
 
   // A repository GitHub refuses every status on is named where the view says what's wrong, unless
   // something else already is, such as GitHub not answering.
-  const refusedOn = (repos: ReadonlyArray<string>) => (repos.length === 0 ? null : `GitHub refuses the RunnerBox review status on ${repos.join(", ")}, so it isn't set there until the server restarts, its GitHub sign-in changes, or the status is turned off and on. The GitHub App needs Commit statuses: Read and write.`);
+  const refusedOn = (repos: ReadonlyArray<string>) => (repos.length === 0 ? null : `GitHub refuses the RunnerBox review statuses on ${repos.join(", ")}, so they aren't set there until the server restarts, its GitHub sign-in changes, or the status is turned off and on. The GitHub App needs Commit statuses: Read and write.`);
   const status = (may: Reviews.May) =>
     Effect.all([reviews.status(may), budget, statuses.forbidden]).pipe(Effect.map(([view, { room }, forbidden]) => ({ ...view, autoPaused: !room, problem: view.problem ?? refusedOn(forbidden) })));
 
