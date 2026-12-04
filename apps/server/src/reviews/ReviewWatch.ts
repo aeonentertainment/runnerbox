@@ -104,7 +104,11 @@ const make = Effect.gen(function* () {
   // A pass that fails, with GitHub down or a file unreadable, is tried again in a minute.
   const check = checking.withPermits(1)(pass.pipe(Effect.ignore));
 
-  const status = (may: Reviews.May) => Effect.all([reviews.status(may), budget]).pipe(Effect.map(([view, { room }]) => ({ ...view, autoPaused: !room })));
+  // A repository GitHub refuses every status on is named where the view says what's wrong, unless
+  // something else already is, such as GitHub not answering.
+  const refusedOn = (repos: ReadonlyArray<string>) => (repos.length === 0 ? null : `GitHub refuses the RunnerBox review status on ${repos.join(", ")}, so it isn't set there until the server restarts, its GitHub sign-in changes, or the status is turned off and on. The GitHub App needs Commit statuses: Read and write.`);
+  const status = (may: Reviews.May) =>
+    Effect.all([reviews.status(may), budget, statuses.forbidden]).pipe(Effect.map(([view, { room }, forbidden]) => ({ ...view, autoPaused: !room, problem: view.problem ?? refusedOn(forbidden) })));
 
   // Each watcher also asks on its own, as often as the view's pull requests stay fresh, so its ask
   // reads GitHub once the last look has gone stale.

@@ -21,6 +21,7 @@ export const QUEUED: CommitStatus = { state: "pending", description: "Queued beh
 export const REVIEWING: CommitStatus = { state: "pending", description: "Reviewing" };
 export const DAY_LIMIT: CommitStatus = { state: "pending", description: "Queued: the day's automatic reviews have all started" };
 export const DIDNT_FINISH: CommitStatus = { state: "error", description: "The review didn't finish" };
+export const MOVED: CommitStatus = { state: "pending", description: "Moved to another base while reviewed: waits to be reviewed there" };
 // What a pending status this server set becomes once the repository's reviews, posting or status is turned off.
 export const TURNED_OFF: CommitStatus = { state: "error", description: "Not settled: RunnerBox's status was turned off for this repository" };
 

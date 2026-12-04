@@ -40,10 +40,12 @@ const forkHead = (index: number) => (0x1000 + index).toString(16).padStart(40, "
 // fixture's branch, and 8, unlisted, on the base commit. `script` changes pull request 7 between
 // requests: its head commit, its base, when it was opened, whether it's a draft, a bot's or from a
 // fork. With `twin`, a fork's pull request 8 is listed on 7's head, and `forks` lists that many
-// more forks' pull requests after 7, each on its own `forkHead`, 100 to a page. `statusAsks` counts
-// the statuses asked for, taken or not. It answers only the signed-in user's token.
+// more forks' pull requests after 7, each on its own `forkHead`, 100 to a page. A status is refused
+// with 403, as to an App without the permission, under `statusRefused`, and fails with 502 under
+// `statusDown`; `statusAsks` counts the statuses asked for, taken or not. `onDiff` runs when a
+// review asks for its diff. It answers only the signed-in user's token.
 async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
-  const script = { head: code.headSha, base: code.baseSha, baseRef: "main", openedAt: "2020-01-01T10:00:00Z", draft: false, bot: false, fork: false, twin: false, forks: 0, commentGone: false, statusRefused: false, statusAsks: 0 };
+  const script = { head: code.headSha, base: code.baseSha, baseRef: "main", openedAt: "2020-01-01T10:00:00Z", draft: false, bot: false, fork: false, twin: false, forks: 0, commentGone: false, statusRefused: false, statusDown: false, statusAsks: 0, onDiff: null as (() => void) | null };
   // Every comment written to pull request 7, as GitHub would see them: made, or rewritten by its ID.
   const comments: Array<{ readonly wrote: string; readonly body: string }> = [];
   // Every review left on pull request 7's lines, as sent.
@@ -74,6 +76,7 @@ async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
       request.on("end", () => {
         script.statusAsks += 1;
         if (script.statusRefused) return json(403, {});
+        if (script.statusDown) return json(502, {});
         statuses.push({ sha: status[1] ?? "", ...JSON.parse(text) });
         json(201, {});
       });
@@ -98,7 +101,10 @@ async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
     }
     if (path === "/repos/owner/name/pulls/7") return json(200, pull);
     if (path === "/repos/owner/name/pulls/8") return json(200, { ...pull, number: 8, head: { ...pull.head, sha: code.baseSha } });
-    if (path === `/repos/owner/name/compare/${script.base}...${script.head}` && request.headers.accept === "application/vnd.github.diff") return void response.writeHead(200).end(code.diff);
+    if (path === `/repos/owner/name/compare/${script.base}...${script.head}` && request.headers.accept === "application/vnd.github.diff") {
+      script.onDiff?.();
+      return void response.writeHead(200).end(code.diff);
+    }
     return json(404, {});
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -466,21 +472,86 @@ test("two pull requests on one commit give it one status a pass, the less favour
   }
 });
 
-test("a status GitHub refuses is asked for again after a wait that grows with each refusal, and one it took isn't asked for again", async () => {
+test("a status GitHub fails to set is asked for again after a wait that grows with each failure, and one it took isn't asked for again", async () => {
   const { github, server, session, close } = await start(REVIEW_SCRIPT);
   try {
     await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
     github.script.fork = true;
-    github.script.statusRefused = true;
+    github.script.statusDown = true;
     // Asked on the 1st pass, then after waiting out 1, 2 and 4 passes: the 3rd, 6th and 11th.
     const asked: number[] = [];
     for (let pass = 1; pass <= 12; pass += 1) {
-      if (pass === 11) github.script.statusRefused = false;
+      if (pass === 11) github.script.statusDown = false;
       await server.checkReviews();
       asked.push(github.script.statusAsks);
     }
     assert.deepEqual(asked, [1, 1, 2, 2, 2, 3, 3, 3, 3, 3, 4, 4]);
     assert.deepEqual(github.statuses.map(({ state }) => state), ["error"]);
+  } finally {
+    await close();
+  }
+});
+
+test("a repository where GitHub refuses every status, as it does an App without the permission, isn't asked again until the status is turned off and on, and the view says why", async () => {
+  const { github, server, session, ended, close } = await start(REVIEW_SCRIPT);
+  const problem = async () => {
+    const view = await session(["history:read"], (client) => client["reviews.status"]());
+    return Exit.isSuccess(view) ? view.value.problem : "unread";
+  };
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    github.script.fork = true;
+    github.script.statusRefused = true;
+    // Refused on the 1st pass and again on the 3rd, then never asked.
+    const asked: number[] = [];
+    for (let pass = 1; pass <= 8; pass += 1) {
+      await server.checkReviews();
+      asked.push(github.script.statusAsks);
+    }
+    assert.deepEqual(asked, [1, 1, 2, 2, 2, 2, 2, 2]);
+    assert.match((await problem()) ?? "", /^GitHub refuses the RunnerBox review status on owner\/name, .*Commit statuses: Read and write\.$/);
+    // A review's own status isn't asked for there either, and the review says why.
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    assert.match((await ended()).statusProblem ?? "", /Commit statuses: Read and write/);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(github.script.statusAsks, 2);
+
+    // The owner grants it, then turns the status off and on: it's asked at once, and taken.
+    github.script.statusRefused = false;
+    await session(ALL_SCOPES, (client) => client["reviews.setRules"]({ rules: { ...DEFAULT_REVIEW_RULES, status: false } }));
+    await server.checkReviews();
+    await session(ALL_SCOPES, (client) => client["reviews.setRules"]({ rules: DEFAULT_REVIEW_RULES }));
+    await server.checkReviews();
+    assert.equal(await problem(), null);
+    assert.ok(github.statuses.length > 0);
+  } finally {
+    await close();
+  }
+});
+
+test("a review whose pull request moved to another base while it ran leaves the head pending, and the next pass reviews it into the new base", async () => {
+  const { code, github, provider, server, session, ended, close } = await start(REVIEW_SCRIPT);
+  const states = () => github.statuses.map(({ state, description }) => [state, description]);
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    // Moved once the review has read the pull request and is under way.
+    github.script.onDiff = () => {
+      github.script.baseRef = "release";
+      github.script.onDiff = null;
+    };
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    const old = await ended();
+    assert.deepEqual([old.state, old.base], ["done", "main"]);
+    await until(() => github.statuses.length === 2);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    // Its finding is never the head's status: only pending, until it's reviewed into the new base.
+    assert.deepEqual(states(), [["pending", "Reviewing"], ["pending", "Moved to another base while reviewed: waits to be reviewed there"]]);
+
+    await server.checkReviews();
+    const again = await ended();
+    assert.deepEqual([again.base, again.headSha, provider.inputs.length], ["release", code.headSha, 2]);
+    await until(() => states().at(-1)?.[0] === "failure");
+    assert.equal(states().at(-1)?.[0], "failure");
   } finally {
     await close();
   }

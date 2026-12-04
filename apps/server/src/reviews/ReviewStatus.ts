@@ -18,6 +18,10 @@ const REMEMBERED = 5000;
 const POSTS_PER_PASS = 30;
 // A status GitHub didn't take waits 1, 2, 4, then at most 16 passes before it's asked again.
 const MOST_PASSES_WAITED = 16;
+// GitHub answers 403 to an App without Commit statuses: Read and write. A repository where every
+// head the pass has a word on was refused that way this many times in a row isn't asked again
+// until the server restarts, its sign-in changes, or which repositories have the status on changes.
+const FORBIDDEN_TIMES = 2;
 
 export type Head = { readonly repo: string; readonly number: number; readonly sha: string };
 
@@ -32,6 +36,8 @@ export class ReviewStatus extends Context.Service<
     // is dropped. Each commit whose word changed is set once, and a pending status this server set
     // on a repository where `on` is now false is settled as turned off.
     readonly settle: (token: string, open: ReadonlyArray<Head>, on: (repo: string) => boolean) => Effect.Effect<void>;
+    // The repositories where GitHub refuses every status, which aren't asked any more.
+    readonly forbidden: Effect.Effect<ReadonlyArray<string>>;
   }
 >()("runnerbox/server/reviews/ReviewStatus") {}
 
@@ -46,6 +52,11 @@ const make = Effect.gen(function* () {
   const given = new Map<string, { readonly said: string; readonly state: CommitStatus["state"] }>();
   // Commits GitHub refused or didn't answer for: how often in a row, and the last pass that waits.
   const waiting = new Map<string, { readonly failures: number; readonly until: number }>();
+  // Commits GitHub answered 403 for, and how often in a row.
+  const refusals = new Map<string, number>();
+  const stopped = new Set<string>();
+  // The sign-in and the repositories with the status on, as of the last pass.
+  let asked = "";
   let passes = 0;
 
   // The worse of every pull request's word on the commit.
@@ -61,6 +72,8 @@ const make = Effect.gen(function* () {
       const reply = yield* Effect.promise(() =>
         githubRequest(apiBase, "POST", `repos/${repo}/statuses/${sha}`, token, { state: status.state, context: STATUS_CONTEXT, description: status.description.slice(0, 140), ...(status.url === undefined ? {} : { target_url: status.url }) }),
       );
+      if (reply.kind === "error" && reply.status === 403) refusals.set(key, (refusals.get(key) ?? 0) + 1);
+      else refusals.delete(key);
       if (reply.kind !== "ok") {
         const failures = (waiting.get(key)?.failures ?? 0) + 1;
         waiting.set(key, { failures, until: passes + Math.min(2 ** (failures - 1), MOST_PASSES_WAITED) });
@@ -77,6 +90,7 @@ const make = Effect.gen(function* () {
   const set = (head: Head, token: string, status: CommitStatus) =>
     Effect.suspend(() => {
       words.set(wordOf(head), { head, status });
+      if (stopped.has(head.repo)) return Effect.succeed(false);
       const now = wanted(head.repo, head.sha) ?? status;
       return given.get(commitOf(head))?.said === JSON.stringify(now) ? Effect.succeed(true) : post(head.repo, head.sha, token, now);
     });
@@ -86,6 +100,9 @@ const make = Effect.gen(function* () {
   const settle = (token: string, open: ReadonlyArray<Head>, on: (repo: string) => boolean) =>
     Effect.gen(function* () {
       passes += 1;
+      const now = [token, ...new Set(open.map((head) => head.repo).filter(on))].join("\n");
+      if (now !== asked) stopped.clear();
+      asked = now;
       const seen = new Set(open.map(wordOf));
       for (const [key, word] of words) if (!seen.has(key) || !on(word.head.repo)) words.delete(key);
       const due = new Map<string, { readonly repo: string; readonly sha: string; readonly status: CommitStatus }>();
@@ -97,12 +114,15 @@ const make = Effect.gen(function* () {
         const [repo = "", sha = ""] = key.split("@");
         if (last.state === "pending" && !on(repo)) due.set(key, { repo, sha, status: TURNED_OFF });
       }
-      const sends = [...due].filter(([key, { status }]) => given.get(key)?.said !== JSON.stringify(status) && (waiting.get(key)?.until ?? 0) < passes);
       for (const key of waiting.keys()) if (!due.has(key)) waiting.delete(key);
+      for (const key of refusals.keys()) if (!due.has(key)) refusals.delete(key);
+      const sends = [...due].filter(([key, { repo, status }]) => !stopped.has(repo) && given.get(key)?.said !== JSON.stringify(status) && (waiting.get(key)?.until ?? 0) < passes);
       yield* Effect.forEach(sends.slice(0, POSTS_PER_PASS), ([, { repo, sha, status }]) => post(repo, sha, token, status), { discard: true });
+      const byRepo = Map.groupBy(due.keys(), (key) => key.split("@")[0] ?? "");
+      for (const [repo, keys] of byRepo) if (keys.every((key) => (refusals.get(key) ?? 0) >= FORBIDDEN_TIMES)) stopped.add(repo);
     });
 
-  return ReviewStatus.of({ set, claim, settle });
+  return ReviewStatus.of({ set, claim, settle, forbidden: Effect.sync(() => [...stopped]) });
 });
 
 export const layer = Layer.effect(ReviewStatus, make);
