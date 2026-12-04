@@ -71,7 +71,8 @@ const wsTicket = (entry: AuthStore.Entry) => HttpRouter.add(
     if (!session) return fail(401, "invalid_credential");
     // Through the tunnel, only sessions bought with a Connect credential for the current link's owner work.
     if (entry === "tunnel" && (session.proofKeyThumbprint === undefined || !(yield* cloud.admits(session)))) return fail(401, "invalid_credential");
-    return HttpServerResponse.jsonUnsafe(yield* store.issueTicket(session, entry), { headers: noStore });
+    // With the scopes it holds, so the client shows only what this session may do.
+    return HttpServerResponse.jsonUnsafe({ ...(yield* store.issueTicket(session, entry)), scopes: session.scopes }, { headers: noStore });
   }),
 );
 

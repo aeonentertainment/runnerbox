@@ -111,20 +111,25 @@ test("a Connect session knows it only reads, whatever the machine was paired wit
   }
 });
 
-test("signing out closes every connection and forgets its machines, keys, Clerk session and app stores", async () => {
+test("signing out closes every connection and forgets its machines, keys and app stores, even when Clerk's sign-out fails", async () => {
   const relay = fakeRelay((await Effect.runPromise(fetchProvenDescriptor(server.baseUrl))).environmentId);
   const signedOut: string[] = [];
+  const clerkDown = new Error("Clerk is unreachable");
   try {
-    const { platform, runtime } = await connectedRuntime({ getToken: signedIn.getToken, signOut: async () => void signedOut.push("clerk") });
+    const failingSignOut = async () => {
+      signedOut.push("clerk");
+      throw clerkDown;
+    };
+    const { platform, runtime } = await connectedRuntime({ getToken: signedIn.getToken, signOut: failingSignOut });
     const connect = platform.connect;
     assert.ok(connect);
     const key = await connect.createProofKey();
-    await endHostedSession({ runtime, platform, clearStores: () => signedOut.push("stores") });
+    await assert.rejects(endHostedSession({ runtime, platform, clearStores: () => signedOut.push("stores") }), clerkDown);
     assert.deepEqual(runtime.store.getState().connections, {});
     assert.deepEqual(runtime.store.getState().environments, []);
     assert.deepEqual(await platform.catalog.list(), []);
     await assert.rejects(connect.prove(key.keyId, { method: "GET", url: `${server.tunnelBaseUrl}/` }));
-    assert.deepEqual(signedOut, ["clerk", "stores"]);
+    assert.deepEqual(signedOut, ["stores", "clerk"]);
   } finally {
     relay.restore();
   }
