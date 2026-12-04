@@ -8,7 +8,8 @@ const NEXT_RUNNER_MS = 5_000;
 // retrying right away would mint a registration every few seconds.
 const FAST_FAILURE_MS = 60_000;
 const CHECK_MS = 15_000;
-const POOL_CHECK_MS = 5_000;
+// A spare slot asks again this often; the pool reads demand from `serve` at most every 2 seconds.
+const POOL_CHECK_MS = 1_000;
 
 type SlotActions = {
   mint: (runnerName: string) => Promise<{ runnerId: number; jitConfig: string }>;
