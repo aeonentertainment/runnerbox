@@ -8,16 +8,28 @@ export const fakeIdentity = (users: Record<string, string>, browserUsers: Record
 
 // Cloudflare, as a table of tunnels and a record of what was asked. Every hostname routes to
 // `target`, the local server. Tests set a tunnel's status and age, can make the next list
-// rate-limited, can make the next `failReleases` releases fail, and can run something just before
-// the sweep's final status check. Releasing what's already gone succeeds, as Cloudflare's 404 does.
+// rate-limited, can make the next `failProvisions` provisions or `failReleases` releases fail, and
+// can run something just before a release or the sweep's final status check. Releasing what's
+// already gone succeeds, as Cloudflare's 404 does.
 export function fakeTunnels(target: () => string) {
   const calls: string[] = [];
   const tunnels = new Map<string, TunnelStatus>();
   let next = 0;
-  const hooks: { beforeGet?: ((tunnelId: string) => Promise<void>) | undefined; rateLimitLists?: boolean; failReleases?: number } = {};
+  const hooks: {
+    beforeGet?: ((tunnelId: string) => Promise<void>) | undefined;
+    beforeRelease?: ((tunnelId: string | null) => Promise<void>) | undefined;
+    rateLimitLists?: boolean;
+    failProvisions?: number;
+    failReleases?: number;
+  } = {};
   const provider: TunnelProvider = {
     baseUrlFor: () => target(),
     async provision({ name, hostname, origin, existing, onTunnel }) {
+      if ((hooks.failProvisions ?? 0) > 0) {
+        hooks.failProvisions = (hooks.failProvisions ?? 0) - 1;
+        calls.push(`provision ${hostname} failed`);
+        throw new Error("fake Cloudflare failure");
+      }
       let tunnelId = existing.tunnelId;
       if (!tunnelId) {
         tunnelId = `tunnel-${++next}`;
@@ -28,6 +40,7 @@ export function fakeTunnels(target: () => string) {
       return { tunnelId, dnsRecordId: existing.dnsRecordId ?? `dns-${tunnelId}`, connectorToken: `connector-token-for-${tunnelId}` };
     },
     async release({ tunnelId, dnsRecordId }) {
+      await hooks.beforeRelease?.(tunnelId);
       if ((hooks.failReleases ?? 0) > 0) {
         hooks.failReleases = (hooks.failReleases ?? 0) - 1;
         calls.push(`release ${tunnelId} failed`);

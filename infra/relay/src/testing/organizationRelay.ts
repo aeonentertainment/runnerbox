@@ -3,7 +3,7 @@ import { generateSigningKeyPair, signJwt } from "@runnerbox/connect/jwt";
 import { CONNECT_TYP, environmentAudience, ORGANIZATIONS_HEADER } from "@runnerbox/contracts";
 import type { IdentityVerifier } from "../identity.ts";
 import { createRelay } from "../relay.ts";
-import { createStore } from "../store.ts";
+import { createStore, type D1Like } from "../store.ts";
 import { fakeClerk } from "./fakeClerk.ts";
 import { fakeMachines } from "./fakeMachine.ts";
 import { fakeIdentity, fakeTunnels } from "./fakes.ts";
@@ -26,10 +26,10 @@ export type Body = Record<string, unknown> & { error?: string };
 // Everyone signs in with `token-<name>` as `user_<name>`.
 const people = fakeIdentity(new Proxy<Record<string, string>>({}, { get: (_, token) => (typeof token === "string" && token.startsWith("token-") ? `user_${token.slice(6)}` : undefined) }));
 
-export async function setUp(options: { clerk?: boolean; webhook?: boolean; identity?: IdentityVerifier; now?: () => number } = {}) {
+export async function setUp(options: { clerk?: boolean; webhook?: boolean; identity?: IdentityVerifier; now?: () => number; db?: D1Like } = {}) {
   const now = options.now ?? Date.now;
   const keys = await generateSigningKeyPair();
-  const store = createStore(sqliteD1(), now);
+  const store = createStore(options.db ?? sqliteD1(), now);
   const clerk = fakeClerk();
   clerk.set("user_alice", ORG, "admin");
   clerk.set("user_bob", ORG, "member");
@@ -64,7 +64,7 @@ export async function setUp(options: { clerk?: boolean; webhook?: boolean; ident
     return { status: response.status, body: (await response.json()) as Body };
   };
   const linkProof = (key: { publicKey: string; privateKey: string }, environmentId: string, challenge: unknown, owner?: object) => {
-    const iat = Math.floor(Date.now() / 1000);
+    const iat = Math.floor(now() / 1000);
     return signJwt({
       privateKey: key.privateKey,
       typ: CONNECT_TYP.linkProof,

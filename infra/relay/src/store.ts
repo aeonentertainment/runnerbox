@@ -80,6 +80,16 @@ export type Subscriber = { owner_id: string; environment_id: string; http_base_u
 
 export function createStore(db: D1Like, now: () => number) {
   const iso = () => new Date(now()).toISOString();
+  // Counts one more under `key` in the current window of `windowMs`, and returns the count.
+  const count = async (key: string, windowMs: number) => {
+    const window = Math.floor(now() / windowMs);
+    await db.prepare("DELETE FROM rate_counts WHERE expires_at <= ?").bind(now()).run();
+    const row = await db
+      .prepare("INSERT INTO rate_counts (key, count, expires_at) VALUES (?, 1, ?) ON CONFLICT (key) DO UPDATE SET count = count + 1 RETURNING count")
+      .bind(`${key}:${windowMs}:${window}`, (window + 1) * windowMs)
+      .first<{ count: number }>();
+    return row?.count ?? 0;
+  };
   return {
     // True the first time a key is seen; false on a replay. Expired keys are swept on the way.
     async consumeOnce(key: string, expiresAt: number) {
@@ -109,14 +119,14 @@ export function createStore(db: D1Like, now: () => number) {
     // Counts one more call under `key` in the current window of `windowMs`, and says whether it's
     // within `limit`. Ended windows go on the way. Windows are fixed, so a burst across a boundary
     // can get up to twice `limit` in a span of `windowMs`.
-    async countWithin(key: string, windowMs: number, limit: number) {
+    countWithin: async (key: string, windowMs: number, limit: number) => (await count(key, windowMs)) <= limit,
+    count,
+    // The count under `key` in the current window, without adding to it: for a limit on what
+    // succeeded, checked before the work and counted after it.
+    async counted(key: string, windowMs: number) {
       const window = Math.floor(now() / windowMs);
-      await db.prepare("DELETE FROM rate_counts WHERE expires_at <= ?").bind(now()).run();
-      const row = await db
-        .prepare("INSERT INTO rate_counts (key, count, expires_at) VALUES (?, 1, ?) ON CONFLICT (key) DO UPDATE SET count = count + 1 RETURNING count")
-        .bind(`${key}:${windowMs}:${window}`, (window + 1) * windowMs)
-        .first<{ count: number }>();
-      return (row?.count ?? 0) <= limit;
+      const row = await db.prepare("SELECT count FROM rate_counts WHERE key = ? AND expires_at > ?").bind(`${key}:${windowMs}:${window}`, now()).first<{ count: number }>();
+      return row?.count ?? 0;
     },
 
     // Adds or renews a subscription, unless the environment already holds `max` others of this kind.
@@ -214,19 +224,22 @@ export function createStore(db: D1Like, now: () => number) {
 
     allocation: ({ ownerId, environmentId }: Key) =>
       db.prepare("SELECT * FROM allocations WHERE owner_id = ? AND environment_id = ?").bind(ownerId, environmentId).first<Allocation>(),
-    // Starts or restarts provisioning, bumping the generation so any teardown in flight stands down.
+    // Starts or restarts provisioning, bumping the generation so any teardown that hasn't claimed it
+    // stands down. Null while a teardown is pending: its tunnel and DNS record must go first, or
+    // nothing would refer to them again.
     async beginAllocation(key: Key, fields: { hostname: string; httpBaseUrl: string; originHost: string; originPort: number }) {
-      await db
+      const { meta } = await db
         .prepare(
           `INSERT INTO allocations (owner_id, environment_id, hostname, http_base_url, origin_host, origin_port, state, generation, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, 'provisioning', 1, ?)
            ON CONFLICT (owner_id, environment_id) DO UPDATE SET origin_host = excluded.origin_host, origin_port = excluded.origin_port,
-             state = 'provisioning', generation = allocations.generation + 1, updated_at = excluded.updated_at,
-             teardown_attempts = 0, teardown_retry_at = NULL, teardown_key = NULL`,
+             state = 'provisioning', generation = allocations.generation + 1, updated_at = excluded.updated_at
+           WHERE allocations.state <> 'deleting'`,
         )
         .bind(key.ownerId, key.environmentId, fields.hostname, fields.httpBaseUrl, fields.originHost, fields.originPort, iso())
         .run();
-      return (await db.prepare("SELECT * FROM allocations WHERE owner_id = ? AND environment_id = ?").bind(key.ownerId, key.environmentId).first<Allocation>())!;
+      if (meta.changes !== 1) return null;
+      return db.prepare("SELECT * FROM allocations WHERE owner_id = ? AND environment_id = ?").bind(key.ownerId, key.environmentId).first<Allocation>();
     },
     // Records each external resource as soon as it exists, so a retry reuses it.
     checkpoint: (key: Key, generation: number, fields: { tunnelId?: string; dnsRecordId?: string; ready?: boolean }) =>
@@ -267,16 +280,18 @@ export function createStore(db: D1Like, now: () => number) {
         .prepare("UPDATE allocations SET tunnel_id = ?, tunnel_released_at = NULL, updated_at = ? WHERE owner_id = ? AND environment_id = ? AND generation = ? AND tunnel_id IS NULL")
         .bind(tunnelId, iso(), key.ownerId, key.environmentId, claimedGeneration)
         .run(),
-    // Claims the allocation for teardown at the generation the caller read. False when anything
-    // changed since, in which case the caller must not touch the tunnel. `pinnedKey` is the removed
-    // link's, kept while the teardown is pending.
-    async claimForTeardown(key: Key, generation: number, pinnedKey?: string) {
+    // Claims the allocation for teardown as the caller read it: at its generation and, for one read
+    // pending, only while still pending and due. False when anything changed since, or it isn't due,
+    // in which case the caller must not touch the tunnel. `pinnedKey` is the removed link's, kept
+    // while the teardown is pending.
+    async claimForTeardown(read: Allocation, pinnedKey?: string) {
       const { meta } = await db
         .prepare(
-          `UPDATE allocations SET state = 'deleting', generation = generation + 1, updated_at = ?, teardown_retry_at = ?, teardown_key = COALESCE(?, teardown_key)
-           WHERE owner_id = ? AND environment_id = ? AND generation = ?`,
+          `UPDATE allocations SET state = 'deleting', generation = generation + 1, updated_at = ?1, teardown_retry_at = ?2, teardown_key = COALESCE(?3, teardown_key)
+           WHERE owner_id = ?4 AND environment_id = ?5 AND generation = ?6
+             AND (?7 <> 'deleting' OR (state = 'deleting' AND COALESCE(teardown_retry_at, 0) <= ?8))`,
         )
-        .bind(iso(), now() + TEARDOWN_GRACE_MS, pinnedKey ?? null, key.ownerId, key.environmentId, generation)
+        .bind(iso(), now() + TEARDOWN_GRACE_MS, pinnedKey ?? null, read.owner_id, read.environment_id, read.generation, read.state, now())
         .run();
       return meta.changes === 1;
     },

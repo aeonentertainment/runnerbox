@@ -1,5 +1,6 @@
 import { AlertDestinations, ConnectResponse, GitHubSubscribeResponse, LinkChallengeResponse, LinkedEnvironments, LinkResponse, type OrgOwner, OwnersResponse, RecoveryResponse, RelayConfig, RelayGitHubDiscovery, ReplaceResponse, StatusResponse } from "@runnerbox/contracts";
 import * as Schema from "effect/Schema";
+import { REFUSAL_HINTS } from "./refusalHints.ts";
 
 // Calls a Runnerbox Connect relay. Every call that acts for a user carries their Clerk token;
 // unlinking is signed by the environment's own key instead, so a headless machine can leave
@@ -12,7 +13,8 @@ export class RelayError extends Error {
   readonly code: string;
   readonly body: unknown;
   constructor(status: number, code: string, body: unknown = undefined) {
-    super(`The relay refused the request: ${code} (${status}).`);
+    const hint = REFUSAL_HINTS[code];
+    super(`The relay refused the request: ${code} (${status}).${hint ? ` ${hint}` : ""}`);
     this.status = status;
     this.code = code;
     this.body = body;

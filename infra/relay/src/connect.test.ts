@@ -251,9 +251,9 @@ test("teardown claims the allocation first, so a stale cleanup never deletes a n
   // A relink while a cleanup is in flight bumps the generation the cleanup read.
   await store.beginAllocation(key, { hostname: read!.hostname, httpBaseUrl: read!.http_base_url, originHost: "127.0.0.1", originPort: 4517 });
   const releasesBefore = tunnels.calls.filter((call) => call.startsWith("release")).length;
-  assert.equal(await store.claimForTeardown(key, read!.generation), false);
+  assert.equal(await store.claimForTeardown(read!), false);
   assert.equal(tunnels.calls.filter((call) => call.startsWith("release")).length, releasesBefore);
-  assert.equal(await relay.releaseAllocation(key), "released", "a claim at the current generation goes through");
+  assert.equal(await relay.releaseAllocation((await store.allocation(key))!), "released", "a claim on the row as it is now goes through");
   assert.equal(await store.allocation(key), null);
 });
 

@@ -5,11 +5,12 @@ import { CONNECT_TYP, environmentAudience } from "@runnerbox/contracts";
 import { decodeJwt } from "jose";
 import { clerkIdentity } from "./identity.ts";
 import { MEMBERSHIP_LOOKUPS_PER_10_SECONDS, MEMBERSHIP_LOOKUPS_PER_MEMBER_PER_MINUTE } from "./ownerAccess.ts";
-import { LINKS_PER_OWNER_PER_DAY, MAX_LINKS_PER_OWNER } from "./relay.ts";
+import { LINK_FAILURES_PER_WINDOW, LINKS_PER_OWNER_PER_DAY, MAX_LINKS_PER_OWNER } from "./relay.ts";
 import { seal } from "./sealed.ts";
 import { REMOVED_LINKS_PER_OWNER } from "./store.ts";
 import { stubClerk } from "./testing/clerkJwks.ts";
 import { hostnameFor, ISSUER, ORG, org, sealingKey, setUp, TUNNEL } from "./testing/organizationRelay.ts";
+import { sqliteD1 } from "./testing/sqliteD1.ts";
 
 // Organizations on the relay: see testing/organizationRelay.ts for who's who.
 
@@ -397,40 +398,143 @@ test("a machine removed without it is told so on each signed call, only with its
   assert.deepEqual(await answers(first.key, again.body.tunnelId), today);
 });
 
-test("a teardown Cloudflare fails is finished later, whether an admin or the machine unlinked", async () => {
-  let clock = Date.now();
-  const { link, call, store, tunnels, relay } = await setUp({ now: () => clock });
-  const unlinkProof = (key: { privateKey: string }, environmentId: string) => {
-    const iat = Math.floor(Date.now() / 1000);
-    return signJwt({ privateKey: key.privateKey, typ: CONNECT_TYP.unlinkProof, payload: { iss: environmentAudience(environmentId), aud: ISSUER, sub: environmentId, jti: crypto.randomUUID(), iat, exp: iat + 60, environmentId } });
-  };
+// The machine's signed unlink, at the relay's time `at`.
+const unlinkProof = (key: { privateKey: string }, environmentId: string, at: number) => {
+  const iat = Math.floor(at / 1000);
+  return signJwt({ privateKey: key.privateKey, typ: CONNECT_TYP.unlinkProof, payload: { iss: environmentAudience(environmentId), aud: ISSUER, sub: environmentId, jti: crypto.randomUUID(), iat, exp: iat + 60, environmentId } });
+};
+const releases = (tunnels: { calls: string[] }) => tunnels.calls.filter((each) => each.startsWith("release")).length;
 
-  // An admin's removal: the link goes, the tunnel stays, and asking again finishes it.
+test("a teardown Cloudflare fails is retried only when due, however often an admin asks", async () => {
+  let clock = Date.now();
+  const { link, call, store, tunnels } = await setUp({ now: () => clock });
   await link("token-alice", "env-a", org);
   const removed = { ownerId: ORG, environmentId: "env-a" };
-  tunnels.hooks.failReleases = 1;
-  assert.deepEqual((await call("token-alice", "POST", "/v1/environments/env-a/unlink", { owner: org })).body, { ok: true });
+  const unlink = (token: string) => call(token, "POST", "/v1/environments/env-a/unlink", { owner: org });
+  tunnels.hooks.failReleases = 2;
+  assert.deepEqual((await unlink("token-alice")).body, { ok: true });
   assert.deepEqual([await store.link(removed), (await store.allocation(removed))?.state, tunnels.tunnels.size], [null, "deleting", 1]);
-  assert.deepEqual((await call("token-bob", "POST", "/v1/environments/env-a/unlink", { owner: org })).body, { error: "admin_required" }, "a member learns nothing");
-  assert.deepEqual((await call("token-alice", "POST", "/v1/environments/env-a/unlink", { owner: org })).body, { ok: true });
-  assert.deepEqual([await store.allocation(removed), tunnels.tunnels.size], [null, 0]);
+  assert.deepEqual((await unlink("token-bob")).body, { error: "admin_required" }, "a member learns nothing");
 
-  // The machine's own unlink: done at once; asking again with its key retries, and the sweep,
-  // once the backoff has passed, finishes it.
+  const asked = releases(tunnels);
+  for (let index = 0; index < 50; index++) assert.deepEqual((await unlink("token-alice")).body, { ok: true });
+  assert.equal(releases(tunnels), asked, "not before the backoff");
+  clock += 5 * 60_000;
+  for (let index = 0; index < 50; index++) assert.deepEqual((await unlink("token-alice")).body, { ok: true });
+  assert.equal(releases(tunnels), asked + 1, "once when due, and it fails again");
+  clock += 10 * 60_000;
+  assert.deepEqual((await unlink("token-alice")).body, { ok: true });
+  assert.deepEqual([await store.allocation(removed), tunnels.tunnels.size], [null, 0]);
+});
+
+test("the machine asking again while its teardown is pending is answered only for its own key, once per proof, and the sweep finishes it", async () => {
+  let clock = Date.now();
+  const { link, call, store, tunnels, relay } = await setUp({ now: () => clock });
   const own = await link("token-dave", "env-own");
   const mine = { ownerId: "user_dave", environmentId: "env-own" };
+  const unlink = async (proof?: string) => call(null, "POST", "/v1/unlink", { proof: proof ?? (await unlinkProof(own.key, "env-own", clock)) });
   tunnels.hooks.failReleases = 2;
-  assert.deepEqual((await call(null, "POST", "/v1/unlink", { proof: await unlinkProof(own.key, "env-own") })).body, { ok: true });
-  assert.deepEqual((await call(null, "POST", "/v1/unlink", { proof: await unlinkProof(await generateSigningKeyPair(), "env-own") })).body, { error: "unlink_proof_invalid" }, "another key learns nothing");
-  assert.deepEqual((await call(null, "POST", "/v1/unlink", { proof: await unlinkProof(own.key, "env-own") })).body, { ok: true }, "asked again, and Cloudflare fails again");
-  assert.equal((await store.allocation(mine))?.teardown_attempts, 2);
+  assert.deepEqual((await unlink()).body, { ok: true });
+  const asked = releases(tunnels);
+  assert.deepEqual((await unlink(await unlinkProof(await generateSigningKeyPair(), "env-own", clock))).body, { error: "unlink_proof_invalid" }, "another key learns nothing");
+  const proof = await unlinkProof(own.key, "env-own", clock);
+  assert.deepEqual((await unlink(proof)).body, { ok: true });
+  assert.deepEqual((await unlink(proof)).body, { error: "replayed" });
+  for (let index = 0; index < 10; index++) assert.deepEqual((await unlink()).body, { ok: true });
+  assert.equal(releases(tunnels), asked, "not before the backoff");
 
-  const asked = tunnels.calls.length;
-  assert.equal((await relay.sweep()).teardowns.due, 0, "not before the backoff");
-  assert.equal(tunnels.calls.length, asked);
-  clock += 10 * 60_000;
+  clock += 5 * 60_000;
+  assert.deepEqual((await unlink()).body, { ok: true }, "due, and Cloudflare fails again");
+  assert.equal((await store.allocation(mine))?.teardown_attempts, 2);
+  clock += 5 * 60_000;
+  assert.equal((await relay.sweep()).teardowns.due, 0, "the backoff doubled");
+  clock += 5 * 60_000;
   assert.deepEqual((await relay.sweep()).teardowns, { due: 1, released: 1, deferred: 0, truncated: false });
   assert.deepEqual([await store.allocation(mine), tunnels.tunnels.size], [null, 0]);
+});
+
+test("the sweep never deletes a tunnel the machine got by linking again while it ran", async () => {
+  let clock = Date.now();
+  const { link, call, store, tunnels, relay } = await setUp({ now: () => clock });
+  await link("token-alice", "env-a", org);
+  await link("token-alice", "env-b", org);
+  tunnels.hooks.failReleases = 2;
+  for (const environmentId of ["env-a", "env-b"]) assert.deepEqual((await call("token-alice", "POST", `/v1/environments/${environmentId}/unlink`, { owner: org })).body, { ok: true });
+  clock += 5 * 60_000;
+
+  // While the sweep releases the first, the admin links env-b again, which finishes its teardown.
+  let relinked: Awaited<ReturnType<typeof link>> | undefined;
+  tunnels.hooks.beforeRelease = async () => {
+    tunnels.hooks.beforeRelease = undefined;
+    relinked = await link("token-alice", "env-b", org);
+  };
+  assert.deepEqual((await relay.sweep()).teardowns, { due: 2, released: 1, deferred: 0, truncated: false });
+  assert.equal(relinked?.status, 200);
+  const key = { ownerId: ORG, environmentId: "env-b" };
+  const allocation = await store.allocation(key);
+  assert.ok(await store.link(key));
+  assert.deepEqual([allocation?.state, allocation?.tunnel_id], ["ready", relinked?.body.tunnelId]);
+  assert.deepEqual([...tunnels.tunnels.keys()], [relinked?.body.tunnelId], "only the new tunnel is left");
+});
+
+test("linking a machine again while its teardown is pending finishes the teardown first, or waits for it", async () => {
+  let clock = Date.now();
+  const { link, call, store, tunnels } = await setUp({ now: () => clock });
+  const key = { ownerId: "user_dave", environmentId: "env-own" };
+  await link("token-dave", "env-own");
+  tunnels.hooks.failReleases = 1;
+  assert.deepEqual((await call("token-dave", "POST", "/v1/environments/env-own/unlink")).body, { ok: true });
+  const pending = await store.allocation(key);
+
+  assert.deepEqual((await link("token-dave", "env-own")).body.error, "teardown_pending", "not due yet");
+  assert.deepEqual([await store.link(key), await store.allocation(key)], [null, pending], "nothing changed");
+  clock += 5 * 60_000;
+  tunnels.hooks.failReleases = 1;
+  assert.deepEqual((await link("token-dave", "env-own")).body.error, "teardown_pending", "Cloudflare is down");
+  assert.equal((await store.allocation(key))?.state, "deleting");
+
+  clock += 10 * 60_000;
+  const linked = await link("token-dave", "env-own");
+  assert.equal(linked.status, 200);
+  assert.ok(tunnels.calls.includes("release tunnel-1 and dns-tunnel-1"), "the old tunnel and DNS record went first");
+  assert.deepEqual([...tunnels.tunnels.keys()], [linked.body.tunnelId]);
+  assert.equal((await store.allocation(key))?.state, "ready");
+});
+
+test("only links that got their tunnel count against the day's limit, and failed ones have a limit of their own", async () => {
+  let clock = Date.now();
+  const { link, call, linkProof, tunnels } = await setUp({ now: () => clock });
+  const keys = new Map<string, Awaited<ReturnType<typeof link>>["key"]>();
+  const relink = async (environmentId: string) => {
+    const challenge = await call("token-dave", "POST", "/v1/link/challenge");
+    return call("token-dave", "POST", "/v1/link", { proof: await linkProof(keys.get(environmentId)!, environmentId, challenge.body.challenge) });
+  };
+  tunnels.hooks.failProvisions = 4;
+  for (let index = 0; index < 4; index++) {
+    const linked = await link("token-dave", `env-${index}`);
+    keys.set(`env-${index}`, linked.key);
+    assert.equal(linked.body.error, "tunnel_provisioning_failed");
+  }
+  for (let index = 0; index < LINKS_PER_OWNER_PER_DAY - 4; index++) assert.equal((await link("token-dave", `env-more-${index}`)).body.error, "link_limit_reached");
+  assert.equal((await relink("env-0")).status, 200, "Cloudflare is back, and nothing refused or failed counted");
+
+  tunnels.hooks.failProvisions = 99;
+  for (let index = 4; index < LINK_FAILURES_PER_WINDOW; index++) assert.equal((await relink("env-1")).body.error, "tunnel_provisioning_failed");
+  assert.equal((await relink("env-1")).body.error, "link_failures_limited");
+  tunnels.hooks.failProvisions = 0;
+  clock += 10 * 60_000;
+  assert.equal((await relink("env-1")).status, 200);
+});
+
+test("a teardown pending from before retries is finished by the sweep, and with no key kept, a machine's unlink gets the ordinary 403", async () => {
+  const seeded = `INSERT INTO allocations (owner_id, environment_id, hostname, http_base_url, tunnel_id, dns_record_id, origin_host, origin_port, state, generation, updated_at)
+    VALUES ('user_dave', 'env-old', 'rbx-old.example.net', 'https://tunnel.example.net', 'tunnel-old', 'dns-old', '127.0.0.1', 4518, 'deleting', 3, '2026-01-01T00:00:00.000Z');`;
+  const { call, relay, store, tunnels } = await setUp({ db: sqliteD1({ before: "0007_teardown_retries.sql", sql: seeded }) });
+  const proof = await unlinkProof(await generateSigningKeyPair(), "env-old", Date.now());
+  assert.deepEqual((await call(null, "POST", "/v1/unlink", { proof })).body, { error: "unlink_proof_invalid" });
+  assert.deepEqual((await relay.sweep()).teardowns, { due: 1, released: 1, deferred: 0, truncated: false });
+  assert.ok(tunnels.calls.includes("release tunnel-old and dns-old"));
+  assert.equal(await store.allocation({ ownerId: "user_dave", environmentId: "env-old" }), null);
 });
 
 test("linking and removing in a loop keeps 16 removed links per owner, and stops at 20 links a day", async () => {
