@@ -62,13 +62,14 @@ test("a proof key made in the page signs proofs the server's own check accepts, 
 });
 
 test("a Connect session opens with the page's Clerk token and key, and neither the platform nor the runtime touches browser storage", async () => {
-  const { environmentId } = await Effect.runPromise(fetchProvenDescriptor(server.baseUrl));
+  const { environmentId, publicKey } = await Effect.runPromise(fetchProvenDescriptor(server.baseUrl));
   const relay = fakeRelay(environmentId);
   const storage = watchStorage();
   try {
     const runtime = createClientRuntime(createHostedPlatform({ relayUrl, session: signedIn }));
     await runtime.load();
-    await runtime.addConnectRoute({ environmentId, label: "example" }, relayUrl);
+    // As the relay lists it, with the key it pinned at link.
+    await runtime.addConnectRoute({ environmentId, label: "example", environmentPublicKey: publicKey }, relayUrl);
     const deadline = Date.now() + 5_000;
     while (runtime.store.getState().connections[environmentId]?.status !== "connected" && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
     assert.equal(runtime.store.getState().connections[environmentId]?.status, "connected");

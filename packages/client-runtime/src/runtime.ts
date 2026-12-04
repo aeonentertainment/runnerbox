@@ -192,15 +192,21 @@ export function createClientRuntime(platform: ClientPlatform) {
     // environment reachable only through Connect, which reads and nothing more. The key the relay
     // pinned at link becomes the environment's pin unless it already has one, so the server at the
     // tunnel must prove it before a credential reaches it. An older relay sends no key; the
-    // environment then pins the key its first session proves, as a paired one without a pin does.
+    // environment then pins the key its first session proves, as a paired one without a pin does,
+    // except on a platform that keeps no pins, which would trust whatever answers on every load.
     addConnectRoute(linked: Pick<LinkedEnvironment, "environmentId" | "label" | "environmentPublicKey">, relayUrl: string) {
-      const route: Route = { kind: "connect", relayUrl };
-      const pinned = linked.environmentPublicKey === undefined ? {} : { serverPublicKey: linked.environmentPublicKey };
       const existing = store.getState().environments.find((saved) => saved.environmentId === linked.environmentId);
-      if (existing?.routes.some((other) => other.kind === "connect")) return Promise.resolve(existing);
+      const serverPublicKey = existing?.serverPublicKey ?? linked.environmentPublicKey;
+      if (serverPublicKey === undefined && platform.connect?.requiresRelayPin) return Promise.reject(new ConnectionError({ reason: "relay_unpinned" }));
+      const pinned = serverPublicKey === undefined ? {} : { serverPublicKey };
+      if (existing?.routes.some((other) => other.kind === "connect")) {
+        // Already reachable through Connect; it takes the relay's key only if it has no pin yet.
+        return existing.serverPublicKey === undefined && serverPublicKey !== undefined ? save({ ...existing, ...pinned }) : Promise.resolve(existing);
+      }
+      const route: Route = { kind: "connect", relayUrl };
       return save(
         existing
-          ? { ...pinned, ...existing, routes: [...existing.routes, route] }
+          ? { ...existing, ...pinned, routes: [...existing.routes, route] }
           : { environmentId: linked.environmentId, label: linked.label, routes: [route], token: null, scopes: ["history:read", "runners:read"], pairedAt: new Date().toISOString(), ...pinned },
       );
     },

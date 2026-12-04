@@ -176,6 +176,47 @@ test("through Connect, a server that can't prove the key the relay pinned at lin
   }
 });
 
+// A platform whose relay never answers, for tests that only look at what the runtime saves.
+const quietConnect = (requiresRelayPin: boolean) => ({
+  requiresRelayPin,
+  status: async () => ({ relayUrl: "https://relay.example.com", signedIn: true }),
+  signOut: async () => {},
+  environments: async () => [],
+  createProofKey: async () => ({ keyId: "key-1", thumbprint: "thumbprint" }),
+  prove: async () => "proof",
+  requestCredential: async () => Promise.reject(new Error("relay unreachable")),
+});
+
+test("a key pinned at pairing beats the relay's, and an unpinned Connect environment takes the relay's", async () => {
+  const pairedKey = stubIdentity("paired").publicKey;
+  const relayKey = stubIdentity("paired").publicKey;
+  const base = { label: "example", token: null, scopes: ["history:read" as const], pairedAt: new Date(0).toISOString() };
+  const saved: ReadonlyArray<SavedEnvironment> = [
+    { ...base, environmentId: "paired", routes: [{ kind: "direct", url: "http://127.0.0.1:9" }], serverPublicKey: pairedKey },
+    { ...base, environmentId: "unpinned", routes: [{ kind: "connect", relayUrl: "https://relay.example.com" }] },
+  ];
+  const runtime = createClientRuntime({ catalog: { list: async () => saved, save: async () => {}, remove: async () => {} }, connect: quietConnect(false) });
+  await runtime.load();
+  try {
+    assert.equal((await runtime.addConnectRoute({ environmentId: "paired", label: "example", environmentPublicKey: relayKey }, "https://relay.example.com")).serverPublicKey, pairedKey);
+    assert.equal((await runtime.addConnectRoute({ environmentId: "unpinned", label: "example", environmentPublicKey: relayKey }, "https://relay.example.com")).serverPublicKey, relayKey);
+    const kept = runtime.store.getState().environments.find((environment) => environment.environmentId === "paired");
+    assert.deepEqual(kept?.routes.map((route) => route.kind), ["direct", "connect"]);
+  } finally {
+    await runtime.remove("paired");
+    await runtime.remove("unpinned");
+  }
+});
+
+test("a platform that keeps no pins refuses a linked environment the relay sent without one", async () => {
+  const runtime = createClientRuntime({ catalog: { list: async () => [], save: async () => {}, remove: async () => {} }, connect: quietConnect(true) });
+  await assert.rejects(runtime.addConnectRoute({ environmentId: "env-1", label: "example" }, "https://relay.example.com"), { reason: "relay_unpinned" });
+  assert.deepEqual(runtime.store.getState().environments, []);
+  const key = stubIdentity("env-1").publicKey;
+  assert.equal((await runtime.addConnectRoute({ environmentId: "env-1", label: "example", environmentPublicKey: key }, "https://relay.example.com")).serverPublicKey, key);
+  await runtime.remove("env-1");
+});
+
 test("pairing never replaces a saved environment, and refuses a session for another environment than the one that answered", async () => {
   const pairs: string[] = [];
   const identity = stubIdentity("env-a");

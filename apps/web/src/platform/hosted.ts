@@ -20,6 +20,7 @@ export function createHostedPlatform(input: { relayUrl: string; session: HostedS
   return {
     catalog: memoryCatalog(),
     connect: {
+      requiresRelayPin: true,
       status: async () => ({ relayUrl, signedIn: (await session.getToken()) !== null }),
       signOut: () => session.signOut(),
       environments: async () => relay.environments(await token()),
