@@ -49,7 +49,7 @@ const overIpc =
   (...args: A) =>
     call(...args).catch((error: unknown) => Promise.reject(new Error(error instanceof Error ? error.message : String(error))));
 
-test("through an organization's link, the desktop's Connect route holds each role's scopes and meets the server's refusals, and a removed member's stops", async () => {
+test("through an organization's link, the desktop's Connect route holds each role's scopes and meets the server's refusals, and a removed member's or removed link's stops", async () => {
   const relayUrl = "https://relay.example.com";
   const org = { kind: "org", id: "org_example" } as const;
   const directory = await mkdtemp(join(tmpdir(), "runnerbox-connect-"));
@@ -61,8 +61,9 @@ test("through an organization's link, the desktop's Connect route holds each rol
     const { environmentId, publicKey } = await Effect.runPromise(fetchProvenDescriptor(server.baseUrl));
     await writeTestLink(server.stateDir, org);
     await reviewUnapprovedRepo(server.stateDir);
-    const reach = async <A>(roles: Readonly<Record<string, ConnectRole>>, see: (runtime: ClientRuntime) => Promise<A>) => {
+    const reach = async <A>(roles: Readonly<Record<string, ConnectRole>>, see: (runtime: ClientRuntime) => Promise<A>, gone: ReadonlyArray<string> = []) => {
       const relay = fakeConnectRelay({ relayUrl, server, environmentId, roles });
+      for (const ownerId of gone) relay.gone.add(ownerId);
       const runtime = createClientRuntime({
         catalog: { list: async () => [], save: async () => {}, remove: async () => {} },
         connect: {
@@ -96,6 +97,9 @@ test("through an organization's link, the desktop's Connect route holds each rol
     const removed = await reach({}, async (runtime) => runtime.store.getState().connections[environmentId]);
     assert.deepEqual(removed?.status === "disconnected" ? [removed.reason, removed.retryAt] : removed?.status, ["membership_ended", null]);
     assert.equal(removed?.status === "disconnected" ? removed.message : null, new ConnectionError({ reason: "membership_ended" }).message);
+    // An admin removed the machine at the relay: only the refusal's message crosses IPC, and it still ends the route.
+    const unlinked = await reach({ [org.id]: "admin" }, async (runtime) => runtime.store.getState().connections[environmentId], [org.id]);
+    assert.deepEqual(unlinked?.status === "disconnected" ? [unlinked.reason, unlinked.retryAt, unlinked.message] : unlinked?.status, ["link_gone", null, new ConnectionError({ reason: "link_gone" }).message]);
   } finally {
     await server.close();
     await rm(directory, { recursive: true, force: true });

@@ -13,15 +13,20 @@ export const connectStatusAtom = Atom.make(() => {
 });
 
 // Asks the signed-in account's relay, again with every new sign-in status.
-const whileSignedIn = <A>(ask: (connect: NonNullable<typeof runtime.connect>) => Promise<A>) =>
+const whileSignedIn = <A>(ask: (connect: NonNullable<typeof runtime.connect>, relayUrl: string | null) => Promise<A>) =>
   Atom.make((get) => {
     const connect = runtime.connect;
     const status = get(connectStatusAtom);
-    return connect === undefined || status._tag !== "Success" || !status.value.signedIn ? Effect.never : Effect.tryPromise(() => ask(connect));
+    return connect === undefined || status._tag !== "Success" || !status.value.signedIn ? Effect.never : Effect.tryPromise(() => ask(connect, status.value.relayUrl));
   });
 
-// The environments linked to the signed-in account: their own and their organizations'.
-export const linkedEnvironmentsAtom = whileSignedIn((connect) => connect.environments());
+// The environments linked to the signed-in account: their own and their organizations'. Where the
+// platform follows this list, a route it no longer holds is forgotten as it's read.
+export const linkedEnvironmentsAtom = whileSignedIn(async (connect, relayUrl) => {
+  const listed = await connect.environments();
+  if (relayUrl !== null) await runtime.forgetUnlisted(listed, relayUrl);
+  return listed;
+});
 
 // The account and its organizations, for each link's owner's name and the account's role there.
 export const connectOwnersAtom = whileSignedIn((connect) => connect.owners());

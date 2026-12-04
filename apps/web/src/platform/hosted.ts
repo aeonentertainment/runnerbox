@@ -23,6 +23,7 @@ export function createHostedPlatform(input: { relayUrl: string; session: HostedS
     catalog: memoryCatalog(),
     connect: {
       requiresRelayPin: true,
+      followsRelayList: true,
       status: async () => ({ relayUrl, signedIn: (await session.getToken()) !== null }),
       // The keys go first, so nothing signed after this point can be made.
       signOut: async () => {

@@ -239,9 +239,11 @@ test("routes are tried by what they are, and the environment stops only once eve
   const asked: Array<string | undefined> = [];
   const connect = {
     ...quietConnect(false),
-    // The person's own link reaches the other machine; they've left every organization.
+    // The person's own link reaches the other machine; they've left one organization, and the
+    // other's admin removed the machine.
     requestCredential: async (environmentId: string, _thumbprint: string, owner?: OrgOwner) => {
       asked.push(owner?.id);
+      if (owner?.id === "org_admin") throw new Error("The relay refused the request: environment_link_not_found (403).");
       if (owner !== undefined) throw new Error("The relay refused the request: not_a_member (403).");
       return { environmentId, httpBaseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, credential: "AAAAA-BBBBB-CCCCC-DDDDD", expiresAt: new Date(Date.now() + 60_000).toISOString() };
     },
@@ -264,6 +266,29 @@ test("routes are tried by what they are, and the environment stops only once eve
     await runtime.remove("env-1");
     server.close();
   }
+});
+
+test("where the platform follows the relay's list, a Connect route it no longer holds is forgotten, except an organization's while organizations can't be read", async () => {
+  const relayUrl = "https://relay.example.com";
+  const org = { kind: "org", id: "org_example" } as const;
+  const environment = (environmentId: string, routes: SavedEnvironment["routes"]): SavedEnvironment => ({ environmentId, label: "example", routes, token: null, scopes: ["history:read"], pairedAt: new Date(0).toISOString() });
+  const saved = [
+    environment("env-own", [{ kind: "connect", relayUrl }]),
+    environment("env-both", [{ kind: "connect", relayUrl }, { kind: "connect", relayUrl, owner: org, role: "member" }]),
+    environment("env-elsewhere", [{ kind: "connect", relayUrl: "https://other.example.com" }]),
+  ];
+  const kept = async (followsRelayList: boolean, organizationsUnavailable: boolean) => {
+    const runtime = createClientRuntime({ catalog: { list: async () => saved, save: async () => {}, remove: async () => {} }, connect: { ...quietConnect(false), followsRelayList } });
+    await runtime.load();
+    // The relay now lists only env-both, through the person's own link.
+    await runtime.forgetUnlisted({ environments: [{ environmentId: "env-both", label: "example", httpBaseUrl: "https://rbx-1.example.com", linkedAt: "2026-12-01T00:00:00Z" }], organizationsUnavailable }, relayUrl);
+    const left = Object.fromEntries(runtime.store.getState().environments.map((each) => [each.environmentId, each.routes.length]));
+    await Promise.all(saved.map((each) => runtime.remove(each.environmentId)));
+    return left;
+  };
+  assert.deepEqual(await kept(true, false), { "env-both": 1, "env-elsewhere": 1 });
+  assert.deepEqual(await kept(true, true), { "env-both": 2, "env-elsewhere": 1 });
+  assert.deepEqual(await kept(false, false), { "env-own": 1, "env-both": 2, "env-elsewhere": 1 });
 });
 
 test("no host a relay names stops the other routes, whatever it says it speaks", async () => {

@@ -109,15 +109,20 @@ test("members and admins reach an organization's machine through the relay, at t
   assert.equal(await alice.write(APPROVED_REPO), "saved");
 
   // Alice removes the machine at the relay, from the desktop app or CLI. The machine learns it on
-  // its next signed call, keeps when, and serves no Connect session from then on.
+  // its next signed call, keeps when, and serves no Connect session from then on. Alice's client
+  // asks again, is told the link is gone, and stops asking.
   assert.deepEqual(await relayClient(relay.url).removeLink("oauth-alice", alice.listed.environmentId, org), { ok: true });
   assert.equal((await Effect.runPromise(Effect.flip(machine.cloudLink.registerRecovery)))._tag, "NotLinked");
   assert.equal(typeof (await Effect.runPromise(machine.cloudLink.policy)).unlinkedByRelayAt, "string");
   await until(() => alice.connection()?.status === "disconnected");
   alice.runtime.reconnect(alice.listed.environmentId);
   await until(() => stopped(alice.connection()) !== null);
-  assert.deepEqual(stopped(alice.connection()), { reason: "relay_refused", message: new ConnectionError({ reason: "relay_refused" }).message, retrying: true });
-  assert.deepEqual((await alice.platform.connect!.environments()).environments.map((each) => each.owner), [{ kind: "user", id: "user_alice" }]);
+  assert.deepEqual(stopped(alice.connection()), { reason: "link_gone", message: new ConnectionError({ reason: "link_gone" }).message, retrying: false });
+  // The relay's next list leaves the machine out, and the hosted app forgets it as it reads that.
+  const listed = await alice.platform.connect!.environments();
+  assert.deepEqual(listed.environments.map((each) => each.owner), [{ kind: "user", id: "user_alice" }]);
+  await alice.runtime.forgetUnlisted(listed, relay.url);
+  assert.deepEqual(alice.runtime.store.getState().environments, []);
 });
 
 test("while Clerk can't be read, the list holds the person's own machines and says organizations are missing", async () => {
