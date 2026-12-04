@@ -1,0 +1,19 @@
+# Copy to wrangler.toml (gitignored) and fill in your own values. See docs/web-setup.md.
+# The hosted web app as Workers static assets: no Worker code, only the files `src/prepare.ts`
+# writes into ./site.
+name = "runnerbox-web"
+# A Cloudflare login with more than one account needs the account named here.
+# account_id = "00000000000000000000000000000000"
+compatibility_date = "2026-10-01"
+
+# The app's own hostname, which serves nothing else. Deploying adds its DNS record.
+routes = [{ pattern = "app.example.com", custom_domain = true }]
+# No second copy on workers.dev or preview URLs: its origin isn't one the relay accepts.
+workers_dev = false
+preview_urls = false
+
+[assets]
+directory = "./site"
+# A path with no file, such as /settings, gets index.html. config.json is always a file, so it's
+# never answered with the page.
+not_found_handling = "single-page-application"

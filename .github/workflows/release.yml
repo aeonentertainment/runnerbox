@@ -6,7 +6,7 @@ name: release
 #                       and only once the repository variable NIGHTLY_ENABLED is true
 #   workflow_dispatch   from main: a nightly by hand, or a stable release of the commit a
 #                       nightly already shipped
-# Nightly and stable also carry the desktop app and its update feed. Tags this workflow creates
+# Nightly and stable also carry the desktop app, its update feed and the web client's archive. Tags this workflow creates
 # use GITHUB_TOKEN, so they never start it again.
 
 on:
@@ -108,6 +108,48 @@ jobs:
             dist/runnerbox.js.sha256
           if-no-files-found: error
 
+  # The web client as its own archive, for hosting it (docs/web-setup.md). Nothing deploys it from
+  # here. The desktop app still builds its own copy.
+  web:
+    needs: plan
+    if: needs.plan.outputs.mode == 'nightly' || needs.plan.outputs.mode == 'stable'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: node scripts/set-version.ts "$VERSION"
+      - env:
+          RUNNERBOX_UPDATE_REPO: ${{ github.repository }}
+        run: pnpm --filter @runnerbox/web build
+      # The same bundle always makes the same bytes: names sorted, times, owners and modes fixed,
+      # and no name or time in the gzip header. ustar, which infra/web reads without tar.
+      - run: |
+          mkdir -p dist
+          tar --format=ustar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode='u=rwX,go=rX' -cf - -C apps/web/dist . | gzip -n -9 > dist/runnerbox-web.tar.gz
+          cd dist && sha256sum runnerbox-web.tar.gz > runnerbox-web.tar.gz.sha256
+      # The archive must be one the deploy accepts. Placeholder values; nothing is deployed.
+      - run: |
+          node infra/web/src/prepare.ts --artifact dist/runnerbox-web.tar.gz --unsigned-local-build \
+            --relay https://relay.example.com --clerk-frontend-api clerk.example.com --tunnel-domain example.net \
+            --out "$RUNNER_TEMP/site"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web
+          path: |
+            dist/runnerbox-web.tar.gz
+            dist/runnerbox-web.tar.gz.sha256
+          if-no-files-found: error
+
   linux:
     needs: plan
     if: needs.plan.outputs.mode == 'nightly' || needs.plan.outputs.mode == 'stable'
@@ -199,11 +241,11 @@ jobs:
           if-no-files-found: error
 
   # The only job that can read the key releases are signed with: the `release` environment holds
-  # it, and only main may use it, so a pushed tag's release stays unsigned. It gets the cli
-  # artifact alone, writes runnerbox.js.sig, and its token can only read. Until release-keys.json
-  # has a key, it signs nothing and says so.
+  # it, and only main may use it, so a pushed tag's release stays unsigned. It gets the cli and web
+  # artifacts alone, writes runnerbox.js.sig and runnerbox-web.tar.gz.sig, and its token can only
+  # read. Until release-keys.json has a key, it signs nothing and says so.
   sign:
-    needs: [plan, cli]
+    needs: [plan, cli, web]
     if: needs.plan.outputs.mode == 'nightly' || needs.plan.outputs.mode == 'stable'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -222,14 +264,18 @@ jobs:
         with:
           name: cli
           path: assets
-      - name: Sign runnerbox.js
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web
+          path: assets
+      - name: Sign runnerbox.js and the web archive
         env:
           RUNNERBOX_RELEASE_SIGNING_KEY: ${{ secrets.RUNNERBOX_RELEASE_SIGNING_KEY }}
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
           keys="$(node -e 'console.log(JSON.parse(require("node:fs").readFileSync("release-keys.json", "utf8")).keys.length)')"
           if [ "$keys" = "0" ]; then
-            echo "runnerbox.js: unsigned, because release-keys.json has no key yet. Servers built from this release don't ask for a signature." >> "$GITHUB_STEP_SUMMARY"
+            echo "runnerbox.js and runnerbox-web.tar.gz: unsigned, because release-keys.json has no key yet. Servers built from this release don't ask for a signature." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           if [ -z "$RUNNERBOX_RELEASE_SIGNING_KEY" ]; then
@@ -237,19 +283,19 @@ jobs:
             exit 1
           fi
           node scripts/release-signature.ts sign "$VERSION" assets
-          echo "runnerbox.js: signed." >> "$GITHUB_STEP_SUMMARY"
+          echo "runnerbox.js and runnerbox-web.tar.gz: signed." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signature
-          path: assets/runnerbox.js.sig
+          path: assets/*.sig
           if-no-files-found: ignore
 
   publish:
-    needs: [plan, cli, linux, mac, sign]
-    # A pushed tag skips the desktop jobs and signing; nightly and stable need all of them.
+    needs: [plan, cli, web, linux, mac, sign]
+    # A pushed tag skips the web, desktop and signing jobs; nightly and stable need all of them.
     if: >-
       always() && needs.cli.result == 'success' &&
-      (needs.plan.outputs.mode == 'cli' || (needs.linux.result == 'success' && needs.mac.result == 'success' && needs.sign.result == 'success'))
+      (needs.plan.outputs.mode == 'cli' || (needs.web.result == 'success' && needs.linux.result == 'success' && needs.mac.result == 'success' && needs.sign.result == 'success'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
