@@ -20,6 +20,7 @@ import { githubEventRoutes } from "./githubEvents.ts";
 import type { DeliveryCounts } from "./githubForward.ts";
 import { githubPassRoutes } from "./githubPass.ts";
 import { isBrowserRoute } from "./browserRoutes.ts";
+import { corsFor } from "./cors.ts";
 import { json, Refusal } from "./http.ts";
 import type { IdentityVerifier } from "./identity.ts";
 import { type CleanupMode, sweepIdleTunnels } from "./reaper.ts";
@@ -433,26 +434,34 @@ export function createRelay(deps: RelayDeps) {
     return true;
   }
 
+  async function dispatch(request: Request) {
+    const { pathname } = new URL(request.url);
+    for (const [route, handle] of Object.entries(routes)) {
+      const [method, pattern] = route.split(" ") as [string, string];
+      const match = new RegExp(`^${pattern}$`).exec(pathname);
+      if (match && request.method === method) {
+        try {
+          return await handle(request, match);
+        } catch (error) {
+          if (error instanceof Refusal) return json({ error: error.message }, error.status);
+          if (error instanceof Error && error.name === "SchemaError") return json({ error: "invalid_request" }, 400);
+          console.error("relay error", error instanceof Error ? error.name : "unknown");
+          return json({ error: "internal_error" }, 500);
+        }
+      }
+    }
+    return json({ error: "not_found" }, 404);
+  }
+
+  // Only a relay that runs the hosted web app answers a browser page at all.
+  const cors = deps.webApp ? corsFor(deps.webApp.origins) : null;
+
   return {
     releaseAllocation,
     sweep: () => sweepIdleTunnels({ store, tunnels, mode: config.cleanupMode, tunnelBaseDomain: config.tunnelBaseDomain, now }),
     async fetch(request: Request) {
-      const { pathname } = new URL(request.url);
-      for (const [route, handle] of Object.entries(routes)) {
-        const [method, pattern] = route.split(" ") as [string, string];
-        const match = new RegExp(`^${pattern}$`).exec(pathname);
-        if (match && request.method === method) {
-          try {
-            return await handle(request, match);
-          } catch (error) {
-            if (error instanceof Refusal) return json({ error: error.message }, error.status);
-            if (error instanceof Error && error.name === "SchemaError") return json({ error: "invalid_request" }, 400);
-            console.error("relay error", error instanceof Error ? error.name : "unknown");
-            return json({ error: "internal_error" }, 500);
-          }
-        }
-      }
-      return json({ error: "not_found" }, 404);
+      if (!cors) return dispatch(request);
+      return cors.preflight(request) ?? cors.answer(request, await dispatch(request));
     },
   };
 }
