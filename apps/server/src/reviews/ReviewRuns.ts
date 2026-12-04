@@ -132,11 +132,12 @@ const make = Effect.gen(function* () {
   // on a repository that posts, with the owner's switch for it on.
   const STATUS_REFUSED = "GitHub didn't take the status check. The GitHub App needs Commit statuses: Read and write.";
   const statusOn = (settings: Effect.Success<typeof reviews.settings>, repo: string) => settings.post.includes(repo) && settings.rules.status;
+  const headOf = (run: Run) => ({ repo: run.review.repo, number: run.review.number, sha: run.review.headSha });
   // Sets it with `token`, which the run keeps once GitHub took it, so however the review ends its
-  // check is settled. A refusal is said on the review.
+  // check is settled. A refusal is said on the review, and the pass sets the status once it ends.
   const setStatus = (run: Run, token: string, status: CommitStatus) =>
     Effect.gen(function* () {
-      if (yield* statuses.set(run.review.repo, run.review.headSha, token, status)) run.checked = token;
+      if (yield* statuses.set(headOf(run), token, status)) run.checked = token;
       else yield* keep(run, { statusProblem: STATUS_REFUSED });
     });
 
@@ -195,7 +196,7 @@ const make = Effect.gen(function* () {
     const posted: Partial<Review> = settings.post.includes(run.review.repo) ? yield* postComments(run, token, lines, settings.rules).pipe(Effect.orElseSucceed(() => ({ commentProblem: COULD_NOT_POST }))) : {};
     const checked = run.checked;
     const status = settledStatus({ ...run.review, ...posted });
-    const took = checked === null || status === null ? true : yield* statuses.set(run.review.repo, run.review.headSha, checked, status);
+    const took = checked === null || status === null ? true : yield* statuses.set(headOf(run), checked, status);
     yield* keep(run, { ...posted, ...(took ? {} : { statusProblem: STATUS_REFUSED }) });
   });
 

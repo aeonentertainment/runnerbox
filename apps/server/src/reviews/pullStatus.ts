@@ -6,9 +6,9 @@ import type { NotReviewed } from "./autoReview.ts";
 // nothing will settle, and never passes one the owner would expect reviewed. Descriptions are the
 // server's own words, never text from the pull request.
 //
-// pending: this server settles it on its own, soon. success: reviewed with nothing to fix, or left
-// out by the owner's choice. failure: a P1 to fix. error: not reviewed, and nothing will review it
-// until the owner presses Review.
+// pending: this server settles it on its own, soon. success: reviewed with nothing to fix, or
+// written by an author the owner's rules skip, the one choice that names who may pass unreviewed.
+// failure: a P1 to fix. error: not reviewed, and nothing will review it until the owner presses Review.
 
 export type CommitStatus = { readonly state: "pending" | "success" | "failure" | "error"; readonly description: string; readonly url?: string };
 
@@ -21,6 +21,12 @@ export const QUEUED: CommitStatus = { state: "pending", description: "Queued beh
 export const REVIEWING: CommitStatus = { state: "pending", description: "Reviewing" };
 export const DAY_LIMIT: CommitStatus = { state: "pending", description: "Queued: the day's automatic reviews have all started" };
 export const DIDNT_FINISH: CommitStatus = { state: "error", description: "The review didn't finish" };
+// What a pending status this server set becomes once the repository's reviews, posting or status is turned off.
+export const TURNED_OFF: CommitStatus = { state: "error", description: "Not settled: RunnerBox's status was turned off for this repository" };
+
+// Least favourable first: two pull requests on one commit get the status the worse of them would.
+const ORDER: ReadonlyArray<CommitStatus["state"]> = ["failure", "error", "pending", "success"];
+export const worse = (a: CommitStatus, b: CommitStatus) => (ORDER.indexOf(b.state) < ORDER.indexOf(a.state) ? b : a);
 
 // A head the pass leaves alone. Null where there's no commit to set it on, or the review of it sets its own.
 export function skippedStatus(why: NotReviewed): CommitStatus | null {
@@ -33,12 +39,15 @@ export function skippedStatus(why: NotReviewed): CommitStatus | null {
       return { state: "pending", description: "A draft: waits until it's ready for review" };
     case "settling":
       return { state: "pending", description: "Waiting a minute after the last push" };
-    case "bot":
-      return { state: "success", description: "Not reviewed: opened by a bot" };
+    // The owner names the authors to pass, bots among them. A title or label, which whoever opens
+    // the pull request writes, never passes it.
     case "author":
+      return { state: "success", description: "Not reviewed: the owner's rules skip this author" };
+    case "bot":
+      return { state: "error", description: `Not reviewed: opened by a bot. ${ASK}` };
     case "title":
     case "label":
-      return { state: "success", description: `Not reviewed: the owner's rules skip this ${why}` };
+      return { state: "error", description: `Not reviewed: the owner's rules skip this ${why}. ${ASK}` };
     // Code from outside the repository is where a review is wanted most, so it's never passed.
     case "fork":
       return { state: "error", description: `Not reviewed: from a fork. ${ASK}` };
