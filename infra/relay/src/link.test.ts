@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { generateSigningKeyPair, signJwt } from "@runnerbox/connect/jwt";
 import { CONNECT_TYP, environmentAudience } from "@runnerbox/contracts";
-import { createRelay } from "./relay.ts";
+import { createRelay, MAX_LINKS_PER_USER } from "./relay.ts";
 import { createStore } from "./store.ts";
 import { fakeIdentity, fakeTunnels } from "./testing/fakes.ts";
 import { sqliteD1 } from "./testing/sqliteD1.ts";
@@ -94,4 +94,21 @@ test("of two first links racing under different keys, one wins and the other get
   assert.equal(tunnels.calls.filter((entry) => entry.startsWith("provision")).length, 1);
   const winner = answers[0]!.status === 200 ? first : second;
   assert.equal((await store.link({ userId: "user_alice", environmentId: ENVIRONMENT }))?.environment_public_key, winner.publicKey);
+});
+
+test("an account's links are capped: one more is refused with no tunnel, and a link already held can still be made again", async () => {
+  const { call, challenge, linkProof, store, tunnels } = await setup();
+  const environment = await generateSigningKeyPair();
+  const other = (index: number) => ({ user_id: "user_alice", environment_id: `other-${index}`, label: "other", environment_public_key: "key", http_base_url: "https://other.example.com" });
+  for (let index = 0; index < MAX_LINKS_PER_USER; index++) assert.equal(await store.claimLink(other(index), MAX_LINKS_PER_USER), "claimed");
+
+  const refused = await call("/v1/link", { proof: await linkProof(environment, await challenge()) });
+  assert.deepEqual([refused.status, refused.body.error], [403, "link_limit_reached"]);
+  assert.equal(tunnels.calls.length, 0, "no tunnel was made");
+  assert.equal(await store.link({ userId: "user_alice", environmentId: ENVIRONMENT }), null);
+
+  await store.deleteLink({ userId: "user_alice", environmentId: "other-0" });
+  assert.equal((await call("/v1/link", { proof: await linkProof(environment, await challenge()) })).status, 200);
+  // At the cap, the environment's own link doesn't count against it.
+  assert.equal((await call("/v1/link", { proof: await linkProof(environment, await challenge()) })).status, 200);
 });

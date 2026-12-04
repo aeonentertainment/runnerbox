@@ -54,6 +54,9 @@ export type RelayDeps = {
 const CHALLENGE_TYP = "rbx-relay-challenge+jwt";
 const PROOF_SECONDS = 120;
 const ENVIRONMENT_TIMEOUT_MS = 10_000;
+// Each link is a tunnel and a DNS record in the operator's Cloudflare account, so an account can
+// hold only a few. T3 Code's relay caps its accounts the same way.
+export const MAX_LINKS_PER_USER = 4;
 
 const LOOPBACK = new Set(["127.0.0.1", "::1", "localhost"]);
 const decodeLinkProof = Schema.decodeUnknownSync(LinkProofPayload);
@@ -185,14 +188,18 @@ export function createRelay(deps: RelayDeps) {
       // otherwise link a key of their own and take over the tunnel; only an unlink signed by the
       // pinned key frees the link for another. The claim comes before anything touches the
       // allocation, so a request that loses, even to a concurrent one, gets no tunnel or token.
-      const claimed = await store.claimLink({
-        user_id: userId,
-        environment_id: candidate.environmentId,
-        label: candidate.descriptor.label,
-        environment_public_key: candidate.environmentPublicKey,
-        http_base_url: httpBaseUrl,
-      });
-      if (!claimed) throw new Refusal(409, "environment_key_mismatch");
+      const claim = await store.claimLink(
+        {
+          user_id: userId,
+          environment_id: candidate.environmentId,
+          label: candidate.descriptor.label,
+          environment_public_key: candidate.environmentPublicKey,
+          http_base_url: httpBaseUrl,
+        },
+        MAX_LINKS_PER_USER,
+      );
+      if (claim === "key_mismatch") throw new Refusal(409, "environment_key_mismatch");
+      if (claim === "limit_reached") throw new Refusal(403, "link_limit_reached");
       const previous = await store.allocation(key);
       const allocation = await store.beginAllocation(key, { hostname, httpBaseUrl, originHost: localHttpHost, originPort: localHttpPort });
       const provisioned = await tunnels
