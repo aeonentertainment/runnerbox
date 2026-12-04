@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { generateSigningKeyPair, signJwt } from "@runnerbox/connect/jwt";
 import { CONNECT_TYP, environmentAudience } from "@runnerbox/contracts";
 import { HOURLY_ALERTS } from "./alerts.ts";
-import { createRelay } from "./relay.ts";
+import { createRelay, MAX_LINKS_PER_USER } from "./relay.ts";
 import { createStore } from "./store.ts";
 import { fakeIdentity, fakeTunnels } from "./testing/fakes.ts";
 import { sqliteD1 } from "./testing/sqliteD1.ts";
@@ -33,7 +33,7 @@ async function setUp(slack = true) {
       return new Response("ok");
     },
   });
-  await store.claimLink({ user_id: "user_alice", environment_id: "env1", label: "mac <b>", environment_public_key: environment.publicKey, http_base_url: "https://rbx.example.com" });
+  await store.claimLink({ user_id: "user_alice", environment_id: "env1", label: "mac <b>", environment_public_key: environment.publicKey, http_base_url: "https://rbx.example.com" }, MAX_LINKS_PER_USER);
   const call = (method: string, path: string, init: RequestInit = {}) => relay.fetch(new Request(`${ISSUER}${path}`, { method, ...init }));
   const signed = (title: string, privateKey = environment.privateKey) => {
     const at = Math.floor(Date.now() / 1000);

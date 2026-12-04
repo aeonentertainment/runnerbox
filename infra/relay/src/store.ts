@@ -80,19 +80,25 @@ export function createStore(db: D1Like, now: () => number) {
       (await db.prepare("SELECT * FROM links WHERE user_id = ? ORDER BY linked_at").bind(userId).all<Link>()).results,
     linksForEnvironment: async (environmentId: string) =>
       (await db.prepare("SELECT * FROM links WHERE environment_id = ?").bind(environmentId).all<Link>()).results,
-    // Creates the link, or updates one made with the same key, in one statement. False when a link
-    // under another key exists, including one a concurrent request made a moment ago, so only one
-    // key can ever win and the loser can stop before touching the allocation.
-    claimLink: async (link: Omit<Link, "linked_at">) => {
+    // Creates the link, or updates one made with the same key, in one statement. A link under
+    // another key, including one a concurrent request made a moment ago, is a key mismatch, so only
+    // one key can ever win and the loser can stop before touching the allocation. A new link past
+    // the account's limit is refused in the same statement, so concurrent requests can't exceed it;
+    // a link that already exists is never counted against itself.
+    claimLink: async (link: Omit<Link, "linked_at">, maxLinks: number): Promise<"claimed" | "key_mismatch" | "limit_reached"> => {
       const { meta } = await db
         .prepare(
-          `INSERT INTO links (user_id, environment_id, label, environment_public_key, http_base_url, linked_at) VALUES (?, ?, ?, ?, ?, ?)
+          `INSERT INTO links (user_id, environment_id, label, environment_public_key, http_base_url, linked_at)
+           SELECT ?1, ?2, ?3, ?4, ?5, ?6
+           WHERE (SELECT COUNT(*) FROM links WHERE user_id = ?1 AND environment_id <> ?2) < ?7
            ON CONFLICT (user_id, environment_id) DO UPDATE SET label = excluded.label, http_base_url = excluded.http_base_url
            WHERE links.environment_public_key = excluded.environment_public_key`,
         )
-        .bind(link.user_id, link.environment_id, link.label, link.environment_public_key, link.http_base_url, iso())
+        .bind(link.user_id, link.environment_id, link.label, link.environment_public_key, link.http_base_url, iso(), maxLinks)
         .run();
-      return meta.changes === 1;
+      if (meta.changes === 1) return "claimed";
+      const existing = await db.prepare("SELECT 1 FROM links WHERE user_id = ? AND environment_id = ?").bind(link.user_id, link.environment_id).first();
+      return existing ? "key_mismatch" : "limit_reached";
     },
     deleteLink: ({ userId, environmentId }: Key) =>
       db.prepare("DELETE FROM links WHERE user_id = ? AND environment_id = ?").bind(userId, environmentId).run(),

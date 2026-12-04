@@ -243,7 +243,7 @@ Connect gives an environment a public hostname through a Cloudflare tunnel, on a
 
 **A rogue relay.** Clients and the CLI learn the Clerk host and client IDs from the relay's own `/v1/config`. A relay you didn't deploy can return the real relay's values and collect a genuine Clerk token when someone signs in through it, then use it at the real relay. Closing this needs tokens bound to the relay as their audience. Only point clients at a relay URL you deployed.
 
-**Who can sign up.** With no rate limits, anyone who can create an account on the Clerk instance can link environments, and each link creates a tunnel and a DNS record in the operator's Cloudflare account. Restrict sign-ups until limits exist; see [connect-setup.md](connect-setup.md).
+**Who can sign up.** Anyone who can create an account on the Clerk instance can link environments, and each link creates a tunnel and a DNS record in the operator's Cloudflare account. An account holds at most 4 links: the statement that creates a link refuses a fifth, so concurrent requests can't pass it, and no tunnel is made for a refused one. That bounds what one account can create, not how many accounts there are, and no request is rate limited. Restrict sign-ups to bound the accounts too; see [connect-setup.md](connect-setup.md). The limit is tested locally.
 
 **Idle tunnels, while reclaim is off.** By default the relay keeps tunnels whose connector has stopped. See [connect-setup.md](connect-setup.md) for turning reclaim on and what it costs.
 
