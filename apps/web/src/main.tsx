@@ -2,6 +2,7 @@ import { RouterProvider } from "@tanstack/react-router";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { startTheme } from "./hooks/useTheme.ts";
+import { platformKind } from "./platform.ts";
 import { AppAtomRegistryProvider } from "./rpc/atomRegistry.ts";
 import { router } from "./router.tsx";
 import { runtime } from "./runtime.ts";
@@ -10,12 +11,19 @@ import "@fontsource-variable/inter";
 import "./styles.css";
 
 startTheme();
-void runtime.load();
+const root = document.getElementById("root")!;
 
-createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <AppAtomRegistryProvider>
-      <RouterProvider router={router} />
-    </AppAtomRegistryProvider>
-  </StrictMode>,
-);
+// A config.json that's missing, unreachable or not as expected stops the app here, so a broken
+// deploy says why instead of showing an app that reaches nothing.
+if (platformKind === "refused") {
+  root.textContent = "runnerbox can't start: this site's config.json is missing, unreachable or not valid.";
+} else {
+  void runtime.load();
+  createRoot(root).render(
+    <StrictMode>
+      <AppAtomRegistryProvider>
+        <RouterProvider router={router} />
+      </AppAtomRegistryProvider>
+    </StrictMode>,
+  );
+}

@@ -1,6 +1,7 @@
-import { createHashHistory, createRootRoute, createRoute, createRouter, redirect } from "@tanstack/react-router";
+import { createBrowserHistory, createHashHistory, createRootRoute, createRoute, createRouter, redirect } from "@tanstack/react-router";
 import { AppShell } from "./components/AppShell.tsx";
 import { parseSearch } from "./lib/search.ts";
+import { platformKind } from "./platform.ts";
 import { FlakyTestsPage } from "./pages/FlakyTestsPage.tsx";
 import { MemoryPage } from "./pages/MemoryPage.tsx";
 import { NotificationPage } from "./pages/NotificationPage.tsx";
@@ -78,8 +79,9 @@ const routeTree = rootRoute.addChildren([
   createRoute({ getParentRoute: () => rootRoute, path: "/reviews/$owner/$name/$number", beforeLoad: ({ params }) => { throw redirect({ to: "/pulls/$owner/$name/$number", params, search: true }); } }),
 ]);
 
-// Hash history works the same from the Vite server, a browser, and the desktop app's bundled files.
-export const router = createRouter({ routeTree, history: createHashHistory() });
+// The hosted app has real paths, which its host answers with the app. Hash history works the same
+// from the Vite server and the desktop app's bundled files.
+export const router = createRouter({ routeTree, history: platformKind === "hosted" ? createBrowserHistory() : createHashHistory() });
 
 declare module "@tanstack/react-router" {
   interface Register {

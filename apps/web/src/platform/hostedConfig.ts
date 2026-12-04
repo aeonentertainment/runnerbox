@@ -1,0 +1,21 @@
+import * as Schema from "effect/Schema";
+
+const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+// HTTPS, or plain HTTP to a relay on this machine for trying the hosted app locally.
+const isRelayUrl = (value: string) => {
+  if (!URL.canParse(value)) return false;
+  const url = new URL(value);
+  const transport = url.protocol === "https:" || (url.protocol === "http:" && LOOPBACK.has(url.hostname));
+  return transport && url.username === "" && url.password === "";
+};
+
+// `config.json`, which the deploy writes beside the bundle: the one relay this hosted app signs in
+// to, fixed at deploy so nothing in the page can point it at another.
+export const HostedConfig = Schema.Struct({
+  relayUrl: Schema.String.check(Schema.makeFilter(isRelayUrl, { expected: "an https URL" })),
+});
+export type HostedConfig = typeof HostedConfig.Type;
+
+// Anything it doesn't expect, an unknown key included, decodes to nothing.
+export const decodeHostedConfig = Schema.decodeUnknownOption(HostedConfig, { onExcessProperty: "error" });

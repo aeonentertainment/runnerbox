@@ -1,4 +1,5 @@
-import { type ClientPlatform, readSavedEnvironments } from "@runnerbox/client-runtime";
+import type { ClientPlatform } from "@runnerbox/client-runtime";
+import { choosePlatform } from "./platform/choosePlatform.ts";
 
 declare global {
   interface Window {
@@ -7,28 +8,11 @@ declare global {
   }
 }
 
-const KEY = "runnerbox.environments";
-
-// A plain browser has no main process to keep tokens in, so they sit in this origin's local
-// storage, and there are no SSH routes. The desktop app replaces both.
-const browserPlatform: ClientPlatform = {
-  catalog: {
-    list: async () => {
-      try {
-        return readSavedEnvironments(JSON.parse(localStorage.getItem(KEY) ?? "[]"));
-      } catch {
-        return [];
-      }
-    },
-    save: async (environment) => {
-      const saved = (await browserPlatform.catalog.list()).filter((other) => other.environmentId !== environment.environmentId);
-      localStorage.setItem(KEY, JSON.stringify([...saved, environment]));
-    },
-    remove: async (environmentId) => {
-      const saved = (await browserPlatform.catalog.list()).filter((other) => other.environmentId !== environmentId);
-      localStorage.setItem(KEY, JSON.stringify(saved));
-    },
-  },
-};
-
-export const platform = window.runnerbox ?? browserPlatform;
+// Chosen once, before any module that reads the platform runs. Asking for JSON keeps Vite's dev
+// server from answering a missing file with the app's own page. Tests under plain Node import this
+// with a bridge and no Vite env, hence `?.`.
+export const { kind: platformKind, platform } = await choosePlatform(
+  window.runnerbox,
+  () => fetch(`${import.meta.env.BASE_URL}config.json`, { headers: { accept: "application/json" }, cache: "no-store", redirect: "error" }),
+  import.meta.env?.DEV === true,
+);
