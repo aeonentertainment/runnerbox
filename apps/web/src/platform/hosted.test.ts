@@ -5,7 +5,9 @@ import { verifyProof } from "@runnerbox/connect/dpop";
 import { TEST_GRANT, writeTestLink } from "@runnerbox/server/src/testing/connectGrant.ts";
 import { startTestServer } from "@runnerbox/server/src/testing/testServer.ts";
 import * as Effect from "effect/Effect";
+import { endHostedSession } from "./endHostedSession.ts";
 import { createHostedPlatform } from "./hosted.ts";
+import type { HostedSession } from "./hostedSession.ts";
 
 // The hosted platform against a real server, with the relay faked: its keys, its Clerk token and
 // what it leaves behind in the page.
@@ -81,6 +83,49 @@ test("a Connect session opens with the page's Clerk token and key, and neither t
     assert.deepEqual(storage.touched, []);
   } finally {
     storage.restore();
+    relay.restore();
+  }
+});
+
+// A runtime on the hosted platform, connected to the test server through the fake relay.
+async function connectedRuntime(session: HostedSession) {
+  const { environmentId, publicKey } = await Effect.runPromise(fetchProvenDescriptor(server.baseUrl));
+  const platform = createHostedPlatform({ relayUrl, session });
+  const runtime = createClientRuntime(platform);
+  await runtime.load();
+  await runtime.addConnectRoute({ environmentId, label: "example", environmentPublicKey: publicKey }, relayUrl);
+  const deadline = Date.now() + 5_000;
+  while (runtime.store.getState().connections[environmentId]?.status !== "connected" && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+  return { environmentId, platform, runtime };
+}
+
+test("a Connect session knows it only reads, whatever the machine was paired with", async () => {
+  const relay = fakeRelay((await Effect.runPromise(fetchProvenDescriptor(server.baseUrl))).environmentId);
+  try {
+    const { environmentId, runtime } = await connectedRuntime(signedIn);
+    const connection = runtime.store.getState().connections[environmentId];
+    assert.equal(connection?.status === "connected" ? connection.scopes.join(" ") : connection?.status, "history:read runners:read");
+    await runtime.remove(environmentId);
+  } finally {
+    relay.restore();
+  }
+});
+
+test("signing out closes every connection and forgets its machines, keys, Clerk session and app stores", async () => {
+  const relay = fakeRelay((await Effect.runPromise(fetchProvenDescriptor(server.baseUrl))).environmentId);
+  const signedOut: string[] = [];
+  try {
+    const { platform, runtime } = await connectedRuntime({ getToken: signedIn.getToken, signOut: async () => void signedOut.push("clerk") });
+    const connect = platform.connect;
+    assert.ok(connect);
+    const key = await connect.createProofKey();
+    await endHostedSession({ runtime, platform, clearStores: () => signedOut.push("stores") });
+    assert.deepEqual(runtime.store.getState().connections, {});
+    assert.deepEqual(runtime.store.getState().environments, []);
+    assert.deepEqual(await platform.catalog.list(), []);
+    await assert.rejects(connect.prove(key.keyId, { method: "GET", url: `${server.tunnelBaseUrl}/` }));
+    assert.deepEqual(signedOut, ["clerk", "stores"]);
+  } finally {
     relay.restore();
   }
 });

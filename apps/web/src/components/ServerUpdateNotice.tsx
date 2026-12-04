@@ -1,9 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { SavedEnvironment } from "@runnerbox/client-runtime";
+import { RPC_METHODS } from "@runnerbox/contracts";
 import { Link } from "@tanstack/react-router";
 import { X } from "lucide-react";
 import { useStore } from "zustand";
 import { useActiveEnvironment } from "../hooks/useEnvironment.ts";
+import { useMay } from "../hooks/useMay.ts";
 import { useServerCapabilityState } from "../hooks/useServerCapabilities.ts";
 import { answerOf } from "../lib/answer.ts";
 import type { RootSearch } from "../lib/search.ts";
@@ -23,8 +25,9 @@ export function useUpdateAccess(environment: SavedEnvironment) {
     const connection = state.connections[environment.environmentId];
     return connection?.status === "connected" ? connection.route : undefined;
   });
+  const may = useMay(environment.environmentId);
   if (route?.kind === "connect") return "Updating needs a device paired by address or SSH. Connect only reads.";
-  if (!environment.scopes.includes("access:write")) return "This device was paired without the right to manage the server, so it can't update it.";
+  if (!may(RPC_METHODS.serverUpdate)) return "This device was paired without the right to manage the server, so it can't update it.";
   return null;
 }
 

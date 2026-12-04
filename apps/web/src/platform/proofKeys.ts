@@ -21,5 +21,8 @@ export function proofKeys() {
       if (!key) throw new Error("That proof key is gone. Reconnect to make a new one.");
       return createProof(key, request);
     },
+    forget() {
+      keys.clear();
+    },
   };
 }
