@@ -191,6 +191,9 @@ importers:
         specifier: 5.0.16
         version: 5.0.16(@types/react@19.3.0)(react@19.3.1)(use-sync-external-store@1.7.0(react@19.3.1))
     devDependencies:
+      '@runnerbox/relay':
+        specifier: workspace:*
+        version: link:../../infra/relay
       '@runnerbox/server':
         specifier: workspace:*
         version: link:../server
