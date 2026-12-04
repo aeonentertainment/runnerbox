@@ -43,7 +43,13 @@ const checks = (own: string, other: string) => `
 failed=0
 check() { if eval "$2" >/dev/null 2>&1; then echo "ok ${own}: $1"; else echo "FAILED ${own}: $1"; failed=1; fi; }
 check "has its reserved address" 'ip -4 -o addr | grep -q "inet ${own}/"'
-check "GitHub is reachable" 'curl -fsS --max-time 10 https://api.github.com'
+# Any HTTP answer over verified HTTPS, a rate limit's 403 or 429 included, means the VM got
+# through its filter. No answer fails after one more try. Kept in step with vm.yml.
+if code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 --retry 1 --retry-all-errors --retry-max-time 25 https://api.github.com); then
+  echo "ok ${own}: GitHub is reachable (HTTP $code)"
+else
+  echo "FAILED ${own}: GitHub is reachable (curl exit $?)"; failed=1
+fi
 check "the gateway is blocked" '! curl -s --max-time 5 -o /dev/null http://${GATEWAY}:8080'
 check "the builder is blocked" '! timeout 5 bash -c "</dev/tcp/${BUILDER}/22"'
 check "the other job VM is blocked" '! timeout 5 bash -c "</dev/tcp/${other}/22"'
