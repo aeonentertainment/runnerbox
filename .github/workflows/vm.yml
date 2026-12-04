@@ -63,11 +63,21 @@ jobs:
           failed=0
           check() { if eval "$2" >/dev/null 2>&1; then echo "ok: $1"; else echo "FAILED: $1"; failed=1; fi; }
           blocked() { if curl -s --max-time 5 -o /dev/null "$2"; then echo "FAILED: reached $1"; failed=1; else echo "ok: $1 blocked"; fi; }
+          # Any HTTP answer over verified HTTPS, a rate limit's 403 or 429 included, means the VM got
+          # through its filter. No answer fails after one more try. Kept in step with job-vm-check.ts.
+          reaches() {
+            local code
+            if code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 --retry 1 --retry-all-errors --retry-max-time 25 "$2"); then
+              echo "ok: $1 (HTTP $code)"
+            else
+              echo "FAILED: $1 (curl exit $?)"; failed=1
+            fi
+          }
 
           check "kernel is 6.x ($(uname -r))" 'uname -r | grep -q "^6\."'
           check "ci can use Docker" 'docker version --format "{{.Server.Version}}"'
           check "swap is on" 'swapon --show | grep -q /swapfile'
-          check "GitHub is reachable" 'curl -fsS --max-time 10 https://api.github.com'
+          reaches "GitHub is reachable" https://api.github.com
           blocked "the gateway" http://192.168.122.1:8080
           blocked "the host's private address" "http://$HOST_IP:8080"
           blocked "link-local metadata" http://169.254.169.254/
@@ -97,7 +107,8 @@ jobs:
             printf "services:\n  hi:\n    image: busybox\n    command: echo compose-ok\n" > /tmp/compose.yml
             docker compose -f /tmp/compose.yml up --abort-on-container-exit > /tmp/compose.txt 2>&1
             grep -q compose-ok /tmp/compose.txt && echo "ok: docker compose inside the job"
-            docker run --rm curlimages/curl -fsS --max-time 15 -o /dev/null https://api.github.com && echo "ok: containers inside the job reach the internet"
+            # Any HTTP answer counts, as in the check from inside the VM.
+            docker run --rm curlimages/curl -sS --max-time 15 --retry 1 --retry-all-errors --retry-max-time 35 -o /dev/null https://api.github.com && echo "ok: containers inside the job reach the internet"
             # Compose services publish ports on the job container and call each other back through
             # host-gateway, the address of the inner bridge. That traffic stays inside the job.
             # (No apostrophes in these comments: they sit inside the single-quoted bash -c script.)
