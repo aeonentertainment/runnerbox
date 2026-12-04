@@ -12,7 +12,7 @@ function pool({ slots = 5, warm = 1, waiting = new Map<string, number>() as Map<
   const clock = { now: 0 };
   const state = { waiting };
   const made = createPool({ slots: () => slots, warm, kinds, demand: async () => state.waiting, now: () => clock.now });
-  return { pool: made, state, later: () => void (clock.now += 60_000) };
+  return { pool: made, state, later: (ms = 60_000) => void (clock.now += ms) };
 }
 
 test("each kind keeps its warm runners, plus one for each job waiting for its label", async () => {
@@ -50,6 +50,28 @@ test("together the kinds stay within the pool, and a full pool takes an idle run
   assert.equal(p.surplus("light", 1), false, "a runner on a job is never taken back");
   p.leave("light", 3);
   assert.equal(await p.admit("linux", 1), null);
+});
+
+test("a job queued for a label reaches a spare slot once the 2 seconds its last read is kept are up", async () => {
+  const { pool: p, state, later } = pool();
+  assert.equal(await p.admit("linux", 1), null);
+  state.waiting = new Map([["linux", 1]]);
+  later(1_000);
+  assert.match((await p.admit("linux", 2)) ?? "", /no job is waiting/, "the read a second ago still counts");
+  later(1_000);
+  assert.equal(await p.admit("linux", 2), null);
+});
+
+test("a runner admitted less than 30 seconds ago isn't given up to another kind, even when demand no longer counts its job", async () => {
+  const { pool: p, state, later } = pool({ slots: 3, waiting: new Map([["light", 2]]) });
+  for (const slot of [1, 2, 3]) assert.equal(await p.admit("light", slot), null);
+  state.waiting = new Map();
+  later(2_000);
+  assert.match((await p.admit("linux", 1)) ?? "", /pool's 3 slots/);
+  assert.equal(p.surplus("light", 3), false, "GitHub may not have handed it its job yet");
+  later(28_000);
+  assert.match((await p.admit("linux", 1)) ?? "", /pool's 3 slots/);
+  assert.equal(p.surplus("light", 3), true);
 });
 
 test("without demand, every kind may fill its own slots, so CI never drops to the warm runners", async () => {
