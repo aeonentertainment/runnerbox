@@ -25,6 +25,16 @@ export function createCatalog(directory: string, cipher: TokenCipher) {
     }
   };
 
+  // A token that won't decrypt, after the keychain was reset say, lists as none, which the runtime
+  // reports as a pairing to redo, rather than failing the whole list.
+  const opened = (sealed: string) => {
+    try {
+      return cipher.decrypt(sealed);
+    } catch {
+      return null;
+    }
+  };
+
   const writeStored = async (stored: ReadonlyArray<unknown>) => {
     const temporary = `${path}.tmp`;
     await writeFile(temporary, JSON.stringify(stored, null, 2), { mode: 0o600 });
@@ -41,7 +51,7 @@ export function createCatalog(directory: string, cipher: TokenCipher) {
         const environment = readSavedEnvironment(entry);
         if (environment === undefined) return [];
         const encrypted = typeof entry === "object" && entry !== null && "encrypted" in entry && entry.encrypted === true;
-        return [{ ...environment, token: environment.token !== null && encrypted ? cipher.decrypt(environment.token) : environment.token }];
+        return [{ ...environment, token: environment.token !== null && encrypted ? opened(environment.token) : environment.token }];
       });
     },
     async save(environment: SavedEnvironment) {

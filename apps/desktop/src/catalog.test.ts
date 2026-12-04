@@ -33,6 +33,42 @@ test("an environment a later build saved is kept as it was, and its neighbours k
   }
 });
 
+test("a token that won't decrypt lists its environment with no token, and the others as they are", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "runnerbox-catalog-"));
+  try {
+    const catalog = createCatalog(directory, {
+      available: () => true,
+      encrypt: (text) => `sealed:${text}`,
+      decrypt: (text) => {
+        if (!text.startsWith("sealed:")) throw new Error("Error while decrypting the ciphertext provided to safeStorage.decryptString.");
+        return text.slice(7);
+      },
+    });
+    const reset = { ...environment("from-an-old-keychain"), environmentId: "env-reset", encrypted: true };
+    await writeFile(join(directory, "environments.json"), JSON.stringify([reset, { ...environment("sealed:rbx_secret"), encrypted: true }]));
+    assert.deepEqual((await catalog.list()).map((saved) => [saved.environmentId, saved.token]), [["env-reset", null], ["env-paired", "rbx_secret"]]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("a save replaces an unreadable entry with its ID, and entries that aren't objects are kept but never listed", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "runnerbox-catalog-"));
+  try {
+    const catalog = createCatalog(directory, { available: () => true, encrypt: (text) => `sealed:${text}`, decrypt: (text) => text.replace(/^sealed:/, "") });
+    const twin = { ...environment("sealed:old"), routes: [{ kind: "future" }], encrypted: true };
+    const notObjects = [null, "example", 3, [twin]];
+    await writeFile(join(directory, "environments.json"), JSON.stringify([...notObjects, twin]));
+    assert.deepEqual(await catalog.list(), []);
+
+    await catalog.save(environment("rbx_secret"));
+    assert.deepEqual(JSON.parse(await readFile(join(directory, "environments.json"), "utf8")), [...notObjects, { ...environment("sealed:rbx_secret"), encrypted: true }]);
+    assert.deepEqual((await catalog.list()).map((saved) => saved.token), ["rbx_secret"]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("a token is never written in the clear: without a keychain it isn't saved at all", async () => {
   const directory = await mkdtemp(join(tmpdir(), "runnerbox-catalog-"));
   try {
