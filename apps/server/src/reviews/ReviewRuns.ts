@@ -25,6 +25,7 @@ import type { TurnAccount } from "../threads/provider/ProviderAdapter.ts";
 import { type FileLines, fetchCommits, type GitResult, type Listed, listPaths, type Matches, MAX_READ_LINES, readLines, searchLines } from "./gitObjects.ts";
 import { pullDiff } from "./pullDiff.ts";
 import { type PullToReview, pullToReview } from "./pullRequests.ts";
+import { readBrief, unreadBrief } from "./reviewBrief.ts";
 import { reviewableDiff } from "./reviewableDiff.ts";
 import { findingComment, reviewComment } from "./reviewComment.ts";
 import { anchorOf, commentableLines } from "./diffLines.ts";
@@ -34,8 +35,9 @@ import * as Reviews from "./Reviews.ts";
 import * as ReviewMemory from "./ReviewMemory.ts";
 import * as ReviewStore from "./ReviewStore.ts";
 
-// Runs a review: fetches the pull request's head commit into a bare repository on this machine,
-// gives a Claude turn the diff and tools that read that commit, and keeps what it hands in. The
+// Runs a review: fetches the pull request's head and base commits into a bare repository on this
+// machine, gives a Claude turn the diff, the repository's brief from the base (reviewBrief.ts) and
+// tools that read the head commit, and keeps what it hands in. The
 // agent gets no checkout, no shell and none of runnerbox's other tools. A finished review is posted
 // on the pull request as one comment, under the owner's sign-in, on a repository the owner turned
 // that on for; the agent never writes to GitHub itself. One review runs at a time; the rest wait
@@ -223,6 +225,11 @@ const make = Effect.gen(function* () {
       const dir = codeDir(pull.repo);
       // Stopping the review ends git too, so it never outlives the review holding the repository's locks or the token.
       yield* Effect.promise((signal) => fetchCommits(dir, `${gitBase}/${pull.repo}.git`, token, [pull.headSha], signal)).pipe(Effect.flatMap(gitFailure));
+      // The base commit too, for the repository's brief, which is read there and never at the head.
+      // Without it the review still runs, without the brief, and says so.
+      const base = yield* Effect.promise((signal) => fetchCommits(dir, `${gitBase}/${pull.repo}.git`, token, [pull.baseSha], signal));
+      const brief = base.ok ? yield* Effect.promise((signal) => readBrief(dir, pull.baseSha, signal)) : unreadBrief(pull.baseSha, "Couldn't fetch the base commit.");
+      if (brief !== null) yield* keep(run, { brief: { commit: brief.commit, files: brief.files.map((file) => file.name), cut: brief.cut } });
       const diff = yield* Effect.promise(() => pullDiff(config.apiBase, pull.repo, pull.baseSha, pull.headSha, token));
       if (diff.kind === "too_large") return yield* new ReviewFailed({ why: TOO_LARGE });
       if (diff.kind === "error") return yield* new ReviewFailed({ why: `Couldn't get the diff from GitHub: ${diff.message}.` });
@@ -237,8 +244,8 @@ const make = Effect.gen(function* () {
       let costUsd: number | null = null;
       const turn = yield* claude
         .runTurn({
-          systemPrompt: reviewSystemPrompt(rules, yield* memory.rulesOf(pull.repo)),
-          prompt: reviewPrompt(pull, shown.diff),
+          systemPrompt: reviewSystemPrompt(rules, yield* memory.rulesOf(pull.repo), brief !== null && brief.files.length > 0),
+          prompt: reviewPrompt(pull, shown.diff, brief),
           images: [],
           mcp: { url: `${yield* endpoint.baseUrl}/mcp`, token: grant.token },
           reproduce: false,

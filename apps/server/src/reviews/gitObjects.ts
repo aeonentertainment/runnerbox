@@ -89,7 +89,30 @@ export async function readLines(dir: string, commit: string, path: string, from:
   return fine({ path, from: first, to: last, total: all.length, lines: all.slice(first - 1, last).map((text, index) => ({ line: first + index, text: text.slice(0, MAX_LINE_CHARS) })) });
 }
 
-export type Matches = { readonly matches: ReadonlyArray<{ readonly path: string; readonly line: number; readonly text: string }>; readonly more: boolean };
+// The names of the files directly in one directory at one commit, without reading the rest of the
+// tree, so a large repository costs no more than a small one. A directory that isn't there has none.
+export async function listDirectory(dir: string, commit: string, path: string, signal?: AbortSignal): Promise<GitResult<ReadonlyArray<string>>> {
+  if (!COMMIT_ID.test(commit) || path.includes("\0")) return failed("That isn't a directory in the repository.");
+  const listed = await git(dir, ["ls-tree", "-z", commit, "--", `${path}/`], { signal, maxBytes: MAX_LIST_BYTES });
+  if (listed.code !== 0) return failed("Couldn't list the directory in this commit.");
+  // Each entry is `<mode> <type> <id>\t<path>`; only plain files count, not directories, links or submodules.
+  return fine(listed.stdout.split("\0").flatMap((entry) => {
+    const match = /^100\d{3} blob [0-9a-f]+\t(.+)$/s.exec(entry);
+    return match?.[1] === undefined ? [] : [match[1].slice(path.length + 1)];
+  }));
+}
+
+// One file's text at one commit, its first `maxChars` characters, and whether it had more.
+export async function readText(dir: string, commit: string, path: string, maxChars: number, signal?: AbortSignal): Promise<GitResult<{ readonly text: string; readonly cut: boolean }>> {
+  if (!COMMIT_ID.test(commit) || path.includes("\0")) return failed("That isn't a path in the repository.");
+  const shown = await git(dir, ["cat-file", "blob", `${commit}:${path}`], { signal });
+  // A file past what git is let to hand over is cut like any other long one.
+  if (shown.code !== 0 && shown.code !== "too_big") return failed(`No file at ${path} in this commit.`);
+  if (shown.stdout.slice(0, 8000).includes("\0")) return failed("That file isn't text.");
+  return fine({ text: shown.stdout.slice(0, maxChars).toWellFormed(), cut: shown.code === "too_big" || shown.stdout.length > maxChars });
+}
+
+export type Matches = {readonly matches: ReadonlyArray<{ readonly path: string; readonly line: number; readonly text: string }>; readonly more: boolean };
 
 // Lines matching a POSIX extended regular expression at one commit, in text files, optionally only
 // in paths matching a glob.

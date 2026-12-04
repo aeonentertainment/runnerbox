@@ -101,6 +101,9 @@ export const Review = Schema.Struct({
   summary: Schema.optionalKey(Schema.String),
   flow: Schema.optionalKey(Schema.Array(ReviewFlowStep)),
   problem: Schema.NullOr(Schema.String),
+  // The repository's own brief it was told: the files of `.runnerbox/review/` used, read at the
+  // base commit, and what was cut or left out, in the server's words. Left out when the repository has none.
+  brief: Schema.optionalKey(Schema.Struct({ commit: Schema.String, files: Schema.Array(Schema.String), cut: Schema.Array(Schema.String) })),
   // The comment it was posted as on the pull request, when it was.
   comment: Schema.optionalKey(Schema.Struct({ id: Schema.Int, url: Schema.String })),
   // The findings it left on their lines, by priority, path and title, so a later review of the
