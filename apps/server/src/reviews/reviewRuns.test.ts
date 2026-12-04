@@ -50,10 +50,11 @@ const forkHead = (index: number) => (0x1000 + index).toString(16).padStart(40, "
 // with 403, as to an App without the permission, under `statusRefused`, and fails with 502 under
 // `statusDown`; `statusAsks` counts the statuses asked for, taken or not. `onDiff` runs when a
 // review asks for its diff. The App is installed on owner/other too, with nothing open there.
-// `listed` counts the times owner/name's open pull requests are listed. It answers only the
+// `listed` counts the times owner/name's open pull requests are listed, and `updatedAt` is when 7
+// last changed. It answers only the
 // signed-in user's token.
 async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
-  const script = { head: code.headSha, base: code.baseSha, baseRef: "main", openedAt: "2020-01-01T10:00:00Z", draft: false, bot: false, fork: false, twin: null as string | null, forks: 0, commentGone: false, statusRefused: false, statusDown: false, statusAsks: 0, onDiff: null as (() => void) | null, listed: 0 };
+  const script = { head: code.headSha, base: code.baseSha, baseRef: "main", openedAt: "2020-01-01T10:00:00Z", draft: false, bot: false, fork: false, twin: null as string | null, forks: 0, commentGone: false, statusRefused: false, statusDown: false, statusAsks: 0, onDiff: null as (() => void) | null, listed: 0, updatedAt: "2020-01-02T10:00:00Z" };
   // Every comment written to pull request 7, as GitHub would see them: made, or rewritten by its ID.
   const comments: Array<{ readonly wrote: string; readonly body: string }> = [];
   // Every review left on pull request 7's lines, as sent.
@@ -62,7 +63,7 @@ async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
   const statuses: Array<{ readonly sha: string; readonly state: string; readonly context: string; readonly description: string; readonly target_url?: string }> = [];
   const server = createServer((request, response) => {
     const path = request.url ?? "";
-    const pull = { number: 7, title: "A job whose runner is gone waits again", state: "open", body: "It stayed assigned.", draft: script.draft, user: { login: script.bot ? "helper[bot]" : "someone" }, head: { ref: "fix/queue-gone-runner", sha: script.head, repo: { full_name: script.fork ? "someone/name" : "owner/name" } }, base: { ref: script.baseRef, sha: script.base }, additions: 7, deletions: 3, changed_files: 1, created_at: script.openedAt, updated_at: "2020-01-02T10:00:00Z" };
+    const pull = { number: 7, title: "A job whose runner is gone waits again", state: "open", body: "It stayed assigned.", draft: script.draft, user: { login: script.bot ? "helper[bot]" : "someone" }, head: { ref: "fix/queue-gone-runner", sha: script.head, repo: { full_name: script.fork ? "someone/name" : "owner/name" } }, base: { ref: script.baseRef, sha: script.base }, additions: 7, deletions: 3, changed_files: 1, created_at: script.openedAt, updated_at: script.updatedAt };
     const json = (status: number, body: unknown) => void response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
     if (request.headers.authorization !== `Bearer ${USER_TOKEN}`) return json(401, {});
     const rewrites = /^\/repos\/owner\/name\/issues\/comments\/(\d+)$/.exec(path);
@@ -149,7 +150,15 @@ async function start(steps: ReadonlyArray<FakeStep>, files: Parameters<typeof ma
     }
     throw new Error("The review never ended.");
   };
-  return { code, github, provider, server, session, ended, close: () => Promise.all([server.close(), github.close(), rm(root, { recursive: true, force: true })]) };
+  // Delivers pull request 7's events from `relay` one after another, as a push sends a burst of them.
+  const burst = async (repository: string, actions: ReadonlyArray<PullAction>) => {
+    if (relay === undefined) throw new Error("Events need a relay.");
+    for (const action of actions) {
+      const event: GitHubEvent = { _tag: "pullRequest", installationId: 11, repository, private: true, action, number: 7, headSha: github.script.head, baseRef: "main", draft: false, author: "someone", headIsFork: false };
+      assert.equal((await relay.deliver(server.tunnelBaseUrl, await relay.sign(event))).status, 202);
+    }
+  };
+  return { code, github, provider, server, session, ended, burst, close: () => Promise.all([server.close(), github.close(), rm(root, { recursive: true, force: true })]) };
 }
 
 test("a review reads the pull request's commit through its own tools, and what it hands in is kept on the server", async () => {
@@ -506,23 +515,25 @@ test("a fork's pull request opened on a commit already reviewed into the same ba
   }
 });
 
-test("a status GitHub fails to set is asked for again after a wait that grows with each failure, and one it took isn't asked for again", async () => {
-  const { github, server, session, close } = await start(REVIEW_SCRIPT);
+test("a burst of pull request events doesn't ask again for a status GitHub failed to set before its wait is out", async () => {
+  const relay = await startStandInRelay();
+  const { github, server, session, burst, close } = await start(REVIEW_SCRIPT, {}, relay);
   try {
     await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
     github.script.fork = true;
     github.script.statusDown = true;
-    // Asked on the 1st pass, then after waiting out 1, 2 and 4 passes: the 3rd, 6th and 11th.
-    const asked: number[] = [];
-    for (let pass = 1; pass <= 12; pass += 1) {
-      if (pass === 11) github.script.statusDown = false;
-      await server.checkReviews();
-      asked.push(github.script.statusAsks);
-    }
-    assert.deepEqual(asked, [1, 1, 2, 2, 2, 3, 3, 3, 3, 3, 4, 4]);
-    assert.deepEqual(github.statuses.map(({ state }) => state), ["error"]);
+    await server.checkReviews();
+    assert.equal(github.script.statusAsks, 1);
+    // The event's pass, and two more right after it, all inside the first failure's minute.
+    const listed = github.script.listed;
+    await burst("owner/name", ["synchronize", "synchronize", "synchronize"]);
+    await until(() => github.script.listed === listed + 1);
+    await server.checkReviews();
+    await server.checkReviews();
+    assert.equal(github.script.statusAsks, 1);
   } finally {
     await close();
+    await relay.close();
   }
 });
 
@@ -536,19 +547,19 @@ test("a repository where GitHub refuses every status, as it does an App without 
     await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
     github.script.fork = true;
     github.script.statusRefused = true;
-    // Refused on the 1st pass and again on the 3rd, then never asked.
-    const asked: number[] = [];
-    for (let pass = 1; pass <= 8; pass += 1) {
-      await server.checkReviews();
-      asked.push(github.script.statusAsks);
-    }
-    assert.deepEqual(asked, [1, 1, 2, 2, 2, 2, 2, 2]);
+    // Refused on the first pass, then for the review's own status, which goes out at once.
+    await server.checkReviews();
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    assert.match((await ended()).statusProblem ?? "", /Commit statuses: Read and write/);
+    await server.checkReviews();
     assert.match((await problem()) ?? "", /^GitHub refuses the RunnerBox review statuses on owner\/name, .*Commit statuses: Read and write\.$/);
-    // A review's own status isn't asked for there either, and the review says why.
+    // From then on neither a pass nor a review asks.
+    const asked = github.script.statusAsks;
+    await server.checkReviews();
     await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
     assert.match((await ended()).statusProblem ?? "", /Commit statuses: Read and write/);
     await new Promise((resolve) => setTimeout(resolve, 200));
-    assert.equal(github.script.statusAsks, 2);
+    assert.equal(github.script.statusAsks, asked);
 
     // The owner grants it, then turns the status off and on: it's asked at once, and taken.
     github.script.statusRefused = false;
@@ -589,24 +600,28 @@ test("a review whose pull request moved to another base while it ran answers onl
   }
 });
 
-test("a pass sets at most 30 statuses and leaves the rest for the next, over every page of open pull requests", async () => {
-  const { code, github, server, session, close } = await start(REVIEW_SCRIPT);
+test("passes set at most 30 statuses a minute, however many pull request events run them, over every page of open pull requests", async () => {
+  const relay = await startStandInRelay();
+  const { code, github, server, session, burst, close } = await start(REVIEW_SCRIPT, {}, relay);
   try {
     await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
     // 120 forks' pull requests beside 7: two pages of 100.
     github.script.forks = 120;
-    const counts: number[] = [];
-    for (let pass = 1; pass <= 6; pass += 1) {
-      await server.checkReviews();
-      counts.push(github.statuses.length);
-    }
-    assert.deepEqual(counts, [30, 60, 90, 120, 121, 121]);
-    const set = new Set(github.statuses.map(({ sha }) => sha));
-    assert.equal(set.size, 121);
-    // The last pull request listed, on the second page, has its status, and so does 7.
-    assert.ok(set.has(forkHead(119)) && set.has(code.headSha));
+    await server.checkReviews();
+    assert.equal(github.statuses.length, 30);
+    const listed = github.script.listed;
+    await burst("owner/name", ["opened", "synchronize"]);
+    await until(() => github.script.listed === listed + 1);
+    await server.checkReviews();
+    assert.equal(github.statuses.length, 30);
+    // Every page was read: the last pull request listed, on the second page, is in the view.
+    const view = await session(["history:read"], (client) => client["reviews.status"]());
+    assert.ok(Exit.isSuccess(view));
+    const heads = new Set(view.value.pulls.map((pull) => pull.headSha));
+    assert.ok(heads.has(forkHead(119)) && heads.has(code.headSha) && heads.size === 121);
   } finally {
     await close();
+    await relay.close();
   }
 });
 
@@ -733,11 +748,9 @@ test("a pull request opened after reviews were turned on is reviewed unasked, un
   }
 });
 
-test("a pull request event from the linked relay runs the pass at once: a burst runs one, and one for a repository without reviews runs none", async () => {
+test("a pull request event from the linked relay runs the pass at once and again once the push is quiet: a burst runs one, and one for a repository without reviews runs none", async () => {
   const relay = await startStandInRelay();
-  const { code, github, server, session, ended, close } = await start(REVIEW_SCRIPT, {}, relay);
-  const event = (repository: string, action: PullAction): GitHubEvent => ({ _tag: "pullRequest", installationId: 11, repository, private: true, action, number: 7, headSha: code.headSha, baseRef: "main", draft: false, author: "someone", headIsFork: false });
-  const send = async (repository: string, action: PullAction) => assert.equal((await relay.deliver(server.tunnelBaseUrl, await relay.sign(event(repository, action)))).status, 202);
+  const { code, github, provider, server, session, ended, burst, close } = await start(REVIEW_SCRIPT, {}, relay);
   try {
     await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
     // owner/other has reviews on long enough to be subscribed, then off.
@@ -746,20 +759,25 @@ test("a pull request event from the linked relay runs the pass at once: a burst 
     assert.deepEqual(relay.subscribed.at(-1)?.repositories, ["owner/name", "owner/other"]);
     await session(ALL_SCOPES, (client) => client["reviews.setRepo"]({ repo: "owner/other", review: false }));
     const before = github.script.listed;
-    await send("owner/other", "opened");
+    await burst("owner/other", ["opened"]);
     await new Promise((resolve) => setTimeout(resolve, 1500));
     assert.equal(github.script.listed, before);
 
-    // Pull request 7 opens after reviews were turned on: a burst of three events, one pass.
+    // Pull request 7 opens after reviews were turned on, pushed to 57 seconds ago: a burst of three
+    // events runs one pass, which finds it still settling and sets nothing going.
     github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
-    await send("owner/name", "opened");
-    await send("owner/name", "reopened");
-    await send("owner/name", "synchronize");
+    github.script.updatedAt = new Date(Date.now() - 57_000).toISOString();
+    await burst("owner/name", ["opened", "reopened", "synchronize"]);
+    await until(() => github.script.listed === before + 1);
+    await until(() => github.statuses.length === 1);
+    assert.deepEqual([provider.inputs.length, github.statuses[0]?.state], [0, "pending"]);
+
+    // Once the push has been quiet for the minute, one more pass reviews it, well before the next minute's poll.
     const review = await ended();
     assert.deepEqual([review.headSha, review.state], [code.headSha, "done"]);
     await until(() => github.statuses.at(-1)?.state === "failure");
-    assert.deepEqual(github.statuses.map(({ state }) => state), ["pending", "failure"]);
-    assert.equal(github.script.listed, before + 1);
+    assert.deepEqual(github.statuses.map(({ state }) => state), ["pending", "pending", "failure"]);
+    assert.equal(github.script.listed, before + 2);
   } finally {
     await close();
     await relay.close();

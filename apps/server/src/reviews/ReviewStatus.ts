@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -18,11 +19,13 @@ import { statusContext } from "./statusContext.ts";
 
 // Commits whose last status is remembered. Past this the oldest are forgotten, which costs at most a repeat.
 const REMEMBERED = 5000;
-// GitHub is asked for at most this many statuses a pass, so a first pass over many open pull
-// requests, or one after a restart, spreads over the next passes.
-const POSTS_PER_PASS = 30;
-// A status GitHub didn't take waits 1, 2, 4, then at most 16 passes before it's asked again.
-const MOST_PASSES_WAITED = 16;
+// Passes ask GitHub for at most this many statuses a minute, so a first pass over many open pull
+// requests, or one after a restart, spreads over the next minutes. Counted by time, not by pass,
+// since pull request events run passes as often as every few seconds.
+const POSTS_PER_MINUTE = 30;
+const MINUTE_MS = 60_000;
+// A status GitHub didn't take waits 1, 2, 4, then at most 16 minutes before a pass asks again.
+const LONGEST_WAIT_MS = 16 * MINUTE_MS;
 // GitHub answers 403 to an App without Commit statuses: Read and write. A repository where every
 // head the pass has a word on was refused that way this many times in a row isn't asked again
 // until the server restarts, its sign-in changes, or which repositories have the status on changes.
@@ -60,14 +63,15 @@ const make = Effect.gen(function* () {
   const words = new Map<string, Word>();
   // What GitHub took last for each context on a commit, by `targetOf`; only what it really took.
   const given = new Map<string, { readonly target: Target; readonly said: string; readonly state: CommitStatus["state"] }>();
-  // Contexts GitHub refused or didn't answer for: how often in a row, and the last pass that waits.
+  // Contexts GitHub refused or didn't answer for: how often in a row, and until when they wait.
   const waiting = new Map<string, { readonly failures: number; readonly until: number }>();
+  // When passes last asked GitHub for a status, within the last minute.
+  let sent: ReadonlyArray<number> = [];
   // Contexts GitHub answered 403 for, and how often in a row.
   const refusals = new Map<string, number>();
   const stopped = new Set<string>();
   // The sign-in and the repositories with the status on, as of the last pass.
   let asked = "";
-  let passes = 0;
 
   const wanted = (target: Target) => {
     const key = targetOf(target);
@@ -92,7 +96,7 @@ const make = Effect.gen(function* () {
       else refusals.delete(key);
       if (reply.kind !== "ok") {
         const failures = (waiting.get(key)?.failures ?? 0) + 1;
-        waiting.set(key, { failures, until: passes + Math.min(2 ** (failures - 1), MOST_PASSES_WAITED) });
+        waiting.set(key, { failures, until: (yield* Clock.currentTimeMillis) + Math.min(2 ** (failures - 1) * MINUTE_MS, LONGEST_WAIT_MS) });
         return false;
       }
       waiting.delete(key);
@@ -115,7 +119,7 @@ const make = Effect.gen(function* () {
 
   const settle = (token: string, open: ReadonlyArray<Head>, on: (repo: string) => boolean) =>
     Effect.gen(function* () {
-      passes += 1;
+      const at = yield* Clock.currentTimeMillis;
       const now = [token, ...new Set(open.map((head) => head.repo).filter(on))].join("\n");
       if (now !== asked) stopped.clear();
       asked = now;
@@ -129,8 +133,11 @@ const make = Effect.gen(function* () {
       for (const [key, last] of given) if (last.state === "pending" && !on(last.target.repo)) due.set(key, { target: last.target, status: TURNED_OFF });
       for (const key of waiting.keys()) if (!due.has(key)) waiting.delete(key);
       for (const key of refusals.keys()) if (!due.has(key)) refusals.delete(key);
-      const sends = [...due].filter(([key, { target, status }]) => !stopped.has(target.repo) && given.get(key)?.said !== JSON.stringify(status) && (waiting.get(key)?.until ?? 0) < passes);
-      yield* Effect.forEach(sends.slice(0, POSTS_PER_PASS), ([, { target, status }]) => post(target, token, status), { discard: true });
+      const sends = [...due].filter(([key, { target, status }]) => !stopped.has(target.repo) && given.get(key)?.said !== JSON.stringify(status) && (waiting.get(key)?.until ?? 0) <= at);
+      sent = sent.filter((time) => at - time < MINUTE_MS);
+      const room = sends.slice(0, Math.max(0, POSTS_PER_MINUTE - sent.length));
+      sent = [...sent, ...room.map(() => at)];
+      yield* Effect.forEach(room, ([, { target, status }]) => post(target, token, status), { discard: true });
       const byRepo = Map.groupBy(due, ([, { target }]) => target.repo);
       for (const [repo, entries] of byRepo) if (entries.every(([key]) => (refusals.get(key) ?? 0) >= FORBIDDEN_TIMES)) stopped.add(repo);
     });

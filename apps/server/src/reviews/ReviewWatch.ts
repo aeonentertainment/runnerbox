@@ -3,6 +3,7 @@ import type { GitHubEvent, Review, ReviewError, ReviewsView } from "@runnerbox/c
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -14,7 +15,7 @@ import { writeFileAtomic } from "../config/atomicWrite.ts";
 import * as ServerPaths from "../config/ServerPaths.ts";
 import * as GitHub from "../github/GitHub.ts";
 import * as GitHubEvents from "../github/GitHubEvents.ts";
-import { autoBudget, type ListedPull, reviewOf, whyNotReviewed } from "./autoReview.ts";
+import { autoBudget, type ListedPull, QUIET_MS, reviewOf, whyNotReviewed } from "./autoReview.ts";
 import { type CommitStatus, DAY_LIMIT, refusedStatus, settledStatus, skippedStatus } from "./pullStatus.ts";
 import * as ReviewRuns from "./ReviewRuns.ts";
 import * as Reviews from "./Reviews.ts";
@@ -27,7 +28,7 @@ import * as ReviewStore from "./ReviewStore.ts";
 // `.server/review-auto.json`, so the day's limit holds across restarts. On a repository that posts
 // with its status on, every head it doesn't start a review of gets the status pullStatus.ts says,
 // so a branch rule requiring it is never left waiting. A pull request event from the linked relay
-// runs the pass early.
+// runs the pass early, and once more when the push it announced has been quiet long enough to review.
 
 const CHECK_EVERY = "1 minute";
 // A burst of events, such as a push that opens a pull request, runs one pass once they've been quiet
@@ -35,6 +36,8 @@ const CHECK_EVERY = "1 minute";
 // read GitHub faster than that.
 const EVENT_QUIET = "1 second";
 const EVENT_GAP = "5 seconds";
+// How long after a push has been quiet for QUIET_MS its repository's pass runs, so the pass is sure to find it quiet.
+const AFTER_QUIET_MS = 1_000;
 const StartsFile = Schema.Struct({ v: Schema.Literal(1), started: Schema.Array(Schema.String) });
 const decodeFile = Schema.decodeUnknownOption(Schema.fromJsonString(StartsFile));
 
@@ -74,7 +77,10 @@ const make = Effect.gen(function* () {
     return autoBudget(yield* started, yield* Clock.currentTimeMillis, limits.autoPerDay);
   });
 
+  // One pass. Returns, for each repository with a head still being pushed to, when the last of
+  // them will have been quiet long enough to review.
   const pass = Effect.gen(function* () {
+    const settling = new Map<string, number>();
     const { pulls, since, rules } = yield* reviews.open;
     const settings = yield* reviews.settings;
     const token = (yield* github.reach.pipe(Effect.orElseSucceed(() => null)))?.token ?? null;
@@ -101,6 +107,7 @@ const make = Effect.gen(function* () {
           return;
         }
         const why = whyNotReviewed(pull, { since: since[pull.repo], reviews: kept, now, rules });
+        if (why === "settling") settling.set(pull.repo, Math.max(settling.get(pull.repo) ?? 0, Date.parse(pull.updatedAt) + QUIET_MS));
         if (why !== null) return yield* mark(pull, skippedStatus(why));
         const { recent, room } = yield* budget;
         if (!room) return yield* mark(pull, DAY_LIMIT);
@@ -116,9 +123,11 @@ const make = Effect.gen(function* () {
     // One pull request whose reviews can't be read is left for the next pass, not the rest with it.
     yield* Effect.forEach(loaded, ([pull, kept]) => (Option.isSome(kept) ? consider(pull, kept.value).pipe(Effect.ignore) : Effect.void), { discard: true });
     if (token !== null) yield* statuses.settle(token, pulls.filter((pull) => pull.headSha !== "").map(headOf), on);
+    return settling;
   });
   // A pass that fails, with GitHub down or a file unreadable, is tried again in a minute.
-  const check = checking.withPermits(1)(pass.pipe(Effect.ignore));
+  const passing = checking.withPermits(1)(pass.pipe(Effect.orElseSucceed((): ReadonlyMap<string, number> => new Map())));
+  const check = Effect.asVoid(passing);
 
   // A repository GitHub refuses every status on is named where the view says what's wrong, unless
   // something else already is, such as GitHub not answering.
@@ -139,6 +148,29 @@ const make = Effect.gen(function* () {
   // A pull request event the relay forwards for a repository with reviews on runs the same pass
   // soon, rather than at the next minute. It's only a hint: the pass reads everything from GitHub
   // again, so an event that's wrong or never comes costs nothing but the wait.
+  // A push is reviewed only once it has been quiet for a minute, so the pass an event runs usually
+  // finds its head still settling. For each repository where it does, one more pass is set for when
+  // that wait ends: one timer a repository, which a newer event for it cancels and the pass it runs
+  // replaces, and which ends with the server.
+  const scope = yield* Effect.scope;
+  const timers = new Map<string, Fiber.Fiber<void>>();
+  const cancel = (repo: string) =>
+    Effect.suspend(() => {
+      const timer = timers.get(repo);
+      timers.delete(repo);
+      return timer === undefined ? Effect.void : Fiber.interrupt(timer);
+    });
+  const later = (repo: string, at: number) =>
+    Effect.gen(function* () {
+      yield* cancel(repo);
+      const wait = Math.max(0, at - (yield* Clock.currentTimeMillis)) + AFTER_QUIET_MS;
+      const timer: Fiber.Fiber<void> = yield* Effect.sleep(`${wait} millis`).pipe(
+        Effect.andThen(Effect.sync(() => (timers.get(repo) === timer ? void timers.delete(repo) : undefined))),
+        Effect.andThen(check),
+        Effect.forkIn(scope),
+      );
+      timers.set(repo, timer);
+    });
   const reviewing = (event: GitHubEvent) =>
     event._tag !== "pullRequest"
       ? Effect.succeed(false)
@@ -146,11 +178,18 @@ const make = Effect.gen(function* () {
           Effect.map((settings) => settings.repos.some((repo) => repo.toLowerCase() === event.repository.toLowerCase())),
           Effect.orElseSucceed(() => false),
         );
+  const repoOf = (event: GitHubEvent) => (event._tag === "pullRequest" ? event.repository.toLowerCase() : "");
   yield* Effect.forkScoped(
     events.events.pipe(
       Stream.filterEffect(reviewing),
+      Stream.tap((event) => cancel(repoOf(event))),
       Stream.debounce(EVENT_QUIET),
-      Stream.runForEach(() => check.pipe(Effect.andThen(Effect.sleep(EVENT_GAP)))),
+      Stream.runForEach(() =>
+        passing.pipe(
+          Effect.flatMap((settling) => Effect.forEach(settling, ([repo, at]) => later(repo.toLowerCase(), at), { discard: true })),
+          Effect.andThen(Effect.sleep(EVENT_GAP)),
+        ),
+      ),
     ),
   );
   yield* Effect.forkScoped(check.pipe(Effect.repeat(Schedule.spaced(CHECK_EVERY))));
