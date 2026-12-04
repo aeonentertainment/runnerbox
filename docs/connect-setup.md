@@ -189,7 +189,7 @@ If the relay removed the link without the machine, the machine finds out on its 
 
 ## 7. Connect from the desktop app
 
-In Settings, Environments, under Runnerbox Connect, enter the relay URL and sign in. (An app with no environment saved yet opens on the same section.) Linked environments are listed; Add saves one. A session made through Connect reads history and runner state only, and can't create pairing codes. To manage access, pair over loopback or SSH.
+In Settings, Environments, under Runnerbox Connect, enter the relay URL and sign in. (An app with no environment saved yet opens on the same section.) Linked environments are listed; Add saves one. A session made through Connect reads history and runner state. An organization admin's, or yours on your own link, can also change review settings and memory for repositories in the GitHub accounts the machine's owner approved, unless the machine was linked with `--members-only`. Nothing else, so no session through Connect creates pairing codes. To manage access, pair over loopback or SSH.
 
 To reach your machines from a browser as well, host the web app: [web-setup.md](web-setup.md) has the steps.
 

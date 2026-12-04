@@ -1,6 +1,6 @@
 # Hosting the web app
 
-The hosted web app is the same UI as the desktop app, served from a hostname of your own, such as `app.example.com`. A person signs in with Clerk in the page, the page asks the relay for their linked machines, and it connects to each one through its tunnel with a Connect session, which only reads. It keeps no server token, key or machine list in the browser's storage.
+The hosted web app is the same UI as the desktop app, served from a hostname of your own, such as `app.example.com`. A person signs in with Clerk in the page, the page asks the relay for their linked machines, and it connects to each one through its tunnel with a Connect session. A member's session reads; an organization admin's, or a person's on their own link, can also change review settings and memory within the bounds the machine's owner set, and nothing else. It keeps no server token, key or machine list in the browser's storage.
 
 Nothing in this repo deploys it. Nightly and stable releases carry the bundle as `runnerbox-web.tar.gz` with its `.sha256` and, once the repository signs releases, its `.sig`; these are the steps to host it on Cloudflare (Workers static assets, no Worker code), in order. Every value that looks like `example.com`, `example.net` or `<...>` is a placeholder for your own.
 
@@ -64,7 +64,7 @@ node src/prepare.ts --artifact runnerbox-web.tar.gz --version <version> \
   --out site
 ```
 
-`<version>` is the tag without its `v`. Before unpacking anything, it checks the archive against its sha256, and the signature against `release-keys.json` in this checkout, for that version. So the checkout must be at the release's tag. A release's signature covers this one file, so `runnerbox.js.sig` can't stand in for it. It then reads every entry itself, without `tar`, and refuses the archive if any entry is:
+`<version>` is the tag without its `v`. Before unpacking anything, it checks the archive against its sha256, and the signature against `release-keys.json` in this checkout, for that version. So the checkout must be at the release's tag. A release's signature covers this one file, so `runnerbox.js.sig` can't stand in for it. Any signed release passes, an older one included: nothing stops an old release going out again, so check `<version>` is the one you mean. It then reads every entry itself, without `tar`, and refuses the archive if any entry is:
 
 - anything but a plain file or directory (a link of either kind included);
 - a path that's absolute or climbs out;
@@ -115,7 +115,7 @@ In a browser, with the developer tools open:
 
 - **Signed out:** the app loads with no environments, Settings, Environments shows Runnerbox Connect signed out, and the console shows no Content Security Policy violation.
 - **Signed in, no machines** (once the sign-in shell ships): signing in lists no environments and offers nothing to pair; machines are linked with `runnerbox link` on each machine.
-- **Signed in, with machines:** each linked machine is listed and connects through its tunnel. Its pages show history and runners, with no composer, triage, access or update controls, since a Connect session only reads. Signing out empties the list.
+- **Signed in, with machines:** each linked machine is listed and connects through its tunnel. Its pages show history and runners, with no composer, triage, access or update controls, which Connect never grants. On an admin's session, Settings, Reviews can be changed for repositories in the GitHub accounts the machine's owner approved, unless the machine was linked with `--members-only`; on a member's it's read-only. Signing out empties the list.
 
 ### Untested until a first deploy
 
@@ -123,7 +123,7 @@ None of this has run against Cloudflare or Clerk. Tick these off on the first de
 
 - [ ] `_headers` applies to the single-page fallback's responses (`/settings`), not only to files.
 - [ ] `_headers` itself is never served.
-- [ ] Pages served by the fallback get a `Cache-Control` that makes the browser check again (Cloudflare's default).
+- [ ] A deep link the single-page fallback serves (`/settings`) gets no `Cache-Control` from `_headers`, only Cloudflare's default: check that default makes the browser check again.
 - [ ] The custom-domain route creates the DNS record and certificate.
 - [ ] `preview_urls = false` leaves no preview URL.
 - [ ] Clerk accepts the app's origin, and, on another domain, `allowed_origins` is set as step 3 says.

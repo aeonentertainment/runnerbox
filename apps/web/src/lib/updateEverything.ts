@@ -26,7 +26,7 @@ export type ReleaseFinding = ReleaseCheck["signature"] | "unchecked" | { readonl
 export type MachineFacts = {
   readonly environmentId: string;
   readonly label: string;
-  // `connect`: connected, but over Connect, which only reads.
+  // `connect`: connected, but over Connect, which never updates a server.
   readonly reach: "direct" | "connect" | "offline";
   // Null when it didn't say.
   readonly serverVersion: string | null | undefined;
