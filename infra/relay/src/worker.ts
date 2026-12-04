@@ -25,7 +25,15 @@ export type Env = {
   SLACK_CLIENT_SECRET?: string;
   SLACK_SIGNING_SECRET?: string;
   ALERT_SEALING_KEY?: string;
+  // The GitHub App, optional. The slug turns it on; the webhook secret adds events. See docs/relay-github.md.
+  GITHUB_APP_SLUG?: string;
+  GITHUB_WEBHOOK_SECRET?: string;
 };
+
+// The part of the Worker's ExecutionContext the relay uses.
+type Context = { waitUntil(task: Promise<unknown>): void };
+
+const githubOf = (env: Env) => (env.GITHUB_APP_SLUG ? { slug: env.GITHUB_APP_SLUG, webhookSecret: env.GITHUB_WEBHOOK_SECRET || undefined } : undefined);
 
 const slackOf = (env: Env) =>
   env.SLACK_CLIENT_ID && env.SLACK_CLIENT_SECRET && env.SLACK_SIGNING_SECRET && env.ALERT_SEALING_KEY
@@ -37,7 +45,7 @@ const pem = (value: string) => value.replace(/\\n/g, "\n");
 
 const cleanupMode = (value: string | undefined): CleanupMode => (value === "dry-run" || value === "enabled" ? value : "off");
 
-function relayFor(env: Env) {
+function relayFor(env: Env, context?: Context) {
   const now = () => Date.now();
   return createRelay({
       config: {
@@ -52,6 +60,9 @@ function relayFor(env: Env) {
         cleanupMode: cleanupMode(env.RELAY_TUNNEL_CLEANUP_MODE),
       },
       slack: slackOf(env),
+      github: githubOf(env),
+      // Counts only: nothing from the event, and not who it went to.
+      background: (task) => context?.waitUntil(task.then((counts) => console.log(JSON.stringify({ githubEvent: counts })))),
       store: createStore(env.DB, now),
       identity: clerkIdentity({ frontendApi: env.CLERK_FRONTEND_API, clientIds: [env.CLERK_CLI_CLIENT_ID, env.CLERK_DESKTOP_CLIENT_ID] }),
       tunnels: cloudflareTunnels({ accountId: env.CLOUDFLARE_ACCOUNT_ID, zoneId: env.CLOUDFLARE_ZONE_ID, apiToken: env.CLOUDFLARE_API_TOKEN }),
@@ -61,7 +72,7 @@ function relayFor(env: Env) {
 }
 
 export default {
-  fetch: (request: Request, env: Env) => relayFor(env).fetch(request),
+  fetch: (request: Request, env: Env, context: Context) => relayFor(env, context).fetch(request),
   // The cron trigger in wrangler.toml runs the idle-tunnel sweep; its counts go to the Worker's logs.
   async scheduled(_controller: unknown, env: Env) {
     console.log(JSON.stringify({ sweep: await relayFor(env).sweep() }));

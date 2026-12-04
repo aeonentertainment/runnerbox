@@ -8,6 +8,8 @@ export * from "./rpc.ts";
 export * from "./runners.ts";
 export * from "./runnersExplained.ts";
 export * from "./connect.ts";
+export * from "./relayGitHub.ts";
+export * from "./relayGitHubEvents.ts";
 export * from "./threads.ts";
 export * from "./accounts.ts";
 export * from "./providers.ts";
