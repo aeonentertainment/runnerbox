@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { after, before, mock, test } from "node:test";
 import { ConnectionError, createClientRuntime, fetchProvenDescriptor } from "@runnerbox/client-runtime";
 import { verifyProof } from "@runnerbox/connect/dpop";
-import { type ConnectRole, ReviewError, RPC_METHODS } from "@runnerbox/contracts";
+import { type ConnectRole, RPC_METHODS } from "@runnerbox/contracts";
 import { TEST_GRANT, writeTestLink } from "@runnerbox/server/src/testing/connectGrant.ts";
 import { fakeConnectRelay } from "@runnerbox/server/src/testing/fakeConnectRelay.ts";
 import { connectionSettled, reviewSettingsSeen, reviewUnapprovedRepo } from "@runnerbox/server/src/testing/reviewSettingsSeen.ts";
@@ -121,9 +121,9 @@ test("through an organization's link, a member reads, and an admin also configur
           assert.deepEqual([seen.scopes, seen.canConfigure, sessionMay(seen.scopes, RPC_METHODS.reviewsSetRules)], [["history:read", "runners:read"], false, false]);
         } else {
           assert.deepEqual([seen.scopes, seen.canConfigure, sessionMay(seen.scopes, RPC_METHODS.reviewsSetRules)], [["history:read", "runners:read", "reviews:configure"], true, true]);
-          // The two refusals an admin can meet, in the server's words.
-          assert.equal(seen.setRepo, new ReviewError({ reason: "account_not_approved" }).message);
-          assert.equal(seen.setRules, new ReviewError({ reason: "rules_reach_unapproved" }).message);
+          // The two refusals an admin can meet, in the server's own words, which name the repository.
+          assert.match(seen.setRepo, /hasn't approved that repository's account for Connect/);
+          assert.match(seen.setRules, /^Rules apply to every repository with reviews on, .*someone\/else/);
         }
         await runtime.remove(environmentId);
       } finally {
