@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 // A small git repository standing in for owner/name on GitHub's git host, with one branch a pull
 // request would carry. `gitBase` is what a test server fetches from instead of github.com.
@@ -24,9 +24,16 @@ export function label(job: Job) {
 }
 `;
 
-export function makeReviewFixture(root: string) {
+// `files` adds files, by path, to the base commit and to the head commit, such as a review brief.
+export function makeReviewFixture(root: string, files: { readonly base?: Readonly<Record<string, string>>; readonly head?: Readonly<Record<string, string>> } = {}) {
   const repo = join(root, "owner", "name.git");
   mkdirSync(join(repo, "src"), { recursive: true });
+  const write = (added: Readonly<Record<string, string>> = {}) => {
+    for (const [path, text] of Object.entries(added)) {
+      mkdirSync(dirname(join(repo, path)), { recursive: true });
+      writeFileSync(join(repo, path), text);
+    }
+  };
   const git = (...args: ReadonlyArray<string>) =>
     execFileSync("git", args, {
       cwd: repo,
@@ -38,12 +45,15 @@ export function makeReviewFixture(root: string) {
   git("config", "uploadpack.allowAnySHA1InWant", "true");
   writeFileSync(join(repo, "src", "queue.ts"), QUEUE);
   writeFileSync(join(repo, "AGENTS.md"), "# example\n\n- Every exported function says what it returns.\n");
+  write(files.base);
   git("add", ".");
   git("commit", "--quiet", "-m", "The queue lists waiting jobs");
   const baseSha = git("rev-parse", "HEAD");
   git("switch", "--quiet", "-c", "fix/queue-gone-runner");
   writeFileSync(join(repo, "src", "queue.ts"), QUEUE_CHANGED);
-  git("commit", "--quiet", "-am", "A job whose runner is gone waits again");
+  write(files.head);
+  git("add", ".");
+  git("commit", "--quiet", "-m", "A job whose runner is gone waits again");
   const headSha = git("rev-parse", "HEAD");
   return { gitBase: root, baseSha, headSha, diff: `${git("diff", `${baseSha}...${headSha}`)}\n` };
 }
