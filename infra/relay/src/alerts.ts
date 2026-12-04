@@ -120,7 +120,7 @@ export function alertRoutes(deps: Deps): Record<string, (request: Request) => Pr
       const previous = await store.slackDestination(state.sub);
       if (previous) await revoke(config, previous.token_encrypted);
       await store.putSlackDestination({
-        user_id: state.sub,
+        owner_id: state.sub,
         team_id: installed.team.id,
         team_name: installed.team.name,
         channel: installed.incoming_webhook.channel,
@@ -156,7 +156,7 @@ export function alertRoutes(deps: Deps): Record<string, (request: Request) => Pr
       if (event._tag === "None") return json({ ok: true });
       if (event.value.type === "url_verification") return json({ challenge: event.value.challenge });
       if (event.value.event.type === "app_uninstalled" || event.value.event.type === "tokens_revoked") {
-        for (const row of await store.slackDestinationsForTeam(event.value.team_id)) await store.deleteSlackDestination(row.user_id);
+        for (const row of await store.slackDestinationsForTeam(event.value.team_id)) await store.deleteSlackDestination(row.owner_id);
       }
       return json({ ok: true });
     },
@@ -170,7 +170,7 @@ export function alertRoutes(deps: Deps): Record<string, (request: Request) => Pr
       } catch {
         throw new Refusal(400, "notify_proof_invalid");
       }
-      const link = await store.link({ userId: claimed.cloudUserId, environmentId: claimed.environmentId });
+      const link = await store.link({ ownerId: claimed.cloudUserId, environmentId: claimed.environmentId });
       const verified = link
         ? await verifyJwt({ publicKey: link.environment_public_key, token: proof, typ: CONNECT_TYP.notify, issuer: environmentAudience(claimed.environmentId), audience: issuer, now: now() }).catch(() => null)
         : null;

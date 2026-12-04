@@ -67,9 +67,9 @@ export type RelayDeps = {
 const CHALLENGE_TYP = "rbx-relay-challenge+jwt";
 const PROOF_SECONDS = 120;
 const ENVIRONMENT_TIMEOUT_MS = 10_000;
-// Each link is a tunnel and a DNS record in the operator's Cloudflare account, so an account can
-// hold only a few. T3 Code's relay caps its accounts the same way.
-export const MAX_LINKS_PER_USER = 4;
+// Each link is a tunnel and a DNS record in the operator's Cloudflare account, so an owner (a
+// person or an organization) can hold only a few. T3 Code's relay caps its accounts the same way.
+export const MAX_LINKS_PER_OWNER = 4;
 
 const LOOPBACK = new Set(["127.0.0.1", "::1", "localhost"]);
 const decodeLinkProof = Schema.decodeUnknownSync(LinkProofPayload);
@@ -133,10 +133,10 @@ export function createRelay(deps: RelayDeps) {
   }
 
   // The link this user has to this environment, served from the relay's own allocation.
-  async function readyLink(userId: string, environmentId: string) {
-    const link = await store.link({ userId, environmentId });
+  async function readyLink(ownerId: string, environmentId: string) {
+    const link = await store.link({ ownerId, environmentId });
     if (!link) throw new Refusal(403, "environment_link_not_found");
-    const allocation = await store.allocation({ userId, environmentId });
+    const allocation = await store.allocation({ ownerId, environmentId });
     if (!allocation || allocation.state !== "ready" || allocation.http_base_url !== link.http_base_url) throw new Refusal(409, "managed_endpoint_not_ready");
     // Reclaimed while idle; the host gets a replacement when it comes back.
     if (allocation.tunnel_id === null) throw new Refusal(409, "tunnel_released");
@@ -202,8 +202,9 @@ export function createRelay(deps: RelayDeps) {
         throw new Refusal(400, "replayed");
       }
 
-      const key = { userId, environmentId: candidate.environmentId };
-      // Named from the user and environment together, so the hostname gives away neither.
+      const key = { ownerId: userId, environmentId: candidate.environmentId };
+      // Named from the owner and environment together, so the hostname gives away neither. For a
+      // person's own link that's the same hash as before owners, so hostnames never moved.
       const name = `rbx-${(await sha256Hex(`${userId}\0${candidate.environmentId}`)).slice(0, 16)}`;
       const hostname = `${name}.${config.tunnelBaseDomain}`;
       const httpBaseUrl = tunnels.baseUrlFor(hostname);
@@ -214,13 +215,15 @@ export function createRelay(deps: RelayDeps) {
       // allocation, so a request that loses, even to a concurrent one, gets no tunnel or token.
       const claim = await store.claimLink(
         {
-          user_id: userId,
+          owner_id: userId,
+          owner_kind: "user",
+          linked_by: userId,
           environment_id: candidate.environmentId,
           label: candidate.descriptor.label,
           environment_public_key: candidate.environmentPublicKey,
           http_base_url: httpBaseUrl,
         },
-        MAX_LINKS_PER_USER,
+        MAX_LINKS_PER_OWNER,
       );
       if (claim === "key_mismatch") throw new Refusal(409, "environment_key_mismatch");
       if (claim === "limit_reached") throw new Refusal(403, "link_limit_reached");
@@ -266,8 +269,8 @@ export function createRelay(deps: RelayDeps) {
       for (const link of links) {
         const verified = await verifyJwt({ publicKey: link.environment_public_key, token: proof, typ: CONNECT_TYP.unlinkProof, issuer: environmentAudience(link.environment_id), audience: issuer, now: now() }).catch(() => null);
         if (!verified || !boundedLifetime(claimed, now())) continue;
-        if (!(await store.consumeOnce(`unlink-proof:${link.environment_id}:${link.user_id}:${claimed.jti}`, claimed.exp * 1000))) throw new Refusal(400, "replayed");
-        const key = { userId: link.user_id, environmentId: link.environment_id };
+        if (!(await store.consumeOnce(`unlink-proof:${link.environment_id}:${link.owner_id}:${claimed.jti}`, claimed.exp * 1000))) throw new Refusal(400, "replayed");
+        const key = { ownerId: link.owner_id, environmentId: link.environment_id };
         await store.deleteLink(key);
         await releaseAllocation(key);
         removed++;
@@ -300,7 +303,7 @@ export function createRelay(deps: RelayDeps) {
 
     "GET /v1/environments": async (request) => {
       const userId = await userOf(request);
-      const links = await store.linksForUser(userId);
+      const links = await store.linksForOwner(userId);
       return json(
         links.map((link) => ({
           environmentId: link.environment_id,
@@ -392,7 +395,8 @@ export function createRelay(deps: RelayDeps) {
     } catch {
       throw new Refusal(400, "recovery_proof_invalid");
     }
-    const key = { userId: claimed.cloudUserId, environmentId: claimed.environmentId };
+    // By the owner's ID alone; see RecoveryProofPayload.
+    const key = { ownerId: claimed.cloudUserId, environmentId: claimed.environmentId };
     const link = await store.link(key);
     const verified = link
       ? await verifyJwt({ publicKey: link.environment_public_key, token: proof, typ, issuer: environmentAudience(claimed.environmentId), audience: issuer, now: now() }).catch(() => null)
@@ -407,7 +411,7 @@ export function createRelay(deps: RelayDeps) {
   }
 
   // Provisions again under the same allocation and hostname, at a new generation.
-  async function reprovision(link: Link, key: { userId: string; environmentId: string }, origin: { localHttpHost: string; localHttpPort: number }, existing: { tunnelId: string | null; dnsRecordId: string | null }) {
+  async function reprovision(link: Link, key: { ownerId: string; environmentId: string }, origin: { localHttpHost: string; localHttpPort: number }, existing: { tunnelId: string | null; dnsRecordId: string | null }) {
     const current = (await store.allocation(key))!;
     const allocation = await store.beginAllocation(key, { hostname: current.hostname, httpBaseUrl: link.http_base_url, originHost: origin.localHttpHost, originPort: origin.localHttpPort });
     const provisioned = await tunnels
@@ -426,7 +430,7 @@ export function createRelay(deps: RelayDeps) {
   }
 
   // Tears down an allocation's tunnel only after claiming its current generation.
-  async function releaseAllocation(key: { userId: string; environmentId: string }) {
+  async function releaseAllocation(key: { ownerId: string; environmentId: string }) {
     const allocation = await store.allocation(key);
     if (!allocation || !(await store.claimForTeardown(key, allocation.generation))) return false;
     await tunnels.release({ tunnelId: allocation.tunnel_id, dnsRecordId: allocation.dns_record_id });

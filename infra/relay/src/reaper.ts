@@ -109,7 +109,7 @@ export async function sweepIdleTunnels(deps: { store: RelayStore; tunnels: Tunne
     try {
       // Look once more: a connector that came back reconnects to Cloudflare, not to us.
       const current = await tunnels.get(tunnel.id);
-      const key = { userId: allocation.user_id, environmentId: allocation.environment_id };
+      const key = { ownerId: allocation.owner_id, environmentId: allocation.environment_id };
       if (!current || !isIdle(current, status) || !(await store.claimTunnelRelease(key, allocation.generation, tunnel.id))) {
         result.skippedReconnected++;
         continue;

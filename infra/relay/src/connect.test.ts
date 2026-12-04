@@ -226,7 +226,7 @@ test("a link proof is refused when replayed, for another user's challenge, or fo
 });
 
 test("teardown claims the allocation first, so a stale cleanup never deletes a newer tunnel", async () => {
-  const key = { userId: "user_alice", environmentId: "11111111-2222-3333-4444-555555555555" };
+  const key = { ownerId: "user_alice", environmentId: "11111111-2222-3333-4444-555555555555" };
   const read = await store.allocation(key);
   // A relink while a cleanup is in flight bumps the generation the cleanup read.
   await store.beginAllocation(key, { hostname: read!.hostname, httpBaseUrl: read!.http_base_url, originHost: "127.0.0.1", originPort: 4517 });
@@ -279,7 +279,7 @@ test("a saved environment whose first route is down connects through Connect ins
 
 test("the sweep is off by default, and a dry run only counts, never reclaiming a host without recovery or an orphan", async () => {
   const id = await environmentId();
-  const allocation = (await store.allocation({ userId: "user_alice", environmentId: id }))!;
+  const allocation = (await store.allocation({ ownerId: "user_alice", environmentId: id }))!;
   tunnels.goDown(allocation.tunnel_id!, 10);
   // Cloudflare also lists a tunnel no allocation owns, and one that only just went down.
   tunnels.tunnels.set("orphan", { id: "orphan", name: "rbx-aaaaaaaaaaaaaaaa", status: "down", createdAt: new Date(0).toISOString(), connsInactiveAt: new Date(Date.now() - 60 * 60_000).toISOString() });
@@ -302,7 +302,7 @@ test("the sweep is off by default, and a dry run only counts, never reclaiming a
 
 test("a host that registers mid-sweep keeps its tunnel, and a rate limit stops the sweep", async () => {
   const id = await environmentId();
-  const tunnelId = (await store.allocation({ userId: "user_alice", environmentId: id }))!.tunnel_id!;
+  const tunnelId = (await store.allocation({ ownerId: "user_alice", environmentId: id }))!.tunnel_id!;
   tunnels.goDown(tunnelId, 10);
   relayConfig.cleanupMode = "enabled";
   try {
@@ -325,7 +325,7 @@ test("a host that registers mid-sweep keeps its tunnel, and a rate limit stops t
 
 test("an enabled sweep reclaims an idle tunnel, and the host gets a new one under the same hostname", async () => {
   const id = await environmentId();
-  const key = { userId: "user_alice", environmentId: id };
+  const key = { ownerId: "user_alice", environmentId: id };
   const before = (await store.allocation(key))!;
   tunnels.goDown(before.tunnel_id!, 10);
   relayConfig.cleanupMode = "enabled";
@@ -365,7 +365,7 @@ test("a linked environment's alert reaches the relay signed with its own key, an
 
 test("unlinking with the environment's key removes the link and its tunnel", async () => {
   const id = await environmentId();
-  const tunnelId = (await store.allocation({ userId: "user_alice", environmentId: id }))!.tunnel_id;
+  const tunnelId = (await store.allocation({ ownerId: "user_alice", environmentId: id }))!.tunnel_id;
   await Effect.runPromise(server.cloudLink.unlink);
   assert.ok(!(await client().environments("token-alice")).some((environment) => environment.environmentId === id));
   assert.ok(tunnels.calls.at(-1)?.startsWith(`release ${tunnelId} and dns-`), "the tunnel and its DNS record both go");

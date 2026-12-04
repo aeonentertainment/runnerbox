@@ -5,7 +5,7 @@ import { CONNECT_TYP, environmentAudience, GitHubEventPayload, type GitHubSubscr
 import * as Schema from "effect/Schema";
 import { MAX_INSTALLATIONS, PULL_REQUEST_EVENTS_PER_MINUTE, SUBSCRIBES_PER_MINUTE } from "./githubEvents.ts";
 import type { DeliveryCounts } from "./githubForward.ts";
-import { createRelay, MAX_LINKS_PER_USER } from "./relay.ts";
+import { createRelay, MAX_LINKS_PER_OWNER } from "./relay.ts";
 import { createStore } from "./store.ts";
 import { fakeGitHub, type FakeWorld } from "./testing/fakeGitHub.ts";
 import { fakeIdentity, fakeTunnels } from "./testing/fakes.ts";
@@ -63,12 +63,12 @@ async function setup(options: { webhookSecret?: string | undefined; world?: Fake
   // A linked environment with a ready tunnel at its own address.
   const link = async (userId: string, environmentId: string) => {
     const environment = await generateSigningKeyPair();
-    const key = { userId, environmentId };
+    const key = { ownerId: userId, environmentId };
     const httpBaseUrl = `https://${environmentId}.example.com`;
-    await store.claimLink({ user_id: userId, environment_id: environmentId, label: environmentId, environment_public_key: environment.publicKey, http_base_url: httpBaseUrl }, MAX_LINKS_PER_USER);
+    await store.claimLink({ owner_id: userId, owner_kind: "user", linked_by: userId, environment_id: environmentId, label: environmentId, environment_public_key: environment.publicKey, http_base_url: httpBaseUrl }, MAX_LINKS_PER_OWNER);
     const allocation = await store.beginAllocation(key, { hostname: `${environmentId}.example.com`, httpBaseUrl, originHost: "127.0.0.1", originPort: 4518 });
     await store.checkpoint(key, allocation.generation, { tunnelId: `tunnel-${environmentId}`, dnsRecordId: `dns-${environmentId}`, ready: true });
-    return { ...key, keys: environment };
+    return { userId, environmentId, keys: environment };
   };
 
   const subscribe = async (environment: { userId: string; environmentId: string; keys: KeyPairPem }, topic: GitHubSubscriptionTopic, githubToken: string, options: { lifetime?: number; privateKey?: string } = {}) => {

@@ -4,7 +4,7 @@ import { generateSigningKeyPair, signJwt } from "@runnerbox/connect/jwt";
 import { environmentAudience, RELAY_GITHUB_TYP } from "@runnerbox/contracts";
 import { decodeJwt, exportPKCS8, generateKeyPair } from "jose";
 import { PASSES_PER_REPOSITORY_PER_MINUTE, PASSES_PER_USER_PER_MINUTE } from "./githubPass.ts";
-import { createRelay, MAX_LINKS_PER_USER } from "./relay.ts";
+import { createRelay, MAX_LINKS_PER_OWNER } from "./relay.ts";
 import { createStore } from "./store.ts";
 import { type FakeWorld, fakeGitHub, PASS_TOKEN_PREFIX } from "./testing/fakeGitHub.ts";
 import { fakeIdentity, fakeTunnels } from "./testing/fakes.ts";
@@ -53,7 +53,7 @@ async function setup(options: { granted?: string[]; withKey?: boolean } = {}) {
   // A linked environment, and a way to ask for passes as it.
   const link = async (userId: string, environmentId: string) => {
     const environment = await generateSigningKeyPair();
-    await store.claimLink({ user_id: userId, environment_id: environmentId, label: environmentId, environment_public_key: environment.publicKey, http_base_url: `https://${environmentId}.example.com` }, MAX_LINKS_PER_USER);
+    await store.claimLink({ owner_id: userId, owner_kind: "user", linked_by: userId, environment_id: environmentId, label: environmentId, environment_public_key: environment.publicKey, http_base_url: `https://${environmentId}.example.com` }, MAX_LINKS_PER_OWNER);
     const proofFor = (repository: string, privateKey = environment.privateKey) => {
       const iat = Math.floor(clock / 1000);
       return signJwt({ privateKey, typ: RELAY_GITHUB_TYP.pass, payload: { iss: environmentAudience(environmentId), aud: ISSUER, sub: environmentId, jti: crypto.randomUUID(), iat, exp: iat + 60, cloudUserId: userId, environmentId, repository } });

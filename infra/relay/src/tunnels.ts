@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-// Managed tunnels. The relay creates one Cloudflare Tunnel and DNS record per user and
+// Managed tunnels. The relay creates one Cloudflare Tunnel and DNS record per owner and
 // environment, routes the hostname to the environment's loopback port, and hands the connector
 // token to the environment. Tests use a fake with the same interface.
 

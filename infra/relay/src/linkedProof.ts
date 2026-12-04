@@ -5,10 +5,10 @@ import { decodeJwt } from "jose";
 import { Refusal } from "./http.ts";
 import type { RelayStore } from "./store.ts";
 
-// A request a linked environment signed with its pinned key, for its linked user, as the GitHub
+// A request a linked environment signed with its pinned key, for its link's owner, as the GitHub
 // routes take them: at most 120 seconds to live and spent once. `name` is the route's, in its
 // refusal and in the IDs it spends. A missing link is refused like a bad signature, so a caller
-// can't learn which user and environment pairs are linked.
+// can't learn which owner and environment pairs are linked.
 
 const PROOF_SECONDS = 120;
 
@@ -25,7 +25,8 @@ export async function linkedProof<S extends Schema.Top & { readonly DecodingServ
   } catch {
     throw invalid;
   }
-  const link = await deps.store.link({ userId: claimed.cloudUserId, environmentId: claimed.environmentId });
+  // `cloudUserId` is the owner's ID, a person's or an organization's; links are found by it alone.
+  const link = await deps.store.link({ ownerId: claimed.cloudUserId, environmentId: claimed.environmentId });
   const verified = link
     ? await verifyJwt({ publicKey: link.environment_public_key, token: input.proof, typ: input.typ, issuer: environmentAudience(claimed.environmentId), audience: deps.issuer, now: deps.now() }).catch(() => null)
     : null;
