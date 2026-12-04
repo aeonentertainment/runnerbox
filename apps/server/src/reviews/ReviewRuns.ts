@@ -43,9 +43,12 @@ import * as ReviewStore from "./ReviewStore.ts";
 
 const GITHUB_GIT = "https://github.com";
 // More changed lines than the owner's limit is too much to review well in one pass, and the review
-// says so instead. Lockfiles and generated files don't count. The diff's size is bounded too, in
-// step with the limit, so it fits beside the code the reviewer has to read.
+// says so instead. Lockfiles and generated files don't count. The diff's size is bounded too: 100
+// characters a line under the limit, and never past 300,000, the most reviews were run with
+// beside the files the reviewer reads, so raising the limit lets in more short lines, never a
+// longer diff than one turn was shown to hold.
 const DIFF_CHARS_PER_LINE = 100;
+const MAX_DIFF_CHARS = 300_000;
 const tooLarge = (maxChangedLines: number) => `This pull request changes more than ${maxChangedLines.toLocaleString("en-US")} lines outside lockfiles and generated files, which is too much to review well.`;
 const REVIEW_LIMIT = "20 minutes";
 // The turn's MCP token is revoked when the review ends. This only bounds one a crash left behind.
@@ -228,7 +231,7 @@ const make = Effect.gen(function* () {
       if (diff.kind === "too_large") return yield* new ReviewFailed({ why: tooLarge(maxChangedLines) });
       if (diff.kind === "error") return yield* new ReviewFailed({ why: `Couldn't get the diff from GitHub: ${diff.message}.` });
       const shown = reviewableDiff(diff.diff, matchesAny(rules.ignoreFiles));
-      if (shown.changedLines > maxChangedLines || shown.diff.length > maxChangedLines * DIFF_CHARS_PER_LINE) return yield* new ReviewFailed({ why: tooLarge(maxChangedLines) });
+      if (shown.changedLines > maxChangedLines || shown.diff.length > Math.min(maxChangedLines * DIFF_CHARS_PER_LINE, MAX_DIFF_CHARS)) return yield* new ReviewFailed({ why: tooLarge(maxChangedLines) });
       const grant = yield* Effect.acquireRelease(auth.mintMcpToken("review", { ttlMs: TOKEN_TTL_MS }), ({ session }) => auth.revoke(session.id).pipe(Effect.ignore));
       const reading: Reading = { dir, commit: pull.headSha, opened: new Set(), submitted: null };
       yield* Effect.acquireRelease(

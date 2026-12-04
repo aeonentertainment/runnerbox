@@ -56,7 +56,7 @@ export function PullRequestsPage() {
         {machines.map(({ environmentId, label, view }) => (
           <div key={environmentId}>
             {view.problem ? <p className="pb-2 text-warning">{named(label, view.problem)}</p> : null}
-            {view.autoPaused ? <p className="pb-2 text-warning">{named(label, "40 reviews have started on their own in the last day, so new pushes wait. Review still works on any pull request.")}</p> : null}
+            {view.autoPaused ? <p className="pb-2 text-warning">{named(label, `${view.limits?.autoPerDay ?? 40} reviews have started on their own in the last day, so new pushes wait. Review still works on any pull request.`)}</p> : null}
           </div>
         ))}
         {blocked !== null ? (

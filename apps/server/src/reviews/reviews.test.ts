@@ -1,13 +1,20 @@
 import assert from "node:assert/strict";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
-import { openSession, pairWithCode } from "@runnerbox/client-runtime";
-import { ALL_SCOPES, type AuthScope, DEFAULT_REVIEW_LIMITS } from "@runnerbox/contracts";
+import { issueTicket, openSession, pairWithCode } from "@runnerbox/client-runtime";
+import { ALL_SCOPES, type AuthScope, DEFAULT_REVIEW_LIMITS, RPC_METHODS } from "@runnerbox/contracts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
+import * as Rpc from "effect/rpc/Rpc";
+import * as RpcClient from "effect/rpc/RpcClient";
+import * as RpcGroup from "effect/rpc/RpcGroup";
+import * as RpcSerialization from "effect/rpc/RpcSerialization";
+import * as Schema from "effect/Schema";
+import * as Socket from "effect/socket/Socket";
 import { TEST_APP, USER_TOKEN, writeGitHubSession } from "../testing/githubSession.ts";
 import { startTestServer } from "../testing/testServer.ts";
 import { pullsOf } from "./pullRequests.ts";
@@ -174,6 +181,44 @@ test("review limits read as their defaults from settings saved before them, chan
     const after = await session(["history:read"], (client) => client["reviews.status"]());
     assert.ok(Exit.isSuccess(after));
     assert.deepEqual([after.value.limits, after.value.autoPaused, after.value.repos[0]?.review], [{ autoPerDay: 1, maxChangedLines: 500 }, true, true]);
+  } finally {
+    await close();
+  }
+});
+
+test("the server itself refuses limits out of bounds, from a client whose schema would send them, and leaves the settings as they were", async () => {
+  const { server, close } = await start();
+  // The one method, with its bounds left out, as a client built against another schema would send it.
+  const Loose = RpcGroup.make(Rpc.make(RPC_METHODS.reviewsSetLimits, { payload: { limits: Schema.Struct({ autoPerDay: Schema.Number, maxChangedLines: Schema.Number }) }, success: Schema.Unknown, error: Schema.Unknown }));
+  const settings = join(server.stateDir, ".server", "reviews.json");
+  try {
+    const { code } = await server.createPairingCode(ALL_SCOPES);
+    const { token } = await Effect.runPromise(pairWithCode(server.baseUrl, code, "app"));
+    const out = [{ autoPerDay: 0, maxChangedLines: 3000 }, { autoPerDay: 40, maxChangedLines: 100_000 }, { autoPerDay: 1.5, maxChangedLines: 3000 }];
+    const { before, refused } = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { ticket } = yield* issueTicket(server.baseUrl, token);
+          const url = new URL("/ws", server.baseUrl);
+          url.protocol = "ws:";
+          url.searchParams.set("ticket", ticket);
+          const protocol = RpcClient.layerProtocolSocket({ retryTransientErrors: false }).pipe(Layer.provide(Socket.layerWebSocket(url.href)), Layer.provide(Socket.layerWebSocketConstructorGlobal), Layer.provide(RpcSerialization.layerJson));
+          const client = yield* RpcClient.make(Loose).pipe(Effect.provideContext(yield* Layer.build(protocol)));
+          const send = (limits: (typeof out)[number]) => client[RPC_METHODS.reviewsSetLimits]({ limits }).pipe(Effect.timeout("5 seconds"), Effect.exit);
+          // Limits in bounds go through on the same socket, so a refusal below is the server's, not a dead channel.
+          const accepted = yield* send({ autoPerDay: 12, maxChangedLines: 900 });
+          assert.ok(Exit.isSuccess(accepted));
+          const before = yield* Effect.promise(() => readFile(settings, "utf8"));
+          return { before, refused: yield* Effect.forEach(out, send) };
+        }),
+      ),
+    );
+    for (const sent of refused) {
+      assert.ok(Exit.isFailure(sent));
+      assert.match(Cause.pretty(sent.cause), /Expected (a value between|an integer)/);
+    }
+    assert.match(before, /"autoPerDay":\s*12/);
+    assert.equal(await readFile(settings, "utf8"), before);
   } finally {
     await close();
   }
