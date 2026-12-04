@@ -50,11 +50,10 @@ const forkHead = (index: number) => (0x1000 + index).toString(16).padStart(40, "
 // with 403, as to an App without the permission, under `statusRefused`, and fails with 502 under
 // `statusDown`; `statusAsks` counts the statuses asked for, taken or not. `onDiff` runs when a
 // review asks for its diff. The App is installed on owner/other too, with nothing open there.
-// `listed` counts the times owner/name's open pull requests are listed, and `updatedAt` is when 7
-// last changed. It answers only the
-// signed-in user's token.
+// `listed` counts the times owner/name's open pull requests are listed, `listDown` fails that list
+// with 502, and `updatedAt` is when 7 last changed. It answers only the signed-in user's token.
 async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
-  const script = { head: code.headSha, base: code.baseSha, baseRef: "main", openedAt: "2020-01-01T10:00:00Z", draft: false, bot: false, fork: false, twin: null as string | null, forks: 0, commentGone: false, statusRefused: false, statusDown: false, statusAsks: 0, onDiff: null as (() => void) | null, listed: 0, updatedAt: "2020-01-02T10:00:00Z" };
+  const script = { head: code.headSha, base: code.baseSha, baseRef: "main", openedAt: "2020-01-01T10:00:00Z", draft: false, bot: false, fork: false, twin: null as string | null, forks: 0, commentGone: false, statusRefused: false, statusDown: false, statusAsks: 0, onDiff: null as (() => void) | null, listed: 0, listDown: false, updatedAt: "2020-01-02T10:00:00Z" };
   // Every comment written to pull request 7, as GitHub would see them: made, or rewritten by its ID.
   const comments: Array<{ readonly wrote: string; readonly body: string }> = [];
   // Every review left on pull request 7's lines, as sent.
@@ -105,6 +104,7 @@ async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
     if (path.startsWith("/repos/owner/other/pulls?")) return json(200, []);
     if (path.startsWith("/repos/owner/name/pulls?")) {
       script.listed += 1;
+      if (script.listDown) return json(502, {});
       const fork = (number: number, sha: string) => ({ ...pull, number, head: { ...pull.head, sha, repo: { full_name: "someone/name" } } });
       const listed = [pull, ...(script.twin === null ? [] : [{ ...fork(8, pull.head.sha), base: { ...pull.base, ref: script.twin } }]), ...Array.from({ length: script.forks }, (_, index) => fork(100 + index, forkHead(index)))];
       const page = Number(new URLSearchParams(path.split("?")[1]).get("page") ?? "1");
@@ -465,6 +465,30 @@ test("a pull request moved to another base is reviewed again, pending until that
     // Reviewed against this base now, so it isn't again.
     await server.checkReviews();
     assert.equal(provider.inputs.length, 2);
+  } finally {
+    await close();
+  }
+});
+
+// Settling it once a second fully read pass a minute later still misses it is on a fake clock, in reviewStatus.test.ts.
+test("a pending status left in a base no open pull request targets any more, as after the branch is renamed, isn't settled while the list can't be read, or on the first pass that reads it", async () => {
+  const { code, github, server, session, close } = await start(REVIEW_SCRIPT);
+  const contexts = (context: string) => github.statuses.filter((status) => status.context === context && status.sha === code.headSha).map(({ state, description }) => [state, description]);
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    github.script.draft = true;
+    await server.checkReviews();
+    assert.deepEqual(contexts("RunnerBox review / main"), [["pending", "A draft: waits until it's ready for review"]]);
+    // main is renamed trunk. While the open pull requests can't be read, nothing is settled.
+    github.script.baseRef = "trunk";
+    github.script.listDown = true;
+    await server.checkReviews();
+    assert.equal(github.statuses.length, 1);
+    // Read again, trunk gets the draft's pending status, and main's waits for a pass a minute on.
+    github.script.listDown = false;
+    await server.checkReviews();
+    assert.deepEqual(contexts("RunnerBox review / main"), [["pending", "A draft: waits until it's ready for review"]]);
+    assert.deepEqual(contexts("RunnerBox review / trunk"), [["pending", "A draft: waits until it's ready for review"]]);
   } finally {
     await close();
   }

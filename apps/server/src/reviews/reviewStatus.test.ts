@@ -12,19 +12,23 @@ import type { CommitStatus } from "./pullStatus.ts";
 import * as ReviewStatus from "./ReviewStatus.ts";
 
 // The statuses passes send, on a fake clock, against a stand-in for GitHub's status endpoint that
-// takes them, fails with 502 (`down`) or refuses them with 403 (`refused`).
+// takes them, fails with 502 (`down`), refuses them with 403 (`refused`), doesn't have the commit
+// (404, `gone`) or won't take the status (422, `invalid`).
 
 const WAITING: CommitStatus = { state: "pending", description: "Waiting" };
+const ANSWERS = { ok: 201, down: 502, refused: 403, gone: 404, invalid: 422 };
 const sha = (index: number) => (0x2000 + index).toString(16).padStart(40, "0");
 const head = (index: number) => ({ repo: "owner/name", number: index, sha: sha(index), base: "main" });
 
 async function start() {
-  const github = { mode: "ok" as "ok" | "down" | "refused", asks: 0 };
+  const github: { mode: keyof typeof ANSWERS; asks: number; said: Array<string> } = { mode: "ok", asks: 0, said: [] };
   const server = createServer((request, response) => {
-    request.resume();
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk: Buffer) => chunks.push(chunk));
     request.on("end", () => {
       github.asks += 1;
-      response.writeHead(github.mode === "ok" ? 201 : github.mode === "down" ? 502 : 403, { "content-type": "application/json" }).end("{}");
+      github.said.push(String(JSON.parse(Buffer.concat(chunks).toString()).description));
+      response.writeHead(ANSWERS[github.mode], { "content-type": "application/json" }).end("{}");
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -35,15 +39,16 @@ async function start() {
   const context = await Effect.runPromise(Layer.buildWithScope(Layer.mergeAll(TestClock.layer(), ReviewStatus.layer.pipe(Layer.provide(queue))), scope));
   const run = <A>(effect: Effect.Effect<A>) => Effect.runPromise(effect.pipe(Effect.provide(context)));
   const statuses = Context.get(context, ReviewStatus.ReviewStatus);
-  // One pass that saw `heads`, each waiting for a review, with the status on where `on` says.
-  const pass = async (heads: ReadonlyArray<ReturnType<typeof head>>, on = true) => {
-    for (const each of heads) await run(statuses.claim(each, WAITING, false));
-    await run(statuses.settle("token", heads, () => on));
+  // One pass that saw `heads`, each with `status`, with the status on where `on` says, and every
+  // open pull request read unless `whole` is false.
+  const pass = async (heads: ReadonlyArray<ReturnType<typeof head>>, on = true, { whole = true, status = WAITING } = {}) => {
+    for (const each of heads) await run(statuses.claim(each, status, false));
+    await run(statuses.settle("token", heads, () => on, whole ? ["owner/name"] : []));
   };
   return {
     github,
     pass,
-    later: (minutes: number) => run(TestClock.adjust(`${minutes * 60_000} millis`)),
+    later: (minutes: number) => run(TestClock.adjust(`${Math.round(minutes * 60_000)} millis`)),
     forbidden: () => run(statuses.forbidden),
     close: async () => {
       await Effect.runPromise(Scope.close(scope, Exit.void));
@@ -109,3 +114,49 @@ test("a repository where GitHub refuses every status twice in a row isn't asked 
     await subject.close();
   }
 });
+
+test("a pending status a pass set is settled for want of a pull request only once two fully read passes a minute apart missed it", async () => {
+  const subject = await start();
+  try {
+    await subject.pass([head(1)]);
+    assert.equal(subject.github.asks, 1);
+    // A list that wasn't all read says nothing; a read one starts the count, and another seconds
+    // later, as events run them, isn't a minute on.
+    await subject.pass([], true, { whole: false });
+    await subject.pass([]);
+    await subject.later(10 / 60);
+    await subject.pass([]);
+    assert.equal(subject.github.asks, 1);
+    // Back in the next list, as a pull request that moved between pages, it starts over.
+    await subject.later(1);
+    await subject.pass([head(1)]);
+    await subject.pass([]);
+    await subject.later(0.5);
+    await subject.pass([]);
+    assert.equal(subject.github.asks, 1);
+    await subject.later(0.5);
+    await subject.pass([]);
+    assert.deepEqual(subject.github.said, ["Waiting", "Not settled: no open pull request of this commit is into this branch now"]);
+  } finally {
+    await subject.close();
+  }
+});
+
+for (const mode of ["gone", "invalid"] as const) {
+  test(`a status GitHub answers ${ANSWERS[mode]} for isn't asked for again, until the head should show another`, async () => {
+    const subject = await start();
+    try {
+      subject.github.mode = mode;
+      await subject.pass([head(1)]);
+      for (let minute = 0; minute < 40; minute += 1) {
+        await subject.later(1);
+        await subject.pass([head(1)]);
+      }
+      assert.equal(subject.github.asks, 1);
+      await subject.pass([head(1)], true, { status: { state: "pending", description: "Still waiting" } });
+      assert.deepEqual(subject.github.said, ["Waiting", "Still waiting"]);
+    } finally {
+      await subject.close();
+    }
+  });
+}

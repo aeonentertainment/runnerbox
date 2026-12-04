@@ -46,7 +46,9 @@ const PULL_PAGES = 3;
 // GitHub is asked for the lists at most this often, however often clients ask: an app polls faster
 // while a review runs, and nothing stops a client asking in a loop.
 export const PULLS_FRESH_MS = 20_000;
-type Looked = { readonly at: number; readonly repos: string; readonly pulls: ReadonlyArray<ListedPull>; readonly problem: string | null };
+// `partial` names the repositories whose open pull requests weren't all read: a page GitHub didn't
+// give, or every page full.
+type Looked = { readonly at: number; readonly repos: string; readonly pulls: ReadonlyArray<ListedPull>; readonly problem: string | null; readonly partial: ReadonlyArray<string> };
 
 export type May = { readonly configure: boolean; readonly review: boolean };
 type Caller = Pick<Session, "proofKeyThumbprint">;
@@ -80,7 +82,8 @@ export class Reviews extends Context.Service<
     readonly settings: Effect.Effect<{ readonly repos: ReadonlyArray<string>; readonly post: ReadonlyArray<string>; readonly model: string; readonly rules: ReviewRules; readonly limits: ReviewLimits }, ReviewError>;
     // The open pull requests on the repositories with reviews on, asked of GitHub now, and when each
     // repository was turned on. Empty when the server isn't signed in. For the pass that reviews unasked.
-    readonly open: Effect.Effect<{ readonly pulls: ReadonlyArray<ListedPull>; readonly since: Readonly<Record<string, string>>; readonly rules: ReviewRules }, ReviewError>;
+    // `whole` names the repositories whose open pull requests were all read.
+    readonly open: Effect.Effect<{ readonly pulls: ReadonlyArray<ListedPull>; readonly whole: ReadonlyArray<string>; readonly since: Readonly<Record<string, string>>; readonly rules: ReviewRules }, ReviewError>;
     // The head commit of each open pull request, by repository with reviews on, from the same look
     // the view uses, without reviews or checks. Null without the sign-in or when the look missed a
     // repository, and a repository whose list may be cut short is left out. For the inbox, which
@@ -160,6 +163,7 @@ const make = Effect.gen(function* () {
     const repos = reviewed.join(" ");
     if (!fresh && looked !== null && looked.repos === repos && now - looked.at < PULLS_FRESH_MS) return looked;
     const pulls: ListedPull[] = [];
+    const partial: string[] = [];
     let problem: string | null = null;
     for (const repo of reviewed) {
       for (let page = 1; page <= PULL_PAGES; page += 1) {
@@ -167,11 +171,12 @@ const make = Effect.gen(function* () {
         const found = reply.kind === "ok" ? pullsOf(repo, reply.body) : null;
         if (found === null) problem ??= `Couldn't read the pull requests on ${repo}.`;
         else pulls.push(...found);
+        if (found === null || (page === PULL_PAGES && found.length === PULLS_PAGE)) partial.push(repo);
         if (found === null || found.length < PULLS_PAGE) break;
       }
     }
     reader.prune();
-    looked = { at: now, repos, pulls: pulls.toSorted((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)), problem };
+    looked = { at: now, repos, pulls: pulls.toSorted((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)), problem, partial };
     yield* bump;
     return looked;
   });
@@ -272,7 +277,7 @@ const make = Effect.gen(function* () {
 
   const open = Effect.gen(function* () {
     const reached = yield* reach;
-    if (reached === null) return { pulls: [], since: {}, rules: DEFAULT_REVIEW_RULES };
+    if (reached === null) return { pulls: [], whole: [], since: {}, rules: DEFAULT_REVIEW_RULES };
     // A repository turned on before this was kept counts as turned on now, so nothing already open is reviewed unasked.
     const file = yield* lock.withPermits(1)(
       Effect.gen(function* () {
@@ -286,9 +291,12 @@ const make = Effect.gen(function* () {
       }),
     );
     // With no repository on, GitHub isn't asked anything.
-    if (file.repos.length === 0) return { pulls: [], since: {}, rules: rulesOf(file) };
-    const { pulls } = yield* look(reached.repos.filter((repo) => file.repos.includes(repo)), reached.token, true);
-    return { pulls, since: file.since ?? {}, rules: rulesOf(file) };
+    if (file.repos.length === 0) return { pulls: [], whole: [], since: {}, rules: rulesOf(file) };
+    const reviewed = reached.repos.filter((repo) => file.repos.includes(repo));
+    const { pulls, partial } = yield* look(reviewed, reached.token, true);
+    // The repositories every open pull request of was read.
+    const whole = reviewed.filter((repo) => !partial.includes(repo));
+    return { pulls, whole, since: file.since ?? {}, rules: rulesOf(file) };
   });
 
   const heads = Effect.gen(function* () {
