@@ -101,8 +101,9 @@ export function createClientRuntime(platform: ClientPlatform) {
   // as an organization's the person left, is retired in `retired` and skipped from then on, so it
   // can't hold up the others. The walk fails for good only when every route has, with the reason
   // of the first in order, the one the person would most expect; until then it fails as the last
-  // route that may yet work did. An incompatible server stops the walk at once, since it's the same
-  // server on every route.
+  // route that may yet work did. An incompatible server stops the walk at once when it's surely
+  // this environment's, the same on every route: one at an address or over SSH, or one that proved
+  // the pinned key. A host a relay named that proved nothing only costs its own route.
   const connectOnce = (saved: SavedEnvironment, retired: Map<string, ConnectionError>) =>
     Effect.gen(function* () {
       // The latest copy, which has the key once an earlier attempt pinned it.
@@ -129,7 +130,8 @@ export function createClientRuntime(platform: ClientPlatform) {
         // A session that ran and then closed ends the walk; the loop starts it again from the top.
         if (Exit.isSuccess(attempt)) return yield* new ConnectionError({ reason: "unreachable" });
         const failed = asConnectionError(Cause.squash(attempt.cause));
-        if (failed.reason === "incompatible") return yield* failed;
+        // With a pin, the descriptor only says incompatible once the server proved it.
+        if (failed.reason === "incompatible" && (route.kind !== "connect" || environment.serverPublicKey !== undefined)) return yield* failed;
         if (FINAL.has(failed.reason)) retired.set(key, failed);
         else retrying = failed;
       }

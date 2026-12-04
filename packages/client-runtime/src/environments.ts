@@ -1,6 +1,7 @@
 import type { RelayClient } from "@runnerbox/connect/relay";
 import { type AlertDestinations, AuthScopes, type ConnectResponse, ConnectRole, OrgOwner, type OwnersResponse } from "@runnerbox/contracts";
 import * as Schema from "effect/Schema";
+import * as SchemaTransformation from "effect/SchemaTransformation";
 import type { UpdateChannel, UpdateState } from "./updates.ts";
 
 // How to reach an environment. A direct route is a URL the client can open. An SSH route asks the
@@ -20,12 +21,23 @@ export const SshRoute = Schema.Struct({
 // `owner` is the organization whose link it goes through, which the relay checks the person still
 // belongs to. Absent means the person's own link, as on every route saved before organizations.
 // `role` is the person's role there as the relay listed it when the route was added, which only
-// orders the routes; what a session may do is what its server grants.
+// orders the routes; what a session may do is what its server grants. A role this build doesn't
+// know, saved by a later one, reads as none rather than costing the environment.
 // A release older than organizations reads an organization's route as the person's own: it asks
 // the relay for a personal link the person doesn't have, is refused on every retry, and its next
 // save drops `owner` and `role` from every saved route. A route of a new kind would be worse: that
 // release drops the whole environment, and its next save erases it.
-export const ConnectRoute = Schema.Struct({ kind: Schema.Literal("connect"), relayUrl: Schema.String, owner: Schema.optionalKey(OrgOwner), role: Schema.optionalKey(ConnectRole) });
+const connectFields = { kind: Schema.Literal("connect"), relayUrl: Schema.String, owner: Schema.optionalKey(OrgOwner) };
+const isConnectRole = Schema.is(ConnectRole);
+export const ConnectRoute = Schema.Struct({ ...connectFields, role: Schema.optionalKey(Schema.Unknown) }).pipe(
+  Schema.decodeTo(
+    Schema.Struct({ ...connectFields, role: Schema.optionalKey(ConnectRole) }),
+    SchemaTransformation.transform({
+      decode: ({ role, ...route }) => (isConnectRole(role) ? { ...route, role } : route),
+      encode: (route) => route,
+    }),
+  ),
+);
 export const Route = Schema.Union([DirectRoute, SshRoute, ConnectRoute]);
 export type SshRoute = typeof SshRoute.Type;
 export type Route = typeof Route.Type;
