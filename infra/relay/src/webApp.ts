@@ -8,14 +8,17 @@ export type WebAppConfig = {
   origins: ReadonlyArray<string>;
 };
 
+const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
 // Origins from a comma or space separated binding, each reduced to its exact origin, so a
-// trailing slash still matches Clerk's `azp`. Anything that isn't an http(s) URL is dropped.
+// trailing slash still matches Clerk's `azp`. Only https, or http on loopback for a dev server;
+// anything else is dropped.
 export function webAppOrigins(value: string) {
   return value
     .split(/[\s,]+/)
     .filter(Boolean)
     .flatMap((entry) => {
       const url = URL.parse(entry);
-      return url && (url.protocol === "https:" || url.protocol === "http:") ? [url.origin] : [];
+      return url && (url.protocol === "https:" || (url.protocol === "http:" && LOOPBACK.has(url.hostname))) ? [url.origin] : [];
     });
 }

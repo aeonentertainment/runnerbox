@@ -65,7 +65,7 @@ const webAppOf = (env: Env): WebAppConfig | undefined => {
     : undefined;
 };
 
-const cleanupMode =(value: string | undefined): CleanupMode => (value === "dry-run" || value === "enabled" ? value : "off");
+const cleanupMode = (value: string | undefined): CleanupMode => (value === "dry-run" || value === "enabled" ? value : "off");
 
 function relayFor(env: Env, context?: Context) {
   const now = () => Date.now();

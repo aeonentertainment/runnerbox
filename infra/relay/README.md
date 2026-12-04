@@ -201,7 +201,7 @@ The hosted web app is the same UI served from a public origin, such as `https://
    { "aud": "https://relay.example.com" }
    ```
 
-   Keep its lifetime short; 60 seconds is the default.
+   Keep the default lifetime of 60 seconds. The relay refuses a browser token that lasts more than 5 minutes, so a longer template won't work.
 
 2. Set the three values, then deploy again:
 
@@ -212,4 +212,6 @@ The hosted web app is the same UI served from a public origin, such as `https://
    WEB_APP_ORIGINS = "https://app.example.com"
    ```
 
-The relay then accepts a token only if Clerk signed it, its `aud` is the relay's issuer and its `azp` is one of `WEB_APP_ORIGINS`. Clerk sets `azp` to the origin of the page that asked for the token. That token works only on the routes the app calls: `/v1/environments`, connecting, status and alert destinations. Linking, link challenges and everything a machine calls refuse it with 403.
+The relay then accepts a token only if Clerk signed it, its `aud` is the relay's issuer, its `azp` is one of `WEB_APP_ORIGINS`, it lasts at most 5 minutes and its session is active. Clerk sets `azp` to the origin of the page that asked for the token. That token works only on the routes the app calls: `/v1/environments`, connecting, status and alert destinations. Link challenges and linking refuse it with 403. The routes a machine or Slack calls read no Clerk token at all; they need the machine's signature or Slack's.
+
+`WEB_APP_ORIGINS` takes `https` origins, and `http` only on `localhost`, `127.0.0.1` or `[::1]`, for a dev server.

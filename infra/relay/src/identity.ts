@@ -2,16 +2,19 @@ import { createRemoteJWKSet, jwtVerify } from "jose";
 
 // Who a Clerk token belongs to, and how they signed in. Only Clerk-signed JWTs from this relay's
 // Clerk instance count, of two kinds:
-// - `oauth`: an access token issued to one of the relay's own OAuth clients, the CLI and the
-//   desktop app. A token Clerk issued to any other app on the same instance is refused. Clerk's
+// - `oauth`: an access token whose `client_id` is one of the relay's own OAuth clients, the CLI
+//   and the desktop app. A token Clerk issued to any other app on the same instance is refused. Clerk's
 //   opaque OAuth tokens can't be tied to a client without a secret, which public clients don't
 //   have, so those are refused too; the OAuth apps must issue JWT access tokens.
 // - `browser`: a session token from the hosted web app, made from a JWT template whose `aud` is
 //   this relay and whose `azp`, which Clerk sets to the page's origin, is one the operator
 //   listed. An ordinary session token has no `aud`, so the same page can't use one, and a page
-//   on another origin gets a different `azp`. The relay takes these on fewer routes.
+//   on another origin gets a different `azp`. It must last at most 5 minutes and come from an
+//   active session. The relay takes these on fewer routes.
 // Returns null for anything else.
-export type Identity = { userId: string; via: "oauth" | "browser" };
+export const MAX_BROWSER_TOKEN_SECONDS = 5 * 60;
+
+export type Identity ={ userId: string; via: "oauth" | "browser" };
 
 export interface IdentityVerifier {
   verify(token: string): Promise<Identity | null>;
@@ -32,12 +35,16 @@ export function clerkIdentity(config: {
       try {
         const { payload } = await jwtVerify(token, jwks, { issuer: base, algorithms: ["RS256"] });
         if (typeof payload.sub !== "string" || !payload.sub) return null;
-        const client = typeof payload.client_id === "string" ? payload.client_id : payload.azp;
-        if (typeof client === "string" && clients.has(client)) return { userId: payload.sub, via: "oauth" };
-        // An OAuth token, which names its client in `client_id`, is never a browser sign-in.
+        // Clerk's OAuth access tokens always name their client in `client_id`. `azp` is never
+        // read here: on a session token it's whatever `Origin` the minting request sent.
+        if (typeof payload.client_id === "string") return clients.has(payload.client_id) ? { userId: payload.sub, via: "oauth" } : null;
         const browser = config.browser;
-        if (!browser || payload.client_id !== undefined || typeof payload.azp !== "string" || !origins.has(payload.azp)) return null;
-        return payload.aud === browser.audience ? { userId: payload.sub, via: "browser" } : null;
+        if (!browser || typeof payload.azp !== "string" || !origins.has(payload.azp) || payload.aud !== browser.audience) return null;
+        // A template can be made to last for years; a page asks for a fresh one every minute.
+        if (typeof payload.iat !== "number" || typeof payload.exp !== "number" || payload.exp - payload.iat > MAX_BROWSER_TOKEN_SECONDS) return null;
+        // Clerk names the session's status in `sts`; a signed-out or ended session's token is refused.
+        if (payload.sts !== undefined && payload.sts !== "active") return null;
+        return { userId: payload.sub, via: "browser" };
       } catch {
         return null;
       }
