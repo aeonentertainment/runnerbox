@@ -420,6 +420,10 @@ const ACCESS = ["access:write"] as const;
 // The agent reads history and runner state through its tools, so a thread needs both as well.
 const THREADS = ["history:read", "runners:read", "threads:operate"] as const;
 const REPRODUCE = [...THREADS, "threads:reproduce"] as const;
+// Which repositories are reviewed, what reviews may post, and what every review is told. Its own
+// scope so a Connect admin can manage reviews without managing access; not the model or the limits,
+// which raise spending, nor starting a review, which is an agent turn.
+const REVIEWS_CONFIGURE = ["history:read", "reviews:configure"] as const;
 export const RPC_SCOPES = {
   [RPC_METHODS.historyRepos]: HISTORY,
   [RPC_METHODS.historyOverview]: HISTORY,
@@ -534,19 +538,18 @@ export const RPC_SCOPES = {
   // Pull request titles, authors and branches are history like a job's are.
   [RPC_METHODS.reviewsStatus]: HISTORY,
   [RPC_METHODS.reviewsSubscribe]: HISTORY,
-  // Which repositories are read manages access.
-  [RPC_METHODS.reviewsSetRepo]: ACCESS,
+  [RPC_METHODS.reviewsSetRepo]: REVIEWS_CONFIGURE,
   // Writing on pull requests under the owner's name: the same bar as turning reviews on.
-  [RPC_METHODS.reviewsSetPost]: ACCESS,
+  [RPC_METHODS.reviewsSetPost]: REVIEWS_CONFIGURE,
+  // The model sets what each review costs, so it stays with whoever manages the account.
   [RPC_METHODS.reviewsSetModel]: ACCESS,
-  [RPC_METHODS.reviewsSetRules]: ACCESS,
-  // How much of the owner's Claude account reviews may spend: the same bar as the other review settings.
+  [RPC_METHODS.reviewsSetRules]: REVIEWS_CONFIGURE,
+  // How many reviews start unasked (up to 500 a day) is spending, like the model.
   [RPC_METHODS.reviewsSetLimits]: ACCESS,
   [RPC_METHODS.reviewsRead]: HISTORY,
   [RPC_METHODS.reviewsMemory]: HISTORY,
-  // What every review of a repository is told: the same bar as the other review settings.
-  [RPC_METHODS.reviewsRemember]: ACCESS,
-  [RPC_METHODS.reviewsForget]: ACCESS,
+  [RPC_METHODS.reviewsRemember]: REVIEWS_CONFIGURE,
+  [RPC_METHODS.reviewsForget]: REVIEWS_CONFIGURE,
   [RPC_METHODS.reviewsInsights]: HISTORY,
   // A review is an agent turn on the owner's account, so it takes what starting a thread's turn takes.
   [RPC_METHODS.reviewsStart]: THREADS,

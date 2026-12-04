@@ -1,9 +1,12 @@
 import { join } from "node:path";
 import {
   AccessError,
-  AuthScope,
+  type AuthScope,
+  knownScopes,
   MCP_SCOPES,
   type PairingCode,
+  WIDENED_BY_ACCESS_WRITE,
+  ScopeName,
   SessionAudience,
   type SessionSummary,
 } from "@runnerbox/contracts";
@@ -34,13 +37,17 @@ export class PairingRejected extends Schema.TaggedError<PairingRejected>()("Pair
   }
 }
 
+// Kept as written, so a scope this build doesn't know survives its rewrites of the file for a newer
+// server to read again; `knownScopes` decides what it grants here.
+const StoredScopes = Schema.Array(ScopeName);
+
 // Only hashes are stored, so reading this file gives nobody a working code or token.
 const StoredSession = Schema.Struct({
   id: Schema.String,
   tokenHash: Schema.String,
   label: Schema.String,
   audience: SessionAudience,
-  scopes: Schema.Array(AuthScope),
+  scopes: StoredScopes,
   createdAt: Schema.String,
   lastSeenAt: Schema.NullOr(Schema.String),
   // Set for a session bought with a Connect credential: every use must carry a DPoP proof from
@@ -51,7 +58,7 @@ const StoredSession = Schema.Struct({
 });
 const StoredCode = Schema.Struct({
   codeHash: Schema.String,
-  scopes: Schema.Array(AuthScope),
+  scopes: StoredScopes,
   expiresAt: Schema.String,
   proofKeyThumbprint: Schema.optionalKey(Schema.String),
 });
@@ -69,7 +76,7 @@ const decodeAuthFile = Schema.decodeUnknownEffect(Schema.fromJsonString(AuthFile
 // accepts key-bound Connect credentials and sessions and nothing else.
 export type Entry = "local" | "tunnel";
 
-export type Session = Pick<typeof StoredSession.Type, "id" | "label" | "audience" | "scopes" | "proofKeyThumbprint">;
+export type Session = Pick<typeof StoredSession.Type, "id" | "label" | "audience" | "proofKeyThumbprint"> & { readonly scopes: ReadonlyArray<AuthScope> };
 
 // A credential bound to a proof key never buys more than reading, whoever asked for it.
 const PROOF_BOUND_SCOPES: ReadonlyArray<AuthScope> = MCP_SCOPES;
@@ -125,16 +132,19 @@ export class AuthStore extends Context.Service<
 >()("runnerbox/server/AuthStore") {}
 
 // A client session paired by address or SSH with `access:write` was given everything the server
-// offered, so it also gets scopes added since: `threads:operate`, `threads:reproduce` and
-// `changes:approve`. The owner chose this widening, on the rule that a paired device gets what the
-// server learns; the last is the first that lets a device change how runners run. Stored scopes
-// never change, so an older server reads the file as before; MCP tokens and Connect (key-bound)
-// sessions get nothing extra.
-const ADDED_SINCE: ReadonlyArray<AuthScope> = ["threads:operate", "threads:reproduce", "changes:approve"];
-const effectiveScopes = ({ audience, scopes, proofKeyThumbprint }: typeof StoredSession.Type): ReadonlyArray<AuthScope> =>
-  audience === "client" && proofKeyThumbprint === undefined && scopes.includes("access:write")
-    ? [...scopes, ...ADDED_SINCE.filter((scope) => !scopes.includes(scope))]
+// offered, so it also gets scopes added since: `threads:operate`, `threads:reproduce`,
+// `changes:approve` and `reviews:configure`. The owner chose this widening, on the rule that a paired
+// device gets what the server learns; `changes:approve` is the first that lets a device change how
+// runners run, and `reviews:configure` only splits off review settings `access:write` already
+// covered. Stored scopes never change, so an older server reads the file as before; MCP tokens and
+// Connect (key-bound) sessions get nothing extra. The list is WIDENED_BY_ACCESS_WRITE, shared with
+// the Access page so a pairing code shows what it will really grant.
+const effectiveScopes = ({ audience, scopes: stored, proofKeyThumbprint }: typeof StoredSession.Type): ReadonlyArray<AuthScope> => {
+  const scopes = knownScopes(stored);
+  return audience === "client" && proofKeyThumbprint === undefined && scopes.includes("access:write")
+    ? [...scopes, ...WIDENED_BY_ACCESS_WRITE.filter((scope) => !scopes.includes(scope))]
     : scopes;
+};
 
 const toSession = (stored: typeof StoredSession.Type): Session => ({
   id: stored.id,
@@ -246,7 +256,7 @@ const make = Effect.gen(function* () {
         addSession(spent, now, {
           label: input.label || "client",
           audience: "client",
-          scopes: grant.proofKeyThumbprint === undefined ? grant.scopes : grant.scopes.filter((scope) => PROOF_BOUND_SCOPES.includes(scope)),
+          scopes: grant.proofKeyThumbprint === undefined ? grant.scopes : knownScopes(grant.scopes).filter((scope) => PROOF_BOUND_SCOPES.includes(scope)),
           ...(grant.proofKeyThumbprint === undefined
             ? {}
             : { proofKeyThumbprint: grant.proofKeyThumbprint, expiresAt: new Date(now + KEY_BOUND_SESSION_TTL_MS).toISOString() }),

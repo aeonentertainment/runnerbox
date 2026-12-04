@@ -1,4 +1,4 @@
-import { ALL_SCOPES, type AuthScope, type PairingCode } from "@runnerbox/contracts";
+import { ALL_SCOPES, type AuthScope, type PairingCode, WIDENED_BY_ACCESS_WRITE } from "@runnerbox/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { useState } from "react";
 import { SettingsIntro } from "../../components/settings/SettingsIntro.tsx";
@@ -79,9 +79,11 @@ export function AccessSettings() {
         ))}
       </SettingsSection>
       <SettingsSection title="New pairing code">
-        {ALL_SCOPES.map((scope) => (
-          <SettingsRow key={scope} title={capitalize(SCOPE_WORDS[scope])} control={<Switch checked={scopes.has(scope)} onCheckedChange={(on) => toggle(scope, on)} aria-label={SCOPE_WORDS[scope]} />} />
-        ))}
+        {ALL_SCOPES.map((scope) => {
+          // The server gives these to any code with access:write, so they can't be left out of one.
+          const implied = scopes.has("access:write") && WIDENED_BY_ACCESS_WRITE.includes(scope);
+          return <SettingsRow key={scope} title={capitalize(SCOPE_WORDS[scope])} control={<Switch checked={implied || scopes.has(scope)} disabled={implied} onCheckedChange={(on) => toggle(scope, on)} aria-label={SCOPE_WORDS[scope]} />} />;
+        })}
         <SettingsRow
           title={code ? <span className="enter font-mono">{code.code}</span> : "Code"}
           description={code ? `works once, until ${new Date(code.expiresAt).toLocaleTimeString()}` : undefined}

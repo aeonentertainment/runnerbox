@@ -1,15 +1,30 @@
 import * as Schema from "effect/Schema";
+import * as SchemaTransformation from "effect/SchemaTransformation";
 
 // What a session may do. Reading history and runners is separate from managing who has access,
-// from running agent turns, from starting a container the agent can run commands in, and from
-// approving a change to how an install's runners run.
-export const AuthScope = Schema.Literals(["history:read", "runners:read", "access:write", "threads:operate", "threads:reproduce", "changes:approve"]);
+// from running agent turns, from starting a container the agent can run commands in, from
+// approving a change to how an install's runners run, and from changing review settings and memory.
+export const AuthScope = Schema.Literals(["history:read", "runners:read", "access:write", "threads:operate", "threads:reproduce", "changes:approve", "reviews:configure"]);
 export type AuthScope = typeof AuthScope.Type;
 
-export const ALL_SCOPES: ReadonlyArray<AuthScope> = ["history:read", "runners:read", "access:write", "threads:operate", "threads:reproduce", "changes:approve"];
+export const ALL_SCOPES: ReadonlyArray<AuthScope> = ["history:read", "runners:read", "access:write", "threads:operate", "threads:reproduce", "changes:approve", "reviews:configure"];
 // What an outside agent and a Connect session get: everything it can read, nothing that changes
 // access or spends the environment's Claude subscription.
 export const MCP_SCOPES: ReadonlyArray<AuthScope> = ["history:read", "runners:read"];
+// A client session paired by address or SSH with `access:write` holds these too, whatever it was
+// paired with: they were added after such sessions were given everything the server offered.
+export const WIDENED_BY_ACCESS_WRITE: ReadonlyArray<AuthScope> = ["threads:operate", "threads:reproduce", "changes:approve", "reviews:configure"];
+
+// A scope as a peer or a file may name it, including ones a newer build added.
+export const ScopeName = Schema.String.check(Schema.isMaxLength(64));
+const isAuthScope = Schema.is(AuthScope);
+// A scope this build doesn't know grants nothing here, so it's dropped rather than failing the
+// whole read: a newer server's answer, or a file it wrote, still reads on an older build.
+export const knownScopes = (scopes: ReadonlyArray<string>): ReadonlyArray<AuthScope> => scopes.filter(isAuthScope);
+// Every scope list read from the wire or from a client's file reads through this.
+export const AuthScopes = Schema.Array(ScopeName)
+  .check(Schema.isMaxLength(32))
+  .pipe(Schema.decodeTo(Schema.Array(AuthScope), SchemaTransformation.transform<ReadonlyArray<AuthScope>, ReadonlyArray<string>>({ decode: knownScopes, encode: (scopes) => scopes })));
 
 // `client` sessions open the RPC socket. `mcp` sessions only reach `/mcp`, so a token pasted
 // into an agent's config can't be used as an app login.
@@ -17,7 +32,8 @@ export const SessionAudience = Schema.Literals(["client", "mcp"]);
 export type SessionAudience = typeof SessionAudience.Type;
 
 export class AuthorizationError extends Schema.TaggedError<AuthorizationError>()("AuthorizationError", {
-  requiredScope: AuthScope,
+  // A string, so a client older than the scope still reads the refusal.
+  requiredScope: ScopeName,
 }) {
   override get message() {
     return `This session is missing the ${this.requiredScope} scope.`;
@@ -32,7 +48,7 @@ export const PairRequest = Schema.Struct({
 export const PairResponse = Schema.Struct({
   environmentId: Schema.String,
   token: Schema.String,
-  scopes: Schema.Array(AuthScope),
+  scopes: AuthScopes,
 });
 export type PairResponse = typeof PairResponse.Type;
 
@@ -44,12 +60,12 @@ export const SessionSummary = Schema.Struct({
   id: Schema.String,
   label: Schema.String,
   audience: SessionAudience,
-  scopes: Schema.Array(AuthScope),
+  scopes: AuthScopes,
   createdAt: Schema.String,
   lastSeenAt: Schema.NullOr(Schema.String),
   current: Schema.Boolean,
 });
 export type SessionSummary = typeof SessionSummary.Type;
 
-export const PairingCode = Schema.Struct({ code: Schema.String, scopes: Schema.Array(AuthScope), expiresAt: Schema.String });
+export const PairingCode = Schema.Struct({ code: Schema.String, scopes: AuthScopes, expiresAt: Schema.String });
 export type PairingCode = typeof PairingCode.Type;

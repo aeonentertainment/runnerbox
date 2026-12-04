@@ -4,11 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { ALL_SCOPES } from "@runnerbox/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as ServerPaths from "../config/ServerPaths.ts";
 import * as AuthStore from "./AuthStore.ts";
-import { sha256 } from "./secrets.ts";
+import { normalizeCode, sha256 } from "./secrets.ts";
 
 test("a Connect session expires and is pruned, while a paired app's session lasts until revoked", async () => {
   const stateDir = await mkdtemp(join(tmpdir(), "runnerbox-auth-"));
@@ -43,6 +44,37 @@ test("a Connect session expires and is pruned, while a paired app's session last
   }
 });
 
+test("a scope a newer server wrote grants nothing here, and survives this server's rewrites of the file", async () => {
+  const stateDir = await mkdtemp(join(tmpdir(), "runnerbox-auth-"));
+  try {
+    const scopes = ["history:read", "future:scope"];
+    const authPath = join(stateDir, ".server", "auth.json");
+    await mkdir(join(stateDir, ".server"), { recursive: true });
+    await writeFile(
+      authPath,
+      JSON.stringify({
+        v: 1,
+        codes: [{ codeHash: sha256(normalizeCode("ABCD-EFGH-JKLM")), scopes, expiresAt: "2999-01-01T00:00:00.000Z" }],
+        sessions: [{ id: "newer", tokenHash: sha256("rbx_newer"), label: "newer", audience: "client", scopes, createdAt: "2026-01-01T00:00:00.000Z", lastSeenAt: null }],
+      }),
+    );
+    const outcome = await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* AuthStore.AuthStore;
+        const found = yield* store.authenticate("rbx_newer", "client");
+        const paired = yield* store.pair({ code: "ABCD-EFGH-JKLM", label: "paired here" });
+        return { found: found?.scopes, paired: paired.session.scopes, listed: (yield* store.list("")).map((entry) => entry.scopes) };
+      }).pipe(Effect.provide(AuthStore.layer.pipe(Layer.provideMerge(ServerPaths.layer(stateDir)), Layer.provideMerge(NodeServices.layer)))),
+    );
+    assert.deepEqual(outcome, { found: ["history:read"], paired: ["history:read"], listed: [["history:read"], ["history:read"]] });
+    // Pairing rewrote the file; a newer server reading it again finds its scope on both sessions.
+    const stored = JSON.parse(await readFile(authPath, "utf8")) as { sessions: { scopes: string[] }[] };
+    assert.deepEqual(stored.sessions.map((entry) => entry.scopes), [scopes, scopes]);
+  } finally {
+    await rm(stateDir, { recursive: true, force: true });
+  }
+});
+
 test("a socket that starts watching after its session was revoked still hears of it", async () => {
   const stateDir = await mkdtemp(join(tmpdir(), "runnerbox-auth-"));
   try {
@@ -63,7 +95,7 @@ test("a socket that starts watching after its session was revoked still hears of
   }
 });
 
-test("a full session paired before threads, reproduce or changes gets them; narrow, MCP and Connect sessions don't, and the file stays as it was", async () => {
+test("a full session paired before threads, reproduce, changes or review settings gets them; narrow, MCP and Connect sessions don't, and the file stays as it was", async () => {
   const stateDir = await mkdtemp(join(tmpdir(), "runnerbox-auth-"));
   try {
     const full = ["history:read", "runners:read", "access:write"];
@@ -96,17 +128,20 @@ test("a full session paired before threads, reproduce or changes gets them; narr
           // It can hand threads on, since it now holds them.
           delegated: (yield* store.delegatePairingCode(fullSession, ["history:read", "threads:operate"])).scopes,
           narrowDelegates: yield* Effect.flip(store.delegatePairingCode((yield* store.authenticate("rbx_narrow", "client"))!, ["threads:operate"])),
+          // A Connect credential asks for a key-bound code, which still buys only reading.
+          bound: (yield* store.createPairingCode(ALL_SCOPES, { proofKeyThumbprint: "key-2" })).scopes,
         };
       }).pipe(Effect.provide(AuthStore.layer.pipe(Layer.provideMerge(ServerPaths.layer(stateDir)), Layer.provideMerge(NodeServices.layer)))),
     );
-    assert.deepEqual(outcome.full, [...full, "threads:operate", "threads:reproduce", "changes:approve"]);
-    assert.deepEqual(outcome.threads, [...full, "threads:operate", "threads:reproduce", "changes:approve"]);
-    assert.deepEqual(outcome.listed, [...full, "threads:operate", "threads:reproduce", "changes:approve"]);
+    assert.deepEqual(outcome.full, [...full, "threads:operate", "threads:reproduce", "changes:approve", "reviews:configure"]);
+    assert.deepEqual(outcome.threads, [...full, "threads:operate", "threads:reproduce", "changes:approve", "reviews:configure"]);
+    assert.deepEqual(outcome.listed, [...full, "threads:operate", "threads:reproduce", "changes:approve", "reviews:configure"]);
     assert.deepEqual(outcome.narrow, ["history:read", "runners:read"]);
     assert.deepEqual(outcome.agent, full);
     assert.deepEqual(outcome.connect, full);
     assert.deepEqual(outcome.delegated, ["history:read", "threads:operate"]);
     assert.equal(outcome.narrowDelegates._tag === "AccessError" && outcome.narrowDelegates.reason, "scope_not_held");
+    assert.deepEqual(outcome.bound, ["history:read", "runners:read"]);
     const stored = JSON.parse(await readFile(join(stateDir, ".server", "auth.json"), "utf8")) as { sessions: { id: string; scopes: string[] }[] };
     assert.deepEqual(stored.sessions.find((entry) => entry.id === "full")?.scopes, full, "an older server reads the same scopes");
   } finally {

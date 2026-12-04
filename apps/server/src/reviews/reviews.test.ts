@@ -131,7 +131,7 @@ test("a session that can only read sees pull requests but can't turn a repositor
     assert.ok(Exit.isSuccess(read) && read.value.app?.slug === "example-app" && read.value.canConfigure === false);
     const refused = await session(["history:read", "runners:read"], (client) => client["reviews.setRepo"]({ repo: "owner/name", review: true }));
     assert.ok(Exit.isFailure(refused));
-    assert.match(Cause.pretty(refused.cause), /access:write/);
+    assert.match(Cause.pretty(refused.cause), /reviews:configure/);
   } finally {
     await close();
   }
@@ -140,6 +140,11 @@ test("a session that can only read sees pull requests but can't turn a repositor
 test("a repository's reviewer remembers the owner's rules until the owner removes them, and a reader can see but not change them", async () => {
   const { session, close } = await start();
   try {
+    // Rules are kept only for a repository with reviews on.
+    const off = await session(ALL_SCOPES, (client) => client["reviews.remember"]({ repo: "owner/name", text: "Generated files are fine." }));
+    assert.ok(Exit.isFailure(off));
+    assert.match(Cause.pretty(off.cause), /Reviews are off for that repository/);
+    assert.ok(Exit.isSuccess(await session(ALL_SCOPES, (client) => client["reviews.setRepo"]({ repo: "owner/name", review: true }))));
     const added = await session(ALL_SCOPES, (client) => client["reviews.remember"]({ repo: "owner/name", text: "  Generated files under gen/ are fine.  " }));
     assert.ok(Exit.isSuccess(added));
     assert.deepEqual(added.value.map(({ repo, rules }) => [repo, rules.map((rule) => rule.text)]), [["owner/name", ["Generated files under gen/ are fine."]]]);
