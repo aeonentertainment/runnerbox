@@ -238,6 +238,8 @@ importers:
         specifier: workspace:*
         version: link:../../apps/server
 
+  infra/web: {}
+
   packages/client-runtime:
     dependencies:
       '@noble/curves':

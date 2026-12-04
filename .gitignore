@@ -1,5 +1,8 @@
 node_modules/
 dist/
 infra/relay/wrangler.toml
+infra/web/wrangler.toml
+infra/web/site/
+infra/web/runnerbox-web.tar.gz*
 .wrangler/
 apps/desktop/release/

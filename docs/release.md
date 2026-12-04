@@ -1,6 +1,6 @@
 # Releases
 
-Every release is a GitHub release in this repository, tagged `v<version>`, built by [`.github/workflows/release.yml`](../.github/workflows/release.yml). Each one carries `runnerbox.js` and `runnerbox.js.sha256`. Nightly and stable releases also carry the desktop app and the update feed the app reads.
+Every release is a GitHub release in this repository, tagged `v<version>`, built by [`.github/workflows/release.yml`](../.github/workflows/release.yml). Each one carries `runnerbox.js` and `runnerbox.js.sha256`. Nightly and stable releases also carry the desktop app, the update feed the app reads, and `runnerbox-web.tar.gz` with its `.sha256`, the web client for [hosting it yourself](web-setup.md). Nothing deploys it.
 
 | | How it starts | Version | Desktop app |
 | --- | --- | --- | --- |
