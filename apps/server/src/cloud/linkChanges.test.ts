@@ -83,7 +83,7 @@ test("a ticket issued before another process replaced the link opens no socket, 
   }
 });
 
-test("a relay that answers it removed the link ends it here, closes Connect sockets, keeps the files, and isn't asked again", async () => {
+test("a relay that answers it removed the link ends it here, closes Connect sockets, keeps the files, and asks the relay nothing more until unlink", async () => {
   const relay = await fakeLinkRelay(() => ({ cloudUserId: "user_admin" }));
   const { machine, linkedAt } = await linkedMachine(relay);
   const { cloudLink, stateDir } = machine.server;
@@ -116,12 +116,20 @@ test("a relay that answers it removed the link ends it here, closes Connect sock
     const mint = await fetch(`${machine.server.tunnelBaseUrl}/api/connect/mint`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ proof: "x" }) });
     assert.deepEqual(await mint.json(), { error: "not_linked" });
 
-    // Unlinking clears what was kept without asking the relay, and the machine can link again.
+    // Unlinking still tells the relay, since anything answering for it could have said the link was
+    // gone, but clears what was kept whatever it answers. The machine can then link again.
+    relay.answer("/v1/unlink", { status: 410, body: { error: "link_removed", unlinkedAt: "2026-12-02T00:00:00.000Z" } });
     await Effect.runPromise(cloudLink.unlink);
-    assert.equal(relay.seen.length, asked);
+    assert.deepEqual(relay.seen.slice(asked).map((request) => request.path), ["/v1/unlink"]);
     await assert.rejects(access(files[0]!));
     assert.equal(await Effect.runPromise(cloudLink.ended), null);
     assert.equal(await machine.link(relay.url), "ok");
+
+    // A removal time that isn't a plain timestamp, such as one carrying terminal escapes, isn't kept.
+    relay.answer("/v1/recovery/register", { status: 410, body: { error: "link_removed", unlinkedAt: "\u001b]0;title\u00072026-12-02T00:00:00.000Z" } });
+    assert.match(reason(await Effect.runPromise(Effect.exit(cloudLink.registerRecovery))), /NotLinked/);
+    const learned = await Effect.runPromise(cloudLink.ended);
+    assert.equal(learned?.unlinkedAt, learned?.learnedAt);
   } finally {
     await Promise.all([machine.server.close(), relay.close()]);
   }

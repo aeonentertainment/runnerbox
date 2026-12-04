@@ -9,6 +9,7 @@ import {
   type ConnectPolicyView,
   environmentAudience,
   HealthRequestPayload,
+  IsoTime,
   LINK_REMOVED,
   LinkRemovedAnswer,
   MintRequestPayload,
@@ -121,7 +122,7 @@ const UNSET: ConnectPolicy = { membersOnly: true, githubAccounts: [] };
 // Written when the relay answers that it removed the link made at `linkedAt` without this machine.
 // The link's files stay for the owner to look at, but the link reads as gone: no tunnel, no Connect
 // session, no signed call to the relay, until the owner unlinks or links again.
-const EndedFile = Schema.Struct({ v: Schema.Literal(1), linkedAt: Schema.String, unlinkedAt: Schema.String, learnedAt: Schema.String });
+const EndedFile = Schema.Struct({ v: Schema.Literal(1), linkedAt: Schema.String, unlinkedAt: IsoTime, learnedAt: IsoTime });
 const decodeEnded = Schema.decodeUnknownEffect(Schema.fromJsonString(EndedFile));
 const decodeRemoved = Schema.decodeUnknownOption(LinkRemovedAnswer);
 // The relay's answer that the link is gone, told apart from an outage, which keeps the link, with
@@ -363,15 +364,15 @@ const make = Effect.gen(function* () {
     return stored;
   });
 
-  // Local state goes only once the relay has agreed, so a failed attempt can be retried. A link the
-  // relay already removed only needs this machine's files cleared.
+  // Local state goes only once the relay has agreed, so a failed attempt can be retried. For a link
+  // the relay said it removed, the unlink is still sent, since anything that answers for the relay
+  // can say that, but its failure doesn't keep the files.
   const unlink = Effect.gen(function* () {
     const current = yield* stored;
     if (current === null) return yield* new NotLinked();
-    if ((yield* endedOf(current)) === null) {
-      const proof = yield* signUnlink(current.relayIssuer);
-      yield* signedCall(current, () => relayClient(current.relayUrl).unlink(proof)).pipe(Effect.catchTag("NotLinked", () => Effect.void));
-    }
+    const proof = yield* signUnlink(current.relayIssuer);
+    const send = () => relayClient(current.relayUrl).unlink(proof);
+    yield* (yield* endedOf(current)) === null ? signedCall(current, send).pipe(Effect.catchTag("NotLinked", () => Effect.void)) : promise("relay", send).pipe(Effect.timeout("10 seconds"), Effect.ignore);
     yield* writing.withPermits(1)(
       fs.remove(statePath).pipe(
         Effect.andThen(fs.remove(policyPath, { force: true })),

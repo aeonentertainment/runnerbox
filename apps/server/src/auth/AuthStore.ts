@@ -396,6 +396,8 @@ const make = Effect.gen(function* () {
 
   const endConnect = Effect.fn("AuthStore.endConnect")(function* (keeps: (held: KeyBound) => boolean = () => false) {
     const ends = (held: KeyBound & { proofKeyThumbprint?: string }) => held.proofKeyThumbprint !== undefined && !keeps(held);
+    // Only sockets open before the read can be judged by it; one opened since waits for the next call.
+    const watched = [...watchers.keys()];
     const now = yield* readLive;
     // Writes only when something ends, so the link watch can run this on every look.
     const { ended, left } =
@@ -406,7 +408,7 @@ const make = Effect.gen(function* () {
           })
         : { ended: 0, left: now.sessions };
     const ids = new Set(left.map((session) => session.id));
-    yield* closeSockets([...watchers.keys()].filter((id) => !ids.has(id)));
+    yield* closeSockets(watched.filter((id) => !ids.has(id)));
     return ended;
   });
 

@@ -38,7 +38,8 @@ async function call<S extends Schema.Top & { readonly DecodingServices: never }>
   });
   const body: unknown = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const code = typeof body === "object" && body !== null && "error" in body && typeof body.error === "string" ? body.error : "request_failed";
+    // The code ends up in messages people read, so only a short lowercase word is kept.
+    const code = typeof body === "object" && body !== null && "error" in body && typeof body.error === "string" && /^[a-z0-9_]{1,64}$/.test(body.error) ? body.error : "request_failed";
     throw new RelayError(response.status, code, body);
   }
   return Schema.decodeUnknownSync(schema)(body);

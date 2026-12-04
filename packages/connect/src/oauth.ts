@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import { ShownUrl, shownText } from "@runnerbox/contracts";
 
 // Signing in to Clerk as a public OAuth client: PKCE through a loopback redirect where a browser
 // can reach this machine, and the device grant where it can't, as over SSH. No client secret
@@ -22,18 +23,20 @@ const TokenBody = Schema.Struct({
   refresh_token: Schema.optionalKey(Schema.String),
   expires_in: Schema.optionalKey(Schema.Number),
 });
-const ErrorBody = Schema.Struct({ error: Schema.String });
+// What Clerk says goes to a terminal, so it is cleaned and bounded like any shown text.
+const ErrorBody = Schema.Struct({ error: shownText(200) });
 const DeviceBody = Schema.Struct({
   device_code: Schema.String,
-  user_code: Schema.String,
-  verification_uri: Schema.String,
-  verification_uri_complete: Schema.optionalKey(Schema.String),
+  user_code: shownText(64),
+  verification_uri: ShownUrl,
+  verification_uri_complete: Schema.optionalKey(ShownUrl),
   interval: Schema.optionalKey(Schema.Number),
   expires_in: Schema.Number,
 });
 const decodeToken = Schema.decodeUnknownOption(TokenBody);
 const decodeError = Schema.decodeUnknownOption(ErrorBody);
 const decodeDevice = Schema.decodeUnknownSync(DeviceBody);
+const decodeShown = Schema.decodeUnknownOption(shownText(200));
 
 export class OAuthError extends Error {}
 
@@ -78,7 +81,7 @@ export async function loopbackAuthorize(input: { endpoints: OAuthEndpoints; clie
         const ok = url.searchParams.get("state") === state && url.searchParams.get("code");
         response.writeHead(ok ? 200 : 400, { "content-type": "text/plain" }).end(ok ? "Signed in. You can close this tab." : "Sign-in failed. Try again from the app.");
         clearTimeout(timer);
-        ok ? resolve(url.searchParams.get("code")!) : reject(new OAuthError(url.searchParams.get("error") ?? "The sign-in redirect didn't match this attempt."));
+        ok ? resolve(url.searchParams.get("code")!) : reject(new OAuthError(decodeShown(url.searchParams.get("error")).pipe(Option.filter((error) => error !== ""), Option.getOrElse(() => "The sign-in redirect didn't match this attempt."))));
       });
       const authorize = new URL(input.endpoints.authorize);
       for (const [key, value] of Object.entries({ response_type: "code", client_id: input.clientId, redirect_uri: redirectUri, scope: SCOPE, state, code_challenge: challenge, code_challenge_method: "S256" })) {

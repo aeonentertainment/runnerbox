@@ -1,6 +1,7 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as AuthStore from "../auth/AuthStore.ts";
@@ -17,7 +18,8 @@ const CHECK_EVERY = "3 seconds";
 export class LinkWatch extends Context.Service<
   LinkWatch,
   {
-    // The live link's `linkedAt`, or null with none; changes when it's made, removed or ended.
+    // The live link's `linkedAt`, or null with none, as last read; changes when a read shows it
+    // made, removed or ended, never because a read failed.
     readonly linkedAt: SubscriptionRef.SubscriptionRef<string | null>;
     // Reads the link now and ends what it no longer admits. The watch runs this on its own schedule.
     readonly check: Effect.Effect<void>;
@@ -30,9 +32,10 @@ const make = Effect.gen(function* () {
   const linkedAt = yield* SubscriptionRef.make<string | null>(null);
 
   const check = Effect.gen(function* () {
-    // A link that can't be read counts as none, as the admitter treats it.
-    const now = yield* cloud.state.pipe(Effect.map((current) => current?.linkedAt ?? null), Effect.orElseSucceed(() => null));
-    if (now !== (yield* SubscriptionRef.get(linkedAt))) yield* SubscriptionRef.set(linkedAt, now);
+    // A link that can't be read keeps the last one read here, so one bad read doesn't stop the
+    // tunnel for good; the admitter still admits nothing while it can't be read.
+    const now = yield* cloud.state.pipe(Effect.map((current) => current?.linkedAt ?? null), Effect.option);
+    if (Option.isSome(now) && now.value !== (yield* SubscriptionRef.get(linkedAt))) yield* SubscriptionRef.set(linkedAt, now.value);
     yield* auth.endConnect(yield* cloud.admitter).pipe(
       Effect.catch((error) => Effect.logWarning(`Runnerbox Connect: couldn't end sessions the link no longer admits: ${error.message}`)),
     );
