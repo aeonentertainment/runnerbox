@@ -6,7 +6,7 @@ Nothing in this repo deploys it. You deploy your own, by hand, as below. [docs/c
 
 ## What it owns
 
-- Who a user is. It accepts only Clerk-signed JWT access tokens issued to its own two OAuth clients, the CLI and the desktop app.
+- Who a user is. It accepts only Clerk-signed JWT access tokens issued to its own two OAuth clients, the CLI and the desktop app. If you run the hosted web app, it also accepts that app's Clerk session tokens, on the routes the app calls only.
 - Links. Each link is one user and one environment, pinned to the environment's Ed25519 key, kept in D1. An account holds at most 4.
 - Tunnels. For each link it creates one Cloudflare Tunnel and one proxied DNS record, `rbx-<16 hex>.<TUNNEL_BASE_DOMAIN>`, routed only to a loopback port on that machine. It hands the connector token to the machine, once.
 - Connecting. When an app connects, the relay signs a mint request, the environment answers with a one-time credential bound to the app's key, and the relay checks the environment's signature before passing it on. It never holds an environment session.
@@ -20,6 +20,7 @@ It doesn't proxy app traffic, read job history, or hold any credential for an en
 - [`src/worker.ts`](src/worker.ts): the Worker entry. Reads the bindings and builds the relay. Nothing in it is specific to one deployment.
 - [`src/relay.ts`](src/relay.ts): every HTTP route (`/v1/config`, linking, unlinking, recovery, connect, status) and the checks each one makes.
 - [`src/identity.ts`](src/identity.ts): checks Clerk access tokens against the instance's JWKS.
+- [`src/browserRoutes.ts`](src/browserRoutes.ts) and [`src/webApp.ts`](src/webApp.ts): the routes the hosted web app may call, and its settings.
 - [`src/tunnels.ts`](src/tunnels.ts): the Cloudflare API calls for tunnels and DNS records.
 - [`src/reaper.ts`](src/reaper.ts): the idle-tunnel sweep.
 - [`src/alerts.ts`](src/alerts.ts) and [`src/sealed.ts`](src/sealed.ts): the Slack routes, and the AES-GCM sealing of what they store.
@@ -89,6 +90,9 @@ Fill it in:
 | `CLOUDFLARE_API_TOKEN` | `wrangler secret put` | Secret. The token from connect-setup step 2. |
 | `SLACK_CLIENT_ID` | `[vars]` | Optional, with the three Slack secrets below. |
 | `SLACK_CLIENT_SECRET`, `SLACK_SIGNING_SECRET`, `ALERT_SEALING_KEY` | `wrangler secret put` | Optional. Secret. |
+| `CLERK_PUBLISHABLE_KEY` | `[vars]` | Optional, for the [hosted web app](#hosted-web-app-optional), with the next two. The Clerk instance's publishable key. Not secret: the page reads it from `/v1/config`. |
+| `CLERK_WEB_JWT_TEMPLATE` | `[vars]` | Optional. The name of the Clerk JWT template the page gets its token from. |
+| `WEB_APP_ORIGINS` | `[vars]` | Optional. The web app's exact origins, such as `https://app.example.com`, separated by commas. |
 
 ### 2. D1 database
 
@@ -186,3 +190,28 @@ Alerts reach Slack only for users signed in to the relay. One Slack app, yours, 
 3. Slack checks the events URL with a signed challenge, which the relay can only answer once it has these values. If Slack said the URL didn't verify when you created the app, open Event Subscriptions in the Slack app after this deploy and retry.
 
 4. To let other workspaces install it, turn on public distribution under Manage Distribution.
+
+### Hosted web app (optional)
+
+The hosted web app is the same UI served from a public origin, such as `https://app.example.com`. A person signs in with Clerk in the page, and the page sends the relay a Clerk session token made from a JWT template. Without these values the relay accepts only the CLI and desktop sign-ins, and `/v1/config` names no web sign-in.
+
+1. In the Clerk dashboard, under JWT templates, create a template. Its claims are the relay's issuer as the audience, exactly as `RELAY_ISSUER` names it, with no trailing slash:
+
+   ```json
+   { "aud": "https://relay.example.com" }
+   ```
+
+   Keep the default lifetime of 60 seconds. The relay refuses a browser token that lasts more than 5 minutes, so a longer template won't work.
+
+2. Set the three values, then deploy again:
+
+   ```toml
+   # in wrangler.toml [vars]
+   CLERK_PUBLISHABLE_KEY = "<the instance's publishable key>"
+   CLERK_WEB_JWT_TEMPLATE = "<the template's name>"
+   WEB_APP_ORIGINS = "https://app.example.com"
+   ```
+
+The relay then accepts a token only if Clerk signed it, its `aud` is the relay's issuer, its `azp` is one of `WEB_APP_ORIGINS`, it lasts at most 5 minutes and its session is active. Clerk sets `azp` to the origin of the page that asked for the token. That token works only on the routes the app calls: `/v1/environments`, connecting, status and alert destinations. Link challenges and linking refuse it with 403. The routes a machine or Slack calls read no Clerk token at all; they need the machine's signature or Slack's.
+
+`WEB_APP_ORIGINS` takes `https` origins, and `http` only on `localhost`, `127.0.0.1` or `[::1]`, for a dev server.

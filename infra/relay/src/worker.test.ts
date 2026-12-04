@@ -1,0 +1,59 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { test } from "node:test";
+import { generateSigningKeyPair } from "@runnerbox/connect/jwt";
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
+import { sqliteD1 } from "./testing/sqliteD1.ts";
+import worker, { type Env } from "./worker.ts";
+
+// The hosted web app's three bindings, read the way the deployed Worker reads them: all three
+// turn it on, and anything less leaves the relay as it was.
+
+const ISSUER = "https://relay.example.com";
+const APP = "https://app.example.com";
+
+test("the web app's sign-in is on only with all three bindings, and a partial set fails closed", async () => {
+  const { publicKey, privateKey } = await generateKeyPair("RS256");
+  const jwks = JSON.stringify({ keys: [{ ...(await exportJWK(publicKey)), kid: "k1", alg: "RS256", use: "sig" }] });
+  const clerk = createServer((_request, response) => void response.end(jwks));
+  await new Promise<void>((resolve) => clerk.listen(0, "127.0.0.1", resolve));
+  const frontendApi = `http://127.0.0.1:${(clerk.address() as AddressInfo).port}`;
+  const signing = await generateSigningKeyPair();
+  const token = await new SignJWT({ azp: APP, aud: ISSUER }).setProtectedHeader({ alg: "RS256", kid: "k1" }).setIssuer(frontendApi).setSubject("user_alice").setIssuedAt().setExpirationTime("60s").sign(privateKey);
+  const base: Env = {
+    DB: sqliteD1(),
+    RELAY_ISSUER: `${ISSUER}/`,
+    RELAY_SIGNING_PRIVATE_KEY: signing.privateKey,
+    RELAY_SIGNING_PUBLIC_KEY: signing.publicKey,
+    CLERK_FRONTEND_API: frontendApi,
+    CLERK_CLI_CLIENT_ID: "cli",
+    CLERK_DESKTOP_CLIENT_ID: "desktop",
+    CLOUDFLARE_ACCOUNT_ID: "account",
+    CLOUDFLARE_ZONE_ID: "zone",
+    CLOUDFLARE_API_TOKEN: "unused",
+    TUNNEL_BASE_DOMAIN: "example.net",
+  };
+  const web = { CLERK_PUBLISHABLE_KEY: "pk_test_example", CLERK_WEB_JWT_TEMPLATE: "runnerbox-relay", WEB_APP_ORIGINS: APP };
+  const ask = async (env: Env) => {
+    const call = (path: string, headers: Record<string, string> = {}) => worker.fetch(new Request(`${ISSUER}${path}`, { headers }), env, { waitUntil: () => {} });
+    const config = (await (await call("/v1/config")).json()) as Record<string, unknown>;
+    return { webJwtTemplate: config.webJwtTemplate, environments: (await call("/v1/environments", { authorization: `Bearer ${token}` })).status };
+  };
+  try {
+    assert.deepEqual(await ask({ ...base, ...web }), { webJwtTemplate: "runnerbox-relay", environments: 200 });
+    const partial: ReadonlyArray<Partial<Env>> = [
+      {},
+      { CLERK_PUBLISHABLE_KEY: "" },
+      { CLERK_WEB_JWT_TEMPLATE: "" },
+      { WEB_APP_ORIGINS: "" },
+      { WEB_APP_ORIGINS: "http://app.example.com" },
+    ];
+    for (const without of partial) {
+      const env = Object.keys(without).length === 0 ? base : { ...base, ...web, ...without };
+      assert.deepEqual(await ask(env), { webJwtTemplate: undefined, environments: 401 }, JSON.stringify(without));
+    }
+  } finally {
+    clerk.close();
+  }
+});
