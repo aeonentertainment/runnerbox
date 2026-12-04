@@ -15,6 +15,8 @@ import {
 import * as Schema from "effect/Schema";
 import { decodeJwt } from "jose";
 import { alertRoutes, type SlackConfig } from "./alerts.ts";
+import { type GitHubAppConfig, githubEventRoutes } from "./githubEvents.ts";
+import type { DeliveryCounts } from "./githubForward.ts";
 import { json, Refusal } from "./http.ts";
 import type { IdentityVerifier } from "./identity.ts";
 import { type CleanupMode, sweepIdleTunnels } from "./reaper.ts";
@@ -44,6 +46,10 @@ export type RelayDeps = {
   config: RelayConfig;
   // Unset until the relay's owner creates the Slack app; the Slack routes then answer 404.
   slack?: SlackConfig | undefined;
+  // Unset until the relay's owner sets up a GitHub App; the GitHub routes then answer 404.
+  github?: GitHubAppConfig | undefined;
+  // Work that outlives the response, such as forwarding an event. The Worker hands it to waitUntil.
+  background?: (task: Promise<DeliveryCounts>) => void;
   store: RelayStore;
   identity: IdentityVerifier;
   tunnels: TunnelProvider;
@@ -130,8 +136,15 @@ export function createRelay(deps: RelayDeps) {
 
   const routes: Record<string, (request: Request, match: RegExpExecArray) => Promise<Response>> = {
     ...alertRoutes({ slack: deps.slack, store, issuer, signingPrivateKey: config.signingPrivateKey, signingPublicKey: config.signingPublicKey, userOf, now, fetch: deps.fetch }),
+    ...githubEventRoutes({ github: deps.github, store, issuer, sign, now, fetch: deps.fetch, background: deps.background ?? ((task) => void task.catch(() => undefined)) }),
     "GET /v1/config": async () =>
-      json({ relayIssuer: issuer, clerkFrontendApi: config.clerkFrontendApi, cliClientId: config.cliClientId, desktopClientId: config.desktopClientId }),
+      json({
+        relayIssuer: issuer,
+        clerkFrontendApi: config.clerkFrontendApi,
+        cliClientId: config.cliClientId,
+        desktopClientId: config.desktopClientId,
+        ...(deps.github ? { githubApp: { slug: deps.github.slug, events: deps.github.webhookSecret !== undefined } } : {}),
+      }),
 
     // A one-use challenge naming the signed-in user, which the environment signs into its link proof.
     "POST /v1/link/challenge": async (request) => {
@@ -245,6 +258,7 @@ export function createRelay(deps: RelayDeps) {
         if (!(await store.consumeOnce(`unlink-proof:${link.environment_id}:${link.user_id}:${claimed.jti}`, claimed.exp * 1000))) throw new Refusal(400, "replayed");
         const key = { userId: link.user_id, environmentId: link.environment_id };
         await store.deleteLink(key);
+        await store.deleteSubscriptions(key);
         await releaseAllocation(key);
         removed++;
       }
