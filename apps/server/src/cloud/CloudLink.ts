@@ -89,7 +89,7 @@ export const LinkState = Schema.Struct({
   tunnelPort: Schema.Int,
   linkedAt: Schema.String,
   // The owner's consent, for this link alone, to let the relay check this machine's GitHub access,
-  // which sends it the signed-in user's GitHub token: for event delivery, and later bot passes.
+  // which sends it the signed-in user's GitHub token: for event delivery and bot passes.
   // Absent means no, so a link made before it existed, or a file a server without it rewrote, is off.
   relayChecksGitHubAccess: Schema.optionalKey(Schema.Boolean),
   // Who the link is for, and the member who made it. Every link stores its owner; a link made

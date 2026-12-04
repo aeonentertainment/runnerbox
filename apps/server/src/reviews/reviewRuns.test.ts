@@ -158,7 +158,12 @@ async function start(steps: ReadonlyArray<FakeStep>, files: Parameters<typeof ma
       assert.equal((await relay.deliver(server.tunnelBaseUrl, await relay.sign(event))).status, 202);
     }
   };
-  return { code, github, provider, server, session, ended, burst, close: () => Promise.all([server.close(), github.close(), rm(root, { recursive: true, force: true })]) };
+  // The repository goes only once the server has stopped, so no git it ran still writes there.
+  const close = async () => {
+    await Promise.all([server.close(), github.close()]);
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
+  };
+  return { code, github, provider, server, session, ended, burst, close };
 }
 
 test("a review reads the pull request's commit through its own tools, and what it hands in is kept on the server", async () => {

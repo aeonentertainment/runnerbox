@@ -7,7 +7,9 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Scope from "effect/Scope";
 import { TestClock } from "effect/testing";
+import * as RelayGitHub from "../github/RelayGitHub.ts";
 import * as QueueConfig from "../runners/QueueConfig.ts";
+import * as PostingCredential from "./PostingCredential.ts";
 import type { CommitStatus } from "./pullStatus.ts";
 import * as ReviewStatus from "./ReviewStatus.ts";
 
@@ -19,6 +21,9 @@ const WAITING: CommitStatus = { state: "pending", description: "Waiting" };
 const ANSWERS = { ok: 201, down: 502, refused: 403, gone: 404, invalid: 422 };
 const sha = (index: number) => (0x2000 + index).toString(16).padStart(40, "0");
 const head = (index: number) => ({ repo: "owner/name", number: index, sha: sha(index), base: "main" });
+
+// A machine that isn't linked, so every status goes out with the owner's token.
+const unlinked = Layer.succeed(RelayGitHub.RelayGitHub, { target: Effect.succeed(null), ready: () => Effect.fail("not_linked"), prove: () => Effect.fail("not_linked") });
 
 async function start() {
   const github: { mode: keyof typeof ANSWERS; asks: number; said: Array<string> } = { mode: "ok", asks: 0, said: [] };
@@ -36,7 +41,7 @@ async function start() {
   const apiBase = `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`;
   const queue = QueueConfig.layerTest({ apiBase, reportEnvPath: "/nonexistent/report.env", timing: { pollMs: 50, slowMs: 200, maxBackoffMs: 400, idleMs: 200, checkMs: 20 } });
   const scope = Effect.runSync(Scope.make());
-  const context = await Effect.runPromise(Layer.buildWithScope(Layer.mergeAll(TestClock.layer(), ReviewStatus.layer.pipe(Layer.provide(queue))), scope));
+  const context = await Effect.runPromise(Layer.buildWithScope(Layer.mergeAll(TestClock.layer(), ReviewStatus.layer.pipe(Layer.provide(PostingCredential.layer), Layer.provide(unlinked), Layer.provide(queue))), scope));
   const run = <A>(effect: Effect.Effect<A>) => Effect.runPromise(effect.pipe(Effect.provide(context)));
   const statuses = Context.get(context, ReviewStatus.ReviewStatus);
   // One pass that saw `heads`, each with `status`, with the status on where `on` says, and every

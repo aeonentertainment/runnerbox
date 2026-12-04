@@ -25,6 +25,7 @@ import * as GitHub from "./github/GitHub.ts";
 import * as GitHubEvents from "./github/GitHubEvents.ts";
 import * as GitHubEventSubscriptions from "./github/GitHubEventSubscriptions.ts";
 import * as GitHubSignIn from "./github/GitHubSignIn.ts";
+import * as RelayGitHub from "./github/RelayGitHub.ts";
 import * as ReviewBot from "./github/ReviewBot.ts";
 import * as DailyTotals from "./history/DailyTotals.ts";
 import * as Reruns from "./reruns/Reruns.ts";
@@ -58,8 +59,10 @@ import * as PullChecks from "./reviews/PullChecks.ts";
 import * as ReviewRuns from "./reviews/ReviewRuns.ts";
 import * as Reviews from "./reviews/Reviews.ts";
 import * as MoveCi from "./moveCi/MoveCi.ts";
+import * as PostingCredential from "./reviews/PostingCredential.ts";
 import * as ReviewMemory from "./reviews/ReviewMemory.ts";
 import * as ReviewStatus from "./reviews/ReviewStatus.ts";
+import * as PullSummaries from "./reviews/PullSummaries.ts";
 import * as ReviewStore from "./reviews/ReviewStore.ts";
 import * as ReviewWatch from "./reviews/ReviewWatch.ts";
 import * as UpSocket from "./reproduce/UpSocket.ts";
@@ -109,6 +112,8 @@ export const layerServices = (input: ServicesInput) => Layer.mergeAll(Monitors.l
 export const layerCore = (input: ServicesInput) =>
   ServerUpdate.layer((input.updates ?? releaseUpdates).source, (input.updates ?? releaseUpdates).keys).pipe(
     Layer.provideMerge(Layer.mergeAll(Threads.layer, Providers.layer, ReviewRuns.layer, (input.updates ?? releaseUpdates).supervision)),
+    // Statuses go out with the credential PostingCredential picks, which needs the link and the sign-in.
+    Layer.provideMerge(ReviewStatus.layer.pipe(Layer.provideMerge(PostingCredential.layer), Layer.provideMerge(RelayGitHub.layer))),
     Layer.provideMerge(AccountStore.layer),
     Layer.provideMerge(Drivers.layer),
     // Review memory keeps rules only for repositories with reviews on, so it sits above Reviews.
@@ -125,7 +130,7 @@ export const layerCore = (input: ServicesInput) =>
     Layer.provideMerge(LinkWatch.layer.pipe(Layer.provideMerge(CloudLink.layer))),
     // Below the inbox, which shows the fix a rule proposed for an item.
     Layer.provideMerge(Proposals.layer.pipe(Layer.provideMerge(UpSocket.layer))),
-    Layer.provideMerge(Layer.mergeAll(StateLogs.layer, RunnerState.layer, ReviewStore.layer, ReviewStatus.layer)),
+    Layer.provideMerge(Layer.mergeAll(StateLogs.layer, RunnerState.layer, ReviewStore.layer, PullSummaries.layer)),
     Layer.provideMerge(ToolReleases.layer.pipe(Layer.provideMerge(input.queue ?? QueueConfig.layer))),
     Layer.provideMerge(Layer.mergeAll(AuthStore.layer, EnvironmentIdentity.layer(input.label))),
     Layer.provideMerge(ServerPaths.layer(input.stateDir)),

@@ -13,6 +13,8 @@ export type QueueTiming = {
   // How long polling goes on after the last watcher leaves, and how often an idle poller looks again.
   readonly idleMs: number;
   readonly checkMs: number;
+  // How long a repository goes without a bot pass after none came (reviews/PostingCredential.ts).
+  readonly askRelayAgainMs?: number;
 };
 
 // Where the queue poll reads its token and sends its requests, and its pace. `serve` always uses

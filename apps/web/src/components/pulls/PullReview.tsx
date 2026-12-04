@@ -83,6 +83,7 @@ export function PullReview({ pull, environmentId, view, start, stop }: Props) {
               <span>held here, not posted</span>
             ) : null}
             {review.commentProblem ? <span className="text-warning">{review.commentProblem}</span> : null}
+            {review.botProblem ? <span className="text-warning">{review.botProblem}</span> : null}
             {review.statusProblem ? <span className="text-warning">{review.statusProblem}</span> : null}
           </p>
         </>

@@ -10,7 +10,7 @@ const link = "text-foreground underline-offset-4 hover:underline";
 const outside = { target: "_blank", rel: "noreferrer noopener" } as const;
 const words = (cause: unknown) => (cause instanceof Error ? cause.message : "That didn't work.");
 
-// The review bot: a GitHub App of the owner's own, which reviews are posted as. Creating it is
+// The review bot: a GitHub App of the owner's own, which nothing posts as yet. Creating it is
 // finished on GitHub, in the browser, so this starts it and then waits for the server to say the
 // bot exists. `canConfigure` is whether this device may sign the server in, which is the same bar.
 export function ReviewBotSection({ canConfigure }: { canConfigure: boolean }) {
@@ -38,7 +38,7 @@ export function ReviewBotSection({ canConfigure }: { canConfigure: boolean }) {
                 {bot.name}
               </span>
             }
-            description="Reviews are posted to pull requests as this bot, on the repositories you pick for it on GitHub."
+            description="Nothing posts as this bot yet. Reviews are posted under your GitHub name, or as the shared GitHub App with a pass from the linked relay."
             control={
               <a href={bot.installUrl} {...outside} className={link}>
                 Choose repositories on GitHub
@@ -83,7 +83,7 @@ export function ReviewBotSection({ canConfigure }: { canConfigure: boolean }) {
             !canConfigure
               ? "This device can't create one."
               : reachable
-                ? "Create a GitHub app of your own for this server, so reviews are posted to pull requests under a bot's name. It asks to write to pull requests and nothing else. Leave the organization empty to own it yourself."
+                ? "Create a GitHub app of your own for this server, for reviews to post under a bot's name. Nothing posts as it yet. It asks to write to pull requests and nothing else. Leave the organization empty to own it yourself."
                 : "Open runnerbox on the server's own machine to create one. GitHub has to send your browser back to the server."
           }
           control={

@@ -82,7 +82,7 @@ export async function startTestServer(
     mintMcpToken: () => Effect.runPromise(auth.mintMcpToken("agent")).then(({ token }) => token),
     close: async (remove = true) => {
       await Effect.runPromise(Scope.close(scope, Exit.void));
-      if (remove) await rm(stateDir, { recursive: true, force: true });
+      if (remove) await rm(stateDir, { recursive: true, force: true, maxRetries: 5 });
     },
   };
 }

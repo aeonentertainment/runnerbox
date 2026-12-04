@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { BUILT_IN_ACCOUNT_ID, type PullReviews, type Review, ReviewError, type ReviewRules } from "@runnerbox/contracts";
 import * as Cause from "effect/Cause";
@@ -15,16 +16,20 @@ import * as AccountStore from "../accounts/AccountStore.ts";
 import * as AuthStore from "../auth/AuthStore.ts";
 import { newId } from "../auth/secrets.ts";
 import * as LocalEndpoint from "../config/LocalEndpoint.ts";
+import * as EnvironmentIdentity from "../environment/EnvironmentIdentity.ts";
 import * as ServerPaths from "../config/ServerPaths.ts";
 import * as GitHub from "../github/GitHub.ts";
-import { githubRequest } from "../github/githubRequest.ts";
+import { GITHUB_REQUEST_TIMEOUT_MS, type GitHubReply, githubRequest } from "../github/githubRequest.ts";
 import type { SubmittedReview } from "../mcp/reviewTool.ts";
 import { QueueConfig } from "../runners/QueueConfig.ts";
 import { Drivers } from "../threads/provider/Drivers.ts";
 import type { TurnAccount } from "../threads/provider/ProviderAdapter.ts";
 import { type FileLines, fetchCommits, type GitResult, type Listed, listPaths, type Matches, MAX_READ_LINES, readLines, searchLines } from "./gitObjects.ts";
 import { pullDiff } from "./pullDiff.ts";
+import { type Poster, PostingCredential, refusesToken } from "./PostingCredential.ts";
 import { type PullToReview, pullToReview } from "./pullRequests.ts";
+import * as PullSummaries from "./PullSummaries.ts";
+import { repoDirectory } from "./repoDirectory.ts";
 import { readBrief, unreadBrief } from "./reviewBrief.ts";
 import { reviewableDiff } from "./reviewableDiff.ts";
 import { findingComment, reviewComment } from "./reviewComment.ts";
@@ -41,8 +46,9 @@ import * as ReviewStatus from "./ReviewStatus.ts";
 // machine, gives a Claude turn the diff, the repository's brief from the base (reviewBrief.ts) and
 // tools that read the head commit, and keeps what it hands in. The
 // agent gets no checkout, no shell and none of runnerbox's other tools. A finished review is posted
-// on the pull request as one comment, under the owner's sign-in, on a repository the owner turned
-// that on for; the agent never writes to GitHub itself. One review runs at a time; the rest wait
+// on the pull request as one comment, on a repository the owner turned that on for, as the App or
+// under the owner's sign-in as PostingCredential.ts decides; the agent never writes to GitHub
+// itself. Everything is read under the owner's sign-in. One review runs at a time; the rest wait
 // their turn.
 
 const GITHUB_GIT = "https://github.com";
@@ -57,6 +63,10 @@ const REVIEW_LIMIT = "20 minutes";
 // The turn's MCP token is revoked when the review ends. This only bounds one a crash left behind.
 const TOKEN_TTL_MS = 30 * 60_000;
 const EXCERPT_LINES = 40;
+// GitHub's clock and this machine's may differ by this much, so a summary whose answer was lost is
+// looked for among comments made from this long before its request was sent to this long after the
+// request's own timeout.
+const CLOCK_SLACK_MS = 60_000;
 
 class ReviewFailed extends Schema.TaggedError<ReviewFailed>()("ReviewFailed", { why: Schema.String }) {}
 export type ToolRefused = { readonly message: string };
@@ -78,6 +88,10 @@ export class ReviewRuns extends Context.Service<
     readonly stop: (repo: string, number: number) => Effect.Effect<Review, ReviewError>;
     // Whether a review of the pull request is queued or running here. Until it ends, its status is its own to set.
     readonly running: (repo: string, number: number) => Effect.Effect<boolean>;
+    // Posts the pull request's newest review when its comment waits for a bot pass and one can be
+    // had now, or says posting is off when the owner turned it off since, and returns it as kept
+    // then. Null otherwise.
+    readonly repost: (repo: string, number: number) => Effect.Effect<Review | null>;
     // The agent's tools, for the review its turn's token is bound to.
     readonly readFile: (sessionId: string, path: string, from: number | undefined, to: number | undefined) => Effect.Effect<FileLines, ToolRefused>;
     readonly search: (sessionId: string, pattern: string, options: { readonly glob?: string | undefined; readonly ignoreCase?: boolean | undefined }) => Effect.Effect<Matches, ToolRefused>;
@@ -95,16 +109,24 @@ const make = Effect.gen(function* () {
   const reach = github.reach.pipe(Effect.mapError(Reviews.withoutGitHub));
   const reviews = yield* Reviews.Reviews;
   const store = yield* ReviewStore.ReviewStore;
+  const summaries = yield* PullSummaries.PullSummaries;
   const statuses = yield* ReviewStatus.ReviewStatus;
+  const credential = yield* PostingCredential;
   const memory = yield* ReviewMemory.ReviewMemory;
   const accounts = yield* AccountStore.AccountStore;
   const auth = yield* AuthStore.AuthStore;
   const endpoint = yield* LocalEndpoint.LocalEndpoint;
   const claude = (yield* Drivers).get("claude");
   const scope = yield* Effect.scope;
+  const { descriptor } = yield* EnvironmentIdentity.EnvironmentIdentity;
   const gitBase = config.gitBase ?? GITHUB_GIT;
-  // `repo` has passed RepoName, so its two parts are safe as directory names.
-  const codeDir = (repo: string) => join(serverDir, "review-code", ...repo.split("/"));
+  // Who GitHub says wrote a comment made with a bot pass. No user can take a login with brackets.
+  const appLogin = config.app === undefined ? null : `${config.app.slug}[bot]`;
+  // Every summary the App posts ends with this, which GitHub doesn't show: this machine, as a hash of
+  // its environment ID so the ID itself isn't published, and the review that posted it. One whose
+  // answer was lost is told from another machine's, or another review's, by it.
+  const machine = createHash("sha256").update(descriptor.environmentId).digest("hex").slice(0, 16);
+  const markerOf = (reviewId: string) => `<!-- runnerbox-summary machine=${machine} review=${reviewId} -->`;
   const keyOf = (repo: string, number: number) => `${repo}#${number}`;
 
   const runs = new Map<string, Run>();
@@ -127,6 +149,9 @@ const make = Effect.gen(function* () {
   const gitFailure = <A>(result: GitResult<A>): Effect.Effect<A, ReviewFailed> => (result.ok ? Effect.succeed(result.value) : Effect.fail(new ReviewFailed({ why: result.why })));
 
   const decodeComment = Schema.decodeUnknownOption(Schema.Struct({ id: Schema.Int, html_url: Schema.String }));
+  const decodeComments = Schema.decodeUnknownOption(
+    Schema.Array(Schema.Struct({ id: Schema.Int, html_url: Schema.String, created_at: Schema.String, body: Schema.optionalKey(Schema.NullOr(Schema.String)), user: Schema.NullOr(Schema.Struct({ login: Schema.String, type: Schema.String })) })),
+  );
   const COULD_NOT_POST = "This review couldn't be posted on the pull request. The next one tries again.";
   // The status check a review sets on the commit it reviews, which a branch rule can require: only
   // on a repository that posts, with the owner's switch for it on.
@@ -143,12 +168,62 @@ const make = Effect.gen(function* () {
     });
 
   const COULD_NOT_POST_INLINE = "This review's comments on the changed lines couldn't be posted. The next review tries again.";
+  const WAITS_FOR_RELAY = "Not posted yet: the summary on this pull request is the App's, and the linked relay gave no bot pass. It's posted as the App once one comes, or under the owner's name if the relay's GitHub access is turned off.";
+  const POSTING_OFF = "Not posted: posting on GitHub was turned off for this repository while this review waited for a bot pass.";
+  const oldRemains = (holder: "bot" | "owner") => `The earlier summary, ${holder === "bot" ? "posted as the App" : "under the owner's name"}, couldn't be deleted, so it's still on the pull request.`;
+
+  // GitHub said it made no comment: a refusal or a 4xx. A 5xx, no answer or an answer that can't
+  // be read may still have made one.
+  const madeNone = (reply: GitHubReply) => reply.kind === "refused" || (reply.kind === "error" && reply.status !== null && reply.status < 500);
+
+  // The summary a lost request made, if it made one: a comment that GitHub says the App's bot user
+  // wrote, made while that request could have been done, and that carries this machine's and that
+  // review's marker. All three, since every machine on the App, and anyone with push access who asks
+  // the relay for a pass, writes as the same bot user, and anyone can write a marker. Fails when
+  // GitHub can't be asked.
+  const lostSummary = (repo: string, number: number, ownerToken: string, making: NonNullable<PullSummaries.Summary["making"]>, held: PullSummaries.SummaryHolder | null) =>
+    Effect.gen(function* () {
+      if (appLogin === null) return null;
+      const sent = Date.parse(making.since);
+      const [from, to] = [sent - CLOCK_SLACK_MS, sent + GITHUB_REQUEST_TIMEOUT_MS + CLOCK_SLACK_MS];
+      const reply = yield* Effect.promise(() => githubRequest(config.apiBase, "GET", `repos/${repo}/issues/${number}/comments?since=${new Date(from).toISOString()}&per_page=100`, ownerToken));
+      const listed = reply.kind === "ok" ? decodeComments(reply.body) : Option.none();
+      if (Option.isNone(listed)) return yield* new ReviewFailed({ why: "Couldn't look for a summary GitHub may have made." });
+      const marker = markerOf(making.review);
+      const made = listed.value.filter((each) => {
+        const at = Date.parse(each.created_at);
+        return each.user?.login === appLogin && each.user.type === "Bot" && at >= from && at <= to && (each.body ?? "").includes(marker) && each.id !== held?.id;
+      });
+      const newest = made.toSorted((a, b) => b.id - a.id)[0];
+      return newest === undefined ? null : ({ by: "bot", id: newest.id, url: newest.html_url } satisfies PullSummaries.SummaryHolder);
+    });
+
+  // The pull request's summary record. Without one, as before it was kept or when it can't be read,
+  // it's taken from the kept reviews: the newest one's comment, and the findings they left on lines.
+  // A summary the App was making when its answer was lost is found first, and when that was a move
+  // from the owner's, the owner's is deleted once, as the move would have.
+  const summaryOf = (repo: string, number: number, ownerToken: string) =>
+    Effect.gen(function* () {
+      const known = yield* summaries.get(repo, number);
+      if (known === null) {
+        const kept = yield* store.list(repo, number);
+        const last = kept.find((each) => each.comment !== undefined);
+        const holder = last?.comment === undefined ? null : { by: last.postedAs ?? "owner", id: last.comment.id, url: last.comment.url };
+        return { holder, making: null, inline: kept.toReversed().flatMap((each) => each.postedInline ?? []) } satisfies PullSummaries.Summary;
+      }
+      if (known.making === null) return known;
+      const old = known.holder;
+      const lost = yield* lostSummary(repo, number, ownerToken, known.making, old);
+      if (lost !== null && old?.by === "owner") yield* Effect.promise(() => githubRequest(config.apiBase, "DELETE", `repos/${repo}/issues/comments/${old.id}`, ownerToken));
+      const found = { ...known, holder: lost ?? old, making: null } satisfies PullSummaries.Summary;
+      yield* summaries.set(repo, number, found);
+      return found;
+    });
 
   // Leaves each finding on the lines it points at, as one GitHub review, when the diff shows them.
-  // A finding an earlier review of this pull request already left there isn't left again.
-  const postInline = Effect.fn("ReviewRuns.postInline")(function* (run: Run, token: string, lines: ReturnType<typeof commentableLines>) {
+  // A finding in `earlier`, the ones already left on this pull request's lines, isn't left again.
+  const postInline = Effect.fn("ReviewRuns.postInline")(function* (run: Run, poster: Poster, lines: ReturnType<typeof commentableLines>, earlier: ReadonlySet<string>) {
     const { repo, number, headSha, findings } = run.review;
-    const earlier = new Set((yield* store.list(repo, number)).filter((each) => each.id !== run.review.id).flatMap((each) => each.postedInline ?? []));
     const placed = yield* Effect.try(() =>
       findings.flatMap((finding) => {
         const key = `${finding.priority}\n${finding.path}\n${finding.title}`;
@@ -161,37 +236,100 @@ const make = Effect.gen(function* () {
     if (placed.length === 0) return {};
     const count = placed.length === 1 ? "1 finding" : `${placed.length} findings`;
     const body = { commit_id: headSha, event: "COMMENT", body: `${count} on the changed lines. <sub>Posted by RunnerBox.</sub>`, comments: placed.map(({ comment }) => comment) };
-    const reply = yield* Effect.promise(() => githubRequest(config.apiBase, "POST", `repos/${repo}/pulls/${number}/reviews`, token, body));
+    const reply = yield* Effect.promise(() => githubRequest(config.apiBase, "POST", `repos/${repo}/pulls/${number}/reviews`, poster.token, body));
+    if (poster.by === "bot" && refusesToken(reply)) yield* credential.refused(repo, poster);
     return reply.kind === "ok" ? { postedInline: placed.map(({ key }) => key) } : { commentProblem: COULD_NOT_POST_INLINE };
   });
 
   // Leaves the finished review on its pull request as one comment: the comment the pull request's
   // last posted review left is rewritten, so a pull request holds one, and a new one is made when
   // there's none or it was deleted. A review that can't be posted is still done, and says why.
-  const postComments = Effect.fn("ReviewRuns.postComments")(function* (run: Run, token: string, lines: ReturnType<typeof commentableLines>, rules: ReviewRules) {
+  // Who posts it is PostingCredential's choice, with one rule on top: the relay or GitHub failing on
+  // its own never moves a pull request's summary back from the App to the owner, so a flaky relay
+  // can't flap it, since each move is a new comment that notifies everyone watching. Only the owner's
+  // setting moves it back: unlinking, or turning the relay's GitHub access off. A move makes the new
+  // comment first, then deletes the old one with the owner's sign-in, once; one that can't be deleted
+  // stays, and the review says so. When the App holds the summary and has no pass, nothing is posted
+  // under the owner's name: the review waits for the relay (`commentWaits`) and `repost` posts it once
+  // a pass comes, or the owner's setting changes. A pass GitHub refuses is dropped, and the owner
+  // posts instead unless the App holds the summary. Who holds the summary, and its comment, is the
+  // pull request's own record (PullSummaries.ts), never read back from its pruned list of reviews.
+  const postComments = Effect.fn("ReviewRuns.postComments")(function* (run: Run, ownerToken: string, lines: ReturnType<typeof commentableLines>, rules: ReviewRules) {
     const { repo, number } = run.review;
     // Building the comment is the one step here that runs over the reviewer's own words, so
     // anything it throws is a comment that couldn't be posted, not a review that failed.
-    const body = { body: yield* Effect.try(() => reviewComment(run.review)) };
-    const earlier = (yield* store.list(repo, number)).find((each) => each.id !== run.review.id && each.comment !== undefined)?.comment;
-    const rewritten = earlier === undefined ? null : yield* Effect.promise(() => githubRequest(config.apiBase, "PATCH", `repos/${repo}/issues/comments/${earlier.id}`, token, body));
-    // A comment that's gone, or that this sign-in may not rewrite, such as one left by whoever was
-    // signed in before, is replaced by a new one. GitHub not answering, or not taking the token, is
-    // told, not answered with a second comment.
-    // GitHub also answers 403 when it's asked too often, which a second comment wouldn't help, so
-    // a 403 counts as "may not rewrite" only when the comment can still be read.
-    const readable = rewritten !== null && rewritten.kind === "error" && rewritten.status === 403 && earlier !== undefined ? (yield* Effect.promise(() => githubRequest(config.apiBase, "GET", `repos/${repo}/issues/comments/${earlier.id}`, token))).kind === "ok" : false;
-    const replace = rewritten !== null && (rewritten.kind === "refused" ? rewritten.status === 404 : rewritten.kind === "error" && (readable || rewritten.status === 410 || rewritten.status === 422));
-    const reply = rewritten === null || replace ? yield* Effect.promise(() => githubRequest(config.apiBase, "POST", `repos/${repo}/issues/${number}/comments`, token, body)) : rewritten;
+    const text = yield* Effect.try(() => reviewComment(run.review));
+    const bodyOf = (poster: Poster) => ({ body: poster.by === "bot" ? `${text}\n\n${markerOf(run.review.id)}` : text });
+    let record = yield* summaryOf(repo, number, ownerToken);
+    const save = (change: Partial<PullSummaries.Summary>) =>
+      Effect.suspend(() => {
+        record = { ...record, ...change };
+        return summaries.set(repo, number, record);
+      });
+    const earlier = record.holder;
+    const holder = earlier?.by ?? null;
+    const waits = (poster: Poster): Partial<Review> => ({ commentWaits: true, commentProblem: WAITS_FOR_RELAY, ...(poster.fallback === null ? {} : { botProblem: poster.fallback }) });
+    // A summary the App is to make is recorded as being made first, and that's cleared only once
+    // GitHub says it made none; what it made is recorded below.
+    const create = (poster: Poster) =>
+      Effect.gen(function* () {
+        if (poster.by === "bot") yield* save({ making: { since: yield* nowIso, review: run.review.id } });
+        const reply = yield* Effect.promise(() => githubRequest(config.apiBase, "POST", `repos/${repo}/issues/${number}/comments`, poster.token, bodyOf(poster)));
+        if (poster.by === "bot" && madeNone(reply)) yield* save({ making: null });
+        return reply;
+      });
+    // Rewrites `earlier` with the poster's token, or makes a new comment when there's none.
+    const place = (poster: Poster) =>
+      Effect.gen(function* () {
+        const token = poster.token;
+        const rewritten = earlier === null ? null : yield* Effect.promise(() => githubRequest(config.apiBase, "PATCH", `repos/${repo}/issues/comments/${earlier.id}`, token, bodyOf(poster)));
+        // A comment that's gone, or that this sign-in may not rewrite, such as one left by whoever was
+        // signed in before, is replaced by a new one. GitHub not answering, or not taking the token, is
+        // told, not answered with a second comment.
+        // GitHub also answers 403 when it's asked too often, which a second comment wouldn't help, so
+        // a 403 counts as "may not rewrite" only when the comment can still be read.
+        const readable = rewritten !== null && rewritten.kind === "error" && rewritten.status === 403 && earlier !== null ? (yield* Effect.promise(() => githubRequest(config.apiBase, "GET", `repos/${repo}/issues/comments/${earlier.id}`, ownerToken))).kind === "ok" : false;
+        const replace = rewritten !== null && (rewritten.kind === "refused" ? rewritten.status === 404 : rewritten.kind === "error" && (readable || rewritten.status === 410 || rewritten.status === 422));
+        return rewritten === null || replace ? yield* create(poster) : rewritten;
+      });
+
+    let poster = yield* credential.of(repo, ownerToken);
+    if (holder === "bot" && poster.by === "owner" && !poster.chosen) return waits(poster);
+    let reply = holder !== null && holder !== poster.by ? yield* create(poster) : yield* place(poster);
+    if (poster.by === "bot" && refusesToken(reply)) {
+      yield* credential.refused(repo, poster);
+      poster = yield* credential.of(repo, ownerToken);
+      if (holder === "bot") return waits(poster);
+      reply = yield* place(poster);
+    }
     const posted = reply.kind === "ok" ? decodeComment(reply.body) : Option.none();
     if (Option.isNone(posted)) return { commentProblem: COULD_NOT_POST };
+    yield* save({ holder: { by: poster.by, id: posted.value.id, url: posted.value.html_url }, making: null });
+    // A move: the old summary goes once its successor is recorded, with the owner's sign-in, once.
+    let note: string | null = null;
+    if (earlier !== null && earlier.by !== poster.by && earlier.id !== posted.value.id) {
+      const removed = yield* Effect.promise(() => githubRequest(config.apiBase, "DELETE", `repos/${repo}/issues/comments/${earlier.id}`, ownerToken));
+      if (removed.kind !== "ok" && !(removed.kind === "refused" && removed.status === 404)) note = oldRemains(earlier.by);
+    }
     // Only after the summary, which the lines' comments read as part of.
-    const inline = rules.inline ? yield* postInline(run, token, lines).pipe(Effect.orElseSucceed(() => ({ commentProblem: COULD_NOT_POST_INLINE }))) : {};
-    return { comment: { id: posted.value.id, url: posted.value.html_url }, ...inline };
+    const inline: Partial<Review> = rules.inline ? yield* postInline(run, poster, lines, new Set(record.inline)).pipe(Effect.orElseSucceed(() => ({ commentProblem: COULD_NOT_POST_INLINE }))) : {};
+    // Kept on the record as well as the review, which is pruned. A record that can't be written
+    // costs a repeat of these findings, not the posted review.
+    const left = inline.postedInline;
+    if (left !== undefined) yield* save({ inline: [...record.inline, ...left] }).pipe(Effect.ignore);
+    const problems = [note, inline.commentProblem ?? null].filter((each) => each !== null);
+    return {
+      comment: { id: posted.value.id, url: posted.value.html_url },
+      ...(inline.postedInline === undefined ? {} : { postedInline: inline.postedInline }),
+      ...(problems.length === 0 ? {} : { commentProblem: problems.join(" ") }),
+      postedAs: poster.by,
+      ...(poster.fallback === null ? {} : { botProblem: poster.fallback }),
+    } satisfies Partial<Review>;
   });
 
   // The comments, where posting is on, then the status check, which links to the summary. Kept in
-  // one write, so whoever reads the review once it says it was posted sees all of it.
+  // one write, so whoever reads the review once it says it was posted sees all of it, and who
+  // posted it: the App or the owner, and why the owner when it was to be the App.
   const post = Effect.fn("ReviewRuns.post")(function* (run: Run, token: string, lines: ReturnType<typeof commentableLines>) {
     const settings = yield* reviews.settings;
     const posted: Partial<Review> = settings.post.includes(run.review.repo) ? yield* postComments(run, token, lines, settings.rules).pipe(Effect.orElseSucceed(() => ({ commentProblem: COULD_NOT_POST }))) : {};
@@ -219,7 +357,7 @@ const make = Effect.gen(function* () {
       const { token } = reached;
       const posting = yield* reviews.settings;
       if (statusOn(posting, pull.repo)) yield* setStatus(run, token, REVIEWING);
-      const dir = codeDir(pull.repo);
+      const dir = yield* repoDirectory(join(serverDir, "review-code"), pull.repo);
       // Stopping the review ends git too, so it never outlives the review holding the repository's locks or the token.
       yield* Effect.promise((signal) => fetchCommits(dir, `${gitBase}/${pull.repo}.git`, token, [pull.headSha], signal)).pipe(Effect.flatMap(gitFailure));
       // The base commit too, for the repository's brief, which is read there and never at the head.
@@ -356,6 +494,68 @@ const make = Effect.gen(function* () {
 
   const running = (repo: string, number: number) => Effect.sync(() => runs.has(keyOf(repo, number)));
 
+  // The pull request's newest review, when it's done and its comment waits for a bot pass.
+  const waiting = (repo: string, number: number) =>
+    store.list(repo, number).pipe(
+      Effect.map((kept) => {
+        const newest = kept.toSorted((a, b) => b.startedAt.localeCompare(a.startedAt))[0];
+        return newest?.commentWaits === true && newest.state === "done" ? newest : null;
+      }),
+    );
+
+  // Posted as the App once a pass comes, or under the owner's sign-in once the owner unlinks or turns
+  // the relay's GitHub access off. Only the newest review is posted, so an older one never replaces
+  // a newer comment. It holds the pull request's place in `runs` while it posts, so a review can't
+  // start and post beside it, and reads the newest review again once it holds it, so one that ended
+  // while a pass was asked for isn't overwritten. Its findings go on their lines when the pull
+  // request's diff still shows them. One that still can't be posted keeps waiting, and the next pass
+  // tries again. One on a repository whose posting was turned off since stops waiting and says so.
+  const repost = (repo: string, number: number) =>
+    Effect.gen(function* () {
+      const seen = yield* waiting(repo, number);
+      if (seen === null) return null;
+      const settings = yield* reviews.settings;
+      const reached = yield* reach;
+      if (reached === null) return null;
+      const on = settings.post.includes(repo);
+      // Still no pass, and nothing the owner changed: it keeps waiting. Asked before the place is
+      // held, since it may wait on the relay.
+      if (on) {
+        const poster = yield* credential.of(repo, reached.token);
+        if (poster.by === "owner" && !poster.chosen) return null;
+      }
+      const key = keyOf(repo, number);
+      const run: Run = { review: seen, stopped: false, checked: null };
+      const held = yield* lock.withPermits(1)(
+        Effect.sync(() => {
+          if (runs.has(key)) return false;
+          runs.set(key, run);
+          return true;
+        }),
+      );
+      if (!held) return null;
+      return yield* Effect.gen(function* () {
+        const newest = yield* waiting(repo, number);
+        if (newest === null) return null;
+        const { commentWaits: _waits, commentProblem: _problem, botProblem: _why, ...rest } = newest;
+        if (!on) {
+          const off: Review = { ...rest, commentProblem: POSTING_OFF };
+          yield* store.put(off);
+          return off;
+        }
+        run.review = rest;
+        const reply = yield* Effect.promise(() => githubRequest(config.apiBase, "GET", `repos/${repo}/pulls/${number}`, reached.token));
+        const pull = reply.kind === "ok" ? pullToReview(repo, reply.body) : null;
+        const diff = pull === null ? null : yield* Effect.promise(() => pullDiff(config.apiBase, repo, pull.baseSha, newest.headSha, reached.token));
+        const lines = commentableLines(diff?.kind === "ok" ? diff.diff : "");
+        const posted = yield* postComments(run, reached.token, lines, settings.rules);
+        if (posted.comment === undefined) return null;
+        const review: Review = { ...rest, ...posted };
+        yield* store.put(review);
+        return review;
+      }).pipe(Effect.uninterruptible, Effect.ensuring(Effect.sync(() => runs.delete(key))));
+    }).pipe(Effect.orElseSucceed(() => null));
+
   const read = (repo: string, number: number, canReview: boolean) => store.list(repo, number).pipe(Effect.map((kept) => ({ reviews: kept, canReview })));
 
   const reading = (sessionId: string): Effect.Effect<Reading, ToolRefused> => {
@@ -379,7 +579,7 @@ const make = Effect.gen(function* () {
     reading(sessionId).pipe(Effect.flatMap((found) => Effect.promise((signal) => listPaths(found.dir, found.commit, glob, signal))), Effect.flatMap(answer));
   const submit = (sessionId: string, review: SubmittedReview) => reading(sessionId).pipe(Effect.map((found) => void (found.submitted = review)));
 
-  return ReviewRuns.of({ read, start, stop, running, readFile, search, listFiles, submit });
+  return ReviewRuns.of({ read, start, stop, running, repost, readFile, search, listFiles, submit });
 });
 
 export const layer = Layer.effect(ReviewRuns, make);

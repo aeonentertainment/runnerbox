@@ -124,6 +124,16 @@ export const Review = Schema.Struct({
   statusProblem: Schema.optionalKey(Schema.String),
   // Why it couldn't be posted, when posting is on and GitHub didn't take it.
   commentProblem: Schema.optionalKey(Schema.String),
+  // Who posted its comment and findings: the App, with a bot pass from the linked relay, or the
+  // owner's own sign-in. Left out by reviews posted before this was kept, which were the owner's.
+  postedAs: Schema.optionalKey(Schema.Literals(["bot", "owner"])),
+  // Why it was posted under the owner's sign-in when the App was to post it: the relay gave no pass,
+  // or GitHub refused the one it gave.
+  botProblem: Schema.optionalKey(Schema.String),
+  // Its comment waits for a bot pass: the pull request's summary is the App's, and the owner's
+  // sign-in doesn't post over it while the relay fails. It's posted as the App once the relay gives
+  // one, or under the owner's sign-in once the owner turns the relay's GitHub access off or unlinks.
+  commentWaits: Schema.optionalKey(Schema.Literal(true)),
 });
 export type Review = typeof Review.Type;
 
