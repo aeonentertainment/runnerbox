@@ -13,7 +13,7 @@ export class RelayError extends Error {
   readonly code: string;
   readonly body: unknown;
   constructor(status: number, code: string, body: unknown = undefined) {
-    const hint = REFUSAL_HINTS[code];
+    const hint = REFUSAL_HINTS.get(code);
     super(`The relay refused the request: ${code} (${status}).${hint ? ` ${hint}` : ""}`);
     this.status = status;
     this.code = code;

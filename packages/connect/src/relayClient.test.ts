@@ -111,3 +111,7 @@ test("a link refused until the relay is ready again says what to do, and any oth
     close();
   }
 });
+
+test("a refusal code that names an object's own properties gets no hint", () => {
+  for (const code of ["constructor", "__proto__", "toString"]) assert.equal(new RelayError(403, code).message, `The relay refused the request: ${code} (403).`);
+});
