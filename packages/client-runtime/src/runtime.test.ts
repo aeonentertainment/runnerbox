@@ -131,6 +131,51 @@ test("a Connect route signs with the platform's proof key, so the renderer needs
   assert.deepEqual(pairProofs, ["proof-from-key-1"]);
 });
 
+test("through Connect, a server that can't prove the key the relay pinned at link gets no credential; an older relay's answer, with no key, works as before", async () => {
+  const identity = stubIdentity("env-1");
+  const other = stubIdentity("env-1");
+  const environment = createServer((request, response) => {
+    const descriptor = identity.describe(request);
+    if (descriptor) return void response.end(descriptor);
+    response.statusCode = 401;
+    response.end("{}");
+  });
+  await new Promise<void>((resolve) => environment.listen(0, "127.0.0.1", resolve));
+  const baseUrl = `http://127.0.0.1:${(environment.address() as AddressInfo).port}`;
+  const credentialSent = async (environmentPublicKey: string | undefined) => {
+    const sent: string[] = [];
+    const runtime = createClientRuntime({
+      catalog: { list: async () => [], save: async () => {}, remove: async () => {} },
+      connect: {
+        status: async () => ({ relayUrl: "https://relay.example.com", signedIn: true }),
+        signIn: async () => {},
+        signOut: async () => {},
+        environments: async () => [],
+        createProofKey: async () => ({ keyId: "key-1", thumbprint: "thumbprint" }),
+        prove: async (_keyId, request) => {
+          sent.push(new URL(request.url).pathname);
+          return "proof";
+        },
+        requestCredential: async (environmentId) => ({ environmentId, httpBaseUrl: baseUrl, credential: "AAAAA-BBBBB-CCCCC-DDDDD", expiresAt: new Date(Date.now() + 60_000).toISOString() }),
+      },
+    });
+    const linked = { environmentId: "env-1", label: "example", ...(environmentPublicKey === undefined ? {} : { environmentPublicKey }) };
+    await runtime.addConnectRoute(linked, "https://relay.example.com");
+    const { reason } = await disconnected(runtime, "env-1");
+    await runtime.remove("env-1");
+    return { reason, sent };
+  };
+  try {
+    // The tunnel's hostname now reaches another machine, which proves its own key.
+    assert.deepEqual(await credentialSent(other.publicKey), { reason: "server_unproven", sent: [] });
+    // The pinned key, and a relay that sends none, both go on to redeem the credential.
+    assert.deepEqual((await credentialSent(identity.publicKey)).sent, ["/api/auth/pair"]);
+    assert.deepEqual((await credentialSent(undefined)).sent, ["/api/auth/pair"]);
+  } finally {
+    environment.close();
+  }
+});
+
 test("pairing never replaces a saved environment, and refuses a session for another environment than the one that answered", async () => {
   const pairs: string[] = [];
   const identity = stubIdentity("env-a");

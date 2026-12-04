@@ -77,6 +77,9 @@ test("a linked environment is listed, online, and a client reads it with a read-
   const id = await environmentId();
   const listed = (await client().environments("token-alice")).find((environment) => environment.environmentId === id);
   assert.equal(listed?.httpBaseUrl, server.tunnelBaseUrl);
+  // Character for character the key the server's descriptor names, which clients compare it with.
+  const descriptor = (await (await fetch(`${server.baseUrl}/.well-known/runnerbox/environment`)).json()) as { publicKey: string };
+  assert.equal(listed?.environmentPublicKey, descriptor.publicKey);
   assert.equal((await client().status("token-alice", listed!.environmentId)).status, "online");
   assert.ok(tunnels.calls.some((call) => call.endsWith(`-> 127.0.0.1:${server.tunnelPort}`)), "the tunnel points at the server's tunnel-facing loopback listener");
 
@@ -248,7 +251,10 @@ test("a saved environment whose first route is down connects through Connect ins
       prove: (keyId, request) => createProof(keys.get(keyId)!, request),
     },
   });
-  await runtime.addConnectRoute({ environmentId: id, label: "example" }, relayHttp.url);
+  // As the app adds it: from the relay's listing, with the key it pinned at link.
+  const listed = (await client().environments("token-alice")).find((environment) => environment.environmentId === id)!;
+  await runtime.addConnectRoute(listed, relayHttp.url);
+  assert.equal(runtime.store.getState().environments[0]?.serverPublicKey, listed.environmentPublicKey);
   // Put a dead loopback route in front, as if the app had paired on a network it's no longer on.
   const saved = runtime.store.getState().environments[0]!;
   runtime.store.setState({ environments: [{ ...saved, routes: [{ kind: "direct", url: "http://127.0.0.1:9" }, ...saved.routes], token: "rbx_stale" }] });

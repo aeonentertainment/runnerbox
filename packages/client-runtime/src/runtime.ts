@@ -1,3 +1,4 @@
+import type { LinkedEnvironment } from "@runnerbox/contracts";
 import * as Cause from "effect/Cause";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -31,7 +32,8 @@ const asConnectionError = (error: unknown) =>
 
 // Saved environments and one live connection to each. Reconnects on its own with backoff. Before
 // sending a token or credential it has the server sign a fresh nonce with the key pinned at
-// pairing, so a reused address answered by another machine gets none. An environment saved before
+// pairing, or the one the relay pinned at link, so a reused address answered by another machine
+// gets none. An environment saved before
 // keys were pinned sends its token once on trust, and pins the key if the server accepts it.
 export function createClientRuntime(platform: ClientPlatform) {
   const store = createStore<ClientState>(() => ({ loaded: false, environments: [], connections: {} }));
@@ -187,15 +189,19 @@ export function createClientRuntime(platform: ClientPlatform) {
     connect: platform.connect,
 
     // Adds a Connect route to an environment, after any routes it already has, or saves a new
-    // environment reachable only through Connect, which reads and nothing more.
-    addConnectRoute(linked: { environmentId: string; label: string }, relayUrl: string) {
+    // environment reachable only through Connect, which reads and nothing more. The key the relay
+    // pinned at link becomes the environment's pin unless it already has one, so the server at the
+    // tunnel must prove it before a credential reaches it. An older relay sends no key; the
+    // environment then pins the key its first session proves, as a paired one without a pin does.
+    addConnectRoute(linked: Pick<LinkedEnvironment, "environmentId" | "label" | "environmentPublicKey">, relayUrl: string) {
       const route: Route = { kind: "connect", relayUrl };
+      const pinned = linked.environmentPublicKey === undefined ? {} : { serverPublicKey: linked.environmentPublicKey };
       const existing = store.getState().environments.find((saved) => saved.environmentId === linked.environmentId);
       if (existing?.routes.some((other) => other.kind === "connect")) return Promise.resolve(existing);
       return save(
         existing
-          ? { ...existing, routes: [...existing.routes, route] }
-          : { environmentId: linked.environmentId, label: linked.label, routes: [route], token: null, scopes: ["history:read", "runners:read"], pairedAt: new Date().toISOString() },
+          ? { ...pinned, ...existing, routes: [...existing.routes, route] }
+          : { environmentId: linked.environmentId, label: linked.label, routes: [route], token: null, scopes: ["history:read", "runners:read"], pairedAt: new Date().toISOString(), ...pinned },
       );
     },
 

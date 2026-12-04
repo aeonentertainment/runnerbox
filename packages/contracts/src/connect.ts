@@ -131,6 +131,9 @@ export const LinkedEnvironment = Schema.Struct({
   label: Schema.String,
   httpBaseUrl: Schema.String,
   linkedAt: Schema.String,
+  // The key the relay pinned at link, as SPKI PEM exactly as the environment's descriptor gives it.
+  // A client has the server prove it before sending a credential. Older relays don't send it.
+  environmentPublicKey: Schema.optional(Schema.String),
 });
 export type LinkedEnvironment = typeof LinkedEnvironment.Type;
 

@@ -293,7 +293,15 @@ export function createRelay(deps: RelayDeps) {
     "GET /v1/environments": async (request) => {
       const userId = await userOf(request);
       const links = await store.linksForUser(userId);
-      return json(links.map((link) => ({ environmentId: link.environment_id, label: link.label, httpBaseUrl: link.http_base_url, linkedAt: link.linked_at })));
+      return json(
+        links.map((link) => ({
+          environmentId: link.environment_id,
+          label: link.label,
+          httpBaseUrl: link.http_base_url,
+          linkedAt: link.linked_at,
+          environmentPublicKey: link.environment_public_key,
+        })),
+      );
     },
 
     "POST /v1/environments/([^/]+)/connect": async (request, match) => {
