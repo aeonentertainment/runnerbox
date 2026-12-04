@@ -2,7 +2,8 @@ import * as Schema from "effect/Schema";
 
 // The server's sign-in to GitHub, through the one GitHub App every install shares. The owner
 // approves a code on GitHub and the server keeps a token for that user alone, on its own machine.
-// The App has no private key and the sign-in uses no secret, so nothing but that token exists.
+// The sign-in uses no client secret or private key, so the server holds nothing but that token.
+// The App's private key, if a relay's operator made one for bot passes, is held by that relay alone.
 
 // The App as GitHub names it. `slug` is where it's installed from: github.com/apps/<slug>.
 export const GitHubAppName = Schema.Struct({ slug: Schema.String, name: Schema.String });

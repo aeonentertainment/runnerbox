@@ -18,9 +18,10 @@ import { githubRequest } from "./githubRequest.ts";
 
 // The server's sign-in to GitHub as its owner, through the Runnerbox GitHub App's device flow: the
 // owner types a code on GitHub, and GitHub hands the server a token for that user. The flow needs
-// only the App's public client ID, so no secret or private key exists here or anywhere. The token
-// and the one that renews it are kept in `.server/github-session.json`, owner-only. They're never
-// returned over RPC, logged, given to an agent or put in a thread, and are sent only to GitHub.
+// only the App's public client ID, so no secret or private key exists here. The App's private key,
+// if one was made for bot passes, stays with the Connect relay. The token and the one that renews
+// it are kept in `.server/github-session.json`, owner-only. They're never returned over RPC,
+// logged, given to an agent or put in a thread, and are sent only to GitHub.
 
 const Session = Schema.Struct({
   v: Schema.Literal(1),

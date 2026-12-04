@@ -8,6 +8,7 @@ import * as Schema from "effect/Schema";
 export const RELAY_GITHUB_TYP = {
   subscribe: "rbx-github-subscribe+jwt",
   event: "rbx-github-event+jwt",
+  pass: "rbx-github-pass+jwt",
 } as const;
 
 // What `/v1/config` adds when the relay's operator set up a GitHub App. A server uses it only when
@@ -16,6 +17,8 @@ export const RelayGitHubApp = Schema.Struct({
   slug: Schema.String,
   // Whether the relay takes event subscriptions.
   events: Schema.Boolean,
+  // Whether the relay holds the App's key and hands out bot passes.
+  pass: Schema.Boolean,
 });
 export type RelayGitHubApp = typeof RelayGitHubApp.Type;
 export const RelayGitHubDiscovery = Schema.Struct({ githubApp: Schema.optionalKey(RelayGitHubApp) });

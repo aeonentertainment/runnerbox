@@ -1,21 +1,29 @@
+import { jwtVerify } from "jose";
+
 // GitHub's API, as a stand-in behind the relay's injected fetch, plus every linked environment's
 // tunnel. Users are keyed by their token; each lists the installations it sees, the orgs it
-// administers, and the repositories it can push to or only read. Every request is recorded, and
-// anything not for api.github.com is taken as a delivery to an environment.
+// administers, and the repositories it can push to or only read. The App, when given, takes only
+// JWTs its public key verifies, issued by its client ID for at most ten minutes, and grants only
+// the permissions it holds. Every request is recorded, and anything not for api.github.com is taken
+// as a delivery to an environment.
 
 export type FakeInstallation = { id: number; account: { login: string; id: number; type: "Organization" | "User" }; permissions: Record<string, string> };
 export type FakeUser = { id: number; installations: number[]; admin: string[]; push: string[]; read: string[] };
+export type FakeApp = { clientId: string; publicKey: CryptoKey; installedOn: Record<string, number>; granted: string[] };
 export type FakeWorld = {
   installations: FakeInstallation[];
   repositories: Record<string, { id: number; private: boolean }>;
   users: Record<string, FakeUser>;
   // Old names of renamed repositories, which GitHub answers with a redirect to the new one.
   renamed?: Record<string, number>;
+  app?: FakeApp;
 };
 
 export type Recorded = { url: string; method: string; authorization: string | null; body: string };
 
-export function fakeGitHub(world: FakeWorld) {
+export const PASS_TOKEN_PREFIX = "ghs_fake_installation_token_";
+
+export function fakeGitHub(world: FakeWorld, now: () => number = Date.now) {
   const calls: Recorded[] = [];
   const deliveries: Recorded[] = [];
   const state = { environmentStatus: 200 };
@@ -29,9 +37,26 @@ export function fakeGitHub(world: FakeWorld) {
       return new Response("{}", { status: state.environmentStatus });
     }
     calls.push(recorded);
-    const user = world.users[recorded.authorization?.replace(/^Bearer /, "") ?? ""];
-    if (!user) return answer({ message: "Bad credentials" }, 401);
+    const bearer = recorded.authorization?.replace(/^Bearer /, "") ?? "";
     const path = url.pathname;
+
+    const installedOn = /^\/repos\/([^/]+\/[^/]+)\/installation$/.exec(path)?.[1];
+    const minting = /^\/app\/installations\/(\d+)\/access_tokens$/.exec(path)?.[1];
+    if (installedOn || minting) {
+      const app = world.app;
+      const verified = app
+        ? await jwtVerify(bearer, app.publicKey, { algorithms: ["RS256"], issuer: app.clientId, currentDate: new Date(now()) }).catch(() => null)
+        : null;
+      const { iat = 0, exp = Infinity } = verified?.payload ?? {};
+      if (!app || !verified || exp - iat > 600) return answer({ message: "A JSON web token could not be decoded" }, 401);
+      if (installedOn) return installedOn in app.installedOn ? answer({ id: app.installedOn[installedOn] }) : answer({ message: "Not Found" }, 404);
+      const asked = (JSON.parse(recorded.body) as { permissions: Record<string, string> }).permissions;
+      if (Object.keys(asked).some((permission) => !app.granted.includes(permission))) return answer({ message: "The permissions requested are not granted to this installation." }, 422);
+      return answer({ token: `${PASS_TOKEN_PREFIX}${minting}`, expires_at: new Date(now() + 3_600_000).toISOString() }, 201);
+    }
+
+    const user = world.users[bearer];
+    if (!user) return answer({ message: "Bad credentials" }, 401);
     if (path === "/user") return answer({ id: user.id });
     if (path === "/user/installations") return answer({ installations: world.installations.filter((each) => user.installations.includes(each.id)) });
     const org = /^\/orgs\/([^/]+)\/actions\/runners$/.exec(path)?.[1];

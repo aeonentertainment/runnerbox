@@ -44,7 +44,7 @@ async function setup(options: { webhookSecret?: string | undefined; world?: Fake
   const tasks: Promise<DeliveryCounts>[] = [];
   const relay = createRelay({
     config: { issuer: ISSUER, signingPrivateKey: keys.privateKey, signingPublicKey: keys.publicKey, clerkFrontendApi: "clerk.example.com", cliClientId: "cli", desktopClientId: "desktop", tunnelBaseDomain: "example.com", requireHttps: false, cleanupMode: "off" },
-    github: { slug: "example-app", webhookSecret: options.webhookSecret },
+    github: { slug: "example-app", webhookSecret: options.webhookSecret, app: undefined },
     background: (task) => void tasks.push(task),
     store,
     identity: fakeIdentity({}),
@@ -313,5 +313,5 @@ test("a relay without the App's webhook secret answers 404, and says so in its c
   const { call, relay } = await setup({ webhookSecret: undefined });
   assert.deepEqual([(await call("/v1/github/events", { body: "{}" })).status, (await call("/v1/github/subscriptions", { body: "{}" })).status], [404, 404]);
   const config = (await (await relay.fetch(new Request(`${ISSUER}/v1/config`))).json()) as { githubApp?: unknown };
-  assert.deepEqual(config.githubApp, { slug: "example-app", events: false });
+  assert.deepEqual(config.githubApp, { slug: "example-app", events: false, pass: false });
 });

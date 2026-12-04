@@ -1,8 +1,13 @@
 # The relay's GitHub App
 
-Optional. A relay set up as in [connect-setup.md](connect-setup.md) can also serve the GitHub App that `runnerbox serve` signs in through. It forwards the App's runner and pull request events to linked machines that proved they may see them. Without these values the GitHub routes answer 404 and servers poll GitHub as before.
+Optional. A relay set up as in [connect-setup.md](connect-setup.md) can also serve the GitHub App that `runnerbox serve` signs in through, in two parts you can set up separately:
 
-The relay never keeps an event, and logs only counts. A server sends its GitHub user token with each subscription; the relay uses it to ask api.github.com in that request and drops it. It can't tell which App issued a token, so any GitHub token that passes the check is accepted. [threat-model.md](threat-model.md) has the controls.
+- **Events.** The relay forwards the App's runner and pull request events to linked machines that proved they may see them. It needs a webhook secret.
+- **Bot passes.** The relay holds the App's private key and gives a linked machine a short-lived token for one repository its user can push to, so reviews and statuses post as the App. It needs the App's client ID and private key.
+
+Without a part's values its routes answer 404, and servers fall back to what they did before.
+
+The relay never keeps an event, and logs only counts. A server sends its GitHub user token with each subscription and each pass; the relay uses it to ask api.github.com in that request and drops it. It can't tell which App issued a token, so any GitHub token that passes the check is accepted. [threat-model.md](threat-model.md) has the controls.
 
 ## 1. The App
 
@@ -23,7 +28,7 @@ cd infra/relay
 wrangler secret put GITHUB_WEBHOOK_SECRET     # the secret from step 1
 wrangler d1 migrations apply runnerbox-relay --remote
 wrangler deploy
-curl https://relay.example.com/v1/config      # should end with "githubApp":{"slug":"<the slug>","events":true}
+curl https://relay.example.com/v1/config      # should end with "githubApp":{"slug":"<the slug>","events":true,"pass":false}
 ```
 
 | Value | Where | Secret |
@@ -46,3 +51,32 @@ In the App's settings, **Advanced** lists recent deliveries. A delivery the rela
 ## Rotating the webhook secret
 
 Set a new secret on GitHub and in the Worker (`wrangler secret put GITHUB_WEBHOOK_SECRET`) one right after the other. Deliveries in between fail with 401 and aren't retried; servers catch up by polling.
+
+## Bot passes
+
+A pass is an installation token for one repository, with only **Pull requests** and **Commit statuses** write, which GitHub ends after an hour. The relay hands one out only to a linked machine whose user's GitHub token can push to that repository. Read access isn't enough: anyone can read a public repository the App is installed on.
+
+The App's private key can act as the App on every installation, with every permission the App holds, not only the two a pass asks for. Before making one, check who has installed the App and what it's allowed, and keep the key like the relay's signing key.
+
+1. In the App's settings, under **Permissions**, repository permissions, give **Pull requests** and **Commit statuses** read and write. Owners of existing installations have to accept the new permission; until they do, a pass for their repositories answers `app_missing_permission`.
+2. Note the App's **Client ID** on its settings page. It's `GITHUB_APP_CLIENT_ID`.
+3. Under **Private keys**, generate one. GitHub downloads it in PKCS#1, and Web Crypto takes only PKCS#8, so convert it, store it and delete both files:
+
+   ```bash
+   openssl pkcs8 -topk8 -nocrypt -in app.pem -out app.pk8.pem
+   cd infra/relay
+   # in wrangler.toml [vars]: GITHUB_APP_CLIENT_ID = "<the client ID>"
+   wrangler secret put GITHUB_APP_PRIVATE_KEY < ../../app.pk8.pem
+   rm ../../app.pem ../../app.pk8.pem
+   wrangler deploy
+   curl https://relay.example.com/v1/config    # "pass":true
+   ```
+
+| Value | Where | Secret |
+| --- | --- | --- |
+| `GITHUB_APP_CLIENT_ID` | `[vars]` | No |
+| `GITHUB_APP_PRIVATE_KEY` | `wrangler secret put`, PKCS#8 PEM | Yes: it acts as the App everywhere it's installed |
+
+Limits: an account gets at most 30 passes a minute, and a repository 10. A server keeps a pass until shortly before it ends, so normal use is about one an hour per repository per machine.
+
+To rotate the key, generate a new one on GitHub, store it the same way, deploy, then delete the old one on GitHub. A relay whose key GitHub refuses answers `app_key_invalid`.

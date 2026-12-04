@@ -15,8 +15,10 @@ import {
 import * as Schema from "effect/Schema";
 import { decodeJwt } from "jose";
 import { alertRoutes, type SlackConfig } from "./alerts.ts";
-import { type GitHubAppConfig, githubEventRoutes } from "./githubEvents.ts";
+import type { GitHubAppConfig } from "./githubConfig.ts";
+import { githubEventRoutes } from "./githubEvents.ts";
 import type { DeliveryCounts } from "./githubForward.ts";
+import { githubPassRoutes } from "./githubPass.ts";
 import { json, Refusal } from "./http.ts";
 import type { IdentityVerifier } from "./identity.ts";
 import { type CleanupMode, sweepIdleTunnels } from "./reaper.ts";
@@ -137,13 +139,14 @@ export function createRelay(deps: RelayDeps) {
   const routes: Record<string, (request: Request, match: RegExpExecArray) => Promise<Response>> = {
     ...alertRoutes({ slack: deps.slack, store, issuer, signingPrivateKey: config.signingPrivateKey, signingPublicKey: config.signingPublicKey, userOf, now, fetch: deps.fetch }),
     ...githubEventRoutes({ github: deps.github, store, issuer, sign, now, fetch: deps.fetch, background: deps.background ?? ((task) => void task.catch(() => undefined)) }),
+    ...githubPassRoutes({ github: deps.github, store, issuer, now, fetch: deps.fetch }),
     "GET /v1/config": async () =>
       json({
         relayIssuer: issuer,
         clerkFrontendApi: config.clerkFrontendApi,
         cliClientId: config.cliClientId,
         desktopClientId: config.desktopClientId,
-        ...(deps.github ? { githubApp: { slug: deps.github.slug, events: deps.github.webhookSecret !== undefined } } : {}),
+        ...(deps.github ? { githubApp: { slug: deps.github.slug, events: deps.github.webhookSecret !== undefined, pass: deps.github.app !== undefined } } : {}),
       }),
 
     // A one-use challenge naming the signed-in user, which the environment signs into its link proof.
