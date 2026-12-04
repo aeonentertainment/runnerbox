@@ -47,9 +47,12 @@ const make = Effect.gen(function* () {
   const dirOf = (repo: string) => join(serverDir, "reviews", ...repo.split("/"));
   const pathOf = (repo: string, number: number) => join(dirOf(repo), `${number}.json`);
 
-  // A review still marked as going that no fiber here is working on was cut short by a restart.
-  const settled = (review: Review): Review =>
-    (review.state === "queued" || review.state === "running") && !working.has(review.id)
+  // A review still marked as going that no fiber here was working on was cut short by a restart.
+  // `worked` is who was working before the file was read: a review ends by writing its last state,
+  // then leaves `working`, so one read as still going while it was working is only a stale read,
+  // never a review the server lost.
+  const settled = (review: Review, worked: ReadonlySet<string>): Review =>
+    (review.state === "queued" || review.state === "running") && !worked.has(review.id)
       ? { ...review, state: "failed", finishedAt: review.finishedAt ?? review.startedAt, problem: "The server stopped while this review was running. Run it again." }
       : review;
 
@@ -61,7 +64,11 @@ const make = Effect.gen(function* () {
       Effect.mapError(unreadable),
     );
 
-  const list = (repo: string, number: number) => read(repo, number).pipe(Effect.map((reviews) => reviews.map(settled)));
+  const list = (repo: string, number: number) =>
+    Effect.suspend(() => {
+      const worked = new Set(working);
+      return read(repo, number).pipe(Effect.map((reviews) => reviews.map((review) => settled(review, worked))));
+    });
 
   // A pull request's file as `pathOf` names it, relative to the reviews directory. Anything else there is skipped.
   const pullOf = (path: string) => {
