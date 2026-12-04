@@ -68,7 +68,8 @@ const wsTicket = (entry: AuthStore.Entry) => HttpRouter.add(
     const session = token === undefined ? undefined : yield* store.authenticate(token, "client", proofKeyThumbprint);
     // Through the tunnel, only sessions bought with a Connect credential work.
     if (!session || (entry === "tunnel" && session.proofKeyThumbprint === undefined)) return fail(401, "invalid_credential");
-    return HttpServerResponse.jsonUnsafe(yield* store.issueTicket(session, entry), { headers: noStore });
+    // With the scopes it holds, so the client shows only what this session may do.
+    return HttpServerResponse.jsonUnsafe({ ...(yield* store.issueTicket(session, entry)), scopes: session.scopes }, { headers: noStore });
   }),
 );
 

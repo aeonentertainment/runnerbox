@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { RPC_METHODS } from "@runnerbox/contracts";
+import { heldScopes, RPC_METHODS } from "@runnerbox/contracts";
 import packageJson from "../../package.json" with { type: "json" };
 import { isUnderway } from "../lib/serverUpdate.ts";
 import { sessionMay } from "../lib/sessionMay.ts";
@@ -28,7 +28,7 @@ export function useUpdatePlan(asking: boolean) {
       label: environment.label,
       reach: connection === null ? "offline" : connection.route.kind === "connect" ? "connect" : "direct",
       serverVersion: about.data ? about.data.serverVersion : about.isError ? null : undefined,
-      canWrite: sessionMay(connection?.scopes ?? environment.scopes, RPC_METHODS.serverUpdate),
+      canWrite: sessionMay(connection?.scopes ?? heldScopes(environment.scopes, false), RPC_METHODS.serverUpdate),
       selfUpdates: methodsFailed ? false : capabilities === null ? undefined : capabilities.serverUpdate,
       blocker: status?.data ? status.data.blocker : status?.isError ? null : undefined,
       release: releaseFinding,

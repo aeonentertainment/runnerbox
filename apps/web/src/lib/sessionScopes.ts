@@ -1,9 +1,12 @@
 import type { ClientState } from "@runnerbox/client-runtime";
+import { heldScopes } from "@runnerbox/contracts";
 
-// The scopes of the session an environment is connected with, or, while it isn't, the ones it was
-// paired with. Over Connect they're only ever what a key-bound session is granted.
+// The scopes an environment's session holds, as its server said, kept through a reconnect. Before
+// any session has answered, the ones it was paired with, read as the server reads them. Over
+// Connect they're only ever what a key-bound session is granted.
 export function sessionScopesOf(state: ClientState, environmentId: string) {
-  const connection = state.connections[environmentId];
-  if (connection?.status === "connected") return connection.scopes;
-  return state.environments.find((environment) => environment.environmentId === environmentId)?.scopes ?? [];
+  const scopes = state.connections[environmentId]?.scopes;
+  if (scopes !== undefined) return scopes;
+  const saved = state.environments.find((environment) => environment.environmentId === environmentId);
+  return saved === undefined ? [] : heldScopes(saved.scopes, false);
 }
