@@ -1,4 +1,4 @@
-import { AlertDestinations, ConnectResponse, GitHubSubscribeResponse, LinkChallengeResponse, LinkedEnvironments, LinkResponse, ORGANIZATIONS_HEADER, type OrgOwner, OwnersResponse, RecoveryResponse, RelayConfig, RelayGitHubDiscovery, ReplaceResponse, StatusResponse } from "@runnerbox/contracts";
+import { AlertDestinations, ConnectResponse, GitHubPassResponse, GitHubSubscribeResponse, LinkChallengeResponse, LinkedEnvironments, LinkResponse, ORGANIZATIONS_HEADER, type OrgOwner, OwnersResponse, RecoveryResponse, RelayConfig, RelayGitHubDiscovery, ReplaceResponse, StatusResponse } from "@runnerbox/contracts";
 import * as Schema from "effect/Schema";
 import { REFUSAL_HINTS } from "./refusalHints.ts";
 
@@ -28,7 +28,30 @@ export function refusalCode(error: unknown) {
   return error instanceof Error ? (/^The relay refused the request: ([\w-]+) \(\d{3}\)\.(?: |$)/.exec(error.message)?.[1] ?? null) : null;
 }
 
-type Init = { method?: string; token?: string; body?: unknown; signal?: AbortSignal };
+type Init = { method?: string; token?: string; body?: unknown; signal?: AbortSignal; maxBytes?: number };
+
+// The answer as JSON, refused past `maxBytes` without reading the rest, so a relay can't hand back
+// more than the caller will ever hold. An answer that isn't JSON reads as `{}`, as with `json()`.
+async function boundedJson(response: Response, maxBytes: number): Promise<unknown> {
+  if (response.body === null) return {};
+  const reader = response.body.getReader();
+  const chunks: Array<Uint8Array<ArrayBuffer>> = [];
+  let size = 0;
+  for (let read = await reader.read(); !read.done; read = await reader.read()) {
+    size += read.value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel();
+      throw new RelayError(response.status, "answer_too_large");
+    }
+    chunks.push(read.value);
+  }
+  const text = await new Blob(chunks).text();
+  try {
+    return JSON.parse(text);
+  } catch {
+    return {};
+  }
+}
 
 async function exchange<S extends Schema.Top & { readonly DecodingServices: never }>(relayUrl: string, path: string, schema: S, init: Init = {}) {
   const response = await fetch(new URL(path, relayUrl), {
@@ -42,7 +65,7 @@ async function exchange<S extends Schema.Top & { readonly DecodingServices: neve
     ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
     ...(init.signal === undefined ? {} : { signal: init.signal }),
   });
-  const body: unknown = await response.json().catch(() => ({}));
+  const body: unknown = init.maxBytes === undefined ? await response.json().catch(() => ({})) : await boundedJson(response, init.maxBytes);
   if (!response.ok) {
     // The code ends up in messages people read, so only a short lowercase word is kept.
     const code = typeof body === "object" && body !== null && "error" in body && typeof body.error === "string" && /^[a-z0-9_]{1,64}$/.test(body.error) ? body.error : "request_failed";
@@ -89,6 +112,9 @@ export const relayClient = (relayUrl: string) => ({
   // at GitHub in this one request and drops.
   githubSubscribe: (proof: string, githubToken: string, signal: AbortSignal) =>
     call(relayUrl, "/v1/github/subscriptions", GitHubSubscribeResponse, { method: "POST", body: { proof, githubToken }, signal }),
+  // A bot pass for one repository, asked the same way as a subscription. The answer holds an
+  // installation token, which the caller keeps in memory only, and is read up to 16 KB.
+  githubPass: (proof: string, githubToken: string, signal: AbortSignal) => call(relayUrl, "/v1/github/pass", GitHubPassResponse, { method: "POST", body: { proof, githubToken }, signal, maxBytes: 16 * 1024 }),
   connect: (token: string, environmentId: string, clientProofKeyThumbprint: string, owner?: OrgOwner) =>
     call(relayUrl, environmentPath(environmentId, "connect"), ConnectResponse, { method: "POST", token, body: { clientProofKeyThumbprint, ...withOwner(owner) } }),
   // Unlinks a machine without its key, for an organization's admin or the person whose own link it

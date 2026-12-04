@@ -29,7 +29,7 @@ import * as ReviewStore from "./ReviewStore.ts";
 // with its status on, every head it doesn't start a review of gets the status pullStatus.ts says,
 // so a branch rule requiring it is never left waiting. A pull request event from the linked relay
 // runs the pass early, and once more when the push it announced has been quiet long enough to review
-// (eventPasses.ts).
+// (eventPasses.ts). A review whose comment waits for a bot pass is posted here once one can be had.
 
 const CHECK_EVERY = "1 minute";
 const StartsFile = Schema.Struct({ v: Schema.Literal(1), started: Schema.Array(Schema.String) });
@@ -97,7 +97,10 @@ const make = Effect.gen(function* () {
         // never reviewed again for another pull request, and its review outranks why it was skipped.
         const review = reviewOf(pull, [...kept, ...(reviewsOf.get(JSON.stringify([pull.repo, pull.headSha, pull.base])) ?? [])].toSorted((a, b) => b.startedAt.localeCompare(a.startedAt)));
         if (review !== undefined) {
-          if (!(yield* runs.running(pull.repo, pull.number))) yield* mark(pull, settledStatus(review), true);
+          if (yield* runs.running(pull.repo, pull.number)) return;
+          // A comment that waited for a bot pass is posted first, so the status links to it.
+          const reposted = yield* runs.repost(pull.repo, pull.number);
+          yield* mark(pull, settledStatus(reposted?.id === review.id ? reposted : review), true);
           return;
         }
         const why = whyNotReviewed(pull, { since: since[pull.repo], reviews: kept, now, rules });

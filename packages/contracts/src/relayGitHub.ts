@@ -25,7 +25,7 @@ export const RelayGitHubDiscovery = Schema.Struct({ githubApp: Schema.optionalKe
 
 // Whether the owner lets the relay this machine is linked to check the machine's GitHub access. A
 // check sends the relay the signed-in user's GitHub token, so the relay can deliver the App's
-// events and, later, hand out bot passes. Off until the owner turns it on, and given per link:
+// events and hand out bot passes. Off until the owner turns it on, and given per link:
 // unlinking or linking again turns it off. `relayUrl` is null when the machine isn't linked.
 export const RelayGitHubAccess = Schema.Struct({ relayUrl: Schema.NullOr(Schema.String), allowed: Schema.Boolean });
 export type RelayGitHubAccess = typeof RelayGitHubAccess.Type;

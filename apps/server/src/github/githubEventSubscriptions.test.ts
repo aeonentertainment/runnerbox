@@ -16,6 +16,7 @@ import { makeFakeProvider } from "../testing/FakeProvider.ts";
 import { TEST_APP, USER_TOKEN, writeGitHubSession } from "../testing/githubSession.ts";
 import { startStandInRelay } from "../testing/standInRelay.ts";
 import * as GitHubEventSubscriptions from "./GitHubEventSubscriptions.ts";
+import { relayOrigin } from "./RelayGitHub.ts";
 import { GitHubSignIn } from "./GitHubSignIn.ts";
 
 // The subscriptions on a fake clock, over the real link, sign-in and review settings, against a
@@ -214,7 +215,6 @@ test("shutting down mid-call drops the request to the relay at once", async () =
 });
 
 test("the token goes to the relay over HTTPS, or plain HTTP on this machine only", () => {
-  const { relayOrigin } = GitHubEventSubscriptions;
   assert.equal(relayOrigin("https://relay.example.com/some/path"), "https://relay.example.com");
   assert.equal(relayOrigin("http://127.0.0.1:8787"), "http://127.0.0.1:8787");
   assert.equal(relayOrigin("http://[::1]:8787"), "http://[::1]:8787");

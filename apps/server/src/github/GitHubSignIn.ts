@@ -23,8 +23,8 @@ import { githubRequest } from "./githubRequest.ts";
 // it are kept in `.server/github-session.json`, owner-only. They're never returned over RPC,
 // logged, given to an agent or put in a thread. The renewing token goes only to GitHub. The token
 // goes to GitHub, and one place else: when the owner let the linked Connect relay check GitHub
-// access, each event subscription (GitHubEventSubscriptions.ts) carries it to that relay, for the
-// relay to check access at GitHub in that request. Whoever runs the relay could read it there, so
+// access, each event subscription and each bot pass request (RelayGitHub.ts) carries it to that
+// relay, for the relay to check access at GitHub in that request. Whoever runs the relay could read it there, so
 // it's off unless the owner turns it on for that link. A relay's answer never changes the sign-in.
 
 const Session = Schema.Struct({

@@ -56,6 +56,8 @@ Set a new secret on GitHub and in the Worker (`wrangler secret put GITHUB_WEBHOO
 
 A pass is an installation token for one repository, with only **Pull requests** and **Commit statuses** write, which GitHub ends after an hour. The relay hands one out only to a linked machine whose user's GitHub token can push to that repository, and not for one that's archived or disabled. Read access isn't enough: anyone can read a public repository the App is installed on.
 
+A server asks for one only when its owner allowed it for the link, and only once `/v1/config` says `"pass":true` for the App it signs in through. It posts a review's comment, its findings and its status with the pass and reads everything with the owner's sign-in. It reads at most 16 KB of the answer and keeps a pass in memory only, for no more than an hour whatever `expiresAt` says. When no pass comes, or GitHub refuses one, it posts under the owner's sign-in and the review says why, except that a summary the App already holds on a pull request is never replaced under the owner's name: that comment waits for the next pass.
+
 So anyone with push access to a repository can get a pass and post a review or set any commit status under the App's name. A required status check pinned to this App is not proof that RunnerBox reviewed the commit; it's exactly as strong as "someone with push access set it".
 
 The App's private key can act as the App on every installation, with every permission the App holds, not only the two a pass asks for. Before making one, check who has installed the App and what it's allowed, and keep the key like the relay's signing key.

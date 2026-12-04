@@ -3,21 +3,26 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { boundedLifetime, generateSigningKeyPair, signJwt, verifyJwt } from "@runnerbox/connect/jwt";
-import { environmentAudience, type GitHubEvent, type GitHubEventPayload, GitHubSubscribeProofPayload, GitHubSubscribeRequest, RELAY_GITHUB_TYP, type RelayGitHubApp } from "@runnerbox/contracts";
+import { environmentAudience, type GitHubEvent, type GitHubEventPayload, GitHubPassProofPayload, GitHubPassRequest, GitHubSubscribeProofPayload, GitHubSubscribeRequest, RELAY_GITHUB_TYP, type RelayGitHubApp } from "@runnerbox/contracts";
 import * as Schema from "effect/Schema";
 import { TEST_APP } from "./githubSession.ts";
 
 // A stand-in for the Connect relay's GitHub routes, from the same contracts and checks as
-// infra/relay. `/v1/config` offers `script.app`. `/v1/github/subscriptions` takes a proof only as
-// the relay's linkedProof.ts does: signed by the linked environment's key for the linked user, at
-// most 120 seconds, used once. `sign` and `deliver` send an event as githubForward.ts does.
+// infra/relay. `/v1/config` offers `script.app`. `/v1/github/subscriptions` and `/v1/github/pass`
+// take a proof only as the relay's linkedProof.ts does: signed by the linked environment's key for
+// the linked user, at most 120 seconds, used once. A pass is a token of the stand-in's own, good for
+// an hour. `sign` and `deliver` send an event as githubForward.ts does.
 // `linkTo` leaves a state directory linked to it, as `runnerbox link` would.
 
 export const RELAY_ISSUER = "https://relay.example.com";
 export const LINKED_USER = "user_example";
 const DAY_MS = 24 * 60 * 60_000;
+const HOUR_MS = 60 * 60_000;
 const decodeRequest = Schema.decodeUnknownSync(GitHubSubscribeRequest);
 const decodeProof = Schema.decodeUnknownSync(GitHubSubscribeProofPayload);
+const decodePassRequest = Schema.decodeUnknownSync(GitHubPassRequest);
+const decodePassProof = Schema.decodeUnknownSync(GitHubPassProofPayload);
+const claimsOf = (proof: string): unknown => JSON.parse(Buffer.from(proof.split(".")[1] ?? "", "base64url").toString());
 
 export async function startStandInRelay() {
   const keys = await generateSigningKeyPair();
@@ -32,27 +37,38 @@ export async function startStandInRelay() {
     hang: boolean;
     // Repositories whose subscription is refused, as for a user without push access.
     noPush: ReadonlyArray<string>;
+    // Answers passes with this status and error instead.
+    refusePass: { readonly status: number; readonly error: string } | null;
+    // Added to every pass's answer, such as padding that makes it too large to read.
+    passExtra: Record<string, unknown>;
     // The relay's clock, which a test on a fake clock moves along with its own.
     now: () => number;
-  } = { app: { slug: TEST_APP.slug, events: true, pass: false }, refuse: null, redirectTo: null, hang: false, noPush: [], now: () => Date.now() };
+  } = { app: { slug: TEST_APP.slug, events: true, pass: false }, refuse: null, redirectTo: null, hang: false, noPush: [], refusePass: null, passExtra: {}, now: () => Date.now() };
   // Every request, as "METHOD /path", and every body, to look for a token where it shouldn't be.
   const asked: string[] = [];
   const bodies: string[] = [];
   const subscribed: Array<{ readonly githubToken: string; readonly repositories: ReadonlyArray<string> }> = [];
+  // Every pass given, with the GitHub token it was asked with.
+  const passes: Array<{ readonly githubToken: string; readonly repository: string; readonly token: string }> = [];
   const used = new Set<string>();
   // Hung subscription requests the caller gave up on.
   const hung = { closed: 0 };
 
+  // Whether `proof` is the linked environment's, of this `typ`, current and not used before; it's used up.
+  const proven = async (proof: string, unverified: { readonly cloudUserId: string; readonly environmentId: string; readonly sub: string; readonly jti: string; readonly iat: number; readonly exp: number }, typ: string) => {
+    const linked = unverified.cloudUserId === LINKED_USER && unverified.environmentId === environment.environmentId;
+    const verified = linked ? await verifyJwt({ publicKey: environment.publicKey, token: proof, typ, issuer: environmentAudience(unverified.environmentId), audience: RELAY_ISSUER, now: script.now() }).catch(() => null) : null;
+    if (!verified || unverified.sub !== unverified.environmentId || !boundedLifetime(unverified, script.now(), 120)) return "proof_invalid";
+    if (used.has(unverified.jti)) return "replayed";
+    used.add(unverified.jti);
+    return null;
+  };
+
   const subscribe = async (body: string) => {
     const { proof, githubToken } = decodeRequest(JSON.parse(body));
-    const unverified = decodeProof(JSON.parse(Buffer.from(proof.split(".")[1] ?? "", "base64url").toString()));
-    const linked = unverified.cloudUserId === LINKED_USER && unverified.environmentId === environment.environmentId;
-    const verified = linked
-      ? await verifyJwt({ publicKey: environment.publicKey, token: proof, typ: RELAY_GITHUB_TYP.subscribe, issuer: environmentAudience(unverified.environmentId), audience: RELAY_ISSUER, now: script.now() }).catch(() => null)
-      : null;
-    if (!verified || unverified.sub !== unverified.environmentId || !boundedLifetime(unverified, script.now(), 120)) return { status: 400, body: { error: "subscribe_proof_invalid" } };
-    if (used.has(unverified.jti)) return { status: 400, body: { error: "replayed" } };
-    used.add(unverified.jti);
+    const unverified = decodeProof(claimsOf(proof));
+    const invalid = await proven(proof, unverified, RELAY_GITHUB_TYP.subscribe);
+    if (invalid !== null) return { status: 400, body: { error: invalid === "replayed" ? invalid : "subscribe_proof_invalid" } };
     if (unverified.topic._tag !== "pullRequests") return { status: 400, body: { error: "invalid_request" } };
     const { repositories } = unverified.topic;
     subscribed.push({ githubToken, repositories });
@@ -60,6 +76,17 @@ export async function startStandInRelay() {
     const pushable = repositories.filter((repository) => !script.noPush.includes(repository));
     const refused = repositories.filter((repository) => script.noPush.includes(repository)).map((repository) => ({ repository, reason: "no_push_access" }));
     return { status: 200, body: { _tag: "pullRequests", subscribed: pushable.map((repository) => ({ repository, expiresAt })), refused } };
+  };
+
+  const pass = async (body: string) => {
+    const { proof, githubToken } = decodePassRequest(JSON.parse(body));
+    const unverified = decodePassProof(claimsOf(proof));
+    const invalid = await proven(proof, unverified, RELAY_GITHUB_TYP.pass);
+    if (invalid !== null) return { status: 400, body: { error: invalid === "replayed" ? invalid : "pass_proof_invalid" } };
+    if (script.refusePass !== null) return { status: script.refusePass.status, body: { error: script.refusePass.error } };
+    const token = `not-a-real-pass-${randomUUID()}`;
+    passes.push({ githubToken, repository: unverified.repository, token });
+    return { status: 200, body: { repository: unverified.repository, token, expiresAt: new Date(script.now() + HOUR_MS).toISOString(), ...script.passExtra } };
   };
 
   const server = createServer((request, response) => {
@@ -83,6 +110,10 @@ export async function startStandInRelay() {
         const result = await subscribe(body).catch(() => ({ status: 400, body: { error: "invalid_request" } }));
         return answer(result.status, result.body);
       }
+      if (request.method === "POST" && request.url === "/v1/github/pass") {
+        const result = await pass(body).catch(() => ({ status: 400, body: { error: "invalid_request" } }));
+        return answer(result.status, result.body);
+      }
       answer(404, { error: "not_found" });
     });
   });
@@ -96,6 +127,7 @@ export async function startStandInRelay() {
     asked,
     bodies,
     subscribed,
+    passes,
     hung,
     // Leaves `stateDir` linked to this relay, with an environment key made here, so the relay
     // knows it before the server starts. `relayChecksGitHubAccess` is the owner's consent.
