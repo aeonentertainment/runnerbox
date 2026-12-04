@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { generateSigningKeyPair, type KeyPairPem, signJwt, verifyJwt } from "@runnerbox/connect/jwt";
 import { CONNECT_TYP, environmentAudience, GitHubEventPayload, type GitHubSubscriptionTopic, RELAY_GITHUB_TYP } from "@runnerbox/contracts";
 import * as Schema from "effect/Schema";
-import { FORWARDS_PER_MINUTE, MAX_INSTALLATIONS, SUBSCRIBES_PER_MINUTE } from "./githubEvents.ts";
+import { MAX_INSTALLATIONS, PULL_REQUEST_EVENTS_PER_MINUTE, SUBSCRIBES_PER_MINUTE } from "./githubEvents.ts";
 import type { DeliveryCounts } from "./githubForward.ts";
 import { createRelay, MAX_LINKS_PER_USER } from "./relay.ts";
 import { createStore } from "./store.ts";
@@ -27,6 +27,7 @@ const world = (): FakeWorld => ({
     { id: 400, account: { login: "example-user", id: 1, type: "User" }, permissions: {} },
   ],
   repositories: { "example-org/app": { id: 501, private: true }, "example-org/site": { id: 502, private: false }, "other-org/tool": { id: 601, private: true } },
+  renamed: { "example-org/old-app": 501 },
   users: {
     [ALICE_TOKEN]: { id: 1, installations: [100, 200, 300, 400], admin: ["example-org", "pending-org"], push: ["example-org/app"], read: [] },
     [BOB_TOKEN]: { id: 2, installations: [100, 400], admin: [], push: [], read: ["example-org/app"] },
@@ -210,6 +211,8 @@ test("a subscription is refused to a user who isn't the installation's admin, fo
       { repository: "other-org/tool", reason: "repository_not_found" },
     ],
   });
+  // GitHub redirects a renamed repository's old name; the redirect isn't followed.
+  assert.deepEqual((await subscribe(alice, { _tag: "pullRequests", repositories: ["example-org/old-app"] }, ALICE_TOKEN)).body.refused, [{ repository: "example-org/old-app", reason: "repository_not_found" }]);
 });
 
 test("a subscription proof is checked against the linked key, used once and short-lived, and an unlinked environment is refused", async () => {
@@ -220,7 +223,7 @@ test("a subscription proof is checked against the linked key, used once and shor
   const error = async (...args: Parameters<typeof subscribe>) => (await subscribe(...args)).body.error;
   assert.equal(await error(alice, topic, ALICE_TOKEN, { privateKey: stranger.privateKey }), "subscribe_proof_invalid");
   assert.equal(await error(alice, topic, ALICE_TOKEN, { lifetime: 300 }), "subscribe_proof_invalid");
-  assert.equal(await error({ ...alice, environmentId: "env-unlinked" }, topic, ALICE_TOKEN), "environment_link_not_found");
+  assert.equal(await error({ ...alice, environmentId: "env-unlinked" }, topic, ALICE_TOKEN), "subscribe_proof_invalid", "the same as a bad signature");
   const { proof } = await subscribe(alice, topic, ALICE_TOKEN);
   assert.equal((await call("/v1/github/subscriptions", { body: JSON.stringify({ proof, githubToken: ALICE_TOKEN }) })).body.error, "replayed");
 });
@@ -249,26 +252,44 @@ test("subscriptions last a day unless renewed, and unlinking removes them", asyn
   assert.deepEqual(await delivered(), []);
 });
 
-test("subscribing and forwarding are rate limited, and an environment holds a bounded number of installations", async () => {
+test("subscribing is rate limited, and an environment holds a bounded number of installations", async () => {
   const many: FakeWorld = world();
   for (let index = 1; index <= MAX_INSTALLATIONS + 1; index++) {
     many.installations.push({ id: 1000 + index, account: { login: `org-${index}`, id: 1000 + index, type: "Organization" }, permissions: { organization_self_hosted_runners: "write" } });
     many.users[ALICE_TOKEN]!.installations.push(1000 + index);
     many.users[ALICE_TOKEN]!.admin.push(`org-${index}`);
   }
-  const { link, subscribe, webhook, delivered, advance } = await setup({ webhookSecret: SECRET, world: many });
+  const { link, subscribe, advance } = await setup({ webhookSecret: SECRET, world: many });
   const alice = await link("user_alice", "env-a");
   for (let index = 1; index <= SUBSCRIBES_PER_MINUTE; index++) assert.equal((await subscribe(alice, { _tag: "runners", installationId: 1000 + index }, ALICE_TOKEN)).status, 200);
   assert.deepEqual((await subscribe(alice, { _tag: "runners", installationId: 100 }, ALICE_TOKEN)).body.error, "rate_limited");
   advance(60);
   assert.deepEqual((await subscribe(alice, { _tag: "runners", installationId: 1000 + MAX_INSTALLATIONS + 1 }, ALICE_TOKEN)).body.error, "too_many_installations");
   assert.equal((await subscribe(alice, { _tag: "runners", installationId: 1001 }, ALICE_TOKEN)).status, 200, "renewing one already held");
+});
 
-  for (let index = 0; index < FORWARDS_PER_MINUTE; index++) await webhook("workflow_job", jobEvent(1001));
-  assert.deepEqual((await webhook("workflow_job", jobEvent(1001))).body, { outcome: "limited" });
-  assert.equal((await delivered()).length, FORWARDS_PER_MINUTE);
+test("events nobody subscribed to use up no one's limit, and a big job matrix isn't limited", async () => {
+  const { link, subscribe, webhook, delivered } = await setup();
+  const alice = await link("user_alice", "env-a");
+  await subscribe(alice, { _tag: "runners", installationId: 100 }, ALICE_TOKEN);
+  // Anyone can open pull requests from a fork on a public repository the App is on.
+  for (let index = 0; index < PULL_REQUEST_EVENTS_PER_MINUTE + 30; index++) assert.deepEqual((await webhook("pull_request", pullEvent({ id: 502, full_name: "example-org/site" }))).body, { outcome: "accepted", environments: 0 });
+  // A 50-job matrix sends 150 events.
+  for (let index = 0; index < 150; index++) assert.deepEqual((await webhook("workflow_job", jobEvent(100))).body, { outcome: "accepted", environments: 1 });
+  assert.equal((await delivered()).length, 150);
+});
+
+test("a repository's pull request events are limited on their own counter", async () => {
+  const { link, subscribe, webhook, delivered, advance } = await setup();
+  const alice = await link("user_alice", "env-a");
+  await subscribe(alice, { _tag: "runners", installationId: 100 }, ALICE_TOKEN);
+  await subscribe(alice, { _tag: "pullRequests", repositories: ["example-org/app"] }, ALICE_TOKEN);
+  for (let index = 0; index < PULL_REQUEST_EVENTS_PER_MINUTE; index++) await webhook("pull_request", pullEvent({ id: 501, full_name: "example-org/app" }));
+  assert.deepEqual((await webhook("pull_request", pullEvent({ id: 501, full_name: "example-org/app" }))).body, { outcome: "limited" });
+  assert.deepEqual((await webhook("workflow_job", jobEvent(100))).body, { outcome: "accepted", environments: 1 }, "the installation's runner events go on");
+  assert.equal((await delivered()).length, PULL_REQUEST_EVENTS_PER_MINUTE + 1);
   advance(60);
-  assert.deepEqual((await webhook("workflow_job", jobEvent(1001))).body, { outcome: "accepted", environments: 1 });
+  assert.deepEqual((await webhook("pull_request", pullEvent({ id: 501, full_name: "example-org/app" }))).body, { outcome: "accepted", environments: 1 });
 });
 
 test("the GitHub token goes only to api.github.com and appears in no answer or delivery", async () => {

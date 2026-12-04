@@ -1,5 +1,7 @@
 # Copy to wrangler.toml (gitignored) and fill in your own values. See docs/connect-setup.md.
 name = "runnerbox-relay"
+# A Cloudflare login with more than one account needs the account named here.
+# account_id = "00000000000000000000000000000000"
 main = "src/worker.ts"
 compatibility_date = "2026-10-01"
 compatibility_flags = ["nodejs_compat"]
@@ -23,8 +25,9 @@ CLERK_CLI_CLIENT_ID = "replace-with-cli-oauth-client-id"
 CLERK_DESKTOP_CLIENT_ID = "replace-with-desktop-oauth-client-id"
 CLOUDFLARE_ACCOUNT_ID = "replace-with-account-id"
 CLOUDFLARE_ZONE_ID = "replace-with-zone-id"
-# Tunnel hostnames are rbx-<hash>.<this>. One level under the zone stays on free Universal SSL.
-TUNNEL_BASE_DOMAIN = "example.com"
+# Tunnel hostnames are rbx-<hash>.<this>, in a second zone apart from the relay's. One level under
+# the zone stays on free Universal SSL.
+TUNNEL_BASE_DOMAIN = "example.net"
 # off, dry-run or enabled. Read at deploy time, so changing it means deploying again.
 RELAY_TUNNEL_CLEANUP_MODE = "off"
 

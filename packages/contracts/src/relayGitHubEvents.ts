@@ -6,7 +6,8 @@ import { GitHubRepositoryName, GitHubUserToken, RelayRegisteredClaims } from "./
 // event to the environments subscribed to it, as a JWT it signs, and keeps nothing from the event.
 
 // What to subscribe to. Runner events cover an installation, and need its organization's admin.
-// Pull request events cover named repositories, each needing push access.
+// Pull request events cover named repositories, each needing push access. Access is checked only
+// when subscribing or renewing, so events keep coming for up to 24 hours after a user loses it.
 export const MAX_SUBSCRIBED_REPOSITORIES = 20;
 export const GitHubSubscriptionTopic = Schema.Union([
   Schema.TaggedStruct("runners", { installationId: Schema.Int }),
@@ -49,8 +50,8 @@ export const GitHubSubscribeResponse = Schema.Union([
 export type GitHubSubscribeResponse = typeof GitHubSubscribeResponse.Type;
 
 // The `error` of a refused subscription, with its status:
-//   400 subscribe_proof_invalid, replayed, invalid_request · 401 github_token_invalid
-//   403 environment_link_not_found, app_missing_permission, not_admin
+//   400 subscribe_proof_invalid (also for an environment that isn't linked), replayed, invalid_request
+//   401 github_token_invalid · 403 app_missing_permission, not_admin
 //   404 installation_not_found, github_not_configured (a relay without the App's webhook secret)
 //   409 too_many_installations · 429 rate_limited · 502 github_unavailable
 export const GitHubSubscribeError = Schema.Literals([
@@ -58,7 +59,6 @@ export const GitHubSubscribeError = Schema.Literals([
   "replayed",
   "invalid_request",
   "github_token_invalid",
-  "environment_link_not_found",
   "app_missing_permission",
   "not_admin",
   "installation_not_found",

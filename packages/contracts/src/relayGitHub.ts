@@ -24,8 +24,10 @@ export const RelayGitHubDiscovery = Schema.Struct({ githubApp: Schema.optionalKe
 // the path of a request made with it.
 export const GitHubRepositoryName = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9-]{1,39}\/(?!\.\.?$)[\w.-]{1,100}$/));
 
-// The server's GitHub user token for the App, sent so the relay can check access at GitHub in that
-// one request. The relay never keeps or logs it, and sends it only to api.github.com.
+// A GitHub token, sent so the relay can check access at GitHub in that one request. A server sends
+// its user token for the App, but the relay can't tell which App or user issued a token, so any
+// token that passes the check is accepted. The relay never keeps or logs it, and sends it only to
+// api.github.com.
 export const GitHubUserToken = Schema.String.check(Schema.isPattern(/^[\x21-\x7e]{1,1024}$/));
 
 export const RelayRegisteredClaims = {

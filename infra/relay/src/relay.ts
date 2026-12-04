@@ -258,7 +258,6 @@ export function createRelay(deps: RelayDeps) {
         if (!(await store.consumeOnce(`unlink-proof:${link.environment_id}:${link.user_id}:${claimed.jti}`, claimed.exp * 1000))) throw new Refusal(400, "replayed");
         const key = { userId: link.user_id, environmentId: link.environment_id };
         await store.deleteLink(key);
-        await store.deleteSubscriptions(key);
         await releaseAllocation(key);
         removed++;
       }

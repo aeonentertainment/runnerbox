@@ -2,7 +2,7 @@
 
 Optional. A relay set up as in [connect-setup.md](connect-setup.md) can also serve the GitHub App that `runnerbox serve` signs in through. It forwards the App's runner and pull request events to linked machines that proved they may see them. Without these values the GitHub routes answer 404 and servers poll GitHub as before.
 
-The relay never keeps an event, and logs only counts. A server sends its GitHub user token with each subscription; the relay uses it to ask api.github.com in that request and drops it. [threat-model.md](threat-model.md) has the controls.
+The relay never keeps an event, and logs only counts. A server sends its GitHub user token with each subscription; the relay uses it to ask api.github.com in that request and drops it. It can't tell which App issued a token, so any GitHub token that passes the check is accepted. [threat-model.md](threat-model.md) has the controls.
 
 ## 1. The App
 
@@ -38,8 +38,9 @@ In the App's settings, **Advanced** lists recent deliveries. A delivery the rela
 ## Limits
 
 - A delivery body is read up to 1 MB, and each delivery ID is taken once, kept 10 minutes. A manual redelivery from GitHub reuses its ID, so it's dropped; servers catch up by polling.
-- An installation's events are forwarded at most 120 a minute, to at most 40 machines each.
+- Only events someone subscribed to count against a limit: runner events at most 1,200 a minute per installation, pull request events 120 a minute per repository. Each event goes to at most 40 machines, those that subscribed first. The limits count in fixed one-minute windows, so a burst across a window's edge can reach twice the limit.
 - A machine subscribes at most 10 times a minute, to at most 10 installations and 20 repositories. A subscription lasts 24 hours and servers renew it daily. Unlinking deletes them.
+- Access is checked when a machine subscribes or renews, not per event. A user who loses admin or push access keeps getting that installation's or repository's events until the subscription expires, up to 24 hours later.
 - A user with more than 100 installations of the App can't subscribe to those past the first 100.
 
 ## Rotating the webhook secret

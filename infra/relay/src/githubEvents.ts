@@ -40,7 +40,10 @@ const SUBSCRIPTION_MS = 24 * 60 * 60_000;
 const DELIVERY_KEEP_MS = 10 * 60_000;
 export const MAX_INSTALLATIONS = 10;
 export const SUBSCRIBES_PER_MINUTE = 10;
-export const FORWARDS_PER_MINUTE = 120;
+// Counted only for events someone subscribed to, so unwatched activity can't use them up. A
+// workflow run's jobs each send three events, and a 256-job matrix fits in the runner limit.
+export const RUNNER_EVENTS_PER_MINUTE = 1200;
+export const PULL_REQUEST_EVENTS_PER_MINUTE = 120;
 // Each delivery is a subrequest, and a Worker on the free plan gets 50 an invocation.
 const MAX_SUBSCRIBERS = 40;
 
@@ -67,9 +70,12 @@ export function githubEventRoutes(deps: Deps): Record<string, (request: Request)
       const deliveryId = request.headers.get("x-github-delivery") ?? "";
       if (!/^[\w-]{1,100}$/.test(deliveryId)) throw new Refusal(400, "invalid_request");
       if (!(await store.consumeOnce(`github-delivery:${deliveryId}`, now() + DELIVERY_KEEP_MS))) return json({ outcome: "duplicate" }, 202);
-      if (!(await store.countWithin(`github-forward:${routed.event.installationId}`, 60_000, FORWARDS_PER_MINUTE))) return json({ outcome: "limited" }, 202);
       const subscribers = await store.subscribers(routed.kind, routed.target, MAX_SUBSCRIBERS);
-      if (subscribers.length > 0) deps.background(forwardEvent({ issuer, sign: deps.sign, fetch: deps.fetch, now }, { deliveryId, routed, subscribers }));
+      if (subscribers.length === 0) return json({ outcome: "accepted", environments: 0 }, 202);
+      // Runner events per installation, pull request events per repository, each on its own counter.
+      const limit = routed.kind === "runners" ? RUNNER_EVENTS_PER_MINUTE : PULL_REQUEST_EVENTS_PER_MINUTE;
+      if (!(await store.countWithin(`github-forward:${routed.kind}:${routed.target}`, 60_000, limit))) return json({ outcome: "limited" }, 202);
+      deps.background(forwardEvent({ issuer, sign: deps.sign, fetch: deps.fetch, now }, { deliveryId, routed, subscribers }));
       return json({ outcome: "accepted", environments: subscribers.length }, 202);
     },
 
@@ -84,9 +90,11 @@ export function githubEventRoutes(deps: Deps): Record<string, (request: Request)
         throw new Refusal(400, "subscribe_proof_invalid");
       }
       const key = { userId: claimed.cloudUserId, environmentId: claimed.environmentId };
+      // A missing link is refused like a bad signature, so a caller can't learn which links exist.
       const link = await store.link(key);
-      if (!link) throw new Refusal(403, "environment_link_not_found");
-      const verified = await verifyJwt({ publicKey: link.environment_public_key, token: proof, typ: RELAY_GITHUB_TYP.subscribe, issuer: environmentAudience(claimed.environmentId), audience: issuer, now: now() }).catch(() => null);
+      const verified = link
+        ? await verifyJwt({ publicKey: link.environment_public_key, token: proof, typ: RELAY_GITHUB_TYP.subscribe, issuer: environmentAudience(claimed.environmentId), audience: issuer, now: now() }).catch(() => null)
+        : null;
       if (!verified || claimed.sub !== claimed.environmentId || !boundedLifetime(claimed, now(), PROOF_SECONDS)) throw new Refusal(400, "subscribe_proof_invalid");
       if (!(await store.consumeOnce(`github-subscribe:${claimed.environmentId}:${claimed.jti}`, claimed.exp * 1000))) throw new Refusal(400, "replayed");
       if (!(await store.countWithin(`github-subscribe:${claimed.environmentId}`, 60_000, SUBSCRIBES_PER_MINUTE))) throw new Refusal(429, "rate_limited");

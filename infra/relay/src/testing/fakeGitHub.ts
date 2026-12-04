@@ -9,6 +9,8 @@ export type FakeWorld = {
   installations: FakeInstallation[];
   repositories: Record<string, { id: number; private: boolean }>;
   users: Record<string, FakeUser>;
+  // Old names of renamed repositories, which GitHub answers with a redirect to the new one.
+  renamed?: Record<string, number>;
 };
 
 export type Recorded = { url: string; method: string; authorization: string | null; body: string };
@@ -35,6 +37,8 @@ export function fakeGitHub(world: FakeWorld) {
     const org = /^\/orgs\/([^/]+)\/actions\/runners$/.exec(path)?.[1];
     if (org) return user.admin.includes(org) ? answer({ total_count: 0, runners: [] }) : answer({ message: "Must be an org admin" }, 403);
     const fullName = /^\/repos\/([^/]+\/[^/]+)$/.exec(path)?.[1];
+    const movedTo = fullName ? world.renamed?.[fullName] : undefined;
+    if (movedTo) return new Response(null, { status: 301, headers: { location: `https://api.github.com/repositories/${movedTo}` } });
     const repository = fullName ? world.repositories[fullName] : undefined;
     if (fullName && repository && (!repository.private || user.push.includes(fullName) || user.read.includes(fullName))) {
       return answer({ id: repository.id, full_name: fullName, private: repository.private, permissions: { pull: true, push: user.push.includes(fullName) } });

@@ -8,6 +8,8 @@ export interface D1Statement {
 }
 export interface D1Like {
   prepare(sql: string): D1Statement;
+  // Runs the statements in one transaction: all of them or none.
+  batch(statements: D1Statement[]): Promise<unknown>;
 }
 
 export type Link = {
@@ -79,7 +81,8 @@ export function createStore(db: D1Like, now: () => number) {
       return (row?.sent ?? 0) <= limit;
     },
     // Counts one more call under `key` in the current window of `windowMs`, and says whether it's
-    // within `limit`. Ended windows go on the way.
+    // within `limit`. Ended windows go on the way. Windows are fixed, so a burst across a boundary
+    // can get up to twice `limit` in a span of `windowMs`.
     async countWithin(key: string, windowMs: number, limit: number) {
       const window = Math.floor(now() / windowMs);
       await db.prepare("DELETE FROM rate_counts WHERE expires_at <= ?").bind(now()).run();
@@ -96,19 +99,17 @@ export function createStore(db: D1Like, now: () => number) {
       await db.prepare("DELETE FROM github_subscriptions WHERE expires_at <= ?").bind(now()).run();
       const { meta } = await db
         .prepare(
-          `INSERT INTO github_subscriptions (environment_id, user_id, kind, target, expires_at)
-           SELECT ?1, ?2, ?3, ?4, ?5
+          `INSERT INTO github_subscriptions (environment_id, user_id, kind, target, subscribed_at, expires_at)
+           SELECT ?1, ?2, ?3, ?4, ?7, ?5
            WHERE (SELECT COUNT(*) FROM github_subscriptions WHERE environment_id = ?1 AND kind = ?3 AND target <> ?4) < ?6
            ON CONFLICT (environment_id, user_id, kind, target) DO UPDATE SET expires_at = excluded.expires_at`,
         )
-        .bind(row.environmentId, row.userId, row.kind, row.target, row.expiresAt, max)
+        .bind(row.environmentId, row.userId, row.kind, row.target, row.expiresAt, max, now())
         .run();
       return meta.changes === 1;
     },
-    deleteSubscriptions: ({ userId, environmentId }: Key) =>
-      db.prepare("DELETE FROM github_subscriptions WHERE user_id = ? AND environment_id = ?").bind(userId, environmentId).run(),
     // Every environment with a current subscription to this target that is still linked and has a
-    // ready tunnel, at most `limit` of them.
+    // ready tunnel, at most `limit` of them, oldest subscription first: renewing can't jump the queue.
     subscribers: async (kind: GitHubSubscriptionKind, target: number, limit: number) =>
       (
         await db
@@ -118,7 +119,7 @@ export function createStore(db: D1Like, now: () => number) {
              JOIN allocations a ON a.user_id = s.user_id AND a.environment_id = s.environment_id
              WHERE s.kind = ? AND s.target = ? AND s.expires_at > ?
                AND a.state = 'ready' AND a.tunnel_id IS NOT NULL AND a.http_base_url = l.http_base_url
-             ORDER BY s.expires_at DESC LIMIT ?`,
+             ORDER BY s.subscribed_at, s.environment_id LIMIT ?`,
           )
           .bind(kind, target, now(), limit)
           .all<Subscriber>()
@@ -150,8 +151,12 @@ export function createStore(db: D1Like, now: () => number) {
       const existing = await db.prepare("SELECT 1 FROM links WHERE user_id = ? AND environment_id = ?").bind(link.user_id, link.environment_id).first();
       return existing ? "key_mismatch" : "limit_reached";
     },
+    // The link and its event subscriptions together, so a failure can't leave subscriptions behind.
     deleteLink: ({ userId, environmentId }: Key) =>
-      db.prepare("DELETE FROM links WHERE user_id = ? AND environment_id = ?").bind(userId, environmentId).run(),
+      db.batch([
+        db.prepare("DELETE FROM links WHERE user_id = ? AND environment_id = ?").bind(userId, environmentId),
+        db.prepare("DELETE FROM github_subscriptions WHERE user_id = ? AND environment_id = ?").bind(userId, environmentId),
+      ]),
 
     allocation: ({ userId, environmentId }: Key) =>
       db.prepare("SELECT * FROM allocations WHERE user_id = ? AND environment_id = ?").bind(userId, environmentId).first<Allocation>(),
