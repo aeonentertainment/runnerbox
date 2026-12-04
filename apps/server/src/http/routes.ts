@@ -6,6 +6,7 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as AuthStore from "../auth/AuthStore.ts";
+import * as CloudLink from "../cloud/CloudLink.ts";
 import * as EnvironmentIdentity from "../environment/EnvironmentIdentity.ts";
 import * as ReviewBot from "../github/ReviewBot.ts";
 import { bearerToken } from "./bearer.ts";
@@ -61,13 +62,15 @@ const wsTicket = (entry: AuthStore.Entry) => HttpRouter.add(
   "/api/auth/ws-ticket",
   Effect.gen(function* () {
     const store = yield* AuthStore.AuthStore;
+    const cloud = yield* CloudLink.CloudLink;
     const request = yield* HttpServerRequest.HttpServerRequest;
     const token = bearerToken(request);
     const proofKeyThumbprint = yield* dpopThumbprint(request);
     if (proofKeyThumbprint === "invalid") return fail(401, "invalid_proof");
     const session = token === undefined ? undefined : yield* store.authenticate(token, "client", proofKeyThumbprint);
-    // Through the tunnel, only sessions bought with a Connect credential work.
-    if (!session || (entry === "tunnel" && session.proofKeyThumbprint === undefined)) return fail(401, "invalid_credential");
+    if (!session) return fail(401, "invalid_credential");
+    // Through the tunnel, only sessions bought with a Connect credential for the current link's owner work.
+    if (entry === "tunnel" && (session.proofKeyThumbprint === undefined || !(yield* cloud.admits(session)))) return fail(401, "invalid_credential");
     return HttpServerResponse.jsonUnsafe(yield* store.issueTicket(session, entry), { headers: noStore });
   }),
 );

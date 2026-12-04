@@ -52,6 +52,12 @@ export class NotLinked extends Schema.TaggedError<NotLinked>()("NotLinked", {}) 
   }
 }
 
+export class AlreadyLinked extends Schema.TaggedError<AlreadyLinked>()("AlreadyLinked", {}) {
+  override get message() {
+    return "This environment is already linked. Run `runnerbox unlink` first, then link again.";
+  }
+}
+
 const RelayRequest = Schema.Literals(["mint", "health", "revoke"]);
 
 export class ConnectProofRejected extends Schema.TaggedError<ConnectProofRejected>()("ConnectProofRejected", {
@@ -81,7 +87,8 @@ export const LinkState = Schema.Struct({
   // which sends it the signed-in user's GitHub token: for event delivery, and later bot passes.
   // Absent means no, so a link made before it existed, or a file a server without it rewrote, is off.
   relayChecksGitHubAccess: Schema.optionalKey(Schema.Boolean),
-  // Who the link is for, and the member who made it. A link made before owners has neither.
+  // Who the link is for, and the member who made it. Every link stores its owner; a link made
+  // before owners, or a file a server a release older rewrote, has neither.
   owner: Schema.optionalKey(Owner),
   linkedBy: Schema.optionalKey(UserId),
 }).check(cloudUserIsOwner);
@@ -93,26 +100,34 @@ const decodeRevokeRequest = Schema.decodeUnknownEffect(RevokeProofPayload);
 const isOrgId = Schema.is(OrgId);
 const isUserId = Schema.is(UserId);
 
-// The link's owner. A server a release older drops `owner` when it rewrites the file, so without it
-// the ID says which: Clerk gives organizations and users IDs of their own prefixes.
+// The link's owner. Without a stored one (a server a release older dropped it when rewriting the
+// file, or the link predates owners) the ID says which, as Clerk prefixes organizations' and users'
+// IDs. It can't widen a link: it only ever names `cloudUserId`'s own holder, an `org_` ID reads as
+// that organization and any other ID as that one person, and `link` keeps a personal link only for
+// the signed-in user's own ID, so no person's link reads back as an organization's.
 export const ownerOf = (state: LinkState): Owner => state.owner ?? (isOrgId(state.cloudUserId) ? { kind: "org", id: state.cloudUserId } : { kind: "user", id: state.cloudUserId });
 const sameOwner = (a: Owner, b: Owner) => a.kind === b.kind && a.id === b.id;
 
 // The owner's bounds on Connect sessions live in a file of their own, which a server a release
 // older never reads or rewrites, so they can't be dropped along the way. They hold only for the
-// link made at `linkedAt`: a new link starts with none.
+// link made at `linkedAt`. A link without them, made before them or by a server that didn't write
+// them, grants members' scopes alone and no repository, until the owner sets them.
 const PolicyFile = Schema.Struct({ v: Schema.Literal(1), linkedAt: Schema.String, ...ConnectPolicy.fields });
 const decodePolicy = Schema.decodeUnknownEffect(Schema.fromJsonString(PolicyFile));
-const NO_POLICY: ConnectPolicy = { membersOnly: false, githubAccounts: [] };
+const UNSET: ConnectPolicy = { membersOnly: true, githubAccounts: [] };
+// Bounds that turn members-only on or drop an account grant less than before, so admin sessions end.
+const narrows = (was: ConnectPolicy, next: ConnectPolicy) =>
+  (next.membersOnly && !was.membersOnly) || was.githubAccounts.some((login) => !next.githubAccounts.some((kept) => kept.toLowerCase() === login.toLowerCase()));
 
 // A Connect credential must be redeemed at once; the client is waiting on the relay's answer.
 const CREDENTIAL_TTL_MS = 2 * 60_000;
 const LINK_PROOF_SECONDS = 120;
 
-// `owner` is an organization to link for; without it, the signed-in person.
+// `owner` is an organization to link for; without it, the signed-in person, `userId`.
 type LinkInput = {
   readonly relayUrl: string;
   readonly accessToken: string;
+  readonly userId: string;
   readonly tunnelPort: number;
   readonly relayChecksGitHubAccess?: boolean;
   readonly owner?: OrgOwner;
@@ -124,13 +139,19 @@ export class CloudLink extends Context.Service<
   {
     readonly state: Effect.Effect<LinkState | null, CloudLinkError>;
     // A new link starts with the relay's GitHub access check off unless `relayChecksGitHubAccess`
-    // says otherwise, and with `policy` or none.
-    readonly link: (input: LinkInput) => Effect.Effect<LinkState, CloudLinkError>;
+    // says otherwise, and with `policy` or members-only. Linking and unlinking both end every
+    // Connect session, so none outlives the link it was minted through.
+    readonly link: (input: LinkInput) => Effect.Effect<LinkState, CloudLinkError | AlreadyLinked>;
     readonly unlink: Effect.Effect<void, CloudLinkError | NotLinked>;
+    // Whether a Connect session may still be used through the tunnel: only one minted for the
+    // current link's owner.
+    readonly admits: (session: Pick<AuthStore.Session, "connect">) => Effect.Effect<boolean>;
     // Turns the owner's consent to the relay's GitHub access check on or off, for the current link.
     readonly setRelayChecksGitHubAccess: (allowed: boolean) => Effect.Effect<LinkState, CloudLinkError | NotLinked>;
-    // The owner's bounds on Connect sessions for the current link; none when not linked.
+    // The owner's bounds on Connect sessions for the current link; members-only when not linked.
     readonly policy: Effect.Effect<ConnectPolicyView, CloudLinkError>;
+    // Bounds that grant less end, in the same step, every Connect session and credential they'd
+    // no longer grant.
     readonly setPolicy: (policy: ConnectPolicy) => Effect.Effect<ConnectPolicyView, CloudLinkError | NotLinked>;
     // Asks the relay to send an alert wherever the linked owner connected, such as Slack. Signed
     // with the environment's key, so it needs no sign-in. False when the relay didn't send it.
@@ -171,15 +192,17 @@ const make = Effect.gen(function* () {
 
   const linked = state.pipe(Effect.flatMap((current) => (current === null ? Effect.fail(new NotLinked()) : Effect.succeed(current))));
 
-  // A file that can't be read fails the read, so nothing is granted past bounds it can't see.
+  // A file that can't be read fails the read, so nothing is granted past bounds it can't see, and
+  // mints are refused until the owner sets the bounds again.
   const policyOf = (current: LinkState) =>
     readOrEmpty(policyPath).pipe(
       Effect.flatMap((text) => (text === "" ? Effect.succeed(null) : decodePolicy(text))),
-      Effect.map((file): ConnectPolicy => (file === null || file.linkedAt !== current.linkedAt ? NO_POLICY : { membersOnly: file.membersOnly, githubAccounts: file.githubAccounts })),
+      Effect.map((file): ConnectPolicy => (file === null || file.linkedAt !== current.linkedAt ? UNSET : { membersOnly: file.membersOnly, githubAccounts: file.githubAccounts })),
       Effect.mapError((cause) => new CloudLinkError({ operation: "read", cause })),
     );
   const viewOf = (current: LinkState, policy: ConnectPolicy): ConnectPolicyView => ({ relayUrl: current.relayUrl, owner: ownerOf(current), ...policy });
-  const writePolicy = (current: LinkState, policy: ConnectPolicy) => writeFileAtomic(fs, policyPath, JSON.stringify({ v: 1, linkedAt: current.linkedAt, ...policy }, null, 2)).pipe(writeError);
+  const writePolicy = (linkedAt: string, policy: ConnectPolicy) => writeFileAtomic(fs, policyPath, JSON.stringify({ v: 1, linkedAt, ...policy }, null, 2)).pipe(writeError);
+  const endConnect = (holding?: "reviews:configure") => auth.endConnect(holding).pipe(writeError);
 
   // Changes the stored link from what's on disk now, one change at a time, so a tunnel replaced
   // while the owner changes a setting keeps both.
@@ -205,7 +228,11 @@ const make = Effect.gen(function* () {
     );
   });
 
+  // A machine already linked keeps its link: replacing it here could break a good link for a bad one.
   const link = Effect.fn("CloudLink.link")(function* (input: LinkInput) {
+    if ((yield* state) !== null) return yield* new AlreadyLinked();
+    const asked: Owner = input.owner ?? { kind: "user", id: input.userId };
+    if (asked.kind === "user" && !isUserId(asked.id)) return yield* new CloudLinkError({ operation: "relay", cause: new Error("its sign-in didn't name a user.") });
     const relay = relayClient(input.relayUrl);
     const { publicKey, privateKey } = key;
     const { relayIssuer } = yield* promise("relay", () => relay.config());
@@ -238,20 +265,32 @@ const make = Effect.gen(function* () {
       return yield* new CloudLinkError({ operation: "relay", cause: new Error("The relay answered for another environment.") });
     }
     // A link for another owner than the one asked for is undone and never kept: a relay older than
-    // owners links an organization's request to the person instead.
+    // owners links an organization's request to the person instead. A personal link must be the
+    // signed-in person's own, so it can't later read as an organization's.
     const linkedFor = ownerOrPersonal(response.owner, response.cloudUserId);
-    if (input.owner === undefined ? linkedFor.kind !== "user" : !sameOwner(linkedFor, input.owner)) {
-      const undo = yield* signUnlink(relayIssuer);
-      yield* promise("relay", () => relay.unlink(undo)).pipe(Effect.ignore);
-      return yield* new CloudLinkError({ operation: "relay", cause: new Error("it linked this machine to another owner than the one asked for, so the link was undone.") });
+    if (!sameOwner(linkedFor, asked)) {
+      const undone = yield* signUnlink(relayIssuer).pipe(
+        Effect.flatMap((undo) => promise("relay", () => relay.unlink(undo))),
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      );
+      const said = undone
+        ? "it linked this machine to another owner than the one asked for, so the link was undone."
+        : "it linked this machine to another owner than the one asked for, and undoing that failed: the relay still holds that link and its tunnel. Nothing was saved on this machine.";
+      return yield* new CloudLinkError({ operation: "relay", cause: new Error(said) });
     }
     // A new link never carries over the consent given for an earlier one.
-    const next = { ...response, relayUrl: input.relayUrl, tunnelPort: input.tunnelPort, linkedAt: new Date(now * 1000).toISOString(), ...(input.relayChecksGitHubAccess === true ? { relayChecksGitHubAccess: true } : {}) };
+    const linkedAt = new Date(now * 1000).toISOString();
+    const next = { ...response, owner: linkedFor, relayUrl: input.relayUrl, tunnelPort: input.tunnelPort, linkedAt, ...(input.relayChecksGitHubAccess === true ? { relayChecksGitHubAccess: true } : {}) };
     const { environmentId: _id, ...stored } = next;
-    yield* fs.makeDirectory(serverDir, { recursive: true, mode: 0o700 }).pipe(
-      Effect.andThen(writeFileAtomic(fs, statePath, JSON.stringify(stored, null, 2))),
-      Effect.andThen(writePolicy(stored, input.policy ?? NO_POLICY)),
-      writeError,
+    // The bounds are written before the link, so there's never a link without them.
+    yield* writing.withPermits(1)(
+      fs.makeDirectory(serverDir, { recursive: true, mode: 0o700 }).pipe(
+        writeError,
+        Effect.andThen(writePolicy(linkedAt, input.policy ?? UNSET)),
+        Effect.andThen(writeFileAtomic(fs, statePath, JSON.stringify(stored, null, 2)).pipe(writeError)),
+        Effect.andThen(endConnect()),
+      ),
     );
     return stored;
   });
@@ -261,8 +300,18 @@ const make = Effect.gen(function* () {
     const current = yield* linked;
     const proof = yield* signUnlink(current.relayIssuer);
     yield* promise("relay", () => relayClient(current.relayUrl).unlink(proof));
-    yield* fs.remove(statePath).pipe(Effect.andThen(fs.remove(policyPath, { force: true })), writeError);
+    yield* writing.withPermits(1)(
+      fs.remove(statePath).pipe(Effect.andThen(fs.remove(policyPath, { force: true })), writeError, Effect.andThen(endConnect())),
+    );
   }).pipe(Effect.withSpan("CloudLink.unlink"));
+
+  // A session minted through an earlier link, for another owner, is refused even if a rewritten
+  // file brought it back. A link or file that can't be read admits none.
+  const admits = (session: Pick<AuthStore.Session, "connect">) =>
+    state.pipe(
+      Effect.map((current) => current !== null && session.connect !== undefined && session.connect.ownerId === ownerOf(current).id),
+      Effect.orElseSucceed(() => false),
+    );
 
   const notify = Effect.fn("CloudLink.notify")(function* (alert: { readonly kind: string; readonly title: string }) {
     const current = yield* linked;
@@ -320,15 +369,19 @@ const make = Effect.gen(function* () {
 
   const policy = Effect.gen(function* () {
     const current = yield* state;
-    if (current === null) return { relayUrl: null, owner: null, ...NO_POLICY };
+    if (current === null) return { relayUrl: null, owner: null, ...UNSET };
     return viewOf(current, yield* policyOf(current));
   });
 
+  // Under the lock mints take too, so no credential is minted from the bounds being replaced. Bounds
+  // that couldn't be read may have granted anything, so replacing them ends admin sessions.
   const setPolicy = Effect.fn("CloudLink.setPolicy")(function* (next: ConnectPolicy) {
     return yield* writing.withPermits(1)(
       Effect.gen(function* () {
         const current = yield* linked;
-        yield* writePolicy(current, next);
+        const narrowed = yield* policyOf(current).pipe(Effect.map((was) => narrows(was, next)), Effect.orElseSucceed(() => true));
+        yield* writePolicy(current.linkedAt, next);
+        if (narrowed) yield* endConnect("reviews:configure");
         return viewOf(current, next);
       }),
     );
@@ -370,13 +423,21 @@ const make = Effect.gen(function* () {
       return yield* new ConnectProofRejected({ request: "mint" });
     }
     // The role decides only which row of this machine's table applies, and members-only caps it.
-    const { membersOnly } = yield* policyOf(current);
-    const role = membersOnly ? "member" : payload.role;
+    // Read and minted under the lock bounds and links are written with, so a change ends what it
+    // covers and a link removed meanwhile mints nothing. The grant is dated by the relay's clock,
+    // which a revoke's `changedAt` is also read from.
     const owner = ownerOf(current);
+    const { role, code } = yield* writing.withPermits(1)(
+      Effect.gen(function* () {
+        if ((yield* state)?.linkedAt !== current.linkedAt) return yield* new ConnectProofRejected({ request: "mint" });
+        const role = (yield* policyOf(current)).membersOnly ? "member" : payload.role;
+        const code = yield* auth
+          .createPairingCode(CONNECT_ROLE_SCOPES[role], { proofKeyThumbprint: payload.clientProofKeyThumbprint, ttlMs: CREDENTIAL_TTL_MS, connect: { ownerId: owner.id, memberId: payload.sub, role, grantedAt: payload.iat } })
+          .pipe(writeError);
+        return { role, code };
+      }),
+    );
     const iat = Math.floor(now / 1000);
-    const code = yield* auth
-      .createPairingCode(CONNECT_ROLE_SCOPES[role], { proofKeyThumbprint: payload.clientProofKeyThumbprint, ttlMs: CREDENTIAL_TTL_MS, connect: { ownerId: owner.id, memberId: payload.sub, role, grantedAt: iat } })
-      .pipe(writeError);
     const exp = Math.floor(Date.parse(code.expiresAt) / 1000);
     const signed = yield* promise("key", () =>
       signJwt({
@@ -427,7 +488,7 @@ const make = Effect.gen(function* () {
     return { revoked };
   });
 
-  return CloudLink.of({ state, link, unlink, setRelayChecksGitHubAccess, policy, setPolicy, notify, registerRecovery, replaceTunnel, mint, health, revoke });
+  return CloudLink.of({ state, link, unlink, admits, setRelayChecksGitHubAccess, policy, setPolicy, notify, registerRecovery, replaceTunnel, mint, health, revoke });
 });
 
 export const layer = Layer.effect(CloudLink, make);

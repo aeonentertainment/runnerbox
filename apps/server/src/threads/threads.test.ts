@@ -8,6 +8,7 @@ import { ALL_SCOPES, RUNNERS_QUESTION, type ThreadEvent } from "@runnerbox/contr
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";
+import { TEST_GRANT, writeTestLink } from "../testing/connectGrant.ts";
 import { type FakeStep, makeFakeProvider } from "../testing/FakeProvider.ts";
 import { mcpSession } from "../testing/mcpClient.ts";
 import { startTestServer } from "../testing/testServer.ts";
@@ -156,7 +157,8 @@ test("threads need threads:operate, which a Connect session never gets", () =>
     // A Connect credential asking for every scope is cut down to reading.
     const key = await createProofKey();
     const prove = (request: { method: string; url: string }) => createProof(key, request);
-    const bound = await Effect.runPromise(server.auth.createPairingCode(ALL_SCOPES, { proofKeyThumbprint: key.thumbprint }));
+    await writeTestLink(server.stateDir);
+    const bound = await Effect.runPromise(server.auth.createPairingCode(ALL_SCOPES, { proofKeyThumbprint: key.thumbprint, connect: TEST_GRANT }));
     const connect = await Effect.runPromise(pairWithCode(server.tunnelBaseUrl, bound.code, "connect", prove));
     assert.ok(!connect.scopes.includes("threads:operate") && !connect.scopes.includes("threads:reproduce"));
     const viaTunnel = await Effect.runPromise(

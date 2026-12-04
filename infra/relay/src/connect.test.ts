@@ -65,7 +65,8 @@ before(async () => {
   });
   relayHttp = await serveFetch((request) => relay.fetch(request));
   // `link` checks the relay URL is HTTPS in the CLI; the service itself takes any.
-  await Effect.runPromise(server.cloudLink.link({ relayUrl: relayHttp.url, accessToken: "token-alice", tunnelPort: server.tunnelPort }));
+  // The bounds are the CLI's defaults: admins may change review settings, for no account.
+  await Effect.runPromise(server.cloudLink.link({ relayUrl: relayHttp.url, accessToken: "token-alice", userId: "user_alice", tunnelPort: server.tunnelPort, policy: { membersOnly: false, githubAccounts: [] } }));
 });
 
 after(async () => {
@@ -418,7 +419,7 @@ test("a pull request webhook reaches a machine that let its relay check its GitH
   });
   const githubRelayHttp = await serveFetch((request) => githubRelay.fetch(request));
   try {
-    await Effect.runPromise(reviewer.cloudLink.link({ relayUrl: githubRelayHttp.url, accessToken: "token-carol", tunnelPort: reviewer.tunnelPort, relayChecksGitHubAccess: true }));
+    await Effect.runPromise(reviewer.cloudLink.link({ relayUrl: githubRelayHttp.url, accessToken: "token-carol", userId: "user_carol", tunnelPort: reviewer.tunnelPort, relayChecksGitHubAccess: true }));
     await reviewer.checkGitHubSubscriptions();
     assert.ok(github.calls.some((call) => call.url === "https://api.github.com/repos/owner/name" && call.authorization === `Bearer ${USER_TOKEN}`), "the relay checked push access with the user's token");
 

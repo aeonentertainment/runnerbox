@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, mock, test } from "node:test";
 import { createClientRuntime, fetchProvenDescriptor } from "@runnerbox/client-runtime";
 import { verifyProof } from "@runnerbox/connect/dpop";
+import { TEST_GRANT, writeTestLink } from "@runnerbox/server/src/testing/connectGrant.ts";
 import { startTestServer } from "@runnerbox/server/src/testing/testServer.ts";
 import * as Effect from "effect/Effect";
 import { createHostedPlatform } from "./hosted.ts";
@@ -15,6 +16,8 @@ const signedIn = { getToken: async () => "clerk-jwt", signOut: async () => {} };
 let server: Awaited<ReturnType<typeof startTestServer>>;
 before(async () => {
   server = await startTestServer({ fixtures: false });
+  // The tunnel takes only sessions minted for the current link's owner.
+  await writeTestLink(server.stateDir);
 });
 after(() => server.close());
 
@@ -28,7 +31,7 @@ function fakeRelay(environmentId: string) {
     if (url.origin !== relayUrl) return realFetch(input, init);
     tokens.push(new Headers(init?.headers).get("authorization"));
     const { clientProofKeyThumbprint } = JSON.parse(String(init?.body));
-    const { code } = await Effect.runPromise(server.auth.createPairingCode(["history:read", "runners:read"], { proofKeyThumbprint: clientProofKeyThumbprint }));
+    const { code } = await Effect.runPromise(server.auth.createPairingCode(["history:read", "runners:read"], { proofKeyThumbprint: clientProofKeyThumbprint, connect: TEST_GRANT }));
     return Response.json({ environmentId, httpBaseUrl: server.tunnelBaseUrl, credential: code, expiresAt: new Date(Date.now() + 60_000).toISOString() });
   });
   return { tokens, restore: () => fetchMock.mock.restore() };

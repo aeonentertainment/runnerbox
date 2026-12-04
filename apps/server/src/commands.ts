@@ -14,6 +14,8 @@ import * as Schema from "effect/Schema";
 import { stateDir } from "runnerbox/src/tracking/state-dir.ts";
 import * as AuthStore from "./auth/AuthStore.ts";
 import * as CloudLink from "./cloud/CloudLink.ts";
+import { organizationNamed } from "./cloud/organizationNamed.ts";
+import { signedInUser } from "./cloud/signedInUser.ts";
 import * as ServerPaths from "./config/ServerPaths.ts";
 import * as EnvironmentIdentity from "./environment/EnvironmentIdentity.ts";
 import { SERVER_COMMANDS } from "./commandNames.ts";
@@ -44,7 +46,8 @@ link: signs in to a Runnerbox Connect relay and links this environment, so your 
   Members get reading; admins also change review settings and memory. --members-only gives
   every Connect session reading only, whatever the relay says their role is. Each
   --github-account (an organization or user login) is one whose repositories a Connect admin may
-  turn reviews on for; none by default. An app paired with access:write can change both later.
+  change review settings and memory for; none by default. An app paired with access:write can
+  change both later. A machine already linked must be unlinked first.
   --relay-checks-github lets the relay check this machine's GitHub access, which sends it the
   GitHub token serve signs in with, so it can deliver GitHub events and bot passes. Whoever runs
   the relay could read that token. Off by default; an app paired with access:write can change it.
@@ -107,8 +110,8 @@ export function runServerCommand(args: string[]) {
         const policy = yield* link.policy;
         console.log(`Linked to ${state.relayUrl} as ${state.httpBaseUrl}, since ${state.linkedAt}.`);
         console.log(owner.kind === "org" ? `Owner: the organization ${owner.id}${state.linkedBy === undefined ? "" : `, linked by ${state.linkedBy}`}.` : `Owner: ${owner.id}, alone.`);
-        if (owner.kind === "org") console.log(policy.membersOnly ? "Members only: every Connect session reads, whatever its role." : "Admins of the organization also change review settings and memory.");
-        console.log(policy.githubAccounts.length === 0 ? "A Connect admin can't turn reviews on for any repository." : `A Connect admin can turn reviews on for repositories of: ${policy.githubAccounts.join(", ")}.`);
+        console.log(policy.membersOnly ? "Members only: every Connect session reads, whatever its role." : owner.kind === "org" ? "Admins of the organization also change review settings and memory." : "Your Connect sessions also change review settings and memory.");
+        console.log(policy.githubAccounts.length === 0 ? "A Connect admin can't change review settings for any repository." : `A Connect admin can change review settings for repositories of: ${policy.githubAccounts.join(", ")}.`);
         return console.log(state.relayChecksGitHubAccess === true ? "The relay may check this machine's GitHub access, with its GitHub token." : "The relay never gets this machine's GitHub token.");
       }
       if (command === "unlink") {
@@ -121,9 +124,12 @@ export function runServerCommand(args: string[]) {
       if (!Number.isInteger(tunnelPort) || tunnelPort < 1 || tunnelPort > 65535) return yield* Effect.fail(new Error("--tunnel-port must be a port number"));
       const githubAccounts = values["github-account"] ?? [];
       if (!githubAccounts.every(isGitHubLogin)) return yield* Effect.fail(new Error("--github-account takes a GitHub login, such as example"));
+      if ((yield* link.state) !== null) return yield* new CloudLink.AlreadyLinked();
       const accessToken = yield* Effect.tryPromise(() => signIn(relayUrl, values.device));
+      const userId = signedInUser(accessToken);
+      if (userId === undefined) return yield* Effect.fail(new Error("The relay's sign-in didn't say who signed in."));
       const owner = yield* Effect.tryPromise(() => chooseOwner(relayUrl, accessToken, values.org));
-      const state = yield* link.link({ relayUrl, accessToken, tunnelPort, relayChecksGitHubAccess: values["relay-checks-github"], ...(owner === undefined ? {} : { owner }), policy: { membersOnly: values["members-only"], githubAccounts } });
+      const state = yield* link.link({ relayUrl, accessToken, userId, tunnelPort, relayChecksGitHubAccess: values["relay-checks-github"], ...(owner === undefined ? {} : { owner }), policy: { membersOnly: values["members-only"], githubAccounts } });
       console.log(`Linked. ${owner === undefined ? "Apps signed in to the same account" : "Members of the organization, signed in to its relay,"} can reach this environment at ${state.httpBaseUrl}.`);
       console.log("Restart serve to start the tunnel connector.");
     });
@@ -224,9 +230,7 @@ async function chooseOwner(relayUrl: string, accessToken: string, org: string | 
   const administered = (listed?.owners ?? []).flatMap((choice) => (choice.owner.kind === "org" && choice.role === "admin" ? [{ owner: choice.owner, name: choice.name }] : []));
   if (org !== undefined) {
     if (listed === null) throw new Error("This relay doesn't link machines to organizations yet.");
-    const named = administered.find((choice) => choice.owner.id === org || choice.name === org);
-    if (named === undefined) throw new Error(`You aren't an admin of an organization named ${org} on this relay.`);
-    return named.owner;
+    return organizationNamed(administered, org);
   }
   if (administered.length === 0 || !process.stdin.isTTY || !process.stdout.isTTY) return undefined;
   console.log("Link this machine to:\n  0. You alone");

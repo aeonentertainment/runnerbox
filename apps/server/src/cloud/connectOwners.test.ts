@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { issueTicket, openSession, pairWithCode } from "@runnerbox/client-runtime";
 import { createProof, createProofKey, type ProofKey } from "@runnerbox/connect/dpop";
 import { generateSigningKeyPair, type KeyPairPem, signJwt, verifyJwt } from "@runnerbox/connect/jwt";
-import { ALL_SCOPES, CONNECT_TYP, environmentAudience, UserId } from "@runnerbox/contracts";
+import { ALL_SCOPES, CONNECT_TYP, type ConnectPolicy, DEFAULT_REVIEW_RULES, environmentAudience, UserId } from "@runnerbox/contracts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -17,10 +17,12 @@ import { startTestServer } from "../testing/testServer.ts";
 // The machine's side of organizations, against a stand-in relay that signs with a key of its own
 // as the real one would, from the wire contracts. The relay in this repository doesn't link
 // organizations yet; `infra/relay/src/connect.test.ts` runs a person's link against its real code.
+// Making and removing links is in `linking.test.ts`.
 
 const RELAY = "https://relay.example.com";
 const ORG = { kind: "org", id: "org_example" } as const;
 const TIMING = { pollMs: 50, slowMs: 300, maxBackoffMs: 400, idleMs: 200, checkMs: 20 };
+const LINKED_AT = "2026-12-01T00:00:00.000Z";
 const linkFile = (relayPublicKey: string, owner: Record<string, unknown>) => ({
   relayUrl: RELAY,
   relayIssuer: RELAY,
@@ -28,9 +30,12 @@ const linkFile = (relayPublicKey: string, owner: Record<string, unknown>) => ({
   httpBaseUrl: "https://rbx-1.example.com",
   connectorToken: "not-a-real-connector-token",
   tunnelPort: 1,
-  linkedAt: "2026-12-01T00:00:00.000Z",
+  linkedAt: LINKED_AT,
   ...owner,
 });
+const OPEN: ConnectPolicy = { membersOnly: false, githubAccounts: [] };
+const MEMBER_SCOPES = ["history:read", "runners:read"];
+const ADMIN_SCOPES = ["history:read", "runners:read", "reviews:configure"];
 
 // GitHub with the App installed for two accounts: `owner` on owner/name, `someone` on someone/else.
 async function fakeGitHub() {
@@ -49,13 +54,19 @@ async function fakeGitHub() {
   return { apiBase: `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`, close: () => new Promise((resolve) => server.close(resolve)) };
 }
 
-// A server linked as `owner` describes, to a relay holding `keys`, signing relay requests to it.
-async function linkedServer(keys: KeyPairPem, owner: Record<string, unknown>, apiBase = "http://127.0.0.1:9") {
+type Client = Effect.Success<ReturnType<typeof openSession>>["client"];
+type Held = { readonly key: ProofKey; readonly token: string };
+
+// A server linked as `owner` describes, to a relay holding `keys`, with the owner's bounds `policy`
+// (open by default) or, given null, none written, signing relay requests to it.
+async function linkedServer(keys: KeyPairPem, owner: Record<string, unknown>, options: { apiBase?: string; policy?: ConnectPolicy | null } = {}) {
   const server = await startTestServer({
-    queue: { apiBase, app: TEST_APP, reportEnvPath: "/nonexistent/report.env", timing: TIMING },
+    queue: { apiBase: options.apiBase ?? "http://127.0.0.1:9", app: TEST_APP, reportEnvPath: "/nonexistent/report.env", timing: TIMING },
     prepare: async (stateDir) => {
       await writeGitHubSession(stateDir);
       await writeFile(join(stateDir, ".server", "connect.json"), JSON.stringify(linkFile(keys.publicKey, owner)), { mode: 0o600 });
+      const policy = options.policy === undefined ? OPEN : options.policy;
+      if (policy !== null) await writeFile(join(stateDir, ".server", "connect-policy.json"), JSON.stringify({ v: 1, linkedAt: LINKED_AT, ...policy }), { mode: 0o600 });
     },
   });
   const descriptor = (await (await fetch(`${server.baseUrl}/.well-known/runnerbox/environment`)).json()) as { environmentId: string; publicKey: string };
@@ -69,16 +80,24 @@ async function linkedServer(keys: KeyPairPem, owner: Record<string, unknown>, ap
   };
   const mint = async (key: ProofKey, claims: Record<string, unknown>) =>
     post("/api/connect/mint", await signed(CONNECT_TYP.mintRequest, { clientProofKeyThumbprint: key.thumbprint, cnf: { jkt: key.thumbprint }, nonce: crypto.randomUUID(), scope: ["environment:connect"], ...claims }));
-  // A Connect session as the relay brokers one: minted for `claims`, then redeemed with the client's key.
+  // Redeems a minted credential with the client's key, as the relay's client would.
+  const redeem = (key: ProofKey, credential: unknown) => Effect.runPromise(pairWithCode(server.tunnelBaseUrl, String(credential), "connect", prover(key)));
+  // A Connect session as the relay brokers one: minted for `claims`, then redeemed.
   const connect = async (claims: Record<string, unknown>) => {
     const key = await createProofKey();
     const minted = await mint(key, claims);
     assert.equal(minted.status, 200, JSON.stringify(minted.body));
-    const paired = await Effect.runPromise(pairWithCode(server.tunnelBaseUrl, String(minted.body.credential), "connect", prover(key)));
+    const paired = await redeem(key, minted.body.credential);
     const answer = await verifyJwt({ publicKey: descriptor.publicKey, token: String(minted.body.proof), typ: CONNECT_TYP.mintResponse, issuer: environmentAudience(descriptor.environmentId), audience: RELAY, now: Date.now() });
     return { key, token: paired.token, scopes: paired.scopes, answer };
   };
-  return { server, signed, post, mint, connect };
+  // Whether a Connect session still opens a socket through the tunnel.
+  const ticket = (session: Held) => Effect.runPromise(issueTicket(server.tunnelBaseUrl, session.token, prover(session.key))).then(() => "ok", () => "refused");
+  // Runs `use` over the session's socket, through the tunnel, and says how it ended.
+  const over = async <A, E>(session: Held, use: (client: Client) => Effect.Effect<A, E>) =>
+    reason(await Effect.runPromise(Effect.scoped(Effect.flatMap(openSession(server.tunnelBaseUrl, session.token, prover(session.key)), ({ client }) => Effect.exit(use(client))))));
+  const setPolicy = (policy: ConnectPolicy) => Effect.runPromise(server.cloudLink.setPolicy(policy));
+  return { server, signed, post, mint, redeem, connect, ticket, over, setPolicy };
 }
 
 const prover = (key: ProofKey) => (request: { method: string; url: string }) => createProof(key, request);
@@ -91,7 +110,7 @@ let org: Awaited<ReturnType<typeof linkedServer>>;
 before(async () => {
   relayKeys = await generateSigningKeyPair();
   github = await fakeGitHub();
-  org = await linkedServer(relayKeys, { cloudUserId: ORG.id, owner: ORG, linkedBy: "user_admin" }, github.apiBase);
+  org = await linkedServer(relayKeys, { cloudUserId: ORG.id, owner: ORG, linkedBy: "user_admin" }, { apiBase: github.apiBase });
 });
 
 after(async () => {
@@ -101,12 +120,12 @@ after(async () => {
 
 test("the relay's role picks a row of the machine's own table, and the signed answer says what was granted", async () => {
   const member = await org.connect({ sub: "user_member", owner: ORG, role: "member" });
-  assert.deepEqual(member.scopes, ["history:read", "runners:read"]);
+  assert.deepEqual(member.scopes, MEMBER_SCOPES);
   const admin = await org.connect({ sub: "user_admin", owner: ORG, role: "admin" });
-  assert.deepEqual(admin.scopes, ["history:read", "runners:read", "reviews:configure"]);
-  assert.deepEqual([admin.answer.memberId, admin.answer.owner, admin.answer.role, admin.answer.scopes], ["user_admin", ORG, "admin", ["history:read", "runners:read", "reviews:configure"]]);
+  assert.deepEqual(admin.scopes, ADMIN_SCOPES);
+  assert.deepEqual([admin.answer.memberId, admin.answer.owner, admin.answer.role, admin.answer.scopes], ["user_admin", ORG, "admin", ADMIN_SCOPES]);
   // A relay that names no role asks for a member, as it always did.
-  assert.deepEqual((await org.connect({ sub: "user_member", owner: ORG })).scopes, ["history:read", "runners:read"]);
+  assert.deepEqual((await org.connect({ sub: "user_member", owner: ORG })).scopes, MEMBER_SCOPES);
 });
 
 test("a mint for another owner, for a person rather than the organization, for a subject that isn't a user, or for a role the machine doesn't know is refused", async () => {
@@ -124,49 +143,96 @@ test("a mint for another owner, for a person rather than the organization, for a
 });
 
 test("members only caps an admin at a member's scopes, and says so in the answer", async () => {
-  await Effect.runPromise(org.server.cloudLink.setPolicy({ membersOnly: true, githubAccounts: [] }));
+  await org.setPolicy({ membersOnly: true, githubAccounts: [] });
   try {
     const capped = await org.connect({ sub: "user_admin", owner: ORG, role: "admin" });
-    assert.deepEqual([capped.scopes, capped.answer.role], [["history:read", "runners:read"], "member"]);
+    assert.deepEqual([capped.scopes, capped.answer.role], [MEMBER_SCOPES, "member"]);
   } finally {
-    await Effect.runPromise(org.server.cloudLink.setPolicy({ membersOnly: false, githubAccounts: [] }));
+    await org.setPolicy(OPEN);
   }
 });
 
-test("a Connect admin turns reviews on only for an approved account, and a paired full session isn't limited", async () => {
+test("through Connect, every review write that names a repository needs its account approved, and rules need every repository on to be", async () => {
   const admin = await org.connect({ sub: "user_admin", owner: ORG, role: "admin" });
-  const asAdmin = <A, E>(use: (client: Effect.Success<ReturnType<typeof openSession>>["client"]) => Effect.Effect<A, E>) =>
-    Effect.runPromise(Effect.scoped(Effect.flatMap(openSession(org.server.tunnelBaseUrl, admin.token, prover(admin.key)), ({ client }) => Effect.exit(use(client)))));
+  const notApproved = /hasn't approved that repository's account/;
+  // Each write that names `repo`, in an order that works from reviews off back to off.
+  const writes = (repo: string): ReadonlyArray<(client: Client) => Effect.Effect<unknown, unknown>> => [
+    (client) => client["reviews.setRepo"]({ repo, review: true }),
+    (client) => client["reviews.setPost"]({ repo, post: true }),
+    (client) => client["reviews.remember"]({ repo, text: "Generated files are fine." }),
+    (client) => client["reviews.forget"]({ repo, id: "none" }),
+    (client) => client["reviews.setPost"]({ repo, post: false }),
+    (client) => client["reviews.setRepo"]({ repo, review: false }),
+  ];
+  const outcomes = async (repo: string) => {
+    const seen: string[] = [];
+    for (const write of writes(repo)) seen.push(await org.over(admin, write));
+    return seen;
+  };
+  const setRules = (client: Client) => client["reviews.setRules"]({ rules: DEFAULT_REVIEW_RULES });
 
-  // None approved: nothing can be turned on through Connect.
-  assert.match(reason(await asAdmin((client) => client["reviews.setRepo"]({ repo: "owner/name", review: true }))), /hasn't approved that repository's account/);
-  await Effect.runPromise(org.server.cloudLink.setPolicy({ membersOnly: false, githubAccounts: ["Owner"] }));
+  // None approved: every write is refused.
+  for (const outcome of await outcomes("owner/name")) assert.match(outcome, notApproved);
+  // Approving an account grants more, so the admin's session goes on.
+  await org.setPolicy({ membersOnly: false, githubAccounts: ["Owner"] });
   try {
-    assert.equal(reason(await asAdmin((client) => client["reviews.setRepo"]({ repo: "owner/name", review: true }))), "ok");
-    assert.match(reason(await asAdmin((client) => client["reviews.setRepo"]({ repo: "someone/else", review: true }))), /hasn't approved that repository's account/);
-    assert.equal(reason(await asAdmin((client) => client["reviews.remember"]({ repo: "owner/name", text: "Generated files are fine." }))), "ok");
-    // Memory and posting reach only what's already on.
-    assert.match(reason(await asAdmin((client) => client["reviews.forget"]({ repo: "someone/else", id: "none" }))), /Reviews are off/);
-    assert.match(reason(await asAdmin((client) => client["reviews.setPost"]({ repo: "someone/else", post: true }))), /Reviews are off/);
+    assert.deepEqual(await outcomes("owner/name"), ["ok", "ok", "ok", "ok", "ok", "ok"]);
+    for (const outcome of await outcomes("someone/else")) assert.match(outcome, notApproved);
+    assert.equal(await org.over(admin, setRules), "ok");
 
-    // A device the owner paired, with access:write, turns on any repository the App is on.
+    // A device the owner paired with access:write isn't limited: it turns on someone/else.
     const { code } = await org.server.createPairingCode(ALL_SCOPES);
     const { token } = await Effect.runPromise(pairWithCode(org.server.baseUrl, code, "app"));
-    const paired = await Effect.runPromise(Effect.scoped(Effect.flatMap(openSession(org.server.baseUrl, token), ({ client }) => Effect.exit(client["reviews.setRepo"]({ repo: "someone/else", review: true })))));
-    assert.equal(reason(paired), "ok");
-    // Once on, a Connect admin can turn it off and forget its rules.
-    assert.equal(reason(await asAdmin((client) => client["reviews.forget"]({ repo: "someone/else", id: "none" }))), "ok");
-    assert.equal(reason(await asAdmin((client) => client["reviews.setRepo"]({ repo: "someone/else", review: false }))), "ok");
+    const asOwner = async (use: (client: Client) => Effect.Effect<unknown, unknown>) => reason(await Effect.runPromise(Effect.scoped(Effect.flatMap(openSession(org.server.baseUrl, token), ({ client }) => Effect.exit(use(client))))));
+    assert.equal(await asOwner((client) => client["reviews.setRepo"]({ repo: "someone/else", review: true })), "ok");
+    // Once it's on, a Connect admin can't turn it off, and can't change rules, which would reach it.
+    assert.match(await org.over(admin, (client) => client["reviews.setRepo"]({ repo: "someone/else", review: false })), notApproved);
+    assert.match(await org.over(admin, setRules), /Rules apply to every repository with reviews on/);
+    assert.equal(await asOwner((client) => client["reviews.setRepo"]({ repo: "someone/else", review: false })), "ok");
+    assert.equal(await org.over(admin, setRules), "ok");
   } finally {
-    await Effect.runPromise(org.server.cloudLink.setPolicy({ membersOnly: false, githubAccounts: [] }));
+    await org.setPolicy(OPEN);
   }
+});
+
+test("bounds that grant less end every admin session and unredeemed admin credential, and leave members", async () => {
+  const member = await org.connect({ sub: "user_member", owner: ORG, role: "member" });
+  try {
+    // Removing an approved account.
+    await org.setPolicy({ membersOnly: false, githubAccounts: ["owner"] });
+    const admin = await org.connect({ sub: "user_admin", owner: ORG, role: "admin" });
+    const waiting = await createProofKey();
+    const credential = (await org.mint(waiting, { sub: "user_admin", owner: ORG, role: "admin" })).body.credential;
+    await org.setPolicy(OPEN);
+    assert.deepEqual([await org.ticket(admin), await org.ticket(member)], ["refused", "ok"]);
+    assert.equal(await org.redeem(waiting, credential).then(() => "ok", () => "refused"), "refused");
+
+    // Turning members-only on.
+    const another = await org.connect({ sub: "user_admin", owner: ORG, role: "admin" });
+    await org.setPolicy({ membersOnly: true, githubAccounts: [] });
+    assert.deepEqual([await org.ticket(another), await org.ticket(member)], ["refused", "ok"]);
+  } finally {
+    await org.setPolicy(OPEN);
+  }
+});
+
+test("through the tunnel, a session minted for another owner than the current link's is refused", async () => {
+  const session = await org.connect({ sub: "user_member", owner: ORG, role: "member" });
+  const path = join(org.server.stateDir, ".server", "connect.json");
+  const written = await readFile(path, "utf8");
+  try {
+    await writeFile(path, JSON.stringify({ ...JSON.parse(written), cloudUserId: "org_other", owner: { kind: "org", id: "org_other" } }));
+    assert.equal(await org.ticket(session), "refused");
+  } finally {
+    await writeFile(path, written);
+  }
+  assert.equal(await org.ticket(session), "ok");
 });
 
 test("a revoke ends the member's sessions granted before the change and closes their socket, and nothing more", async () => {
   const leaving = await org.connect({ sub: "user_leaving", owner: ORG, role: "admin" });
   const staying = await org.connect({ sub: "user_staying", owner: ORG, role: "member" });
   const revokeProof = await org.signed(CONNECT_TYP.revoke, { sub: "user_leaving", owner: ORG, changedAt: Math.floor(Date.now() / 1000) });
-  const ticket = (session: { key: ProofKey; token: string }) => Effect.runPromise(issueTicket(org.server.tunnelBaseUrl, session.token, prover(session.key))).then(() => "ok", () => "refused");
 
   assert.equal((await org.post("/api/connect/revoke", revokeProof, { origin: "https://example.com" })).status, 403, "a browser page can't send one");
   const outcome = await Effect.runPromise(
@@ -181,20 +247,43 @@ test("a revoke ends the member's sessions granted before the change and closes t
   );
   assert.deepEqual(outcome.revoked, { status: 200, body: { revoked: 1 } });
   assert.equal(outcome.closedInTime, true, "the revoked member's socket closed");
-  assert.deepEqual([await ticket(leaving), await ticket(staying)], ["refused", "ok"]);
+  assert.deepEqual([await org.ticket(leaving), await org.ticket(staying)], ["refused", "ok"]);
 
   // The same proof again is refused, and a late one for an earlier change leaves a session minted since.
   assert.equal((await org.post("/api/connect/revoke", revokeProof)).status, 409);
   const back = await org.connect({ sub: "user_leaving", owner: ORG, role: "member" });
   const late = await org.signed(CONNECT_TYP.revoke, { sub: "user_leaving", owner: ORG, changedAt: Math.floor(Date.now() / 1000) - 60 });
   assert.deepEqual((await org.post("/api/connect/revoke", late)).body, { revoked: 0 });
-  assert.equal(await ticket(back), "ok");
+  assert.equal(await org.ticket(back), "ok");
 
   // It names this link's owner, and a change no later than the proof itself.
   const now = Math.floor(Date.now() / 1000);
   assert.equal((await org.post("/api/connect/revoke", await org.signed(CONNECT_TYP.revoke, { sub: "user_staying", owner: { kind: "org", id: "org_other" }, changedAt: now }))).status, 401);
   assert.equal((await org.post("/api/connect/revoke", await org.signed(CONNECT_TYP.revoke, { sub: "user_staying", owner: ORG, changedAt: now + 600 }))).status, 401);
-  assert.equal(await ticket(staying), "ok");
+  assert.equal(await org.ticket(staying), "ok");
+});
+
+test("a grant is dated by the relay's clock, so a revoke the relay dates after it ends it, however the machine's clock differs", async () => {
+  // The relay's clock runs 90 seconds behind the machine's.
+  const relayNow = Math.floor(Date.now() / 1000) - 90;
+  const session = await org.connect({ sub: "user_behind", owner: ORG, role: "member", iat: relayNow, exp: relayNow + 120 });
+  const revoke = await org.signed(CONNECT_TYP.revoke, { sub: "user_behind", owner: ORG, iat: relayNow + 30, exp: relayNow + 150, changedAt: relayNow + 30 });
+  assert.deepEqual((await org.post("/api/connect/revoke", revoke)).body, { revoked: 1 });
+  assert.equal(await org.ticket(session), "refused");
+});
+
+test("a link without bounds written grants members' scopes alone, and bounds that can't be read refuse every mint", async () => {
+  const path = join(org.server.stateDir, ".server", "connect-policy.json");
+  const written = await readFile(path, "utf8");
+  try {
+    await rm(path);
+    assert.deepEqual((await org.connect({ sub: "user_admin", owner: ORG, role: "admin" })).scopes, MEMBER_SCOPES);
+    assert.deepEqual(await Effect.runPromise(org.server.cloudLink.policy), { relayUrl: RELAY, owner: ORG, membersOnly: true, githubAccounts: [] });
+    await writeFile(path, "{ not json");
+    assert.equal((await org.mint(await createProofKey(), { sub: "user_member", owner: ORG, role: "member" })).status, 500);
+  } finally {
+    await writeFile(path, written);
+  }
 });
 
 test("an organization's link reads the same after a server a release older rewrote it, and that server refuses every member", async () => {
@@ -209,19 +298,22 @@ test("an organization's link reads the same after a server a release older rewro
   try {
     // What it writes back keeps only those keys: the owner reads again from the ID.
     await writeFile(path, JSON.stringify(older));
-    assert.deepEqual((await org.connect({ sub: "user_admin", owner: ORG, role: "admin" })).scopes, ["history:read", "runners:read", "reviews:configure"]);
+    assert.deepEqual((await org.connect({ sub: "user_admin", owner: ORG, role: "admin" })).scopes, ADMIN_SCOPES);
   } finally {
     await writeFile(path, written);
   }
 });
 
-test("a link from before owners is the person's own, who is an admin of it, and nobody else's", async () => {
+test("a link from before owners is the person's own and nobody else's, and grants them members' scopes until they set bounds", async () => {
   const keys = await generateSigningKeyPair();
-  const personal = await linkedServer(keys, { cloudUserId: "user_alice" });
+  // A person's ID reads as that person alone: never as an organization, whose members would reach it.
+  const personal = await linkedServer(keys, { cloudUserId: "user_alice" }, { policy: null });
   try {
-    assert.deepEqual((await personal.connect({ sub: "user_alice", role: "admin" })).scopes, ["history:read", "runners:read", "reviews:configure"]);
+    assert.deepEqual((await personal.connect({ sub: "user_alice", role: "admin" })).scopes, MEMBER_SCOPES);
+    await personal.setPolicy(OPEN);
+    assert.deepEqual((await personal.connect({ sub: "user_alice", role: "admin" })).scopes, ADMIN_SCOPES);
     // A relay from before roles names none: reading, as before.
-    assert.deepEqual((await personal.connect({ sub: "user_alice" })).scopes, ["history:read", "runners:read"]);
+    assert.deepEqual((await personal.connect({ sub: "user_alice" })).scopes, MEMBER_SCOPES);
     const key = await createProofKey();
     assert.equal((await personal.mint(key, { sub: "user_bob", role: "member" })).status, 401);
     assert.equal((await personal.mint(key, { sub: "user_alice", owner: { kind: "org", id: "org_alice" }, role: "member" })).status, 401);
@@ -229,62 +321,5 @@ test("a link from before owners is the person's own, who is an admin of it, and 
     assert.equal((await personal.post("/api/connect/revoke", await personal.signed(CONNECT_TYP.revoke, { sub: "user_alice", owner: { kind: "org", id: "org_alice" }, changedAt: Math.floor(Date.now() / 1000) }))).status, 401);
   } finally {
     await personal.server.close();
-  }
-});
-
-// A relay's link routes, answering a link with what `answer` gives for the owner the machine
-// signed: that owner, or none, as a relay older than owners would. It keeps what the machine sent.
-async function fakeLinkRelay(answer: (signedOwner: unknown) => Record<string, unknown>) {
-  const seen: { path: string; body: Record<string, unknown> }[] = [];
-  let environment = "";
-  const server = createServer(async (request, response) => {
-    let text = "";
-    for await (const chunk of request) text += chunk;
-    const body = (text === "" ? {} : JSON.parse(text)) as Record<string, unknown>;
-    const path = request.url ?? "";
-    seen.push({ path, body });
-    const json = (value: unknown) => void response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(value));
-    if (path === "/v1/config") return json({ relayIssuer: RELAY, clerkFrontendApi: "clerk.example.com", cliClientId: "cli", desktopClientId: "desktop" });
-    if (path === "/v1/link/challenge") return json({ challenge: "challenge", expiresAt: new Date(Date.now() + 60_000).toISOString() });
-    if (path === "/v1/unlink") return json({ ok: true });
-    if (path === "/v1/link") {
-      const claims = JSON.parse(Buffer.from(String(body.proof).split(".")[1] ?? "", "base64url").toString()) as { owner?: unknown };
-      return json({ environmentId: environment, httpBaseUrl: "https://rbx-1.example.com", tunnelId: "t1", connectorToken: "not-a-real-connector-token", relayIssuer: RELAY, relayPublicKey: relayKeys.publicKey, ...answer(claims.owner) });
-    }
-    response.writeHead(404).end();
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  return {
-    url: `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`,
-    seen,
-    // The environment the relay answers for, as the real one learns it from the proof.
-    answerFor: (environmentId: string) => void (environment = environmentId),
-    close: () => new Promise((resolve) => server.close(resolve)),
-  };
-}
-
-test("the machine signs the organization it means to join, and undoes a link the relay made for anyone else", async () => {
-  const server = await startTestServer();
-  const honest = await fakeLinkRelay((signedOwner) => ({ cloudUserId: ORG.id, owner: signedOwner, linkedBy: "user_admin" }));
-  const older = await fakeLinkRelay(() => ({ cloudUserId: "user_admin" }));
-  try {
-    const { environmentId } = (await (await fetch(`${server.baseUrl}/.well-known/runnerbox/environment`)).json()) as { environmentId: string };
-    honest.answerFor(environmentId);
-    older.answerFor(environmentId);
-    const link = async (relayUrl: string) => reason(await Effect.runPromise(Effect.exit(server.cloudLink.link({ relayUrl, accessToken: "token", tunnelPort: server.tunnelPort, owner: ORG, policy: { membersOnly: true, githubAccounts: ["owner"] } }))));
-
-    // A relay older than owners links the person instead: the machine unlinks it and keeps nothing.
-    assert.match(await link(older.url), /another owner than the one asked for/);
-    assert.deepEqual(older.seen.map((request) => request.path), ["/v1/config", "/v1/link/challenge", "/v1/link", "/v1/unlink"]);
-    assert.deepEqual(older.seen[1]?.body, { owner: ORG });
-    assert.equal(await Effect.runPromise(server.cloudLink.state), null);
-
-    assert.equal(await link(honest.url), "ok");
-    const state = await Effect.runPromise(server.cloudLink.state);
-    assert.deepEqual([state?.cloudUserId, state?.owner, state?.linkedBy], [ORG.id, ORG, "user_admin"]);
-    assert.deepEqual(await Effect.runPromise(server.cloudLink.policy), { relayUrl: honest.url, owner: ORG, membersOnly: true, githubAccounts: ["owner"] });
-  } finally {
-    await Promise.all([server.close(), honest.close(), older.close()]);
   }
 });

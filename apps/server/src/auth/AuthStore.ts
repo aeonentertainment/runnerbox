@@ -43,8 +43,8 @@ export class PairingRejected extends Schema.TaggedError<PairingRejected>()("Pair
 const StoredScopes = Schema.Array(ScopeName);
 
 // What a Connect credential was minted for: the link's owner, the member who asked, the role the
-// machine granted, and when, in seconds, which a revoke for a later change is compared with. The
-// role is kept as written, like scopes; the scopes are what grant.
+// machine granted, and when, as the mint request's `iat` on the relay's clock, which a revoke's
+// `changedAt` is compared with. The role is kept as written, like scopes; the scopes are what grant.
 const ConnectGrant = Schema.Struct({ ownerId: Schema.String, memberId: Schema.String, role: Schema.String.check(Schema.isMaxLength(32)), grantedAt: Schema.Int });
 export type ConnectGrant = typeof ConnectGrant.Type;
 
@@ -145,6 +145,9 @@ export class AuthStore extends Context.Service<
     // `changedAt` (seconds): sessions, whose sockets close, and credentials not yet redeemed. A grant
     // made after it, at the role the change left, stays. Returns how many sessions ended.
     readonly revokeMember: (input: { readonly ownerId: string; readonly memberId: string; readonly changedAt: number }) => Effect.Effect<number, AuthStoreError>;
+    // Ends every key-bound session and unredeemed credential, or only those holding `holding`, and
+    // closes their sockets: for a link made or removed, or bounds that now grant less.
+    readonly endConnect: (holding?: AuthScope) => Effect.Effect<number, AuthStoreError>;
     // Completes when this server revokes the session, so whatever it opened can be closed.
     readonly revoked: (sessionId: string) => Effect.Effect<void>;
   }
@@ -390,6 +393,15 @@ const make = Effect.gen(function* () {
     return ended.length;
   });
 
+  const endConnect = Effect.fn("AuthStore.endConnect")(function* (holding?: AuthScope) {
+    const ends = (grant: { proofKeyThumbprint?: string; scopes: ReadonlyArray<string> }) => grant.proofKeyThumbprint !== undefined && (holding === undefined || grant.scopes.includes(holding));
+    const ended = yield* update((file) =>
+      Effect.succeed([{ ...file, sessions: file.sessions.filter((session) => !ends(session)), codes: file.codes.filter((code) => !ends(code)) }, file.sessions.filter(ends).map((session) => session.id)] as const),
+    );
+    yield* closeSockets(ended);
+    return ended.length;
+  });
+
   const revoked = (sessionId: string) =>
     Effect.acquireUseRelease(
       Effect.gen(function* () {
@@ -408,7 +420,7 @@ const make = Effect.gen(function* () {
       (watcher) => Effect.sync(() => void watchers.get(sessionId)?.delete(watcher)),
     );
 
-  return AuthStore.of({ createPairingCode, delegatePairingCode, pair, mintMcpToken, authenticate, consumeOnce, issueTicket, redeemTicket, list, revoke, revokeMember, revoked });
+  return AuthStore.of({ createPairingCode, delegatePairingCode, pair, mintMcpToken, authenticate, consumeOnce, issueTicket, redeemTicket, list, revoke, revokeMember, endConnect, revoked });
 });
 
 export const layer = Layer.effect(AuthStore, make);
