@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import { opensInBrowser, SavedEnvironment, SshRoute, UpdateChannel } from "@runnerbox/client-runtime";
+import { OrgOwner } from "@runnerbox/contracts";
 import { app, BrowserWindow, type IpcMainInvokeEvent, ipcMain, protocol, safeStorage, session, shell } from "electron";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -52,6 +53,7 @@ const decodeRelayUrl = (value: unknown) => {
 
 const decodeEnvironment = Schema.decodeUnknownSync(SavedEnvironment);
 const decodeId = Schema.decodeUnknownSync(Schema.String);
+const decodeOwner = Schema.decodeUnknownSync(Schema.UndefinedOr(OrgOwner));
 const decodeRoute = Schema.decodeUnknownSync(SshRoute);
 const decodeProofRequest = Schema.decodeUnknownSync(Schema.Struct({ method: Schema.String, url: Schema.String }));
 const tunnels = createTunnels();
@@ -135,9 +137,13 @@ function registerIpc() {
     fromApp(event);
     return connect.environments();
   });
-  ipcMain.handle(CHANNELS.connectRequestCredential, (event, environmentId: unknown, thumbprint: unknown) => {
+  ipcMain.handle(CHANNELS.connectOwners, (event) => {
     fromApp(event);
-    return connect.requestCredential(decodeId(environmentId), decodeId(thumbprint));
+    return connect.owners();
+  });
+  ipcMain.handle(CHANNELS.connectRequestCredential, (event, environmentId: unknown, thumbprint: unknown, owner: unknown) => {
+    fromApp(event);
+    return connect.requestCredential(decodeId(environmentId), decodeId(thumbprint), decodeOwner(owner));
   });
   ipcMain.handle(CHANNELS.connectCreateProofKey, (event) => {
     fromApp(event);

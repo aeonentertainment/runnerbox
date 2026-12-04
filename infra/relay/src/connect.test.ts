@@ -267,8 +267,9 @@ test("a saved environment whose first route is down connects through Connect ins
       status: async () => ({ relayUrl: relayHttp.url, signedIn: true }),
       signIn: async () => {},
       signOut: async () => {},
-      environments: () => client().environments("token-alice"),
-      requestCredential: (environmentId, thumbprint) => client().connect("token-alice", environmentId, thumbprint),
+      environments: () => client().linked("token-alice"),
+      owners: () => client().owners("token-alice"),
+      requestCredential: (environmentId, thumbprint, owner) => client().connect("token-alice", environmentId, thumbprint, owner),
       createProofKey: async () => {
         const key = await createProofKey();
         keys.set(key.thumbprint, key);

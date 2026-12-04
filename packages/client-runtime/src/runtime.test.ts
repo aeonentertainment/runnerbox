@@ -3,9 +3,9 @@ import { generateKeyPairSync, sign } from "node:crypto";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test } from "node:test";
-import { DESCRIPTOR_PATH, LinkedEnvironments, PROTOCOL_VERSION, serverProofMessage } from "@runnerbox/contracts";
+import { DESCRIPTOR_PATH, LinkedEnvironments, type OrgOwner, PROTOCOL_VERSION, serverProofMessage } from "@runnerbox/contracts";
 import * as Schema from "effect/Schema";
-import type { SavedEnvironment } from "./environments.ts";
+import { readSavedEnvironments, type SavedEnvironment } from "./environments.ts";
 import { createClientRuntime } from "./runtime.ts";
 
 // A stub server's identity: its own Ed25519 key, and the descriptor it answers with, signing
@@ -20,6 +20,12 @@ const stubIdentity = (environmentId: string) => {
     return JSON.stringify({ environmentId, label: "example", serverVersion: "0", protocolVersion: PROTOCOL_VERSION, publicKey, proof });
   };
   return { publicKey, describe };
+};
+
+// A relay's lists for a platform whose tests don't read them.
+const noLinks = {
+  environments: async () => ({ environments: [], organizationsUnavailable: false }),
+  owners: async () => ({ userId: "user_example", owners: [] }),
 };
 
 const disconnected = (runtime: ReturnType<typeof createClientRuntime>, environmentId: string) =>
@@ -111,7 +117,7 @@ test("a Connect route signs with the platform's proof key, so the renderer needs
       status: async () => ({ relayUrl: "https://relay.example.com", signedIn: true }),
       signIn: async () => {},
       signOut: async () => {},
-      environments: async () => [],
+      ...noLinks,
       createProofKey: async () => ({ keyId: "key-1", thumbprint: "thumbprint-from-platform" }),
       prove: async (keyId, request) => {
         signed.push(`${keyId} ${request.method} ${new URL(request.url).pathname}`);
@@ -151,7 +157,7 @@ test("through Connect, a server that can't prove the key the relay pinned at lin
         status: async () => ({ relayUrl: "https://relay.example.com", signedIn: true }),
         signIn: async () => {},
         signOut: async () => {},
-        environments: async () => [],
+        ...noLinks,
         createProofKey: async () => ({ keyId: "key-1", thumbprint: "thumbprint" }),
         prove: async (_keyId, request) => {
           sent.push(new URL(request.url).pathname);
@@ -182,7 +188,7 @@ const quietConnect = (requiresRelayPin: boolean) => ({
   requiresRelayPin,
   status: async () => ({ relayUrl: "https://relay.example.com", signedIn: true }),
   signOut: async () => {},
-  environments: async () => [],
+  ...noLinks,
   createProofKey: async () => ({ keyId: "key-1", thumbprint: "thumbprint" }),
   prove: async () => "proof",
   requestCredential: async () => Promise.reject(new Error("relay unreachable")),
@@ -207,6 +213,38 @@ test("a key pinned at pairing beats the relay's, and an unpinned Connect environ
     await runtime.remove("paired");
     await runtime.remove("unpinned");
   }
+});
+
+test("a machine linked personally and through an organization is one environment, with a route through each that asks the relay for its own link", async () => {
+  const relayUrl = "https://relay.example.com";
+  const org = { kind: "org", id: "org_example" } as const;
+  const key = stubIdentity("env-1").publicKey;
+  // A relay that records which organization each request names, and is otherwise down.
+  const recording = (asked: Array<string | undefined>) => ({
+    ...quietConnect(false),
+    requestCredential: async (_environmentId: string, _thumbprint: string, owner?: OrgOwner) => {
+      asked.push(owner?.id);
+      throw new Error("relay unreachable");
+    },
+  });
+  const catalog = (saved: ReadonlyArray<SavedEnvironment>) => ({ list: async () => saved, save: async () => {}, remove: async () => {} });
+  const adding = createClientRuntime({ catalog: catalog([]), connect: recording([]) });
+  // As the relay lists it under each owner, a personal link both with an owner and, older, without.
+  for (const owner of [undefined, org, { kind: "user", id: "user_example" } as const, org]) {
+    await adding.addConnectRoute({ environmentId: "env-1", label: "example", environmentPublicKey: key, ...(owner === undefined ? {} : { owner }) }, relayUrl);
+  }
+  const [saved, ...others] = adding.store.getState().environments;
+  await adding.remove("env-1");
+  assert.deepEqual([saved?.routes, others], [[{ kind: "connect", relayUrl }, { kind: "connect", relayUrl, owner: org }], []]);
+
+  // Read back as stored: the route without an owner, as every one saved before organizations, is the person's own.
+  const asked: Array<string | undefined> = [];
+  const loaded = createClientRuntime({ catalog: catalog(readSavedEnvironments(JSON.parse(JSON.stringify([saved])))), connect: recording(asked) });
+  const walked = disconnected(loaded, "env-1");
+  await loaded.load();
+  await walked;
+  await loaded.remove("env-1");
+  assert.deepEqual(asked, [undefined, "org_example"]);
 });
 
 test("a platform that keeps no pins refuses a linked environment the relay sent without one, and the relay's other links still add", async () => {
