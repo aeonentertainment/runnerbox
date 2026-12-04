@@ -21,7 +21,11 @@ import { githubRequest } from "./githubRequest.ts";
 // only the App's public client ID, so no secret or private key exists here. The App's private key,
 // if one was made for bot passes, stays with the Connect relay. The token and the one that renews
 // it are kept in `.server/github-session.json`, owner-only. They're never returned over RPC,
-// logged, given to an agent or put in a thread, and are sent only to GitHub.
+// logged, given to an agent or put in a thread. The renewing token goes only to GitHub. The token
+// goes to GitHub, and one place else: while the server is linked to a Connect relay that offers
+// events for this same App, each event subscription (githubEventSubscriptions.ts) carries it to
+// that relay, over HTTPS to the linked relay's own origin, following no redirect, for the relay
+// to check access at GitHub in that request. Whoever runs the relay could read it there.
 
 const Session = Schema.Struct({
   v: Schema.Literal(1),
