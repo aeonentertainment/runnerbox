@@ -25,7 +25,7 @@ import type { TurnAccount } from "../threads/provider/ProviderAdapter.ts";
 import { type FileLines, fetchCommits, type GitResult, type Listed, listPaths, type Matches, MAX_READ_LINES, readLines, searchLines } from "./gitObjects.ts";
 import { pullDiff } from "./pullDiff.ts";
 import { type PullToReview, pullToReview } from "./pullRequests.ts";
-import { readBrief } from "./reviewBrief.ts";
+import { readBrief, unreadBrief } from "./reviewBrief.ts";
 import { reviewableDiff } from "./reviewableDiff.ts";
 import { findingComment, reviewComment } from "./reviewComment.ts";
 import { anchorOf, commentableLines } from "./diffLines.ts";
@@ -224,9 +224,11 @@ const make = Effect.gen(function* () {
       }
       const dir = codeDir(pull.repo);
       // Stopping the review ends git too, so it never outlives the review holding the repository's locks or the token.
-      // The base commit comes too, for the repository's brief, which is read there and never at the head.
-      yield* Effect.promise((signal) => fetchCommits(dir, `${gitBase}/${pull.repo}.git`, token, [pull.headSha, pull.baseSha], signal)).pipe(Effect.flatMap(gitFailure));
-      const brief = yield* Effect.promise((signal) => readBrief(dir, pull.baseSha, signal)).pipe(Effect.flatMap(gitFailure));
+      yield* Effect.promise((signal) => fetchCommits(dir, `${gitBase}/${pull.repo}.git`, token, [pull.headSha], signal)).pipe(Effect.flatMap(gitFailure));
+      // The base commit too, for the repository's brief, which is read there and never at the head.
+      // Without it the review still runs, without the brief, and says so.
+      const base = yield* Effect.promise((signal) => fetchCommits(dir, `${gitBase}/${pull.repo}.git`, token, [pull.baseSha], signal));
+      const brief = base.ok ? yield* Effect.promise((signal) => readBrief(dir, pull.baseSha, signal)) : unreadBrief(pull.baseSha, "Couldn't fetch the base commit.");
       if (brief !== null) yield* keep(run, { brief: { commit: brief.commit, files: brief.files.map((file) => file.name), cut: brief.cut } });
       const diff = yield* Effect.promise(() => pullDiff(config.apiBase, pull.repo, pull.baseSha, pull.headSha, token));
       if (diff.kind === "too_large") return yield* new ReviewFailed({ why: TOO_LARGE });

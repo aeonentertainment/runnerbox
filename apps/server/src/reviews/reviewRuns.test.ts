@@ -33,7 +33,7 @@ const TIMING = { pollMs: 50, slowMs: 300, maxBackoffMs: 400, idleMs: 200, checkM
 // fixture's branch. `script` changes the pull request between requests: its head commit, when it
 // was opened, and whether it's a draft. It answers only the signed-in user's token.
 async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
-  const script = { head: code.headSha, openedAt: "2020-01-01T10:00:00Z", draft: false, commentGone: false, statusRefused: false };
+  const script = { head: code.headSha, base: code.baseSha, openedAt: "2020-01-01T10:00:00Z", draft: false, commentGone: false, statusRefused: false };
   // Every comment written to pull request 7, as GitHub would see them: made, or rewritten by its ID.
   const comments: Array<{ readonly wrote: string; readonly body: string }> = [];
   // Every review left on pull request 7's lines, as sent.
@@ -42,7 +42,7 @@ async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
   const statuses: Array<{ readonly sha: string; readonly state: string; readonly context: string; readonly description: string; readonly target_url?: string }> = [];
   const server = createServer((request, response) => {
     const path = request.url ?? "";
-    const pull = { number: 7, title: "A job whose runner is gone waits again", state: "open", body: "It stayed assigned.", draft: script.draft, user: { login: "someone" }, head: { ref: "fix/queue-gone-runner", sha: script.head, repo: { full_name: "owner/name" } }, base: { ref: "main", sha: code.baseSha }, additions: 7, deletions: 3, changed_files: 1, created_at: script.openedAt, updated_at: "2020-01-02T10:00:00Z" };
+    const pull = { number: 7, title: "A job whose runner is gone waits again", state: "open", body: "It stayed assigned.", draft: script.draft, user: { login: "someone" }, head: { ref: "fix/queue-gone-runner", sha: script.head, repo: { full_name: "owner/name" } }, base: { ref: "main", sha: script.base }, additions: 7, deletions: 3, changed_files: 1, created_at: script.openedAt, updated_at: "2020-01-02T10:00:00Z" };
     const json = (status: number, body: unknown) => void response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
     if (request.headers.authorization !== `Bearer ${USER_TOKEN}`) return json(401, {});
     const rewrites = /^\/repos\/owner\/name\/issues\/comments\/(\d+)$/.exec(path);
@@ -81,7 +81,7 @@ async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
     if (path.startsWith("/user/installations/11/repositories?")) return json(200, { total_count: 1, repositories: [{ full_name: "owner/name" }] });
     if (path.startsWith("/repos/owner/name/pulls?")) return json(200, [pull]);
     if (path === "/repos/owner/name/pulls/7") return json(200, pull);
-    if (path === `/repos/owner/name/compare/${code.baseSha}...${script.head}` && request.headers.accept === "application/vnd.github.diff") return void response.writeHead(200).end(code.diff);
+    if (path === `/repos/owner/name/compare/${script.base}...${script.head}` && request.headers.accept === "application/vnd.github.diff") return void response.writeHead(200).end(code.diff);
     return json(404, {});
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -183,6 +183,19 @@ test("a repository's brief is read where the pull request targets, so the pull r
   }
 });
 
+test("a base commit that can't be fetched leaves the review without a brief, and the review says so", async () => {
+  const { github, provider, session, ended, close } = await start(REVIEW_SCRIPT, { base: { ".runnerbox/review/general.md": "Check the queue." } });
+  try {
+    github.script.base = "d".repeat(40);
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    const review = await ended();
+    assert.deepEqual([review.state, review.brief], ["done", { commit: "d".repeat(40), files: [], cut: ["Couldn't fetch the base commit. The review ran without the repository's brief."] }]);
+    assert.ok(!provider.inputs[0]?.prompt.includes("repository_brief"));
+  } finally {
+    await close();
+  }
+});
+
 test("a brief too long, or with too many files, is cut, and the review keeps what was cut", async () => {
   const root = await mkdtemp(join(tmpdir(), "runnerbox-review-brief-"));
   try {
@@ -200,9 +213,9 @@ test("a brief too long, or with too many files, is cut, and the review keeps wha
     const dir = join(root, "kept");
     await fetchCommits(dir, `${code.gitBase}/owner/name.git`, null, [code.baseSha]);
     const read = await readBrief(dir, code.baseSha);
-    assert.ok(read.ok && read.value !== null);
-    assert.deepEqual(read.value.files.map((file) => [file.name, file.text.length]), [["a.md", MAX_BRIEF_FILE_CHARS], ["b.md", MAX_BRIEF_FILE_CHARS], ["c.md", MAX_BRIEF_CHARS - 2 * MAX_BRIEF_FILE_CHARS]]);
-    assert.deepEqual(read.value.cut, [
+    assert.ok(read !== null);
+    assert.deepEqual(read.files.map((file) => [file.name, file.text.length]), [["a.md", MAX_BRIEF_FILE_CHARS], ["b.md", MAX_BRIEF_FILE_CHARS], ["c.md", MAX_BRIEF_CHARS - 2 * MAX_BRIEF_FILE_CHARS]]);
+    assert.deepEqual(read.cut, [
       "1 file was left out for a name other than letters, digits, dots, dashes and underscores.",
       "2 files past the first 8 were left out.",
       "a.md was cut to 12,000 characters.",
@@ -212,7 +225,13 @@ test("a brief too long, or with too many files, is cut, and the review keeps wha
     // A commit without the directory has no brief, and is reviewed as it was before briefs.
     const plain = makeReviewFixture(join(root, "plain"));
     await fetchCommits(join(root, "plain-kept"), `${plain.gitBase}/owner/name.git`, null, [plain.baseSha]);
-    assert.deepEqual(await readBrief(join(root, "plain-kept"), plain.baseSha), { ok: true, value: null });
+    assert.equal(await readBrief(join(root, "plain-kept"), plain.baseSha), null);
+    // Every file is counted, however many there are.
+    const many = makeReviewFixture(join(root, "many"), { base: Object.fromEntries(Array.from({ length: 600 }, (_, index) => [at(`${String(index).padStart(3, "0")}.md`), "x"])) });
+    await fetchCommits(join(root, "many-kept"), `${many.gitBase}/owner/name.git`, null, [many.baseSha]);
+    assert.deepEqual((await readBrief(join(root, "many-kept"), many.baseSha))?.cut, ["592 files past the first 8 were left out."]);
+    // A commit that isn't there can't be read, and the brief says so instead of failing.
+    assert.deepEqual(await readBrief(dir, "d".repeat(40)), { commit: "d".repeat(40), files: [], cut: ["Couldn't list the brief's directory at the base commit. The review ran without the repository's brief."] });
   } finally {
     await rm(root, { recursive: true, force: true });
   }
