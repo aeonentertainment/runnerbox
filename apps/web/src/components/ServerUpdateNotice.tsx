@@ -1,9 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { SavedEnvironment } from "@runnerbox/client-runtime";
+import { RPC_METHODS } from "@runnerbox/contracts";
 import { Link } from "@tanstack/react-router";
 import { X } from "lucide-react";
 import { useStore } from "zustand";
 import { useActiveEnvironment } from "../hooks/useEnvironment.ts";
+import { useMay } from "../hooks/useMay.ts";
 import { useServerCapabilityState } from "../hooks/useServerCapabilities.ts";
 import { answerOf } from "../lib/answer.ts";
 import type { RootSearch } from "../lib/search.ts";
@@ -16,15 +18,16 @@ import { Button } from "./ui/button.tsx";
 
 const NOTICE = "mx-3 flex shrink-0 flex-col gap-1 rounded-lg bg-surface px-3 py-1.5";
 
-// Whether this device may update the server, and if not, the one line that says why. A Connect
-// session only reads; a device paired without `access:write` can't manage the server.
+// Whether this device may update the server, and if not, the one line that says why. No Connect
+// session manages the server, an admin's included; a device paired without `access:write` can't either.
 export function useUpdateAccess(environment: SavedEnvironment) {
   const route = useStore(runtime.store, (state) => {
     const connection = state.connections[environment.environmentId];
     return connection?.status === "connected" ? connection.route : undefined;
   });
-  if (route?.kind === "connect") return "Updating needs a device paired by address or SSH. Connect only reads.";
-  if (!environment.scopes.includes("access:write")) return "This device was paired without the right to manage the server, so it can't update it.";
+  const may = useMay(environment.environmentId);
+  if (route?.kind === "connect") return "Updating needs a device paired by address or SSH. A Connect session can't manage the server.";
+  if (!may(RPC_METHODS.serverUpdate)) return "This device was paired without the right to manage the server, so it can't update it.";
   return null;
 }
 

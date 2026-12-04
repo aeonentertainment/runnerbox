@@ -3,10 +3,10 @@ import {
   AccessError,
   type AuthScope,
   CONNECT_ROLE_SCOPES,
+  heldScopes,
   knownScopes,
   MCP_SCOPES,
   type PairingCode,
-  WIDENED_BY_ACCESS_WRITE,
   ScopeName,
   SessionAudience,
   type SessionSummary,
@@ -161,12 +161,8 @@ export class AuthStore extends Context.Service<
 // covered. Stored scopes never change, so an older server reads the file as before; MCP tokens and
 // Connect (key-bound) sessions get nothing extra. The list is WIDENED_BY_ACCESS_WRITE, shared with
 // the Access page so a pairing code shows what it will really grant.
-const effectiveScopes = ({ audience, scopes: stored, proofKeyThumbprint }: typeof StoredSession.Type): ReadonlyArray<AuthScope> => {
-  const scopes = knownScopes(stored);
-  return audience === "client" && proofKeyThumbprint === undefined && scopes.includes("access:write")
-    ? [...scopes, ...WIDENED_BY_ACCESS_WRITE.filter((scope) => !scopes.includes(scope))]
-    : scopes;
-};
+const effectiveScopes = ({ audience, scopes: stored, proofKeyThumbprint }: typeof StoredSession.Type): ReadonlyArray<AuthScope> =>
+  audience === "client" ? heldScopes(stored, proofKeyThumbprint !== undefined) : knownScopes(stored);
 
 const toSession = (stored: typeof StoredSession.Type): Session => ({
   id: stored.id,

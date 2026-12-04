@@ -30,13 +30,16 @@ export function InboxActions({ row, writes, thread }: { row: ItemRow; writes: Re
       Find out why
     </Button>
   ) : null;
+  const triage = writes.canTriage(row);
   if (row.status === "handled") return <div className="flex">{findOutWhy}</div>;
   if (row.status === "settled") {
     return (
       <div className="flex">
-        <Button size="sm" variant="ghost-muted" disabled={pending} onClick={() => void act(() => writes.unsettle(row))}>
-          Unsettle
-        </Button>
+        {triage ? (
+          <Button size="sm" variant="ghost-muted" disabled={pending} onClick={() => void act(() => writes.unsettle(row))}>
+            Unsettle
+          </Button>
+        ) : null}
       </div>
     );
   }
@@ -44,9 +47,11 @@ export function InboxActions({ row, writes, thread }: { row: ItemRow; writes: Re
     const until = row.item.state?.snoozedUntil;
     return (
       <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" variant="ghost-muted" disabled={pending} onClick={() => void act(() => writes.wake(row))}>
-          Wake now
-        </Button>
+        {triage ? (
+          <Button size="sm" variant="ghost-muted" disabled={pending} onClick={() => void act(() => writes.wake(row))}>
+            Wake now
+          </Button>
+        ) : null}
         {until ? <span className="text-muted-foreground text-xs">Back in {snoozeWakeLabel(until, { now: new Date().toISOString() })}, or sooner if it fails again</span> : null}
       </div>
     );
@@ -62,10 +67,14 @@ export function InboxActions({ row, writes, thread }: { row: ItemRow; writes: Re
         ) : (
           findOutWhy
         )}
-        <SnoozeMenu onSnooze={(until) => void act(() => writes.snooze(row, until))} />
-        <Button size="sm" variant="ghost-muted" disabled={pending} onClick={() => void act(() => writes.settle(row))}>
-          Settle
-        </Button>
+        {triage ? (
+          <>
+            <SnoozeMenu onSnooze={(until) => void act(() => writes.snooze(row, until))} />
+            <Button size="sm" variant="ghost-muted" disabled={pending} onClick={() => void act(() => writes.settle(row))}>
+              Settle
+            </Button>
+          </>
+        ) : null}
       </div>
       {approvable ? <p className="text-muted-foreground text-xs">Applies when no job is running. You can undo it in Settings, Changes.</p> : null}
     </div>

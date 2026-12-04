@@ -1,6 +1,11 @@
 import type { RunnerboxClient } from "@runnerbox/client-runtime";
+import { RPC_METHODS } from "@runnerbox/contracts";
 import type * as Effect from "effect/Effect";
+import { useStore } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 import type { ItemRow } from "../lib/inboxRows.ts";
+import { sessionMay } from "../lib/sessionMay.ts";
+import { sessionScopesOf } from "../lib/sessionScopes.ts";
 import { appAtomRegistry } from "../rpc/atomRegistry.ts";
 import { runtime } from "../runtime.ts";
 import { type InboxMachine, inboxWrittenAtom, proposalsAtom } from "../state/inbox.ts";
@@ -22,6 +27,11 @@ export function useInboxWrites(machines: ReadonlyArray<InboxMachine>) {
     if (refused) throw refused.reason;
   };
   const toEach = (row: ItemRow, call: Write["call"]) => [...new Set(row.copies.map((copy) => copy.environmentId))].map((environmentId) => ({ environmentId, call }));
+  // The machines whose session may triage, so the row re-renders only when that changes.
+  const triageable = useStore(
+    runtime.store,
+    useShallow((state) => machines.map((machine) => machine.environmentId).filter((environmentId) => sessionMay(sessionScopesOf(state, environmentId), RPC_METHODS.inboxSettle))),
+  );
   // Each machine's rule wrote its own proposal for the item, so each copy approves its own.
   const fixesOf = (row: ItemRow) =>
     row.copies.flatMap(({ environmentId, item }) => {
@@ -35,6 +45,8 @@ export function useInboxWrites(machines: ReadonlyArray<InboxMachine>) {
     settle: (row: ItemRow) => send(toEach(row, (client) => client["inbox.settle"]({ id: row.item.id }))),
     unsettle: (row: ItemRow) => send(toEach(row, (client) => client["inbox.unsettle"]({ id: row.item.id }))),
     canApprove: (row: ItemRow) => fixesOf(row).length > 0,
+    // Snooze, settle and their undoing, offered only where every machine's session may do them.
+    canTriage: (row: ItemRow) => row.copies.every(({ environmentId }) => triageable.includes(environmentId)),
     // Applied when no job is running, as the rule's own sentence says.
     approve: (row: ItemRow) =>
       send(

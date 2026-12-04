@@ -25,6 +25,13 @@ const isAuthScope = Schema.is(AuthScope);
 // A scope this build doesn't know grants nothing here, so it's dropped rather than failing the
 // whole read: a newer server's answer, or a file it wrote, still reads on an older build.
 export const knownScopes = (scopes: ReadonlyArray<string>): ReadonlyArray<AuthScope> => scopes.filter(isAuthScope);
+// What a client session holds, read from the scopes it was paired with: one paired by address or
+// SSH with `access:write` also holds every scope added since. A key-bound (Connect) session gets
+// nothing extra. The server grants by this, and a client reads a server too old to say by it.
+export const heldScopes = (paired: ReadonlyArray<string>, keyBound: boolean): ReadonlyArray<AuthScope> => {
+  const scopes = knownScopes(paired);
+  return !keyBound && scopes.includes("access:write") ? [...scopes, ...WIDENED_BY_ACCESS_WRITE.filter((scope) => !scopes.includes(scope))] : scopes;
+};
 // Every scope list read from the wire or from a client's file reads through this.
 export const AuthScopes = Schema.Array(ScopeName)
   .check(Schema.isMaxLength(32))
@@ -56,7 +63,9 @@ export const PairResponse = Schema.Struct({
 });
 export type PairResponse = typeof PairResponse.Type;
 
-export const WsTicketResponse = Schema.Struct({ ticket: Schema.String, expiresAt: Schema.String });
+// `scopes` is what the session holds now, widening included, so a client shows what the server
+// will allow. Older servers don't send it.
+export const WsTicketResponse = Schema.Struct({ ticket: Schema.String, expiresAt: Schema.String, scopes: Schema.optional(AuthScopes) });
 
 // A session as the access list shows it. Never carries the token, which only the pairing
 // response returns.

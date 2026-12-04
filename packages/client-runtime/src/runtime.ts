@@ -1,4 +1,4 @@
-import type { LinkedEnvironment } from "@runnerbox/contracts";
+import { type AuthScope, heldScopes, type LinkedEnvironment } from "@runnerbox/contracts";
 import * as Cause from "effect/Cause";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -10,11 +10,15 @@ import type { ClientPlatform, Route, SavedEnvironment, SshRoute } from "./enviro
 import { ConnectionError, fetchProvenDescriptor, pairWithCode, type ProveRequest } from "./http.ts";
 import { openSession, type RunnerboxClient } from "./session.ts";
 
+// `scopes` are what the session holds, as its server says: over Connect, only what a key-bound
+// session is granted, whatever was paired. While reconnecting, the last session's stay until the
+// next one answers, so controls don't come and go with the socket.
+type HeldScopes = { readonly scopes?: ReadonlyArray<AuthScope> };
 export type ConnectionState =
-  | { readonly status: "connecting"; readonly attempt: number }
+  | ({ readonly status: "connecting"; readonly attempt: number } & HeldScopes)
   // `baseUrl` is the address the server answers HTTP at from this machine.
-  | { readonly status: "connected"; readonly client: RunnerboxClient; readonly since: number; readonly route: Route; readonly baseUrl: string }
-  | { readonly status: "disconnected"; readonly reason: ConnectionError["reason"]; readonly message: string; readonly retryAt: number | null };
+  | { readonly status: "connected"; readonly client: RunnerboxClient; readonly since: number; readonly route: Route; readonly baseUrl: string; readonly scopes: ReadonlyArray<AuthScope> }
+  | ({ readonly status: "disconnected"; readonly reason: ConnectionError["reason"]; readonly message: string; readonly retryAt: number | null } & HeldScopes);
 
 export type ClientState = {
   readonly loaded: boolean;
@@ -41,6 +45,10 @@ export function createClientRuntime(platform: ClientPlatform) {
 
   const setConnection = (environmentId: string, state: ConnectionState) =>
     store.setState((current) => ({ connections: { ...current.connections, [environmentId]: state } }));
+  const lastScopes = (environmentId: string): HeldScopes => {
+    const scopes = store.getState().connections[environmentId]?.scopes;
+    return scopes === undefined ? {} : { scopes };
+  };
 
   const tunnel = (route: SshRoute) =>
     platform.ssh
@@ -58,7 +66,8 @@ export function createClientRuntime(platform: ClientPlatform) {
       if (route.kind !== "connect") {
         const token = environment.token;
         if (token === null) return yield* new ConnectionError({ reason: "unauthorized" });
-        const session: { token: string; prove: ProveRequest | undefined } = { token, prove: undefined };
+        // Read as the server reads it, for a server too old to say what the session holds.
+        const session: { token: string; prove: ProveRequest | undefined; scopes: ReadonlyArray<AuthScope> } = { token, prove: undefined, scopes: heldScopes(environment.scopes, false) };
         return { baseUrl: yield* baseUrlFor(route), authenticate: Effect.succeed(session) };
       }
       const connect = platform.connect;
@@ -69,7 +78,7 @@ export function createClientRuntime(platform: ClientPlatform) {
         try: () => connect.requestCredential(environment.environmentId, key.thumbprint),
         catch: (cause) => new ConnectionError({ reason: "relay_refused", cause }),
       });
-      const authenticate = pairWithCode(granted.httpBaseUrl, granted.credential, "connect", prove).pipe(Effect.map((paired) => ({ token: paired.token, prove })));
+      const authenticate = pairWithCode(granted.httpBaseUrl, granted.credential, "connect", prove).pipe(Effect.map((paired) => ({ token: paired.token, prove, scopes: paired.scopes })));
       return { baseUrl: granted.httpBaseUrl, authenticate };
     });
 
@@ -95,9 +104,9 @@ export function createClientRuntime(platform: ClientPlatform) {
             Effect.gen(function* () {
               const { baseUrl, authenticate } = yield* reach(environment, route);
               const { publicKey } = yield* fetchProvenDescriptor(baseUrl, environment);
-              const { token, prove } = yield* authenticate;
-              const { client, closed } = yield* openSession(baseUrl, token, prove);
-              setConnection(environment.environmentId, { status: "connected", client, since: Date.now(), route, baseUrl });
+              const { token, prove, scopes: paired } = yield* authenticate;
+              const { client, closed, scopes } = yield* openSession(baseUrl, token, prove);
+              setConnection(environment.environmentId, { status: "connected", client, since: Date.now(), route, baseUrl, scopes: scopes ?? paired });
               // The server accepted the session, so the key it proved is this environment's.
               if (environment.serverPublicKey === undefined) yield* pin(environment, publicKey);
               yield* closed;
@@ -115,7 +124,7 @@ export function createClientRuntime(platform: ClientPlatform) {
   const loop = (environment: SavedEnvironment) =>
     Effect.gen(function* () {
       for (let attempt = 0; ; attempt++) {
-        setConnection(environment.environmentId, { status: "connecting", attempt });
+        setConnection(environment.environmentId, { status: "connecting", attempt, ...lastScopes(environment.environmentId) });
         const exit = yield* Effect.exit(connectOnce(environment));
         // A session that ends without an error is a dropped socket.
         const error = Exit.isFailure(exit) ? asConnectionError(Cause.squash(exit.cause)) : new ConnectionError({ reason: "unreachable" });
@@ -128,6 +137,7 @@ export function createClientRuntime(platform: ClientPlatform) {
           reason: error.reason,
           message: error.message,
           retryAt: final ? null : Date.now() + delay * 1000,
+          ...lastScopes(environment.environmentId),
         });
         if (final) return;
         yield* Effect.sleep(Duration.seconds(delay));

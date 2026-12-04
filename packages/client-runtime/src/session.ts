@@ -18,9 +18,10 @@ const socketUrl = (baseUrl: string, ticket: string) => {
 };
 
 // Opens one RPC socket. Tickets open one socket each, so this doesn't retry on its own: when
-// `closed` resolves, the caller opens a new session with a new ticket.
+// `closed` resolves, the caller opens a new session with a new ticket. `scopes` is what the server
+// says the session holds, undefined from a server too old to say.
 export const openSession = Effect.fn("openSession")(function* (baseUrl: string, token: string, prove?: ProveRequest) {
-  const { ticket } = yield* issueTicket(baseUrl, token, prove);
+  const { ticket, scopes } = yield* issueTicket(baseUrl, token, prove);
   const opened = yield* Deferred.make<void>();
   const closed = yield* Deferred.make<void>();
   const hooks = RpcClient.ConnectionHooks.of({
@@ -39,5 +40,5 @@ export const openSession = Effect.fn("openSession")(function* (baseUrl: string, 
     Effect.raceFirst(Deferred.await(closed).pipe(Effect.andThen(Effect.fail(new ConnectionError({ reason: "unreachable" }))))),
     Effect.timeoutOrElse({ duration: "10 seconds", orElse: () => Effect.fail(new ConnectionError({ reason: "unreachable" })) }),
   );
-  return { client, closed: Deferred.await(closed) };
+  return { client, closed: Deferred.await(closed), scopes };
 });

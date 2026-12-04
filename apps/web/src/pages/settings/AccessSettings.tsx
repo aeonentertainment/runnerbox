@@ -1,4 +1,4 @@
-import { ALL_SCOPES, type AuthScope, type PairingCode, WIDENED_BY_ACCESS_WRITE } from "@runnerbox/contracts";
+import { ALL_SCOPES, type AuthScope, type PairingCode, RPC_METHODS, WIDENED_BY_ACCESS_WRITE } from "@runnerbox/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { useState } from "react";
 import { SettingsIntro } from "../../components/settings/SettingsIntro.tsx";
@@ -7,6 +7,7 @@ import { Button } from "../../components/ui/button.tsx";
 import { Switch } from "../../components/ui/switch.tsx";
 import { toastManager } from "../../components/ui/toast.tsx";
 import { useActiveEnvironment } from "../../hooks/useEnvironment.ts";
+import { useMay } from "../../hooks/useMay.ts";
 import { answerOf } from "../../lib/answer.ts";
 import { appAtomRegistry } from "../../rpc/atomRegistry.ts";
 import { sessionsAtom } from "../../state/access.ts";
@@ -26,7 +27,7 @@ const scopesInWords = (scopes: ReadonlyArray<AuthScope>) => {
 export function AccessSettings() {
   const { environment } = useActiveEnvironment();
   const environmentId = environment?.environmentId ?? "";
-  const canManage = environment?.scopes.includes("access:write") ?? false;
+  const canManage = useMay(environmentId)(RPC_METHODS.accessSessions);
   // A session that can't manage access reads no machine, which never asks: the server would refuse.
   const sessions = answerOf(useAtomValue(sessionsAtom(canManage ? environmentId : "")));
   const [scopes, setScopes] = useState<ReadonlySet<AuthScope>>(new Set<AuthScope>(["history:read", "runners:read"]));

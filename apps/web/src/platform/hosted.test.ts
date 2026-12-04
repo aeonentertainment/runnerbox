@@ -2,10 +2,13 @@ import assert from "node:assert/strict";
 import { after, before, mock, test } from "node:test";
 import { createClientRuntime, fetchProvenDescriptor } from "@runnerbox/client-runtime";
 import { verifyProof } from "@runnerbox/connect/dpop";
+import { CONNECT_ROLE_SCOPES, type ConnectRole } from "@runnerbox/contracts";
 import { TEST_GRANT, writeTestLink } from "@runnerbox/server/src/testing/connectGrant.ts";
 import { startTestServer } from "@runnerbox/server/src/testing/testServer.ts";
 import * as Effect from "effect/Effect";
+import { endHostedSession } from "./endHostedSession.ts";
 import { createHostedPlatform } from "./hosted.ts";
+import type { HostedSession } from "./hostedSession.ts";
 
 // The hosted platform against a real server, with the relay faked: its keys, its Clerk token and
 // what it leaves behind in the page.
@@ -23,7 +26,7 @@ after(() => server.close());
 
 // The relay's connect call, as the real relay answers it: a one-time credential the environment
 // minted for the client key named in the request.
-function fakeRelay(environmentId: string) {
+function fakeRelay(environmentId: string, role: ConnectRole = "member") {
   const realFetch = globalThis.fetch;
   const tokens: Array<string | null> = [];
   const fetchMock = mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -31,7 +34,7 @@ function fakeRelay(environmentId: string) {
     if (url.origin !== relayUrl) return realFetch(input, init);
     tokens.push(new Headers(init?.headers).get("authorization"));
     const { clientProofKeyThumbprint } = JSON.parse(String(init?.body));
-    const { code } = await Effect.runPromise(server.auth.createPairingCode(["history:read", "runners:read"], { proofKeyThumbprint: clientProofKeyThumbprint, connect: TEST_GRANT }));
+    const { code } = await Effect.runPromise(server.auth.createPairingCode(CONNECT_ROLE_SCOPES[role], { proofKeyThumbprint: clientProofKeyThumbprint, connect: { ...TEST_GRANT, role } }));
     return Response.json({ environmentId, httpBaseUrl: server.tunnelBaseUrl, credential: code, expiresAt: new Date(Date.now() + 60_000).toISOString() });
   });
   return { tokens, restore: () => fetchMock.mock.restore() };
@@ -81,6 +84,57 @@ test("a Connect session opens with the page's Clerk token and key, and neither t
     assert.deepEqual(storage.touched, []);
   } finally {
     storage.restore();
+    relay.restore();
+  }
+});
+
+// A runtime on the hosted platform, connected to the test server through the fake relay.
+async function connectedRuntime(session: HostedSession) {
+  const { environmentId, publicKey } = await Effect.runPromise(fetchProvenDescriptor(server.baseUrl));
+  const platform = createHostedPlatform({ relayUrl, session });
+  const runtime = createClientRuntime(platform);
+  await runtime.load();
+  await runtime.addConnectRoute({ environmentId, label: "example", environmentPublicKey: publicKey }, relayUrl);
+  const deadline = Date.now() + 5_000;
+  while (runtime.store.getState().connections[environmentId]?.status !== "connected" && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+  return { environmentId, platform, runtime };
+}
+
+test("a Connect session holds what the server granted its role: a member reads, an admin also configures reviews", async () => {
+  const { environmentId: id } = await Effect.runPromise(fetchProvenDescriptor(server.baseUrl));
+  for (const [role, expected] of [["member", "history:read runners:read"], ["admin", "history:read runners:read reviews:configure"]] as const) {
+    const relay = fakeRelay(id, role);
+    try {
+      const { environmentId, runtime } = await connectedRuntime(signedIn);
+      const connection = runtime.store.getState().connections[environmentId];
+      assert.equal(connection?.status === "connected" ? connection.scopes.join(" ") : connection?.status, expected, role);
+      await runtime.remove(environmentId);
+    } finally {
+      relay.restore();
+    }
+  }
+});
+
+test("signing out closes every connection and forgets its machines, keys and app stores, even when Clerk's sign-out fails", async () => {
+  const relay = fakeRelay((await Effect.runPromise(fetchProvenDescriptor(server.baseUrl))).environmentId);
+  const signedOut: string[] = [];
+  const clerkDown = new Error("Clerk is unreachable");
+  try {
+    const failingSignOut = async () => {
+      signedOut.push("clerk");
+      throw clerkDown;
+    };
+    const { platform, runtime } = await connectedRuntime({ getToken: signedIn.getToken, signOut: failingSignOut });
+    const connect = platform.connect;
+    assert.ok(connect);
+    const key = await connect.createProofKey();
+    await assert.rejects(endHostedSession({ runtime, platform, clearStores: () => signedOut.push("stores") }), clerkDown);
+    assert.deepEqual(runtime.store.getState().connections, {});
+    assert.deepEqual(runtime.store.getState().environments, []);
+    assert.deepEqual(await platform.catalog.list(), []);
+    await assert.rejects(connect.prove(key.keyId, { method: "GET", url: `${server.tunnelBaseUrl}/` }));
+    assert.deepEqual(signedOut, ["stores", "clerk"]);
+  } finally {
     relay.restore();
   }
 });

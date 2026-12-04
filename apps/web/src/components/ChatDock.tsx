@@ -17,11 +17,12 @@ function Chat() {
   return <ThreadPanel thread={thread} title="Chat" placeholder="Ask anything" empty="Ask about your runs, runners or reviews. It reads the same history these pages show." />;
 }
 
-// Whether the dock has anything to hold here: a page's own thread, or the chat on a server that has it.
+// Whether the dock has anything to hold here: a page's own thread, or the chat on a server that has
+// it, for a session that may use threads.
 export function useChatDockAvailable() {
   const pageThreads = useAtomValue(pageThreadsAtom);
-  const { chat } = useServerCapabilities();
-  return pageThreads > 0 || chat;
+  const { threads, chat } = useServerCapabilities();
+  return (pageThreads > 0 && threads) || chat;
 }
 
 // A chat docked beside whatever page is open, so a question never needs a trip to another page. A

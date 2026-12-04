@@ -1,3 +1,4 @@
+import { RPC_METHODS } from "@runnerbox/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
@@ -5,6 +6,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { answerOf } from "../lib/answer.ts";
 import { latest, polledOrFailed } from "../lib/polled.ts";
 import { capabilitiesOf } from "../lib/serverCapabilities.ts";
+import { sessionMay } from "../lib/sessionMay.ts";
 import { capabilitiesAtom, connectedAtom, environmentsAtom, serverMethodsAtom } from "./connections.ts";
 
 // What each machine's server says about itself, as atoms: its version, whether it can update now,
@@ -61,7 +63,7 @@ export const updateFactsAtom = Atom.family(({ asking, target }: { readonly askin
       const connection = get(connectedAtom(environmentId));
       const methods = get(serverMethodsAtom(environmentId));
       const capabilities = Option.match(AsyncResult.value(methods), { onNone: () => null, onSome: capabilitiesOf });
-      const askable = asking && target !== null && connection !== null && connection.route.kind !== "connect" && environment.scopes.includes("access:write") && capabilities?.serverUpdate === true;
+      const askable = asking && target !== null && connection !== null && connection.route.kind !== "connect" && sessionMay(connection.scopes, RPC_METHODS.serverUpdate) && capabilities?.serverUpdate === true;
       return {
         environment,
         connection,
