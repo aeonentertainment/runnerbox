@@ -159,7 +159,7 @@ Follow [Deploying by hand](../infra/relay/README.md#deploying-by-hand) in the re
 | `CLOUDFLARE_API_TOKEN` | the token (step 2) |
 | `CLERK_FRONTEND_API`, `CLERK_CLI_CLIENT_ID`, `CLERK_DESKTOP_CLIENT_ID` | Clerk (step 3) |
 
-`wrangler.example.toml` uses `example.com` for the tunnel base domain; with two zones, replace it with the tunnel zone.
+`wrangler.example.toml` uses `example.net` for the tunnel base domain, a zone apart from the relay's `example.com`; replace it with your tunnel zone.
 
 Alerts to Slack are optional, and set up at the same time; see [the relay README](../infra/relay/README.md#alerts-to-slack-optional).
 

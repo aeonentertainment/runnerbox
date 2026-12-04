@@ -20,6 +20,8 @@ const Repository = Schema.Struct({
   full_name: Schema.String,
   private: Schema.Boolean,
   permissions: Schema.optionalKey(Schema.Struct({ push: Schema.Boolean })),
+  archived: Schema.optionalKey(Schema.Boolean),
+  disabled: Schema.optionalKey(Schema.Boolean),
 });
 
 const tokenRefused = (response: Response) => {
@@ -60,5 +62,5 @@ export async function pushAccess(github: GitHubRequest, token: string, fullName:
   if (response.status !== 200) return { refused: "repository_not_found" as const };
   const repository = await readAnswer(response, Repository);
   if (repository.permissions?.push !== true) return { refused: "no_push_access" as const };
-  return { id: repository.id, fullName: repository.full_name, private: repository.private };
+  return { id: repository.id, fullName: repository.full_name, private: repository.private, readOnly: repository.archived === true || repository.disabled === true };
 }

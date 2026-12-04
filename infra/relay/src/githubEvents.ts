@@ -1,26 +1,18 @@
-import { boundedLifetime, verifyJwt } from "@runnerbox/connect/jwt";
-import { environmentAudience, GitHubSubscribeProofPayload, GitHubSubscribeRequest, MAX_SUBSCRIBED_REPOSITORIES, RELAY_GITHUB_TYP } from "@runnerbox/contracts";
+import { GitHubSubscribeProofPayload, GitHubSubscribeRequest, MAX_SUBSCRIBED_REPOSITORIES, RELAY_GITHUB_TYP } from "@runnerbox/contracts";
 import * as Schema from "effect/Schema";
-import { decodeJwt } from "jose";
 import { installationAdmin, pushAccess } from "./githubAccess.ts";
 import { githubApi } from "./githubApi.ts";
+import type { GitHubAppConfig } from "./githubConfig.ts";
 import { type DeliveryCounts, forwardEvent } from "./githubForward.ts";
 import { readCapped, routedEvent, signedByGitHub } from "./githubWebhook.ts";
 import { json, Refusal } from "./http.ts";
+import { linkedProof } from "./linkedProof.ts";
 import type { RelayStore } from "./store.ts";
 
 // The GitHub App's events, for linked environments that asked for them. GitHub posts the App's
 // webhooks here; an environment subscribes with its linked key and its user's GitHub token, which
 // is checked at GitHub and dropped; each event goes on to the environments subscribed to it. The
 // relay keeps subscriptions and delivery IDs, never anything from an event.
-
-export type GitHubAppConfig = {
-  // Where the App is installed from, github.com/apps/<slug>. Clients compare it with their own App.
-  slug: string;
-  // Checks that a delivery came from GitHub. Unset until the operator turns the App's webhook on;
-  // the event and subscription routes then answer 404.
-  webhookSecret: string | undefined;
-};
 
 type Deps = {
   github: GitHubAppConfig | undefined;
@@ -33,7 +25,6 @@ type Deps = {
   background: (task: Promise<DeliveryCounts>) => void;
 };
 
-const PROOF_SECONDS = 120;
 const SUBSCRIPTION_MS = 24 * 60 * 60_000;
 // GitHub retries a delivery only by hand, within minutes; one that comes back later is dropped by
 // the environment, which keeps each `jti` too.
@@ -48,7 +39,6 @@ export const PULL_REQUEST_EVENTS_PER_MINUTE = 120;
 const MAX_SUBSCRIBERS = 40;
 
 const decodeRequest = Schema.decodeUnknownSync(GitHubSubscribeRequest);
-const decodeProof = Schema.decodeUnknownSync(GitHubSubscribeProofPayload);
 
 export function githubEventRoutes(deps: Deps): Record<string, (request: Request) => Promise<Response>> {
   const { store, issuer, now } = deps;
@@ -83,23 +73,10 @@ export function githubEventRoutes(deps: Deps): Record<string, (request: Request)
     "POST /v1/github/subscriptions": async (request) => {
       webhookSecret();
       const { proof, githubToken } = decodeRequest(await request.json().catch(() => null));
-      let claimed: GitHubSubscribeProofPayload;
-      try {
-        claimed = decodeProof(decodeJwt(proof));
-      } catch {
-        throw new Refusal(400, "subscribe_proof_invalid");
-      }
-      const key = { userId: claimed.cloudUserId, environmentId: claimed.environmentId };
-      // A missing link is refused like a bad signature, so a caller can't learn which links exist.
-      const link = await store.link(key);
-      const verified = link
-        ? await verifyJwt({ publicKey: link.environment_public_key, token: proof, typ: RELAY_GITHUB_TYP.subscribe, issuer: environmentAudience(claimed.environmentId), audience: issuer, now: now() }).catch(() => null)
-        : null;
-      if (!verified || claimed.sub !== claimed.environmentId || !boundedLifetime(claimed, now(), PROOF_SECONDS)) throw new Refusal(400, "subscribe_proof_invalid");
-      if (!(await store.consumeOnce(`github-subscribe:${claimed.environmentId}:${claimed.jti}`, claimed.exp * 1000))) throw new Refusal(400, "replayed");
+      const claimed = await linkedProof({ store, issuer, now }, { proof, typ: RELAY_GITHUB_TYP.subscribe, schema: GitHubSubscribeProofPayload, name: "subscribe" });
       if (!(await store.countWithin(`github-subscribe:${claimed.environmentId}`, 60_000, SUBSCRIBES_PER_MINUTE))) throw new Refusal(429, "rate_limited");
       const expiresAt = now() + SUBSCRIPTION_MS;
-      const subscription = { ...key, expiresAt };
+      const subscription = { userId: claimed.cloudUserId, environmentId: claimed.environmentId, expiresAt };
       const { topic } = claimed;
 
       if (topic._tag === "runners") {
