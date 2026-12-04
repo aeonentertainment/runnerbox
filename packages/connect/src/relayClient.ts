@@ -1,4 +1,4 @@
-import { AlertDestinations, ConnectResponse, LinkChallengeResponse, LinkedEnvironment, LinkResponse, RecoveryResponse, RelayConfig, ReplaceResponse, StatusResponse } from "@runnerbox/contracts";
+import { AlertDestinations, ConnectResponse, GitHubSubscribeResponse, LinkChallengeResponse, LinkedEnvironment, LinkResponse, RecoveryResponse, RelayConfig, RelayGitHubDiscovery, ReplaceResponse, StatusResponse } from "@runnerbox/contracts";
 import * as Schema from "effect/Schema";
 
 // Calls a Runnerbox Connect relay. Every call that acts for a user carries their Clerk token;
@@ -19,7 +19,7 @@ async function call<S extends Schema.Top & { readonly DecodingServices: never }>
   relayUrl: string,
   path: string,
   schema: S,
-  init: { method?: string; token?: string; body?: unknown } = {},
+  init: { method?: string; token?: string; body?: unknown; signal?: AbortSignal } = {},
 ): Promise<S["Type"]> {
   const response = await fetch(new URL(path, relayUrl), {
     method: init.method ?? "GET",
@@ -30,6 +30,7 @@ async function call<S extends Schema.Top & { readonly DecodingServices: never }>
       ...(init.body === undefined ? {} : { "content-type": "application/json" }),
     },
     ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+    ...(init.signal === undefined ? {} : { signal: init.signal }),
   });
   const body: unknown = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -52,6 +53,12 @@ export const relayClient = (relayUrl: string) => ({
   disconnectSlack: (token: string) => call(relayUrl, "/v1/alerts/slack", Schema.Struct({ ok: Schema.Boolean }), { method: "DELETE", token }),
   // Signed by the environment's key, like unlinking, so a headless machine sends its own alerts.
   notify: (proof: string) => call(relayUrl, "/v1/alerts/notify", Schema.Struct({ sent: Schema.Boolean, reason: Schema.optionalKey(Schema.String) }), { method: "POST", body: { proof } }),
+  // Which GitHub App the relay serves, if any, from the same config clients read.
+  githubApp: (signal: AbortSignal) => call(relayUrl, "/v1/config", RelayGitHubDiscovery, { signal }),
+  // Signed by the environment's key, and carrying the user's GitHub token, which the relay checks
+  // at GitHub in this one request and drops.
+  githubSubscribe: (proof: string, githubToken: string, signal: AbortSignal) =>
+    call(relayUrl, "/v1/github/subscriptions", GitHubSubscribeResponse, { method: "POST", body: { proof, githubToken }, signal }),
   connect: (token: string, environmentId: string, clientProofKeyThumbprint: string) =>
     call(relayUrl, `/v1/environments/${encodeURIComponent(environmentId)}/connect`, ConnectResponse, { method: "POST", token, body: { clientProofKeyThumbprint } }),
   status: (token: string, environmentId: string) => call(relayUrl, `/v1/environments/${encodeURIComponent(environmentId)}/status`, StatusResponse, { token }),
