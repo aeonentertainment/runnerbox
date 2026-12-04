@@ -134,8 +134,9 @@ export function createStore(db: D1Like, now: () => number) {
 
     link: ({ ownerId, environmentId }: Key) =>
       db.prepare("SELECT * FROM links WHERE owner_id = ? AND environment_id = ?").bind(ownerId, environmentId).first<Link>(),
-    linksForOwner: async (ownerId: string) =>
-      (await db.prepare("SELECT * FROM links WHERE owner_id = ? ORDER BY linked_at").bind(ownerId).all<Link>()).results,
+    // Every link of these owners, oldest first, in one query however many there are.
+    linksForOwners: async (ownerIds: ReadonlyArray<string>) =>
+      (await db.prepare("SELECT * FROM links WHERE owner_id IN (SELECT value FROM json_each(?)) ORDER BY linked_at").bind(JSON.stringify(ownerIds)).all<Link>()).results,
     linksForEnvironment: async (environmentId: string) =>
       (await db.prepare("SELECT * FROM links WHERE environment_id = ?").bind(environmentId).all<Link>()).results,
     // Creates the link, or updates one made with the same key, in one statement. A link under

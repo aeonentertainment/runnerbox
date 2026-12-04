@@ -187,6 +187,10 @@ export const LinkedEnvironment = Schema.Struct({
 });
 export type LinkedEnvironment = typeof LinkedEnvironment.Type;
 export const LinkedEnvironments = shownItems(LinkedEnvironment);
+// Set to `unavailable` on a GET /v1/environments answer that lists only the person's own machines,
+// because the relay couldn't read their organizations from Clerk just then. A header, since the
+// answer is a bare array and older clients read it as one.
+export const ORGANIZATIONS_HEADER = "runnerbox-organizations";
 
 // Without `owner`, the signed-in user's own link. A status check, a GET, names an organization as
 // `?org=<id>` instead (StatusQuery).

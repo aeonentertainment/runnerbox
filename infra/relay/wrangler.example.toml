@@ -50,3 +50,5 @@ RELAY_TUNNEL_CLEANUP_MODE = "off"
 #   For Slack: SLACK_CLIENT_SECRET, SLACK_SIGNING_SECRET, ALERT_SEALING_KEY
 #   For GitHub events: GITHUB_WEBHOOK_SECRET
 #   For bot passes: GITHUB_APP_PRIVATE_KEY, in PKCS#8
+#   For organizations, optional: CLERK_SECRET_KEY, the Clerk instance's secret key. It has full
+#   control of the instance; see docs/connect-setup.md.

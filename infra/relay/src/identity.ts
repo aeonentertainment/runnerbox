@@ -1,3 +1,5 @@
+import { UserId } from "@runnerbox/contracts";
+import * as Schema from "effect/Schema";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 
 // Who a Clerk token belongs to, and how they signed in. Only Clerk-signed JWTs from this relay's
@@ -13,6 +15,7 @@ import { createRemoteJWKSet, jwtVerify } from "jose";
 //   active session. The relay takes these on fewer routes.
 // Returns null for anything else.
 export const MAX_BROWSER_TOKEN_SECONDS = 5 * 60;
+const isUserId = Schema.is(UserId);
 
 export type Identity ={ userId: string; via: "oauth" | "browser" };
 
@@ -34,7 +37,8 @@ export function clerkIdentity(config: {
     async verify(token) {
       try {
         const { payload } = await jwtVerify(token, jwks, { issuer: base, algorithms: ["RS256"] });
-        if (typeof payload.sub !== "string" || !payload.sub) return null;
+        // Clerk's user ID shape, so a subject can never be read as an organization's ID.
+        if (!isUserId(payload.sub)) return null;
         // Clerk's OAuth access tokens always name their client in `client_id`. `azp` is never
         // read here: on a session token it's whatever `Origin` the minting request sent.
         if (typeof payload.client_id === "string") return clients.has(payload.client_id) ? { userId: payload.sub, via: "oauth" } : null;

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { generateSigningKeyPair, signJwt } from "@runnerbox/connect/jwt";
 import { environmentAudience, RELAY_GITHUB_TYP } from "@runnerbox/contracts";
 import { decodeJwt, exportPKCS8, generateKeyPair } from "jose";
-import { PASSES_PER_REPOSITORY_PER_MINUTE, PASSES_PER_USER_PER_MINUTE } from "./githubPass.ts";
+import { PASSES_PER_REPOSITORY_PER_MINUTE, PASSES_PER_OWNER_PER_MINUTE } from "./githubPass.ts";
 import { createRelay, MAX_LINKS_PER_OWNER } from "./relay.ts";
 import { createStore } from "./store.ts";
 import { type FakeWorld, fakeGitHub, PASS_TOKEN_PREFIX } from "./testing/fakeGitHub.ts";
@@ -50,10 +50,10 @@ async function setup(options: { granted?: string[]; withKey?: boolean } = {}) {
     now,
     fetch: github.fetch,
   });
-  // A linked environment, and a way to ask for passes as it.
+  // A linked environment of a person or an organization, and a way to ask for passes as it.
   const link = async (userId: string, environmentId: string) => {
     const environment = await generateSigningKeyPair();
-    await store.claimLink({ owner_id: userId, owner_kind: "user", linked_by: userId, environment_id: environmentId, label: environmentId, environment_public_key: environment.publicKey, http_base_url: `https://${environmentId}.example.com` }, MAX_LINKS_PER_OWNER);
+    await store.claimLink({ owner_id: userId, owner_kind: userId.startsWith("org_") ? "org" : "user", linked_by: userId, environment_id: environmentId, label: environmentId, environment_public_key: environment.publicKey, http_base_url: `https://${environmentId}.example.com` }, MAX_LINKS_PER_OWNER);
     const proofFor = (repository: string, privateKey = environment.privateKey) => {
       const iat = Math.floor(clock / 1000);
       return signJwt({ privateKey, typ: RELAY_GITHUB_TYP.pass, payload: { iss: environmentAudience(environmentId), aud: ISSUER, sub: environmentId, jti: crypto.randomUUID(), iat, exp: iat + 60, cloudUserId: userId, environmentId, repository } });
@@ -119,16 +119,25 @@ test("a pass is refused without push access, even on a public repository anyone 
   assert.deepEqual(await withoutStatuses.pass("example-org/app"), { status: 403, body: { error: "app_missing_permission" } });
 });
 
-test("passes are rate limited per repository and per account", async () => {
+test("passes are rate limited per repository and per owner", async () => {
   const { pass, advance } = await setup();
   for (let index = 0; index < PASSES_PER_REPOSITORY_PER_MINUTE; index++) assert.equal((await pass("example-org/r1")).status, 200);
   assert.deepEqual((await pass("example-org/r1")).body, { error: "rate_limited" });
   assert.equal((await pass("example-org/r2")).status, 200, "another repository");
-  // The account has asked 12 times this minute, refusals included.
-  for (let index = 12; index < PASSES_PER_USER_PER_MINUTE; index++) assert.equal((await pass(index % 2 ? "example-org/r3" : "example-org/r4")).status, 200);
-  assert.deepEqual((await pass("example-org/app")).body, { error: "rate_limited" }, "the account's limit");
+  // The owner has asked 12 times this minute, refusals included.
+  for (let index = 12; index < PASSES_PER_OWNER_PER_MINUTE; index++) assert.equal((await pass(index % 2 ? "example-org/r3" : "example-org/r4")).status, 200);
+  assert.deepEqual((await pass("example-org/app")).body, { error: "rate_limited" }, "the owner's limit");
   advance(60);
   assert.equal((await pass("example-org/r1")).status, 200);
+});
+
+test("an organization's machines ask as the organization, and share its limit", async () => {
+  const { link, pass } = await setup();
+  const machines = [await link("org_example", "env-o1"), await link("org_example", "env-o2")];
+  const repositories = ["example-org/app", "example-org/r1", "example-org/r2", "example-org/r3", "example-org/r4"];
+  for (let index = 0; index < PASSES_PER_OWNER_PER_MINUTE; index++) assert.equal((await machines[index % 2]!.pass(repositories[index % 5]!, ALICE_TOKEN)).status, 200);
+  assert.deepEqual((await machines[0]!.pass("example-org/r1", ALICE_TOKEN)).body, { error: "rate_limited" });
+  assert.equal((await pass("example-org/r1")).status, 200, "a member's own machine has its own limit");
 });
 
 test("requests that fail the push check never use up a repository's passes for someone who can push", async () => {

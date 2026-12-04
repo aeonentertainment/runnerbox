@@ -5,8 +5,9 @@
 -- hostname, the hash of owner and environment, stays what it was.
 ALTER TABLE links RENAME COLUMN user_id TO owner_id;
 ALTER TABLE links ADD COLUMN owner_kind TEXT NOT NULL DEFAULT 'user' CHECK (owner_kind IN ('user', 'org'));
--- The person who linked it. For a personal link, the owner.
-ALTER TABLE links ADD COLUMN linked_by TEXT;
+-- The person who linked it. For a personal link, the owner. SQLite adds a NOT NULL column only with
+-- a default; the update below replaces it on every existing row, and the store always writes it.
+ALTER TABLE links ADD COLUMN linked_by TEXT NOT NULL DEFAULT '';
 UPDATE links SET linked_by = owner_id;
 
 ALTER TABLE allocations RENAME COLUMN user_id TO owner_id;

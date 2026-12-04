@@ -89,6 +89,6 @@ test("the link cap is per owner, and concurrent claims can't pass it", async () 
   );
   assert.equal(outcomes.slice(0, 6).filter((outcome) => outcome === "claimed").length, MAX_LINKS_PER_OWNER);
   assert.equal(outcomes.slice(6).filter((outcome) => outcome === "claimed").length, MAX_LINKS_PER_OWNER);
-  assert.equal((await store.linksForOwner("org_example")).length, MAX_LINKS_PER_OWNER);
-  assert.deepEqual([...new Set((await store.linksForOwner("org_example")).map((link) => link.owner_kind))], ["org"]);
+  assert.equal((await store.linksForOwners(["org_example"])).length, MAX_LINKS_PER_OWNER);
+  assert.deepEqual([...new Set((await store.linksForOwners(["org_example"])).map((link) => link.owner_kind))], ["org"]);
 });
