@@ -16,7 +16,7 @@ const ISSUER = "https://relay.example.com";
 const CLIENT_ID = "Iv1.example";
 const ALICE_TOKEN = "ghu_alice_token";
 const BOB_TOKEN = "ghu_bob_token";
-const REPOSITORIES = ["example-org/app", "example-org/site", "example-org/r1", "example-org/r2", "example-org/r3", "example-org/r4"];
+const REPOSITORIES = ["example-org/app", "example-org/site", "example-org/r1", "example-org/r2", "example-org/r3", "example-org/r4", "example-org/archive"];
 
 async function setup(options: { granted?: string[]; withKey?: boolean } = {}) {
   let clock = Date.parse("2026-06-01T12:00:00Z");
@@ -24,7 +24,8 @@ async function setup(options: { granted?: string[]; withKey?: boolean } = {}) {
   const appKeys = await generateKeyPair("RS256", { extractable: true });
   const world: FakeWorld = {
     installations: [],
-    repositories: Object.fromEntries(REPOSITORIES.map((name, index) => [name, { id: 500 + index, private: name !== "example-org/site" }])),
+    repositories: Object.fromEntries(REPOSITORIES.map((name, index) => [name, { id: 500 + index, private: name !== "example-org/site", archived: name === "example-org/archive" }])),
+    renamed: { "example-org/old-app": 500 },
     users: {
       [ALICE_TOKEN]: { id: 1, installations: [], admin: [], push: REPOSITORIES, read: [] },
       [BOB_TOKEN]: { id: 2, installations: [], admin: [], push: [], read: ["example-org/app"] },
@@ -49,8 +50,16 @@ async function setup(options: { granted?: string[]; withKey?: boolean } = {}) {
     now,
     fetch: github.fetch,
   });
-  const environment = await generateSigningKeyPair();
-  await store.claimLink({ user_id: "user_alice", environment_id: "env-a", label: "env-a", environment_public_key: environment.publicKey, http_base_url: "https://env-a.example.com" }, MAX_LINKS_PER_USER);
+  // A linked environment, and a way to ask for passes as it.
+  const link = async (userId: string, environmentId: string) => {
+    const environment = await generateSigningKeyPair();
+    await store.claimLink({ user_id: userId, environment_id: environmentId, label: environmentId, environment_public_key: environment.publicKey, http_base_url: `https://${environmentId}.example.com` }, MAX_LINKS_PER_USER);
+    const proofFor = (repository: string, privateKey = environment.privateKey) => {
+      const iat = Math.floor(clock / 1000);
+      return signJwt({ privateKey, typ: RELAY_GITHUB_TYP.pass, payload: { iss: environmentAudience(environmentId), aud: ISSUER, sub: environmentId, jti: crypto.randomUUID(), iat, exp: iat + 60, cloudUserId: userId, environmentId, repository } });
+    };
+    return { proofFor, pass: async (repository: string, githubToken: string) => send(await proofFor(repository), githubToken) };
+  };
 
   const answers: string[] = [];
   const send = async (proof: string, githubToken: string) => {
@@ -59,12 +68,10 @@ async function setup(options: { granted?: string[]; withKey?: boolean } = {}) {
     answers.push(text);
     return { status: response.status, body: JSON.parse(text) as { error?: string; token?: string; expiresAt?: string; repository?: string } };
   };
-  const proofFor = (repository: string, privateKey = environment.privateKey) => {
-    const iat = Math.floor(clock / 1000);
-    return signJwt({ privateKey, typ: RELAY_GITHUB_TYP.pass, payload: { iss: environmentAudience("env-a"), aud: ISSUER, sub: "env-a", jti: crypto.randomUUID(), iat, exp: iat + 60, cloudUserId: "user_alice", environmentId: "env-a", repository } });
-  };
-  const pass = async (repository: string, githubToken = ALICE_TOKEN) => send(await proofFor(repository), githubToken);
-  return { relay, github, pass, send, proofFor, answers, advance: (seconds: number) => void (clock += seconds * 1000), seconds: () => Math.floor(clock / 1000) };
+  const alice = await link("user_alice", "env-a");
+  const proofFor = alice.proofFor;
+  const pass = (repository: string, githubToken = ALICE_TOKEN) => alice.pass(repository, githubToken);
+  return { relay, github, link, pass, send, proofFor, answers, advance: (seconds: number) => void (clock += seconds * 1000), seconds: () => Math.floor(clock / 1000) };
 }
 
 test("a pass is an installation token for that one repository with pull requests and statuses write, signed for as the App", async () => {
@@ -87,6 +94,11 @@ test("a pass is an installation token for that one repository with pull requests
   assert.equal((await send(proof, ALICE_TOKEN)).status, 200);
   assert.deepEqual((await send(proof, ALICE_TOKEN)).body, { error: "replayed" });
   assert.deepEqual((await send(await proofFor("example-org/app", (await generateSigningKeyPair()).privateKey), ALICE_TOKEN)).body, { error: "pass_proof_invalid" });
+  // An environment that was never linked is told the same as a bad signature.
+  const stray = await generateSigningKeyPair();
+  const iat = seconds();
+  const strayProof = await signJwt({ privateKey: stray.privateKey, typ: RELAY_GITHUB_TYP.pass, payload: { iss: environmentAudience("env-gone"), aud: ISSUER, sub: "env-gone", jti: crypto.randomUUID(), iat, exp: iat + 60, cloudUserId: "user_alice", environmentId: "env-gone", repository: "example-org/app" } });
+  assert.deepEqual(await send(strayProof, ALICE_TOKEN), { status: 400, body: { error: "pass_proof_invalid" } });
   assert.ok(answers.every((text) => !text.includes(ALICE_TOKEN)));
 });
 
@@ -97,6 +109,9 @@ test("a pass is refused without push access, even on a public repository anyone 
   assert.deepEqual(await pass("other-org/tool", ALICE_TOKEN), { status: 404, body: { error: "repository_not_found" } });
   assert.deepEqual(await pass("example-org/site", ALICE_TOKEN), { status: 404, body: { error: "not_installed" } });
   assert.deepEqual(await pass("example-org/app", "ghu_revoked"), { status: 401, body: { error: "github_token_invalid" } });
+  // GitHub redirects a renamed repository's old name; the redirect isn't followed.
+  assert.deepEqual(await pass("example-org/old-app", ALICE_TOKEN), { status: 404, body: { error: "repository_not_found" } });
+  assert.deepEqual(await pass("example-org/archive", ALICE_TOKEN), { status: 403, body: { error: "repository_archived" } });
   assert.equal(github.calls.filter((call) => call.url.endsWith("/access_tokens")).length, 0, "no token was asked for");
   assert.ok(answers.every((text) => !text.includes("ghu_") && !text.includes(PASS_TOKEN_PREFIX)));
 
@@ -114,6 +129,14 @@ test("passes are rate limited per repository and per account", async () => {
   assert.deepEqual((await pass("example-org/app")).body, { error: "rate_limited" }, "the account's limit");
   advance(60);
   assert.equal((await pass("example-org/r1")).status, 200);
+});
+
+test("requests that fail the push check never use up a repository's passes for someone who can push", async () => {
+  const { pass, link } = await setup();
+  const mallory = await link("user_mallory", "env-m");
+  for (let index = 0; index < PASSES_PER_REPOSITORY_PER_MINUTE * 2; index++) assert.equal((await mallory.pass("example-org/app", `ghu_junk_${index}`)).status, 401);
+  for (let index = 0; index < 3; index++) assert.equal((await mallory.pass("example-org/app", BOB_TOKEN)).status, 403);
+  assert.equal((await pass("example-org/app")).status, 200);
 });
 
 test("a relay without the App's key answers 404, and says whether it hands out passes", async () => {

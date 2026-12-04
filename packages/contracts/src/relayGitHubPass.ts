@@ -30,8 +30,8 @@ export const GitHubPassResponse = Schema.Struct({
 export type GitHubPassResponse = typeof GitHubPassResponse.Type;
 
 // The `error` of a refused pass, with its status:
-//   400 pass_proof_invalid, replayed, invalid_request · 401 github_token_invalid
-//   403 environment_link_not_found, no_push_access, app_missing_permission
+//   400 pass_proof_invalid (also for an environment that isn't linked), replayed, invalid_request
+//   401 github_token_invalid · 403 no_push_access, repository_archived (archived or disabled), app_missing_permission
 //   404 repository_not_found, not_installed, github_not_configured (a relay without the App's key)
 //   429 rate_limited · 500 app_key_invalid (GitHub refused the relay's own App key) · 502 github_unavailable
 export const GitHubPassError = Schema.Literals([
@@ -40,8 +40,8 @@ export const GitHubPassError = Schema.Literals([
   "replayed",
   "invalid_request",
   "github_token_invalid",
-  "environment_link_not_found",
   "no_push_access",
+  "repository_archived",
   "app_missing_permission",
   "repository_not_found",
   "not_installed",

@@ -54,7 +54,9 @@ Set a new secret on GitHub and in the Worker (`wrangler secret put GITHUB_WEBHOO
 
 ## Bot passes
 
-A pass is an installation token for one repository, with only **Pull requests** and **Commit statuses** write, which GitHub ends after an hour. The relay hands one out only to a linked machine whose user's GitHub token can push to that repository. Read access isn't enough: anyone can read a public repository the App is installed on.
+A pass is an installation token for one repository, with only **Pull requests** and **Commit statuses** write, which GitHub ends after an hour. The relay hands one out only to a linked machine whose user's GitHub token can push to that repository, and not for one that's archived or disabled. Read access isn't enough: anyone can read a public repository the App is installed on.
+
+So anyone with push access to a repository can get a pass and post a review or set any commit status under the App's name. A required status check pinned to this App is not proof that RunnerBox reviewed the commit; it's exactly as strong as "someone with push access set it".
 
 The App's private key can act as the App on every installation, with every permission the App holds, not only the two a pass asks for. Before making one, check who has installed the App and what it's allowed, and keep the key like the relay's signing key.
 
@@ -77,6 +79,6 @@ The App's private key can act as the App on every installation, with every permi
 | `GITHUB_APP_CLIENT_ID` | `[vars]` | No |
 | `GITHUB_APP_PRIVATE_KEY` | `wrangler secret put`, PKCS#8 PEM | Yes: it acts as the App everywhere it's installed |
 
-Limits: an account gets at most 30 passes a minute, and a repository 10. A server keeps a pass until shortly before it ends, so normal use is about one an hour per repository per machine.
+Limits: an account gets at most 30 passes a minute, and a repository 10, counted only for requests that proved push access. The windows are fixed, so a burst across a minute's edge can reach twice either limit. A server keeps a pass until shortly before it ends, so normal use is about one an hour per repository per machine.
 
 To rotate the key, generate a new one on GitHub, store it the same way, deploy, then delete the old one on GitHub. A relay whose key GitHub refuses answers `app_key_invalid`.

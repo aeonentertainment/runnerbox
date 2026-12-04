@@ -30,15 +30,15 @@ export function githubPassRoutes(deps: Deps): Record<string, (request: Request) 
       if (!app) throw new Refusal(404, "github_not_configured");
       const { proof, githubToken } = decodeRequest(await request.json().catch(() => null));
       const claimed = await linkedProof({ store, issuer, now }, { proof, typ: RELAY_GITHUB_TYP.pass, schema: GitHubPassProofPayload, name: "pass" });
-      if (
-        !(await store.countWithin(`github-pass-user:${claimed.cloudUserId}`, 60_000, PASSES_PER_USER_PER_MINUTE)) ||
-        !(await store.countWithin(`github-pass-repository:${claimed.repository.toLowerCase()}`, 60_000, PASSES_PER_REPOSITORY_PER_MINUTE))
-      ) {
-        throw new Refusal(429, "rate_limited");
-      }
+      // Before any GitHub call, so one account can't make the relay ask GitHub without bound.
+      if (!(await store.countWithin(`github-pass-user:${claimed.cloudUserId}`, 60_000, PASSES_PER_USER_PER_MINUTE))) throw new Refusal(429, "rate_limited");
       // Push, not read: on a public repository with the App installed, anyone can read.
       const access = await pushAccess(github, githubToken, claimed.repository);
       if ("refused" in access) throw access.refused === "no_push_access" ? new Refusal(403, "no_push_access") : new Refusal(404, "repository_not_found");
+      if (access.readOnly) throw new Refusal(403, "repository_archived");
+      // Only once push is proven, and by GitHub's ID, so requests that fail the check can't use up
+      // a repository's passes for the people who can push to it.
+      if (!(await store.countWithin(`github-pass-repository:${access.id}`, 60_000, PASSES_PER_REPOSITORY_PER_MINUTE))) throw new Refusal(429, "rate_limited");
       const minted = await installationToken(github, app, access, now());
       return json({ repository: access.fullName, token: minted.token, expiresAt: minted.expiresAt });
     },
