@@ -13,7 +13,8 @@ import { TEST_APP } from "./githubSession.ts";
 // the linked user, at most 120 seconds, used once. Every environment linked to it stays linked, so
 // two machines can share it; events go to the last one linked. A pass is a token of the stand-in's own, good for
 // an hour. `sign` and `deliver` send an event as githubForward.ts does. It also answers GitHub's
-// `/user/installations` with `script.installations`, so a test can point the server's GitHub here.
+// `/user/installations` with `script.installations`, a page at a time, so a test can point the
+// server's GitHub here.
 // `linkTo` leaves a state directory linked to it, as `runnerbox link` would.
 
 export const RELAY_ISSUER = "https://relay.example.com";
@@ -45,13 +46,15 @@ export async function startStandInRelay() {
     installations: ReadonlyArray<{ readonly id: number; readonly account: string }>;
     // Installations whose runner subscription is refused, as for a user who isn't their org's admin.
     notAdmin: ReadonlyArray<number>;
+    // Installations whose runner subscription fails, as when the relay limits the machine.
+    limited: ReadonlyArray<number>;
     // Answers passes with this status and error instead.
     refusePass: { readonly status: number; readonly error: string } | null;
     // Added to every pass's answer, such as padding that makes it too large to read.
     passExtra: Record<string, unknown>;
     // The relay's clock, which a test on a fake clock moves along with its own.
     now: () => number;
-  } = { app: { slug: TEST_APP.slug, events: true, pass: false }, refuse: null, redirectTo: null, hang: false, noPush: [], installations: [], notAdmin: [], refusePass: null, passExtra: {}, now: () => Date.now() };
+  } = { app: { slug: TEST_APP.slug, events: true, pass: false }, refuse: null, redirectTo: null, hang: false, noPush: [], installations: [], notAdmin: [], limited: [], refusePass: null, passExtra: {}, now: () => Date.now() };
   // Every request, as "METHOD /path", and every body, to look for a token where it shouldn't be.
   const asked: string[] = [];
   const bodies: string[] = [];
@@ -86,6 +89,7 @@ export async function startStandInRelay() {
       const installation = script.installations.find((each) => each.id === installationId);
       if (installation === undefined) return { status: 404, body: { error: "installation_not_found" } };
       if (script.notAdmin.includes(installationId)) return { status: 403, body: { error: "not_admin" } };
+      if (script.limited.includes(installationId)) return { status: 429, body: { error: "rate_limited" } };
       return { status: 200, body: { _tag: "runners", installationId, account: installation.account, accountType: "Organization", expiresAt } };
     }
     const { repositories } = unverified.topic;
@@ -128,7 +132,11 @@ export async function startStandInRelay() {
         return answer(result.status, result.body);
       }
       if (request.method === "GET" && request.url?.startsWith("/user/installations?")) {
-        return answer(200, { total_count: script.installations.length, installations: script.installations.map(({ id, account }) => ({ id, account: { login: account } })) });
+        const query = new URL(request.url, "http://localhost").searchParams;
+        const perPage = Number(query.get("per_page") ?? 30);
+        const start = (Number(query.get("page") ?? 1) - 1) * perPage;
+        const page = script.installations.slice(start, start + perPage);
+        return answer(200, { total_count: script.installations.length, installations: page.map(({ id, account }) => ({ id, account: { login: account } })) });
       }
       if (request.method === "POST" && request.url === "/v1/github/pass") {
         const result = await pass(body).catch(() => ({ status: 400, body: { error: "invalid_request" } }));

@@ -29,7 +29,12 @@ const make = Effect.sync(() => {
         for (const want of wants) askedAt.set(("org" in want ? want.org : (want.repo.split("/")[0] ?? "")).toLowerCase(), now);
       }),
     );
-  const accounts = Clock.currentTimeMillis.pipe(Effect.map((now) => [...askedAt].filter(([account, at]) => account !== "" && now - at < ASKED_WITHIN_MS).map(([account]) => account)));
+  const accounts = Clock.currentTimeMillis.pipe(
+    Effect.map((now) => {
+      for (const [account, at] of askedAt) if (now - at >= ASKED_WITHIN_MS) askedAt.delete(account);
+      return [...askedAt.keys()].filter((account) => account !== "");
+    }),
+  );
   return PoolScopes.of({ saw, accounts });
 });
 

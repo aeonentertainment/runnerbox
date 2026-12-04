@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -37,14 +37,23 @@ const until = async (check: () => boolean | Promise<boolean>) => {
 };
 
 async function standInGitHub() {
-  // `down` answers every look with a 502, as GitHub having trouble.
-  const script = { queued: false, down: false };
+  // `down` answers every look with a 502, as GitHub having trouble; `limited` with a 429 that asks
+  // for 10 minutes. `remaining` is the hourly budget left of 5000. While `hold` is set, replies wait
+  // for `release`, so a test can keep a look in flight.
+  const script = { queued: false, down: false, limited: false, remaining: 4000, hold: false };
   const looks: string[] = [];
+  const held: Array<() => void> = [];
   const server = createServer((request, response) => {
     const path = request.url ?? "";
     if (path.startsWith("/repos/owner/name/actions/runs?status=queued")) looks.push(path);
+    const reply = () => answer(path, response);
+    if (script.hold) held.push(reply);
+    else reply();
+  });
+  const answer = (path: string, response: ServerResponse) => {
     if (script.down) return void response.writeHead(502).end("{}");
-    const rate = { "x-ratelimit-remaining": "4000", "x-ratelimit-limit": "5000", "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 3600), "content-type": "application/json" };
+    if (script.limited) return void response.writeHead(429, { "retry-after": "600" }).end("{}");
+    const rate = { "x-ratelimit-remaining": String(script.remaining), "x-ratelimit-limit": "5000", "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 3600), "content-type": "application/json" };
     const body = path.startsWith("/repos/owner/name/actions/runs?status=queued")
       ? { workflow_runs: script.queued ? [{ id: 1, created_at: "2026-11-15T12:00:00Z" }] : [] }
       : path.includes("/actions/runs?")
@@ -53,10 +62,14 @@ async function standInGitHub() {
           ? { jobs: [{ name: "test", workflow_name: "ci", status: "queued", labels: ["self-hosted", "example-linux"], created_at: "2026-11-15T12:00:00Z", html_url: "https://github.com/owner/name/actions/runs/1/job/11" }] }
           : null;
     response.writeHead(body === null ? 404 : 200, rate).end(JSON.stringify(body ?? {}));
-  });
+  };
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
-  return { apiBase: `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`, script, looks, close: () => new Promise((resolve) => server.close(resolve)) };
+  const release = () => {
+    script.hold = false;
+    for (const reply of held.splice(0)) reply();
+  };
+  return { apiBase: `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`, script, looks, release, close: () => new Promise((resolve) => server.close(resolve)) };
 }
 
 async function start() {
@@ -87,10 +100,16 @@ async function start() {
       await run(Effect.forEach(Array.from({ length: times }), () => Queue.offer(events, event)));
       await until(() => taken === sent);
     },
-    // Moves the fake clock on a tenth of a second at a time, letting each look finish.
-    seconds: async (count: number) => {
-      for (let tenth = 0; tenth < count * 10; tenth += 1) {
-        await run(TestClock.adjust("100 millis"));
+    // Sends an event without waiting for it to be taken: the stream takes none while a look waits
+    // out its gap.
+    offer: (event: GitHubEvent) => {
+      sent += 1;
+      return run(Queue.offer(events, event));
+    },
+    // Moves the fake clock on a tenth of a second at a time, or `stepMs`, letting each look finish.
+    seconds: async (count: number, stepMs = 100) => {
+      for (let step = 0; step < (count * 1000) / stepMs; step += 1) {
+        await run(TestClock.adjust(`${stepMs} millis`));
         await settle();
       }
     },
@@ -189,6 +208,90 @@ test("while the poll backs off after GitHub failed, an event makes no look", asy
     await subject.send(queued(["example-linux"]));
     await subject.seconds(3);
     assert.equal(subject.github.looks.length, 1, "the backoff holds, as it does for the poll");
+  } finally {
+    await subject.close();
+  }
+});
+
+test("a wait GitHub gives an event's look holds the poll too", async () => {
+  const subject = await start();
+  try {
+    await subject.demand();
+    assert.equal(await subject.looked(1, 2), 1, "the first poll");
+    subject.github.script.limited = true;
+    await subject.send(queued(["example-linux"]));
+    assert.equal(await subject.looked(2, 3), 2, "the event's look, told to wait 10 minutes");
+    subject.github.script.limited = false;
+    await subject.seconds(40, 1_000);
+    assert.equal(subject.github.looks.length, 2, "the poll, due at 30 seconds, waits too");
+  } finally {
+    await subject.close();
+  }
+});
+
+test("an event's look that GitHub fails puts the poll into its backoff", async () => {
+  const subject = await start();
+  try {
+    await subject.demand();
+    assert.equal(await subject.looked(1, 2), 1, "the first poll");
+    subject.github.script.down = true;
+    await subject.send(queued(["example-linux"]));
+    assert.equal(await subject.looked(2, 3), 2, "the event's look, answered with a 502");
+    subject.github.script.down = false;
+    await subject.seconds(40, 1_000);
+    assert.equal(subject.github.looks.length, 2, "the poll backs off a minute rather than looking at 30 seconds");
+  } finally {
+    await subject.close();
+  }
+});
+
+test("an event's look waiting behind a poll that GitHub tells to wait doesn't look", async () => {
+  const subject = await start();
+  try {
+    await subject.demand();
+    assert.equal(await subject.looked(1, 2), 1, "the first poll");
+    await subject.seconds(29, 1_000);
+    subject.github.script.hold = true;
+    subject.github.script.limited = true;
+    assert.equal(await subject.looked(2, 3), 2, "the poll at 30 seconds, its reply held");
+    await subject.send(queued(["example-linux"]));
+    await subject.seconds(1.5);
+    subject.github.release();
+    await settle(200);
+    subject.github.script.limited = false;
+    await subject.seconds(3);
+    assert.equal(subject.github.looks.length, 2, "the look that waited for the poll sees its wait");
+  } finally {
+    await subject.close();
+  }
+});
+
+test("events more than a second apart make a look at most every 10 seconds, not one each", async () => {
+  const subject = await start();
+  try {
+    await subject.demand();
+    assert.equal(await subject.looked(1, 2), 1, "the first poll");
+    for (let each = 0; each < 6; each += 1) {
+      await subject.offer(queued(["example-linux"]));
+      await subject.seconds(2);
+    }
+    await subject.seconds(1);
+    await settle(200);
+    assert.equal(subject.github.looks.length, 3, "the poll, a look at once and one 10 seconds later");
+  } finally {
+    await subject.close();
+  }
+});
+
+test("with less than half the hourly budget left, an event makes no look", async () => {
+  const subject = await start();
+  try {
+    subject.github.script.remaining = 2_000;
+    await subject.demand();
+    assert.equal(await subject.looked(1, 2), 1, "the first poll, which sees 2000 of 5000 left");
+    await subject.send(queued(["example-linux"]));
+    await subject.seconds(3);
+    assert.equal(subject.github.looks.length, 1, "left for the poll, reviews and Move CI");
   } finally {
     await subject.close();
   }

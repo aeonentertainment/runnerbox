@@ -236,7 +236,9 @@ test("the accounts a runner pool serves get runner events for their installation
     github: true,
     reviewed: ["owner/name"],
     prepare: (relay) => {
-      relay.script.installations = [{ id: 100, account: "owner" }, { id: 200, account: "Other-Org" }, { id: 300, account: "someone-else" }];
+      // Installation 200 is on GitHub's second page.
+      const others = Array.from({ length: 120 }, (_, index) => ({ id: 1000 + index, account: `someone-else-${index}` }));
+      relay.script.installations = [{ id: 100, account: "owner" }, ...others, { id: 200, account: "Other-Org" }, { id: 300, account: "someone-else" }];
       relay.script.notAdmin = [200];
     },
   });
@@ -249,12 +251,39 @@ test("the accounts a runner pool serves get runner events for their installation
     await subject.later(1);
     await until(() => relay.runnersAsked.length === 2);
     assert.deepEqual(relay.runnersAsked, [{ githubToken: USER_TOKEN, installationId: 100 }, { githubToken: USER_TOKEN, installationId: 200 }]);
-    assert.ok(relay.asked.includes("GET /user/installations?per_page=100"), "which installation an account is comes from GitHub");
+    assert.deepEqual(
+      relay.asked.filter((asked) => asked.startsWith("GET /user/installations")),
+      ["GET /user/installations?per_page=100&page=1", "GET /user/installations?per_page=100&page=2"],
+      "which installation an account is comes from GitHub, page by page until a short one",
+    );
     await settle();
     assert.equal(await subject.coversInstallation(100), true);
     assert.equal(await subject.coversInstallation(200), false, "refused: not its org's admin");
     assert.equal(await subject.coversInstallation(300), false, "no pool serves it");
     assert.equal(await subject.covers("owner/name"), true, "pull request events still renewed alongside");
+  } finally {
+    await subject.close();
+  }
+});
+
+test("a pass that fails partway keeps the installations it subscribed before it failed", async () => {
+  const subject = await start({
+    github: true,
+    reviewed: ["owner/name"],
+    prepare: (relay) => {
+      relay.script.installations = [{ id: 100, account: "owner" }, { id: 200, account: "other-org" }];
+      relay.script.limited = [200];
+    },
+  });
+  const { relay } = subject;
+  try {
+    await until(() => relay.subscribed.length === 1);
+    await subject.pool([{ label: "example-linux", org: "owner" }, { label: "example-linux", org: "other-org" }]);
+    await subject.later(1);
+    await until(() => relay.runnersAsked.length === 2);
+    await settle();
+    assert.equal(await subject.coversInstallation(100), true, "taken before the pass failed");
+    assert.equal(await subject.coversInstallation(200), false);
   } finally {
     await subject.close();
   }

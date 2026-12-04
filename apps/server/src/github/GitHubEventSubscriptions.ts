@@ -34,6 +34,10 @@ const MAX_INSTALLATIONS = 9;
 const REFUSES_INSTALLATION = new Set(["not_admin", "app_missing_permission", "installation_not_found", "too_many_installations"]);
 const isRepositoryName = Schema.is(GitHubRepositoryName);
 const isAccountName = (name: string) => /^[a-z0-9-]{1,39}$/.test(name);
+// GitHub lists installations 100 a page. Past 5 pages an account's installation isn't found, so
+// its pool waits for the poll as before.
+const INSTALLATIONS_PER_PAGE = 100;
+const INSTALLATION_PAGES = 5;
 const decodeInstallations = Schema.decodeUnknownOption(Schema.Struct({ installations: Schema.Array(Schema.Struct({ id: Schema.Int, account: Schema.NullOr(Schema.Struct({ login: Schema.String })) })) }));
 
 type Outcome = { readonly kind: "subscribed"; readonly renewAt: number } | { readonly kind: "not_offered" } | { readonly kind: "signed_out" } | { readonly kind: "failed"; readonly code: string };
@@ -84,10 +88,16 @@ const make = Effect.gen(function* () {
   // The installation on each account the signed-in user can see, from GitHub with their token.
   const installationsOf = (accounts: ReadonlyArray<string>, token: string) =>
     Effect.gen(function* () {
-      const reply = yield* Effect.promise(() => githubRequest(apiBase, "GET", "user/installations?per_page=100", token));
-      const listed = reply.kind === "ok" ? decodeInstallations(reply.body) : null;
-      if (listed === null || listed._tag === "None") return yield* Effect.fail("installations_unreadable");
-      return listed.value.installations.filter(({ account }) => account !== null && accounts.includes(account.login.toLowerCase())).map(({ id }) => id);
+      const found: number[] = [];
+      for (let page = 1; page <= INSTALLATION_PAGES; page += 1) {
+        const reply = yield* Effect.promise(() => githubRequest(apiBase, "GET", `user/installations?per_page=${INSTALLATIONS_PER_PAGE}&page=${page}`, token));
+        const listed = reply.kind === "ok" ? decodeInstallations(reply.body) : null;
+        if (listed === null || listed._tag === "None") return yield* Effect.fail("installations_unreadable");
+        const { installations } = listed.value;
+        found.push(...installations.filter(({ account }) => account !== null && accounts.includes(account.login.toLowerCase())).map(({ id }) => id));
+        if (installations.length < INSTALLATIONS_PER_PAGE) break;
+      }
+      return found;
     });
 
   // Every topic in turn. A token the relay calls invalid is a failed subscription like any other.
@@ -105,15 +115,18 @@ const make = Effect.gen(function* () {
         ends.push(...repositoriesUntil.values());
       }
       const ids = want.accounts.length === 0 ? [] : yield* installationsOf(want.accounts, ready.token);
-      const taken = new Map<number, number>();
+      // Installations no pool's account has any more stop counting.
+      installationsUntil = new Map([...installationsUntil].filter(([id]) => ids.includes(id)));
+      // Each counts as soon as the relay takes it, so a pass that fails partway keeps the ones it made.
       for (const installationId of ids) {
         const answer = yield* ask({ _tag: "runners", installationId }).pipe(Effect.catchIf((code) => REFUSES_INSTALLATION.has(code), () => Effect.succeed(null)));
         if (answer !== null && answer._tag !== "runners") return failed("unexpected_answer");
         const until = answer === null ? Number.NaN : Date.parse(answer.expiresAt);
-        if (Number.isFinite(until)) taken.set(installationId, until);
+        if (Number.isFinite(until)) {
+          installationsUntil.set(installationId, until);
+          ends.push(until);
+        } else installationsUntil.delete(installationId);
       }
-      installationsUntil = taken;
-      ends.push(...taken.values());
       // Nothing subscribed, as when everything was refused, is asked again at the same pace.
       const now = yield* Clock.currentTimeMillis;
       return { kind: "subscribed", renewAt: ends.length === 0 ? now + RENEW_LEFT_MS : Math.min(...ends) - RENEW_LEFT_MS } satisfies Outcome;
