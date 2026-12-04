@@ -75,7 +75,7 @@ const make = Effect.gen(function* () {
   // enough to review, or null when none is.
   const pass = Effect.gen(function* () {
     let soonest: number | null = null;
-    const { pulls, since, rules } = yield* reviews.open;
+    const { pulls, whole, since, rules } = yield* reviews.open;
     const settings = yield* reviews.settings;
     const token = (yield* github.reach.pipe(Effect.orElseSucceed(() => null)))?.token ?? null;
     const on = (repo: string) => settings.repos.includes(repo) && settings.post.includes(repo) && settings.rules.status;
@@ -116,7 +116,7 @@ const make = Effect.gen(function* () {
       });
     // One pull request whose reviews can't be read is left for the next pass, not the rest with it.
     yield* Effect.forEach(loaded, ([pull, kept]) => (Option.isSome(kept) ? consider(pull, kept.value).pipe(Effect.ignore) : Effect.void), { discard: true });
-    if (token !== null) yield* statuses.settle(token, pulls.filter((pull) => pull.headSha !== "").map(headOf), on);
+    if (token !== null) yield* statuses.settle(token, pulls.filter((pull) => pull.headSha !== "").map(headOf), on, whole);
     return soonest;
   });
   // A pass that fails, with GitHub down or a file unreadable, is tried again in a minute.

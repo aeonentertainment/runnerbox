@@ -23,6 +23,9 @@ export const DAY_LIMIT: CommitStatus = { state: "pending", description: "Queued:
 export const DIDNT_FINISH: CommitStatus = { state: "error", description: "The review didn't finish" };
 // What a pending status this server set becomes once the repository's reviews, posting or status is turned off.
 export const TURNED_OFF: CommitStatus = { state: "error", description: "Not settled: RunnerBox's status was turned off for this repository" };
+// What a pending status this server set becomes once no open pull request of its commit is into its
+// base: the pull request closed, moved, or its base branch was renamed or deleted.
+export const NO_PULL_REQUEST: CommitStatus = { state: "error", description: "Not settled: no open pull request of this commit is into this branch now" };
 
 // Least favourable first. Two reviews of one head into one base give it the worse of their words,
 // and two reasons it wasn't reviewed the better (ReviewStatus.ts).
