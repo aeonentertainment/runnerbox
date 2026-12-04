@@ -12,6 +12,7 @@ import {
   RecoveryProofPayload,
   MintResponse,
   MintResponsePayload,
+  ORGANIZATIONS_HEADER,
   SignedRequest,
   StatusQuery,
   UnlinkProofPayload,
@@ -146,7 +147,7 @@ export function createRelay(deps: RelayDeps) {
   // The owner a Slack route acts for, and so whose destination it reads or changes.
   async function ownerOf(request: Request, need: ConnectRole) {
     const userId = await userOf(request);
-    return (await access.resolve(userId, orgOf(request), need)).owner.id;
+    return { userId, ownerId: (await access.resolve(userId, orgOf(request), need)).owner.id };
   }
 
   // Asks the environment, at the address the relay itself allocated, and refuses a redirect: a
@@ -182,7 +183,7 @@ export function createRelay(deps: RelayDeps) {
   }
 
   const routes: Record<string, (request: Request, match: RegExpExecArray) => Promise<Response>> = {
-    ...alertRoutes({ slack: deps.slack, store, issuer, signingPrivateKey: config.signingPrivateKey, signingPublicKey: config.signingPublicKey, ownerOf, now, fetch: deps.fetch }),
+    ...alertRoutes({ slack: deps.slack, store, issuer, signingPrivateKey: config.signingPrivateKey, signingPublicKey: config.signingPublicKey, ownerOf, confirmAdmin: access.confirmAdmin, now, fetch: deps.fetch }),
     ...githubEventRoutes({ github: deps.github, store, issuer, sign, now, fetch: deps.fetch, background: deps.background ?? ((task) => void task.catch(() => undefined)) }),
     ...githubPassRoutes({ github: deps.github, store, issuer, now, fetch: deps.fetch }),
     "GET /v1/config": async () =>
@@ -357,13 +358,15 @@ export function createRelay(deps: RelayDeps) {
       return json({ tunnelId: provisioned.tunnelId, connectorToken: provisioned.connectorToken });
     },
 
-    // The person's own links, then each organization's, with the role they hold there.
+    // The person's own links, then each organization's, with the role they hold there. When Clerk
+    // can't be read, the person's own alone, with a header saying organizations are missing: the
+    // answer is a bare array older clients read, so it can't carry a field.
     "GET /v1/environments": async (request) => {
       const userId = await userOf(request);
-      const owners = await access.reachable(userId);
+      const { owners, organizationsRead } = await access.reachableOrOwn(userId);
       const rank = new Map(owners.map((each, index) => [each.owner.id, { ...each, index }]));
       const links = (await store.linksForOwners([...rank.keys()])).toSorted((a, b) => rank.get(a.owner_id)!.index - rank.get(b.owner_id)!.index);
-      return json(
+      const response = json(
         links.map((link) => ({
           environmentId: link.environment_id,
           label: link.label,
@@ -374,6 +377,8 @@ export function createRelay(deps: RelayDeps) {
           role: rank.get(link.owner_id)!.role,
         })),
       );
+      if (!organizationsRead) response.headers.set(ORGANIZATIONS_HEADER, "unavailable");
+      return response;
     },
 
     "POST /v1/environments/([^/]+)/connect": async (request, match) => {

@@ -137,7 +137,7 @@ The answer holds `client_id`. It also holds a `client_secret`, even for a public
 
 ### Who can sign up
 
-Every link creates a tunnel and a DNS record in your Cloudflare account. The relay caps an account at 4 links, and each organization at 4 more if you turn them on ([Organizations](#organizations-optional)). With open sign-ups, anyone who finds your Clerk sign-in can create an account and up to 4 tunnels and DNS records with it, as many times as they make accounts. The relay doesn't rate limit requests yet.
+Every link creates a tunnel and a DNS record in your Cloudflare account. The relay caps an account at 4 links, and each organization at 4 more if you turn them on ([Organizations](#organizations-optional)). With open sign-ups, anyone who finds your Clerk sign-in can create an account and up to 4 tunnels and DNS records with it, as many times as they make accounts. The relay doesn't rate limit sign-ups or links. What it does limit: membership lookups (120 a minute per person, 300 every 10 seconds for the whole relay), bot passes (30 a minute per owner, 10 per repository), GitHub event subscriptions (10 a minute per machine), GitHub webhook events, and alerts (30 an hour per owner).
 
 So decide who can link at all, and restrict sign-ups in Clerk to match: an allowlist of addresses or domains, or invitations only (Restricted mode). For a relay only you and your team use, that's the right default. To check what's set, read the instance's public environment from its Frontend API:
 
@@ -205,7 +205,7 @@ In the Clerk dashboard, under Organizations, turn them on. Clerk can turn on **M
 pnpm dlx clerk@<version> api /instance/organization_settings --app <app id> --instance prod | jq '.enabled, .force_organization_selection, .creator_role'
 ```
 
-It should print `true`, `false` and `"org:admin"`. Only Clerk's two default roles mean anything to the relay: `org:admin` is an admin, and any other role a member. Custom roles aren't needed, and on Clerk's paid plans only.
+It should print `true`, `false` and `"org:admin"`. Only Clerk's two default roles mean anything to the relay: `org:admin` is an admin, and every other role is a member, including a custom role you meant for less. A member reads history and runners, so don't give a role to anyone who shouldn't. Custom roles aren't needed, and on Clerk's paid plans only.
 
 ### The secret key
 
@@ -214,7 +214,9 @@ wrangler secret put CLERK_SECRET_KEY    # from infra/relay: the production insta
 wrangler deploy
 ```
 
-Clerk has no narrower key, so this one has full control of the instance. Whoever holds it can read and change every user and organization, add themselves as an admin of any organization, and so reach every organization's machines as an admin. Keep it only in the Worker's secrets. If it leaks, roll it in the Clerk dashboard (API keys) and put the new one. If Clerk can't be reached, or refuses the key, every request that names an organization gets 503 `membership_unavailable`; personal links keep working.
+Clerk has no narrower key, so this one has full control of the instance. Whoever holds it can read and change every user and organization, add themselves as an admin of any organization, and so reach every organization's machines as an admin. Keep it only in the Worker's secrets. If it leaks, roll it in the Clerk dashboard (API keys) and put the new one. If Clerk can't be reached, or refuses the key, every request that names an organization gets 503 `membership_unavailable`. Personal links keep working: connect and status for them never ask Clerk, and the list of machines falls back to the person's own, with a `runnerbox-organizations: unavailable` header saying organizations are missing.
+
+The relay asks Clerk at most 300 times every 10 seconds in all, well under the 1,000 Clerk allows a production instance, and 120 times a minute for one person. Past either, organization requests get the same 503 until the window passes. A development instance allows only 100 every 10 seconds, so it hits Clerk's own limit first.
 
 ### Limit who creates organizations
 
@@ -278,7 +280,7 @@ The local tests fake Clerk and Cloudflare, so these only show once deployed:
 | `link` fails with `tunnel_provisioning_failed` | Cloudflare refused a call. Check the token's two policies and run the checks in step 2. Check that `CLOUDFLARE_ZONE_ID` is the tunnel zone's and that it's in `CLOUDFLARE_ACCOUNT_ID`'s account. |
 | `link` fails with `link_limit_reached` | The account, or the organization, already has 4 links. Unlink one first. |
 | A request fails with `organizations_not_configured` | It named an organization, and the relay has no `CLERK_SECRET_KEY`. See [Organizations](#organizations-optional). |
-| A request fails with `membership_unavailable` | The relay couldn't read memberships from Clerk: Clerk is down, or `CLERK_SECRET_KEY` is wrong or rolled. Personal links still work. |
+| A request fails with `membership_unavailable` | The relay couldn't read memberships from Clerk: Clerk is down, `CLERK_SECRET_KEY` is wrong or rolled, the relay's lookup cap is spent for the next few seconds, or the person is in more than 1,000 organizations. Personal links still work. |
 | `link` fails with `admin_required` or `not_a_member` | Only an organization's admins link machines to it. Check the person's role in Clerk. |
 | `link` fails with `environment_key_mismatch` | The link is pinned to a key this machine no longer has. Delete its row, as step 6 shows. |
 | The app can reach the relay but not the environment from one network | That network's DNS filter may block the tunnel domain's TLD. Try another network to confirm; a plain `.com` or `.net` avoids it. |

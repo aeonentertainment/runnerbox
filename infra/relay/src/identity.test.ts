@@ -12,6 +12,9 @@ test("only a Clerk JWT issued to the relay's own clients counts, and opaque toke
     const identity = clerkIdentity({ frontendApi: clerk.base, clientIds: ["cli", "desktop"] });
     assert.deepEqual(await identity.verify(await clerk.token({ client_id: "cli" })), { userId: "user_alice", via: "oauth" });
     assert.equal(await identity.verify(await clerk.token({ client_id: "another-app" })), null, "another app's token on the same Clerk instance");
+    // A subject must be a person's ID, so it can never name an organization's links.
+    assert.equal(await identity.verify(await clerk.token({ client_id: "cli" }, "60s", "org_example")), null, "an organization's ID as the subject");
+    assert.equal(await identity.verify(await clerk.token({ client_id: "cli" }, "60s", "user_a:b")), null, "a subject that isn't Clerk's shape");
     // A session token minted outside a browser with `Origin: desktop` has `azp: desktop`. Clerk's
     // OAuth access tokens carry `client_id` (checked against a Clerk development instance), so
     // `azp` never stands in for it.

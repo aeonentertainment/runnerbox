@@ -28,7 +28,10 @@ type Deps = {
   signingPrivateKey: string;
   signingPublicKey: string;
   // The owner a request names with `?org=`, or the signed-in person's own, if they hold `need` there.
-  ownerOf: (request: Request, need: ConnectRole) => Promise<string>;
+  ownerOf: (request: Request, need: ConnectRole) => Promise<{ userId: string; ownerId: string }>;
+  // Refuses unless this person still may change this owner's destination: it's theirs, or they're
+  // still an admin of the organization, asked of Clerk now.
+  confirmAdmin: (userId: string, ownerId: string) => Promise<void>;
   now: () => number;
   fetch: typeof fetch;
 };
@@ -84,30 +87,39 @@ export function alertRoutes(deps: Deps): Record<string, (request: Request) => Pr
 
   return {
     "GET /v1/alerts/destinations": async (request) => {
-      const ownerId = await deps.ownerOf(request, "member");
+      const { ownerId } = await deps.ownerOf(request, "member");
       const row = await store.slackDestination(ownerId);
       return json({ slack: row ? { team: row.team_name, channel: row.channel, connectedAt: row.connected_at } : null });
     },
 
-    // The address of Slack's install screen, with a state naming the owner, spent once.
+    // The address of Slack's install screen, with a state naming the owner and the person who
+    // started it, spent once.
     "POST /v1/alerts/slack/connect": async (request) => {
       const config = slack();
-      const ownerId = await deps.ownerOf(request, "admin");
-      const state = await signJwt({ privateKey: deps.signingPrivateKey, typ: STATE_TYP, payload: { iss: issuer, aud: issuer, sub: ownerId, jti: crypto.randomUUID(), iat: seconds(), exp: seconds() + STATE_SECONDS } });
+      const { userId, ownerId } = await deps.ownerOf(request, "admin");
+      const state = await signJwt({ privateKey: deps.signingPrivateKey, typ: STATE_TYP, payload: { iss: issuer, aud: issuer, sub: ownerId, member: userId, jti: crypto.randomUUID(), iat: seconds(), exp: seconds() + STATE_SECONDS } });
       const url = new URL("https://slack.com/oauth/v2/authorize");
       url.search = new URLSearchParams({ client_id: config.clientId, scope: "incoming-webhook", redirect_uri: redirectUri, state }).toString();
       return json({ url: url.toString() });
     },
 
-    // Where Slack sends the browser back. The state names the owner and is spent once.
+    // Where Slack sends the browser back. The state names the owner and is spent once. Up to 10
+    // minutes have passed since it was made, so an organization's admin is checked again first:
+    // one removed meanwhile can't point the organization's alerts at their own channel.
     "GET /v1/alerts/slack/callback": async (request) => {
       const config = slack();
       const query = new URL(request.url).searchParams;
       if (query.get("error")) return page("Slack wasn't connected", "The install was cancelled. You can close this tab and try again from RunnerBox.");
       const state = await verifyJwt({ publicKey: deps.signingPublicKey, token: query.get("state") ?? "", typ: STATE_TYP, issuer, audience: issuer, now: now() }).catch(() => null);
-      if (!state || typeof state.sub !== "string" || typeof state.jti !== "string" || typeof state.exp !== "number" || !(await store.consumeOnce(`slack-state:${state.jti}`, state.exp * 1000))) {
-        return page("Slack wasn't connected", "This link has expired or was already used. Start again from RunnerBox.", 400);
-      }
+      const expired = () => page("Slack wasn't connected", "This link has expired or was already used. Start again from RunnerBox.", 400);
+      if (!state || typeof state.sub !== "string" || typeof state.member !== "string" || typeof state.jti !== "string" || typeof state.exp !== "number") return expired();
+      const refused = await deps.confirmAdmin(state.member, state.sub).then(
+        () => null,
+        (error: unknown) => (error instanceof Refusal ? error : Promise.reject(error)),
+      );
+      if (refused?.message === "membership_unavailable") return page("Slack wasn't connected", "RunnerBox couldn't check the organization with Clerk. Try again in a moment.", 503);
+      if (refused) return page("Slack wasn't connected", "Only an admin of the organization can connect its Slack.", 403);
+      if (!(await store.consumeOnce(`slack-state:${state.jti}`, state.exp * 1000))) return expired();
       const answer = await deps
         .fetch(`${SLACK_API}/oauth.v2.access`, {
           method: "POST",
@@ -135,7 +147,7 @@ export function alertRoutes(deps: Deps): Record<string, (request: Request) => Pr
 
     "DELETE /v1/alerts/slack": async (request) => {
       const config = slack();
-      const ownerId = await deps.ownerOf(request, "admin");
+      const { ownerId } = await deps.ownerOf(request, "admin");
       const row = await store.slackDestination(ownerId);
       if (row) {
         await store.deleteSlackDestination(ownerId);

@@ -153,6 +153,8 @@ wrangler d1 migrations apply runnerbox-relay --remote    # only applies what's n
 wrangler deploy
 ```
 
+Run the two back to back. A migration that renames a column, such as `0005_owners.sql`, breaks the running Worker's queries until the deploy. In between, requests that touch links, tunnels, subscriptions or alerts get 500 `internal_error` and the idle-tunnel sweep logs a failure. Their queries fail outright, so nothing is left half-written; clients retry after the deploy, and a link asks for a new challenge.
+
 A `[vars]` change, such as `RELAY_TUNNEL_CLEANUP_MODE`, takes effect only on the next `wrangler deploy`. A new secret takes effect when it's set.
 
 ### Alerts to Slack (optional)
@@ -231,9 +233,9 @@ wrangler secret put CLERK_SECRET_KEY    # the production instance's sk_live_ key
 
 [connect-setup.md](../../docs/connect-setup.md#organizations-optional) covers turning Organizations on in Clerk and what holding this key means. In short:
 
-- The relay asks `GET /v1/users/{id}/organization_memberships` on every list, owners list, and link challenge, link, connect, status or Slack call that names an organization. It keeps no copy, and never reads organization claims in a token. If Clerk can't answer, the request gets 503 `membership_unavailable`. A person's own machines never ask Clerk, so they keep working.
-- Clerk's `org:admin` role is an admin here; any other role is a member. Only admins link a machine to an organization or change its Slack destination.
-- Each person gets 120 lookups a minute, so one can't spend the instance's Backend API limit for everyone.
+- The relay asks `GET /v1/users/{id}/organization_memberships` on every list, owners list, and link challenge, link, connect, status or Slack call that names an organization, and when an organization's Slack install finishes. It keeps no copy, and never reads organization claims in a token. If Clerk can't answer, the request gets 503 `membership_unavailable`. A person's own machines never ask Clerk, so they keep working, and `GET /v1/environments` then lists them alone with a `runnerbox-organizations: unavailable` header. A person in more than 1,000 organizations gets the 503 rather than some of them.
+- Clerk's `org:admin` role is an admin here; every other role is a member, including a custom role meant for less. Only admins link a machine to an organization or change its Slack destination.
+- Each person gets 120 lookups a minute, and the relay 300 every 10 seconds, under the 1,000 Clerk allows a production instance in that time. Past either, the same 503.
 - Connecting asks the machine for the member, the organization and the role, and the relay refuses an answer that grants more than that role allows. Health checks name the organization, which the machine is linked to.
 - Clients name an organization in the body of a link challenge or connect, and as `?org=<id>` on status and the Slack routes.
 - A member removed in Clerk is refused from their next request. Sessions they already hold last until they expire; ending them sooner needs Clerk's webhook, which the relay doesn't take yet.

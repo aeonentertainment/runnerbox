@@ -1,3 +1,4 @@
+import { ORGANIZATIONS_HEADER } from "@runnerbox/contracts";
 import { isBrowserRoute } from "./browserRoutes.ts";
 
 // CORS for the hosted web app. Only an exact origin from the operator's list is echoed, only on the
@@ -40,7 +41,10 @@ export function corsFor(origins: ReadonlyArray<string>) {
     answer(request: Request, response: Response) {
       if (!isBrowserRoute(request.method, new URL(request.url).pathname)) return response;
       const origin = allowedOrigin(request);
-      return withHeaders(response, origin ? { "access-control-allow-origin": origin } : {});
+      if (!origin) return withHeaders(response, {});
+      // The page may read that organizations were left out of a list.
+      const expose = response.headers.has(ORGANIZATIONS_HEADER) ? { "access-control-expose-headers": ORGANIZATIONS_HEADER } : {};
+      return withHeaders(response, { "access-control-allow-origin": origin, ...expose });
     },
   };
 }

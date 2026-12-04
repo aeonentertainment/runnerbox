@@ -4,8 +4,8 @@ import { Refusal } from "./http.ts";
 
 // Which organizations a person belongs to, and their role in each, read from Clerk's Backend API
 // every time a request needs it. Nothing is cached and no token claim is read: a token keeps its
-// `org_id` for a day after the person leaves, while this answer changes at once. Only Clerk's two
-// default roles mean anything: `org:admin` is an admin, and any other role a member. If Clerk can't
+// `org_id` for a day after the person leaves, while this answer changes at once. `org:admin` is an
+// admin, and every other role a member, including a custom role meant for less. If Clerk can't
 // answer, the request is refused.
 
 export type Membership = { orgId: string; name: string; role: ConnectRole };
@@ -15,7 +15,8 @@ export interface Memberships {
 }
 
 const PAGE = 100;
-// Far past what anyone belongs to, so one person can't make the relay page through Clerk without end.
+// 1,000 organizations, far past what anyone belongs to, so one person can't make the relay page
+// through Clerk without end. A person in more is refused, never shown some of them.
 const MAX_PAGES = 10;
 const TIMEOUT_MS = 5_000;
 
@@ -45,18 +46,24 @@ export function clerkMemberships(config: { secretKey: string; fetch: typeof fetc
   return {
     async of(userId) {
       const memberships: Membership[] = [];
+      let read = 0;
+      let total = 0;
       try {
         for (let index = 0; index < MAX_PAGES; index++) {
           const { data, total_count } = await page(userId, index * PAGE);
+          read += data.length;
+          total = total_count;
           for (const { role, organization } of data) {
             // An ID that isn't Clerk's shape never becomes an owner, so it can't reach a key or a query.
             if (isOrgId(organization.id)) memberships.push({ orgId: organization.id, name: organization.name.slice(0, 128), role: role === "org:admin" ? "admin" : "member" });
           }
-          if (data.length < PAGE || (index + 1) * PAGE >= total_count) break;
+          if (data.length < PAGE || read >= total_count) break;
         }
       } catch (error) {
         throw error instanceof Refusal ? error : unavailable();
       }
+      // A list cut short would silently leave organizations out; refusing says so.
+      if (read < total) throw unavailable();
       return memberships;
     },
   };

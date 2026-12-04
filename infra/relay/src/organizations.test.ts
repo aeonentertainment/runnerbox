@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { generateSigningKeyPair, signJwt } from "@runnerbox/connect/jwt";
-import { CONNECT_TYP, environmentAudience } from "@runnerbox/contracts";
+import { CONNECT_TYP, environmentAudience, ORGANIZATIONS_HEADER } from "@runnerbox/contracts";
 import { decodeJwt } from "jose";
 import { clerkIdentity, type IdentityVerifier } from "./identity.ts";
-import { MEMBERSHIP_LOOKUPS_PER_MEMBER_PER_MINUTE } from "./ownerAccess.ts";
+import { MEMBERSHIP_LOOKUPS_PER_10_SECONDS, MEMBERSHIP_LOOKUPS_PER_MEMBER_PER_MINUTE } from "./ownerAccess.ts";
 import { createRelay, MAX_LINKS_PER_OWNER } from "./relay.ts";
 import { seal } from "./sealed.ts";
 import { createStore } from "./store.ts";
@@ -28,9 +28,13 @@ const hostnameFor = (ownerId: string, environmentId: string) => `rbx-${createHas
 
 type Body = Record<string, unknown> & { error?: string };
 
-async function setUp(options: { clerk?: boolean; identity?: IdentityVerifier } = {}) {
+// Everyone signs in with `token-<name>` as `user_<name>`.
+const people = fakeIdentity(new Proxy<Record<string, string>>({}, { get: (_, token) => (typeof token === "string" && token.startsWith("token-") ? `user_${token.slice(6)}` : undefined) }));
+
+async function setUp(options: { clerk?: boolean; identity?: IdentityVerifier; now?: () => number } = {}) {
+  const now = options.now ?? Date.now;
   const keys = await generateSigningKeyPair();
-  const store = createStore(sqliteD1(), Date.now);
+  const store = createStore(sqliteD1(), now);
   const clerk = fakeClerk();
   clerk.set("user_alice", ORG, "admin");
   clerk.set("user_bob", ORG, "member");
@@ -42,10 +46,14 @@ async function setUp(options: { clerk?: boolean; identity?: IdentityVerifier } =
     memberships: options.clerk === false ? undefined : clerk.memberships,
     slack: { clientId: "client", clientSecret: "secret", signingSecret: "signing", sealingKey },
     store,
-    identity: options.identity ?? fakeIdentity({ "token-alice": "user_alice", "token-bob": "user_bob", "token-carol": "user_carol", "token-dave": "user_dave" }),
+    identity: options.identity ?? people,
     tunnels: tunnels.provider,
-    now: Date.now,
+    now,
     fetch: async (input, init) => {
+      if (String(input).endsWith("/oauth.v2.access")) {
+        return Response.json({ ok: true, access_token: "xoxb-token", team: { id: "T1", name: "Elsewhere" }, incoming_webhook: { url: "https://hooks.slack.com/services/T1/B1/x", channel: "#theirs" } });
+      }
+      if (String(input).startsWith("https://slack.com/")) return Response.json({ ok: true });
       if (String(input).startsWith("https://hooks.slack.com/")) {
         slackPosts.push(String(init?.body));
         return new Response("ok");
@@ -81,9 +89,20 @@ async function setUp(options: { clerk?: boolean; identity?: IdentityVerifier } =
     return { ...(await call(token, "POST", "/v1/link", { proof: await linkProof(key, environmentId, challenge.body.challenge, proofOwner ?? undefined) })), key };
   };
   const environments = async (token: string) => (await call(token, "GET", "/v1/environments")).body as unknown as Array<Body>;
+  // The environments listed, and whether the relay said organizations were left out.
+  const listed = async (token: string) => {
+    const response = await relay.fetch(new Request(`${ISSUER}/v1/environments`, { headers: { authorization: `Bearer ${token}` } }));
+    const body = (await response.json()) as Array<Body>;
+    return { ids: body.map((each) => each.environmentId), organizations: response.headers.get(ORGANIZATIONS_HEADER) };
+  };
   const connect = (token: string, environmentId: string, owner?: object) => call(token, "POST", `/v1/environments/${environmentId}/connect`, { clientProofKeyThumbprint: "thumbprint", ...(owner ? { owner } : {}) });
   const status = (token: string, environmentId: string, orgId?: string) => call(token, "GET", `/v1/environments/${environmentId}/status${orgId ? `?org=${orgId}` : ""}`);
-  return { relay, store, clerk, machines, tunnels, call, link, linkProof, environments, connect, status, slackPosts };
+  // Where Slack sends the browser back after an install started with `state`.
+  const slackCallback = async (state: string) => {
+    const response = await relay.fetch(new Request(`${ISSUER}/v1/alerts/slack/callback?code=c1&state=${encodeURIComponent(state)}`));
+    return { status: response.status, text: await response.text() };
+  };
+  return { relay, store, clerk, machines, tunnels, call, link, linkProof, environments, listed, connect, status, slackPosts, slackCallback };
 }
 
 test("a member lists an organization's machines and connects at their role, and an outsider gets nothing", async () => {
@@ -155,15 +174,17 @@ test("organization claims in a Clerk token are ignored", async () => {
 });
 
 test("if Clerk can't be reached, anything that needs it is refused, and a person's own machines still answer", async () => {
-  const { link, connect, status, call, clerk } = await setUp();
+  const { link, connect, status, call, clerk, listed } = await setUp();
   await link("token-alice", "env-org", org);
   assert.equal((await link("token-alice", "env-own")).status, 200);
+  assert.deepEqual(await listed("token-alice"), { ids: ["env-own", "env-org"], organizations: null });
 
   for (const failure of [() => void (clerk.state.down = true), () => void (clerk.state.status = 500)]) {
     failure();
     assert.deepEqual((await connect("token-bob", "env-org", org)).body, { error: "membership_unavailable" });
     assert.deepEqual((await status("token-bob", "env-org", ORG)).body, { error: "membership_unavailable" });
-    assert.deepEqual((await call("token-bob", "GET", "/v1/environments")).body, { error: "membership_unavailable" });
+    assert.deepEqual(await listed("token-bob"), { ids: [], organizations: "unavailable" });
+    assert.deepEqual(await listed("token-alice"), { ids: ["env-own"], organizations: "unavailable" }, "her own machines, saying organizations are missing");
     assert.deepEqual((await call("token-bob", "GET", "/v1/owners")).body, { error: "membership_unavailable" });
     assert.deepEqual((await call("token-alice", "POST", "/v1/link/challenge", { owner: org })).body, { error: "membership_unavailable" });
     assert.deepEqual((await call("token-alice", "GET", `/v1/alerts/destinations?org=${ORG}`)).body, { error: "membership_unavailable" });
@@ -185,6 +206,35 @@ test("one person can't spend the Clerk instance's lookups for everyone", async (
   assert.deepEqual((await call("token-bob", "GET", "/v1/owners")).body, { error: "rate_limited" });
   assert.equal((await call("token-alice", "GET", "/v1/owners")).status, 200, "another person");
   assert.equal((await connect("token-bob", "env-own")).status, 200, "his own machine asks nothing of Clerk");
+});
+
+test("many accounts each spending their own lookups reach the relay's cap, not Clerk's: organizations go unavailable, and own machines still answer", async () => {
+  // At the start of a 10-second window, so the whole test falls in one.
+  const offset = 10_000 - (Date.now() % 10_000);
+  const { call, connect, link, listed, clerk } = await setUp({ now: () => Date.now() + offset });
+  await link("token-alice", "env-org", org);
+  await link("token-dave", "env-own");
+  const perAccount = 100;
+  const accounts = Math.ceil(MEMBERSHIP_LOOKUPS_PER_10_SECONDS / perAccount);
+  for (let account = 0; account < accounts; account++) {
+    for (let index = 0; index < perAccount; index++) await call(`token-crowd${account}`, "GET", "/v1/owners");
+  }
+  const lookups = clerk.state.lookups;
+  assert.deepEqual((await call("token-bob", "GET", "/v1/owners")).body, { error: "membership_unavailable" });
+  assert.deepEqual((await connect("token-bob", "env-org", org)).body, { error: "membership_unavailable" });
+  assert.deepEqual(await listed("token-dave"), { ids: ["env-own"], organizations: "unavailable" });
+  assert.equal(clerk.state.lookups, lookups, "Clerk isn't asked past the cap");
+  assert.ok(lookups <= MEMBERSHIP_LOOKUPS_PER_10_SECONDS + 2);
+  assert.equal((await connect("token-dave", "env-own")).status, 200);
+});
+
+test("a person in more organizations than the relay reads is refused, never shown some of them", async () => {
+  const { call, clerk, listed } = await setUp();
+  for (let index = 0; index < 1_000; index++) clerk.set("user_erin", `org_many${index}`, "member");
+  assert.equal(((await call("token-erin", "GET", "/v1/owners")).body.owners as unknown[]).length, 1_001);
+  clerk.set("user_erin", "org_onemore", "member");
+  assert.deepEqual((await call("token-erin", "GET", "/v1/owners")).body, { error: "membership_unavailable" });
+  assert.deepEqual(await listed("token-erin"), { ids: [], organizations: "unavailable" });
 });
 
 test("only an organization's admins link to it, and the machine's signed owner must be the challenge's", async () => {
@@ -311,6 +361,32 @@ test("an organization's machine registers recovery, replaces its tunnel, notifie
 
   assert.deepEqual((await call(null, "POST", "/v1/unlink", { proof: await signed(CONNECT_TYP.unlinkProof, {}) })).body, { ok: true });
   assert.equal(await store.link(ownerKey), null);
+});
+
+test("an admin removed while their Slack install is open can't finish it for the organization", async () => {
+  const { call, clerk, slackCallback } = await setUp();
+  const start = async (path: string) => new URL(String((await call("token-alice", "POST", path)).body.url)).searchParams.get("state") ?? "";
+  const destination = async () => (await call("token-bob", "GET", `/v1/alerts/destinations?org=${ORG}`)).body.slack;
+
+  const forOrg = await start(`/v1/alerts/slack/connect?org=${ORG}`);
+  const own = await start("/v1/alerts/slack/connect");
+  clerk.remove("user_alice", ORG);
+  const lookups = clerk.state.lookups;
+  const refused = await slackCallback(forOrg);
+  assert.equal(refused.status, 403);
+  assert.match(refused.text, /Only an admin/);
+  assert.equal(clerk.state.lookups, lookups + 1, "Clerk was asked");
+  assert.equal(await destination(), null);
+  assert.equal((await slackCallback(own)).status, 200, "her own destination is still hers to connect");
+
+  // Clerk down when the install finishes: refused, and the state stays unspent for a retry.
+  clerk.set("user_alice", ORG, "admin");
+  const again = await start(`/v1/alerts/slack/connect?org=${ORG}`);
+  clerk.state.down = true;
+  assert.equal((await slackCallback(again)).status, 503);
+  clerk.state.down = false;
+  assert.equal((await slackCallback(again)).status, 200);
+  assert.equal((await destination() as { channel: string } | null)?.channel, "#theirs");
 });
 
 test("Slack destinations are per owner: members see the organization's, and only admins change it", async () => {
