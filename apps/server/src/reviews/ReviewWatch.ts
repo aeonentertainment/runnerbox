@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import type { Review, ReviewError, ReviewsView } from "@runnerbox/contracts";
+import type { GitHubEvent, Review, ReviewError, ReviewsView } from "@runnerbox/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -13,8 +13,10 @@ import * as Stream from "effect/Stream";
 import { writeFileAtomic } from "../config/atomicWrite.ts";
 import * as ServerPaths from "../config/ServerPaths.ts";
 import * as GitHub from "../github/GitHub.ts";
-import { autoBudget, type ListedPull, reviewOf, whyNotReviewed } from "./autoReview.ts";
+import * as GitHubEvents from "../github/GitHubEvents.ts";
+import { autoBudget, type ListedPull, QUIET_MS, reviewOf, whyNotReviewed } from "./autoReview.ts";
 import { type CommitStatus, DAY_LIMIT, refusedStatus, settledStatus, skippedStatus } from "./pullStatus.ts";
+import { runEventPasses } from "./eventPasses.ts";
 import * as ReviewRuns from "./ReviewRuns.ts";
 import * as Reviews from "./Reviews.ts";
 import * as ReviewStatus from "./ReviewStatus.ts";
@@ -25,7 +27,9 @@ import * as ReviewStore from "./ReviewStore.ts";
 // of each commit that autoReview.ts says wants one. When it started each is kept in
 // `.server/review-auto.json`, so the day's limit holds across restarts. On a repository that posts
 // with its status on, every head it doesn't start a review of gets the status pullStatus.ts says,
-// so a branch rule requiring it is never left waiting.
+// so a branch rule requiring it is never left waiting. A pull request event from the linked relay
+// runs the pass early, and once more when the push it announced has been quiet long enough to review
+// (eventPasses.ts).
 
 const CHECK_EVERY = "1 minute";
 const StartsFile = Schema.Struct({ v: Schema.Literal(1), started: Schema.Array(Schema.String) });
@@ -53,6 +57,7 @@ const make = Effect.gen(function* () {
   const runs = yield* ReviewRuns.ReviewRuns;
   const statuses = yield* ReviewStatus.ReviewStatus;
   const github = yield* GitHub.GitHub;
+  const events = yield* GitHubEvents.GitHubEvents;
   const path = join(serverDir, "review-auto.json");
   const checking = yield* Semaphore.make(1);
 
@@ -66,7 +71,10 @@ const make = Effect.gen(function* () {
     return autoBudget(yield* started, yield* Clock.currentTimeMillis, limits.autoPerDay);
   });
 
+  // One pass. Returns the soonest moment a head still being pushed to will have been quiet long
+  // enough to review, or null when none is.
   const pass = Effect.gen(function* () {
+    let soonest: number | null = null;
     const { pulls, since, rules } = yield* reviews.open;
     const settings = yield* reviews.settings;
     const token = (yield* github.reach.pipe(Effect.orElseSucceed(() => null)))?.token ?? null;
@@ -93,6 +101,7 @@ const make = Effect.gen(function* () {
           return;
         }
         const why = whyNotReviewed(pull, { since: since[pull.repo], reviews: kept, now, rules });
+        if (why === "settling") soonest = Math.min(soonest ?? Number.POSITIVE_INFINITY, Date.parse(pull.updatedAt) + QUIET_MS);
         if (why !== null) return yield* mark(pull, skippedStatus(why));
         const { recent, room } = yield* budget;
         if (!room) return yield* mark(pull, DAY_LIMIT);
@@ -108,9 +117,11 @@ const make = Effect.gen(function* () {
     // One pull request whose reviews can't be read is left for the next pass, not the rest with it.
     yield* Effect.forEach(loaded, ([pull, kept]) => (Option.isSome(kept) ? consider(pull, kept.value).pipe(Effect.ignore) : Effect.void), { discard: true });
     if (token !== null) yield* statuses.settle(token, pulls.filter((pull) => pull.headSha !== "").map(headOf), on);
+    return soonest;
   });
   // A pass that fails, with GitHub down or a file unreadable, is tried again in a minute.
-  const check = checking.withPermits(1)(pass.pipe(Effect.ignore));
+  const passing = checking.withPermits(1)(pass.pipe(Effect.orElseSucceed(() => null)));
+  const check = Effect.asVoid(passing);
 
   // A repository GitHub refuses every status on is named where the view says what's wrong, unless
   // something else already is, such as GitHub not answering.
@@ -128,6 +139,17 @@ const make = Effect.gen(function* () {
       Stream.changesWith((a, b) => JSON.stringify(a) === JSON.stringify(b)),
     );
 
+  // A pull request event the relay forwards for a repository with reviews on runs the same pass
+  // soon, rather than at the next minute. It's only a hint: the pass reads everything from GitHub
+  // again, so an event that's wrong or never comes costs nothing but the wait.
+  const reviewing = (event: GitHubEvent) =>
+    event._tag !== "pullRequest"
+      ? Effect.succeed(false)
+      : reviews.settings.pipe(
+          Effect.map((settings) => settings.repos.some((repo) => repo.toLowerCase() === event.repository.toLowerCase())),
+          Effect.orElseSucceed(() => false),
+        );
+  yield* Effect.forkScoped(runEventPasses(events.events.pipe(Stream.filterEffect(reviewing)), passing));
   yield* Effect.forkScoped(check.pipe(Effect.repeat(Schedule.spaced(CHECK_EVERY))));
   return ReviewWatch.of({ check, status, changes });
 });

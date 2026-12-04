@@ -102,7 +102,7 @@ type ServicesInput = {
 
 // Every service, shared by the RPC socket and MCP. Built outside `HttpRouter.serve` so all routes
 // see the same instances.
-export const layerServices = (input: ServicesInput) => Layer.mergeAll(Monitors.layer, ReviewWatch.layer, RuleFixes.layer, FlakyTests.layer, GitHubEvents.layer.pipe(Layer.provideMerge(GitHubEventSubscriptions.layer)), AlertDelivery.layer.pipe(Layer.provideMerge(Alerts.layer))).pipe(Layer.provideMerge(layerCore(input)));
+export const layerServices = (input: ServicesInput) => Layer.mergeAll(Monitors.layer, ReviewWatch.layer.pipe(Layer.provideMerge(GitHubEvents.layer.pipe(Layer.provideMerge(GitHubEventSubscriptions.layer)))), RuleFixes.layer, FlakyTests.layer, AlertDelivery.layer.pipe(Layer.provideMerge(Alerts.layer))).pipe(Layer.provideMerge(layerCore(input)));
 
 // Everything but the monitor and the GitHub event subscriptions, which sit on top so a test can
 // run them on a fake clock.
