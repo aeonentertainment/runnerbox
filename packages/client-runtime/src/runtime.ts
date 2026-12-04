@@ -1,4 +1,4 @@
-import type { LinkedEnvironment } from "@runnerbox/contracts";
+import type { AuthScope, LinkedEnvironment } from "@runnerbox/contracts";
 import * as Cause from "effect/Cause";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -12,8 +12,9 @@ import { openSession, type RunnerboxClient } from "./session.ts";
 
 export type ConnectionState =
   | { readonly status: "connecting"; readonly attempt: number }
-  // `baseUrl` is the address the server answers HTTP at from this machine.
-  | { readonly status: "connected"; readonly client: RunnerboxClient; readonly since: number; readonly route: Route; readonly baseUrl: string }
+  // `baseUrl` is the address the server answers HTTP at from this machine. `scopes` are the
+  // session's own: over Connect, only what a key-bound session is granted, whatever was paired.
+  | { readonly status: "connected"; readonly client: RunnerboxClient; readonly since: number; readonly route: Route; readonly baseUrl: string; readonly scopes: ReadonlyArray<AuthScope> }
   | { readonly status: "disconnected"; readonly reason: ConnectionError["reason"]; readonly message: string; readonly retryAt: number | null };
 
 export type ClientState = {
@@ -58,7 +59,7 @@ export function createClientRuntime(platform: ClientPlatform) {
       if (route.kind !== "connect") {
         const token = environment.token;
         if (token === null) return yield* new ConnectionError({ reason: "unauthorized" });
-        const session: { token: string; prove: ProveRequest | undefined } = { token, prove: undefined };
+        const session: { token: string; prove: ProveRequest | undefined; scopes: ReadonlyArray<AuthScope> } = { token, prove: undefined, scopes: environment.scopes };
         return { baseUrl: yield* baseUrlFor(route), authenticate: Effect.succeed(session) };
       }
       const connect = platform.connect;
@@ -69,7 +70,7 @@ export function createClientRuntime(platform: ClientPlatform) {
         try: () => connect.requestCredential(environment.environmentId, key.thumbprint),
         catch: (cause) => new ConnectionError({ reason: "relay_refused", cause }),
       });
-      const authenticate = pairWithCode(granted.httpBaseUrl, granted.credential, "connect", prove).pipe(Effect.map((paired) => ({ token: paired.token, prove })));
+      const authenticate = pairWithCode(granted.httpBaseUrl, granted.credential, "connect", prove).pipe(Effect.map((paired) => ({ token: paired.token, prove, scopes: paired.scopes })));
       return { baseUrl: granted.httpBaseUrl, authenticate };
     });
 
@@ -95,9 +96,9 @@ export function createClientRuntime(platform: ClientPlatform) {
             Effect.gen(function* () {
               const { baseUrl, authenticate } = yield* reach(environment, route);
               const { publicKey } = yield* fetchProvenDescriptor(baseUrl, environment);
-              const { token, prove } = yield* authenticate;
+              const { token, prove, scopes } = yield* authenticate;
               const { client, closed } = yield* openSession(baseUrl, token, prove);
-              setConnection(environment.environmentId, { status: "connected", client, since: Date.now(), route, baseUrl });
+              setConnection(environment.environmentId, { status: "connected", client, since: Date.now(), route, baseUrl, scopes });
               // The server accepted the session, so the key it proved is this environment's.
               if (environment.serverPublicKey === undefined) yield* pin(environment, publicKey);
               yield* closed;

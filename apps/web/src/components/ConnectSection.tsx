@@ -6,6 +6,7 @@ import { useStore } from "zustand";
 import { answerOf } from "../lib/answer.ts";
 import { appAtomRegistry } from "../rpc/atomRegistry.ts";
 import { runtime } from "../runtime.ts";
+import { signOut } from "../signOut.ts";
 import { connectStatusAtom, linkedEnvironmentsAtom } from "../state/connect.ts";
 import { usePreferences } from "../state/preferences.ts";
 import { Heading } from "./Heading.tsx";
@@ -38,7 +39,7 @@ export function ConnectSection() {
         <>
           <div className="flex items-baseline gap-3 pb-1">
             <span className="text-muted-foreground">Signed in at {status.data.relayUrl}</span>
-            <Button variant="ghost-muted" size="xs" onClick={() => attempt(() => connect.signOut())}>Sign out</Button>
+            <Button variant="ghost-muted" size="xs" onClick={() => attempt(signOut)}>Sign out</Button>
           </div>
           {linked.data?.length === 0 ? <p className="text-muted-foreground">No environments linked to this account. On a machine, run runnerbox link.</p> : null}
           <table className="border-collapse">

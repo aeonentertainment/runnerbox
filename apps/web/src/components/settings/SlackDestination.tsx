@@ -21,31 +21,40 @@ export function SlackDestination() {
     work.then(after, (cause: unknown) => setError(cause instanceof Error ? cause.message : "That didn't work."));
   };
   const slack = destinations.data?.slack ?? null;
+  // The hosted app reads and disconnects a channel but can't start an install: the relay refuses
+  // one from a browser sign-in.
+  const connectSlack = connect?.connectSlack;
+  const disconnectSlack = connect?.disconnectSlack;
+  const signedIn = connect !== undefined && status.data?.signedIn === true;
   const description =
-    connect?.connectSlack === undefined
+    connect === undefined
       ? "Alerts go to Slack through your RunnerBox account, from the desktop app."
-      : !status.data?.signedIn
+      : !signedIn
         ? "Sign in to RunnerBox Connect under Settings, Environments, and link this server, to send its alerts to Slack."
         : slack
           ? `Alerts from servers linked to your account go to ${slack.channel} in ${slack.team}.`
-          : waiting
-            ? "Finish in the browser, then check again."
-            : "Pick a channel in Slack. Alerts from servers linked to your account go there.";
+          : !connectSlack
+            ? "Alerts go to Slack through your RunnerBox account. Connect a channel from the desktop app."
+            : waiting
+              ? "Finish in the browser, then check again."
+              : "Pick a channel in Slack. Alerts from servers linked to your account go there.";
   return (
     <SettingsRow
       title="Slack"
       description={error ?? description}
       control={
-        connect?.connectSlack === undefined || !status.data?.signedIn ? null : slack ? (
-          <Button size="sm" variant="outline" onClick={() => act(connect.disconnectSlack?.() ?? Promise.resolve(), refresh)}>
-            Disconnect
-          </Button>
-        ) : waiting ? (
+        !signedIn ? null : slack ? (
+          disconnectSlack ? (
+            <Button size="sm" variant="outline" onClick={() => act(disconnectSlack(), refresh)}>
+              Disconnect
+            </Button>
+          ) : null
+        ) : !connectSlack ? null : waiting ? (
           <Button size="sm" variant="outline" onClick={refresh}>
             Check again
           </Button>
         ) : (
-          <Button size="sm" onClick={() => act(connect.connectSlack?.() ?? Promise.resolve(), () => setWaiting(true))}>
+          <Button size="sm" onClick={() => act(connectSlack(), () => setWaiting(true))}>
             Connect Slack
           </Button>
         )
