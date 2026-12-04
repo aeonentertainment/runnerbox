@@ -1,4 +1,4 @@
-import type { Provider } from "@runnerbox/contracts";
+import { type Provider, RPC_METHODS } from "@runnerbox/contracts";
 import { PlusIcon } from "lucide-react";
 import { useState } from "react";
 import { type AccountActions, ProviderAccountEditor } from "../../components/settings/ProviderAccountEditor.tsx";
@@ -8,7 +8,7 @@ import { SettingsPageContainer, SettingsRow, SettingsSection, SettingsUnavailabl
 import { StatusDot } from "../../components/settings/StatusDot.tsx";
 import { Button } from "../../components/ui/button.tsx";
 import { toastManager } from "../../components/ui/toast.tsx";
-import { useActiveEnvironment } from "../../hooks/useEnvironment.ts";
+import { useMay } from "../../hooks/useMay.ts";
 import { useProviders } from "../../hooks/useProviders.ts";
 import { runtime } from "../../runtime.ts";
 
@@ -23,8 +23,7 @@ type Editing = { readonly driver: string; readonly accountId: string | null };
 // appear.
 export function ProvidersSettings() {
   const { providers, error, refresh, save, environmentId } = useProviders();
-  const { environment } = useActiveEnvironment();
-  const canEdit = environment?.scopes.includes("access:write") ?? false;
+  const canEdit = useMay(environmentId)(RPC_METHODS.providersSave);
   const [editing, setEditing] = useState<Editing | null>(null);
   const done = (message: string) => (result: Promise<unknown>) =>
     result.then(

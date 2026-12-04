@@ -10,6 +10,7 @@ import { Button } from "../../components/ui/button.tsx";
 import { Dialog, DialogDescription, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../../components/ui/dialog.tsx";
 import { useActiveEnvironment } from "../../hooks/useEnvironment.ts";
 import { routeAddress, routePhrase } from "../../lib/routes.ts";
+import { offersPairing } from "../../platform.ts";
 import { runtime } from "../../runtime.ts";
 import { usePreferences } from "../../state/preferences.ts";
 
@@ -27,9 +28,11 @@ export function ConnectionsSettings() {
       <SettingsSection
         title="Environments"
         headerAction={
-          <Button size="sm" variant="outline" onClick={() => setAdding(true)}>
-            <PlusIcon className="size-3.5" /> Add environment
-          </Button>
+          offersPairing ? (
+            <Button size="sm" variant="outline" onClick={() => setAdding(true)}>
+              <PlusIcon className="size-3.5" /> Add environment
+            </Button>
+          ) : undefined
         }
       >
         {environments.map((saved) => (

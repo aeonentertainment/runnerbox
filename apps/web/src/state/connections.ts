@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { capabilitiesOf, NO_CAPABILITIES } from "../lib/serverCapabilities.ts";
+import { sessionScopesOf } from "../lib/sessionScopes.ts";
 import { runtime } from "../runtime.ts";
 
 // The client runtime's saved environments and their connections, as atoms, the way T3 Code's state
@@ -40,8 +41,15 @@ export const serverMethodsAtom = Atom.family((environmentId: string) =>
   }),
 );
 
-// What an environment's server can do, from the methods it answers. Nothing newer is offered until
-// it has answered.
+export const sessionScopesAtom = Atom.family((environmentId: string) => Atom.readable((get) => sessionScopesOf(get(clientStateAtom), environmentId)));
+
+// What an environment's server can do, from the methods it answers, and its session may. Nothing
+// newer is offered until it has answered.
 export const capabilitiesAtom = Atom.family((environmentId: string) =>
-  Atom.readable((get) => Option.match(AsyncResult.value(get(serverMethodsAtom(environmentId))), { onNone: () => NO_CAPABILITIES, onSome: capabilitiesOf })),
+  Atom.readable((get) =>
+    Option.match(AsyncResult.value(get(serverMethodsAtom(environmentId))), {
+      onNone: () => NO_CAPABILITIES,
+      onSome: (methods) => capabilitiesOf(methods, get(sessionScopesAtom(environmentId))),
+    }),
+  ),
 );

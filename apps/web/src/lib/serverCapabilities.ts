@@ -1,9 +1,12 @@
-import { RPC_METHODS } from "@runnerbox/contracts";
+import { ALL_SCOPES, type AuthScope, RPC_METHODS, type RpcMethod } from "@runnerbox/contracts";
+import { sessionMay } from "./sessionMay.ts";
 
-// What the composer and settings may offer on a server. `methods` is what the server says it answers, or null
+// What the composer and settings may offer on a server, to a session. `methods` is what the server says it answers, or null
 // when it's older than being asked, which also means older than everything listed here. References
 // travel inside a question rather than as a method, and every server that answers has them.
 export type Capabilities = {
+  // `threads.subscribe` and `threads.startTurn`: the agent's threads, read and asked in.
+  readonly threads: boolean;
   readonly models: boolean;
   readonly attachments: boolean;
   readonly references: boolean;
@@ -63,27 +66,35 @@ export type Capabilities = {
   readonly flakyTests: boolean;
 };
 
-export const NO_CAPABILITIES: Capabilities = { models: false, attachments: false, references: false, queue: false, deleteThread: false, providers: false, jobResources: false, waitingJobs: false, serverUpdate: false, speed: false, checkRelease: false, restartRunners: false, reviews: false, reviewRuns: false, github: false, moveCi: false, moveCiSwitch: false, whereRan: false, moveCiPush: false, reviewsPush: false, githubPush: false, chat: false, reviewBot: false, reviewPosting: false, reviewRules: false, reviewInsights: false, jobLog: false, reviewMemory: false, rerun: false, alerts: false, flakyTests: false };
+export const NO_CAPABILITIES: Capabilities = { threads: false, models: false, attachments: false, references: false, queue: false, deleteThread: false, providers: false, jobResources: false, waitingJobs: false, serverUpdate: false, speed: false, checkRelease: false, restartRunners: false, reviews: false, reviewRuns: false, github: false, moveCi: false, moveCiSwitch: false, whereRan: false, moveCiPush: false, reviewsPush: false, githubPush: false, chat: false, reviewBot: false, reviewPosting: false, reviewRules: false, reviewInsights: false, jobLog: false, reviewMemory: false, rerun: false, alerts: false, flakyTests: false };
 
-export function capabilitiesOf(methods: ReadonlyArray<string> | null): Capabilities {
+// A control is offered when the server answers its method and the session may call it, so a
+// read-only session sees none it would only be refused. `scopes` left out asks what the server
+// offers a session allowed everything. Some flags go by the server alone: GitHub's, the review
+// bot's and the reviews' views carry the server's own `canConfigure` and show their settings
+// read-only, `providers` picks which API to read, and the server's update and restart controls
+// show a session that can't use them why (useUpdateAccess).
+export function capabilitiesOf(methods: ReadonlyArray<string> | null, scopes: ReadonlyArray<AuthScope> = ALL_SCOPES): Capabilities {
   if (methods === null) return NO_CAPABILITIES;
-  const has = (method: string) => methods.includes(method);
+  const answers = (method: RpcMethod) => methods.includes(method);
+  const has = (method: RpcMethod) => answers(method) && sessionMay(scopes, method);
   return {
+    threads: has(RPC_METHODS.threadsSubscribe) && has(RPC_METHODS.threadsStartTurn),
     models: has(RPC_METHODS.threadsHarnesses),
     attachments: has(RPC_METHODS.threadsStageAttachment) && has(RPC_METHODS.threadsAttachmentChunk),
     references: true,
     queue: has(RPC_METHODS.threadsQueueTurn) && has(RPC_METHODS.threadsCancelQueued),
     deleteThread: has(RPC_METHODS.threadsDelete),
-    providers: has(RPC_METHODS.providersList) && has(RPC_METHODS.providersSave),
+    providers: answers(RPC_METHODS.providersList) && answers(RPC_METHODS.providersSave),
     jobResources: has(RPC_METHODS.historyJobResources),
     waitingJobs: has(RPC_METHODS.runnersSubscribeQueue),
-    serverUpdate: has(RPC_METHODS.serverUpdate) && has(RPC_METHODS.serverUpdateStatus),
+    serverUpdate: answers(RPC_METHODS.serverUpdate) && answers(RPC_METHODS.serverUpdateStatus),
     speed: has(RPC_METHODS.historyKindUsage) && has(RPC_METHODS.historyJobTrends),
-    checkRelease: has(RPC_METHODS.serverCheckRelease),
-    restartRunners: has(RPC_METHODS.runnersRestartStatus) && has(RPC_METHODS.runnersRestartWhenIdle),
+    checkRelease: answers(RPC_METHODS.serverCheckRelease),
+    restartRunners: answers(RPC_METHODS.runnersRestartStatus) && answers(RPC_METHODS.runnersRestartWhenIdle),
     reviews: has(RPC_METHODS.reviewsStatus),
     reviewRuns: has(RPC_METHODS.reviewsStart) && has(RPC_METHODS.reviewsRead),
-    github: has(RPC_METHODS.githubStatus) && has(RPC_METHODS.githubSignIn),
+    github: answers(RPC_METHODS.githubStatus) && answers(RPC_METHODS.githubSignIn),
     moveCi: has(RPC_METHODS.moveCiStatus),
     moveCiSwitch: has(RPC_METHODS.moveCiSetRunner),
     whereRan: has(RPC_METHODS.historyWhereRan),
@@ -91,9 +102,9 @@ export function capabilitiesOf(methods: ReadonlyArray<string> | null): Capabilit
     reviewsPush: has(RPC_METHODS.reviewsSubscribe),
     githubPush: has(RPC_METHODS.githubSubscribe),
     chat: has(RPC_METHODS.threadsCreateChat),
-    reviewBot: has(RPC_METHODS.githubBotStatus) && has(RPC_METHODS.githubBotSetup),
-    reviewPosting: has(RPC_METHODS.reviewsSetPost),
-    reviewRules: has(RPC_METHODS.reviewsSetRules),
+    reviewBot: answers(RPC_METHODS.githubBotStatus) && answers(RPC_METHODS.githubBotSetup),
+    reviewPosting: answers(RPC_METHODS.reviewsSetPost),
+    reviewRules: answers(RPC_METHODS.reviewsSetRules),
     reviewInsights: has(RPC_METHODS.reviewsInsights),
     jobLog: has(RPC_METHODS.historyJobLog),
     flakyTests: has(RPC_METHODS.historyFlakyTests),

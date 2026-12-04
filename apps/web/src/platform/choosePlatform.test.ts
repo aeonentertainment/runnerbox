@@ -18,6 +18,7 @@ test("a config.json naming a relay makes it the hosted app, with Connect and not
   assert.equal(kind, "hosted");
   assert.equal((await platform.connect?.status())?.relayUrl, "https://relay.example.com");
   assert.equal(platform.connect?.signIn, undefined);
+  assert.equal(platform.connect?.connectSlack, undefined);
   assert.equal(platform.ssh, undefined);
   assert.equal(platform.updates, undefined);
 });

@@ -1,4 +1,4 @@
-import { type ReproduceNetwork, subjectKey, type ThreadReference, type ThreadSubject } from "@runnerbox/contracts";
+import { RPC_METHODS, type ReproduceNetwork, subjectKey, type ThreadReference, type ThreadSubject } from "@runnerbox/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import * as Predicate from "effect/Predicate";
 import { useEffect, useState } from "react";
@@ -10,6 +10,7 @@ import { appAtomRegistry } from "../rpc/atomRegistry.ts";
 import { runtime } from "../runtime.ts";
 import { reproduceCheckAtom, subjectThreadsAtom, threadProviderAtom } from "../state/threads.ts";
 import { useActiveEnvironment } from "./useEnvironment.ts";
+import { useMay } from "./useMay.ts";
 
 type SendOptions = {
   readonly accountId?: string | undefined;
@@ -32,10 +33,11 @@ export function useThread(subject: ThreadSubject | null, days: number) {
   const key = subject === null ? null : subjectKey(subject);
   const draftKey = draftKeyOf(environmentId, key ?? "");
 
-  // The server decides whether this session may run threads: the scopes saved at pairing can be
-  // older than what it grants now.
+  // A session without the scope never gets a composer, so nothing is typed and kept that it can't
+  // send. The server has the last word: the scopes saved at pairing can be older than it grants now.
+  const may = useMay(environmentId);
   const provider = answerOf(useAtomValue(threadProviderAtom(environmentId)));
-  const permitted = !Predicate.isTagged(provider.error, "AuthorizationError");
+  const permitted = may(RPC_METHODS.threadsStartTurn) && !Predicate.isTagged(provider.error, "AuthorizationError");
   const enabled = provider.isSuccess && connected !== null && subject !== null;
   const threadsAtom = subjectThreadsAtom({ environmentId, subject });
   const latest = answerOf(useAtomValue(threadsAtom));
