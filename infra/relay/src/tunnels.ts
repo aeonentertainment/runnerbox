@@ -30,13 +30,15 @@ export interface TunnelProvider {
   // The public address clients use for this hostname.
   baseUrlFor(hostname: string): string;
   // Creates or reuses the tunnel and DNS record. Reports each as soon as it exists, so the caller
-  // can record it before the next step can fail.
+  // can record it before the next step can fail: a record made and then lost would block every
+  // later link of that hostname, since Cloudflare refuses a second one by the same name.
   provision(input: {
     name: string;
     hostname: string;
     origin: TunnelOrigin;
     existing: { tunnelId: string | null; dnsRecordId: string | null };
     onTunnel: (tunnelId: string) => Promise<void>;
+    onDnsRecord: (dnsRecordId: string) => Promise<void>;
   }): Promise<Provisioned>;
   release(input: { tunnelId: string | null; dnsRecordId: string | null }): Promise<void>;
   list(input: { status: "down" | "inactive"; namePrefix: string; page: number; perPage: number }): Promise<{ tunnels: TunnelStatus[]; totalCount: number | null }>;
@@ -73,7 +75,7 @@ export function cloudflareTunnels(config: CloudflareConfig): TunnelProvider {
   const account = `/accounts/${config.accountId}/cfd_tunnel`;
   return {
     baseUrlFor: (hostname) => `https://${hostname}`,
-    async provision({ name, hostname, origin, existing, onTunnel }) {
+    async provision({ name, hostname, origin, existing, onTunnel, onDnsRecord }) {
       let tunnelId = existing.tunnelId;
       if (!tunnelId) {
         const created = (await call("POST", account, { name, config_src: "cloudflare" })) as { id: string };
@@ -89,6 +91,7 @@ export function cloudflareTunnels(config: CloudflareConfig): TunnelProvider {
       if (!dnsRecordId) {
         const record = (await call("POST", `/zones/${config.zoneId}/dns_records`, target)) as { id: string };
         dnsRecordId = record.id;
+        await onDnsRecord(dnsRecordId);
       } else if (!existing.tunnelId) {
         // A replacement tunnel under the same hostname: the record stays and points at the new one.
         await call("PATCH", `/zones/${config.zoneId}/dns_records/${dnsRecordId}`, target);

@@ -246,21 +246,20 @@ export function createStore(db: D1Like, now: () => number) {
       db.prepare("SELECT * FROM allocations WHERE owner_id = ? AND environment_id = ?").bind(ownerId, environmentId).first<Allocation>(),
     // Starts or restarts provisioning, bumping the generation so any teardown that hasn't claimed it
     // stands down. Null while a teardown is pending: its tunnel and DNS record must go first, or
-    // nothing would refer to them again.
-    async beginAllocation(key: Key, fields: { hostname: string; httpBaseUrl: string; originHost: string; originPort: number }) {
-      const { meta } = await db
+    // nothing would refer to them again. The row comes back from the same statement, so two
+    // requests starting at once each get their own generation; a separate read could see the other's.
+    beginAllocation: (key: Key, fields: { hostname: string; httpBaseUrl: string; originHost: string; originPort: number }) =>
+      db
         .prepare(
           `INSERT INTO allocations (owner_id, environment_id, hostname, http_base_url, origin_host, origin_port, state, generation, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, 'provisioning', 1, ?)
            ON CONFLICT (owner_id, environment_id) DO UPDATE SET origin_host = excluded.origin_host, origin_port = excluded.origin_port,
              state = 'provisioning', generation = allocations.generation + 1, updated_at = excluded.updated_at
-           WHERE allocations.state <> 'deleting'`,
+           WHERE allocations.state <> 'deleting'
+           RETURNING *`,
         )
         .bind(key.ownerId, key.environmentId, fields.hostname, fields.httpBaseUrl, fields.originHost, fields.originPort, iso())
-        .run();
-      if (meta.changes !== 1) return null;
-      return db.prepare("SELECT * FROM allocations WHERE owner_id = ? AND environment_id = ?").bind(key.ownerId, key.environmentId).first<Allocation>();
-    },
+        .first<Allocation>(),
     // Records each external resource as soon as it exists, so a retry reuses it. False when the
     // allocation is no longer at `generation`: something took it, and nothing recorded the resource.
     checkpoint: async (key: Key, generation: number, fields: { tunnelId?: string; dnsRecordId?: string; ready?: boolean }) => {

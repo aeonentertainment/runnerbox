@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { cloudflareTunnels, RateLimited } from "./tunnels.ts";
 
-test("provisioning routes only the hostname, only to the loopback origin, and records the tunnel before DNS", async () => {
+test("provisioning routes only the hostname, only to the loopback origin, and records the tunnel and the DNS record as each is made", async () => {
   const calls: { method: string; path: string; body: unknown }[] = [];
   const fakeFetch: typeof fetch = async (input, init) => {
     const path = new URL(String(input)).pathname.replace("/client/v4", "");
@@ -18,9 +18,10 @@ test("provisioning routes only the hostname, only to the loopback origin, and re
     origin: { host: "127.0.0.1", port: 4517 },
     existing: { tunnelId: null, dnsRecordId: null },
     onTunnel: async (id) => void recorded.push(`${id} after ${calls.length} calls`),
+    onDnsRecord: async (id) => void recorded.push(`${id} after ${calls.length} calls`),
   });
   assert.deepEqual(result, { tunnelId: "tunnel-1", dnsRecordId: "dns-1", connectorToken: "connector-token" });
-  assert.deepEqual(recorded, ["tunnel-1 after 1 calls"]);
+  assert.deepEqual(recorded, ["tunnel-1 after 1 calls", "dns-1 after 3 calls"], "each recorded before the next step");
   assert.deepEqual(calls.map(({ method, path }) => `${method} ${path}`), [
     "POST /accounts/account/cfd_tunnel",
     "PUT /accounts/account/cfd_tunnel/tunnel-1/configurations",
@@ -42,7 +43,7 @@ test("a replacement tunnel repoints the hostname's existing record, and a 429 is
     return Response.json({ success: true, result: path.endsWith("/token") ? "token-2" : { id: "tunnel-2" } });
   };
   const provider = cloudflareTunnels({ accountId: "account", zoneId: "zone", apiToken: "token", fetch: fakeFetch });
-  await provider.provision({ name: "rbx-0123456789abcdef", hostname: "rbx-0123456789abcdef.example.com", origin: { host: "127.0.0.1", port: 4518 }, existing: { tunnelId: null, dnsRecordId: "dns-1" }, onTunnel: async () => {} });
+  await provider.provision({ name: "rbx-0123456789abcdef", hostname: "rbx-0123456789abcdef.example.com", origin: { host: "127.0.0.1", port: 4518 }, existing: { tunnelId: null, dnsRecordId: "dns-1" }, onTunnel: async () => {}, onDnsRecord: async () => {} });
   assert.ok(calls.includes("PATCH /zones/zone/dns_records/dns-1"));
   assert.ok(!calls.includes("POST /zones/zone/dns_records"));
   limited = true;

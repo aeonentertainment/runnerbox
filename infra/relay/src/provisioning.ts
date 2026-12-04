@@ -10,20 +10,23 @@ import type { Provisioned, TunnelOrigin, TunnelProvider } from "./tunnels.ts";
 type Deps = { store: RelayStore; tunnels: TunnelProvider };
 type Ids = { tunnelId: string | null; dnsRecordId: string | null };
 
-// Stops provisioning at the tunnel it just made, which the allocation no longer has room for.
+// Stops provisioning at what it just made, which the allocation no longer has room for.
 class Taken extends Error {
-  readonly tunnelId: string;
-  constructor(tunnelId: string) {
+  constructor() {
     super("allocation taken during provisioning");
-    this.tunnelId = tunnelId;
   }
 }
 
-// Makes or reuses `allocation`'s tunnel and DNS record. A provider failure is 502. If the
-// allocation was taken, whatever this made that the allocation doesn't refer to now is deleted, or
-// left for the sweep, and the answer is 409, never a connector token for a tunnel nobody owns.
+// Makes or reuses `allocation`'s tunnel and DNS record, recording each as soon as it exists so a
+// retry reuses it and a teardown deletes it; a record is only ever reused by the ID recorded, never
+// found by name. A provider failure is 502. If the allocation was taken, whatever this made that
+// the allocation doesn't refer to now is deleted, or left for the sweep, and the answer is 409,
+// never a connector token for a tunnel nobody owns.
 export async function provisionAllocation(deps: Deps, allocation: Allocation, input: { name: string; origin: TunnelOrigin; existing: Ids }): Promise<Provisioned> {
   const key = { ownerId: allocation.owner_id, environmentId: allocation.environment_id };
+  // Only what this call made: existing IDs were the allocation's before it began, so whoever took
+  // the allocation has them.
+  const made: Ids = { tunnelId: null, dnsRecordId: null };
   let provisioned: Provisioned;
   try {
     provisioned = await deps.tunnels.provision({
@@ -32,16 +35,19 @@ export async function provisionAllocation(deps: Deps, allocation: Allocation, in
       origin: input.origin,
       existing: input.existing,
       onTunnel: async (tunnelId) => {
-        if (!(await deps.store.checkpoint(key, allocation.generation, { tunnelId }))) throw new Taken(tunnelId);
+        made.tunnelId = tunnelId;
+        if (!(await deps.store.checkpoint(key, allocation.generation, { tunnelId }))) throw new Taken();
+      },
+      onDnsRecord: async (dnsRecordId) => {
+        made.dnsRecordId = dnsRecordId;
+        if (!(await deps.store.checkpoint(key, allocation.generation, { dnsRecordId }))) throw new Taken();
       },
     });
   } catch (error) {
-    if (error instanceof Taken) return interrupted(deps, allocation, { tunnelId: error.tunnelId, dnsRecordId: null });
+    if (error instanceof Taken) return interrupted(deps, allocation, made);
     throw new Refusal(502, "tunnel_provisioning_failed");
   }
   if (!(await deps.store.checkpoint(key, allocation.generation, { tunnelId: provisioned.tunnelId, dnsRecordId: provisioned.dnsRecordId, ready: true }))) {
-    // Existing IDs were the allocation's before this began, so whoever took it has them.
-    const made = { tunnelId: input.existing.tunnelId ? null : provisioned.tunnelId, dnsRecordId: input.existing.dnsRecordId ? null : provisioned.dnsRecordId };
     return interrupted(deps, allocation, made);
   }
   return provisioned;

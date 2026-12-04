@@ -2,14 +2,87 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { signJwt } from "@runnerbox/connect/jwt";
 import { CONNECT_TYP, environmentAudience } from "@runnerbox/contracts";
+import type { D1Like, D1Statement } from "./store.ts";
 import { hostnameFor, ISSUER, setUp } from "./testing/organizationRelay.ts";
+import { sqliteD1 } from "./testing/sqliteD1.ts";
 
-// An unlink landing while the relay provisions a tunnel: whatever provisioning made after the
-// allocation was taken belongs to nobody, so it's deleted, or left for the sweep, and the caller
-// gets 409 rather than a connector token.
+// An unlink, or another link of the same machine, landing while the relay provisions a tunnel:
+// whatever provisioning made after the allocation was taken belongs to nobody, so it's deleted, or
+// left for the sweep, and the caller gets 409 rather than a connector token. And what provisioning
+// made before a failure is recorded, so the next attempt reuses it and a teardown deletes it.
 
 const key = { ownerId: "user_dave", environmentId: "env-own" };
 const ORIGIN = { localHttpHost: "127.0.0.1", localHttpPort: 4518 };
+
+// Links `environmentId` with the same machine key each time, as `serve` retrying a link does.
+async function relinker(relay: Awaited<ReturnType<typeof setUp>>, environmentId: string) {
+  const machineKey = await relay.machines.add(environmentId);
+  return async () => {
+    const challenge = await relay.call("token-dave", "POST", "/v1/link/challenge");
+    return relay.call("token-dave", "POST", "/v1/link", { proof: await relay.linkProof(machineKey, environmentId, challenge.body.challenge) });
+  };
+}
+
+// D1 that holds each of the first `count` statements matching `pattern`, once run, until all of
+// them have run: two requests' statements land between each other's, as on a busy Worker.
+function interleaving(db: D1Like, pattern: RegExp, count: number): D1Like {
+  let arrived = 0;
+  let open = () => {};
+  const allArrived = new Promise<void>((resolve) => (open = resolve));
+  const gate = async (sql: string) => {
+    if (!pattern.test(sql) || arrived >= count) return;
+    if (++arrived === count) open();
+    await allArrived;
+  };
+  const inner = new WeakMap<D1Statement, D1Statement>();
+  const wrap = (statement: D1Statement, sql: string): D1Statement => {
+    const wrapped: D1Statement = {
+      bind: (...values) => wrap(statement.bind(...values), sql),
+      first: async <T>() => {
+        const row = await statement.first<T>();
+        await gate(sql);
+        return row;
+      },
+      run: async () => {
+        const result = await statement.run();
+        await gate(sql);
+        return result;
+      },
+      all: <T>() => statement.all<T>(),
+    };
+    inner.set(wrapped, statement);
+    return wrapped;
+  };
+  return { prepare: (sql) => wrap(db.prepare(sql), sql), batch: (statements) => db.batch(statements.map((each) => inner.get(each) ?? each)) };
+}
+
+test("two first links of one machine at once: one gets the tunnel, the other 409, and nothing is left untracked", async () => {
+  const relay = await setUp({ db: interleaving(sqliteD1(), /^\s*INSERT INTO allocations/, 2) });
+  const relink = await relinker(relay, "env-own");
+  const answers = await Promise.all([relink(), relink()]);
+  assert.deepEqual(answers.map((each) => each.status).toSorted(), [200, 409]);
+  assert.ok(answers.some((each) => each.body.error === "provisioning_interrupted"));
+  const allocation = await relay.store.allocation(key);
+  assert.deepEqual([[...relay.tunnels.tunnels.keys()], [...relay.tunnels.records.keys()]], [[allocation?.tunnel_id], [allocation?.dns_record_id]]);
+});
+
+test("a DNS record made before the connector token request failed is recorded: the next link reuses it, and an unlink deletes it", async () => {
+  const relay = await setUp();
+  const relink = await relinker(relay, "env-own");
+  relay.tunnels.hooks.failTokens = 1;
+  assert.deepEqual((await relink()).body, { error: "tunnel_provisioning_failed" });
+  assert.equal((await relay.store.allocation(key))?.dns_record_id, "dns-tunnel-1");
+  const linked = await relink();
+  assert.equal(linked.status, 200, "not refused as a second record for the hostname");
+  assert.deepEqual([[...relay.tunnels.tunnels.keys()], [...relay.tunnels.records.keys()]], [["tunnel-1"], ["dns-tunnel-1"]]);
+
+  const other = await setUp();
+  const linkOther = await relinker(other, "env-own");
+  other.tunnels.hooks.failTokens = 1;
+  assert.equal((await linkOther()).status, 502);
+  assert.deepEqual((await other.call("token-dave", "POST", "/v1/environments/env-own/unlink")).body, { ok: true });
+  assert.deepEqual([other.tunnels.tunnels.size, other.tunnels.records.size], [0, 0]);
+});
 
 test("an unlink before the tunnel is made: the link answers 409, and the tunnel and DNS record made after are deleted", async () => {
   const { link, call, store, tunnels } = await setUp();
