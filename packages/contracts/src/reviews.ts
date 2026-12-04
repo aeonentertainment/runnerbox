@@ -131,7 +131,8 @@ export const Review = Schema.Struct({
   // or GitHub refused the one it gave.
   botProblem: Schema.optionalKey(Schema.String),
   // Its comment waits for a bot pass: the pull request's summary is the App's, and the owner's
-  // sign-in doesn't post over it. It's posted, as the App, once the relay gives one.
+  // sign-in doesn't post over it while the relay fails. It's posted as the App once the relay gives
+  // one, or under the owner's sign-in once the owner turns the relay's GitHub access off or unlinks.
   commentWaits: Schema.optionalKey(Schema.Literal(true)),
 });
 export type Review = typeof Review.Type;

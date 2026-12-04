@@ -149,8 +149,8 @@ const make = Effect.gen(function* () {
     });
 
   const COULD_NOT_POST_INLINE = "This review's comments on the changed lines couldn't be posted. The next review tries again.";
-  const WAITS_FOR_RELAY = "Not posted yet: the summary on this pull request is the App's, and the linked relay gave no bot pass. It's posted as the App once one comes.";
-  const OLD_REMAINS = "The earlier summary, under the owner's name, couldn't be deleted, so it's still on the pull request.";
+  const WAITS_FOR_RELAY = "Not posted yet: the summary on this pull request is the App's, and the linked relay gave no bot pass. It's posted as the App once one comes, or under the owner's name if the relay's GitHub access is turned off.";
+  const oldRemains = (holder: "bot" | "owner") => `The earlier summary, ${holder === "bot" ? "posted as the App" : "under the owner's name"}, couldn't be deleted, so it's still on the pull request.`;
 
   // Leaves each finding on the lines it points at, as one GitHub review, when the diff shows them.
   // A finding an earlier review of this pull request already left there isn't left again.
@@ -177,13 +177,15 @@ const make = Effect.gen(function* () {
   // Leaves the finished review on its pull request as one comment: the comment the pull request's
   // last posted review left is rewritten, so a pull request holds one, and a new one is made when
   // there's none or it was deleted. A review that can't be posted is still done, and says why.
-  // Who posts it is PostingCredential's choice, with one rule on top: a pull request's summary moves
-  // from the owner to the App at most once and never back, since each move is a new comment that
-  // notifies everyone watching. On a move the App's comment is made first, then the owner's deleted
-  // with the owner's sign-in; one that can't be deleted stays, and the review says so. When the App
-  // holds the summary and has no pass, nothing is posted under the owner's name: the review waits for
-  // the relay (`commentWaits`) and `repost` posts it once a pass comes. A pass GitHub refuses is
-  // dropped, and the owner posts instead unless the App holds the summary.
+  // Who posts it is PostingCredential's choice, with one rule on top: the relay or GitHub failing on
+  // its own never moves a pull request's summary back from the App to the owner, so a flaky relay
+  // can't flap it, since each move is a new comment that notifies everyone watching. Only the owner's
+  // setting moves it back: unlinking, or turning the relay's GitHub access off. A move makes the new
+  // comment first, then deletes the old one with the owner's sign-in, once; one that can't be deleted
+  // stays, and the review says so. When the App holds the summary and has no pass, nothing is posted
+  // under the owner's name: the review waits for the relay (`commentWaits`) and `repost` posts it once
+  // a pass comes, or the owner's setting changes. A pass GitHub refuses is dropped, and the owner
+  // posts instead unless the App holds the summary.
   const postComments = Effect.fn("ReviewRuns.postComments")(function* (run: Run, ownerToken: string, lines: ReturnType<typeof commentableLines>, rules: ReviewRules) {
     const { repo, number } = run.review;
     // Building the comment is the one step here that runs over the reviewer's own words, so
@@ -209,14 +211,14 @@ const make = Effect.gen(function* () {
       });
 
     let poster = yield* credential.of(repo, ownerToken);
-    if (holder === "bot" && poster.by === "owner") return waits(poster);
+    if (holder === "bot" && poster.by === "owner" && !poster.chosen) return waits(poster);
     let reply: GitHubReply;
     let note: string | null = null;
-    if (holder === "owner" && poster.by === "bot") {
+    if (holder !== null && holder !== poster.by) {
       reply = yield* create(poster.token);
       if (reply.kind === "ok") {
         const removed = earlier === undefined ? null : yield* Effect.promise(() => githubRequest(config.apiBase, "DELETE", `repos/${repo}/issues/comments/${earlier.id}`, ownerToken));
-        if (removed !== null && removed.kind !== "ok" && !(removed.kind === "refused" && removed.status === 404)) note = OLD_REMAINS;
+        if (removed !== null && removed.kind !== "ok" && !(removed.kind === "refused" && removed.status === 404)) note = oldRemains(holder);
       }
     } else {
       reply = yield* place(poster.token);
@@ -408,10 +410,11 @@ const make = Effect.gen(function* () {
 
   const running = (repo: string, number: number) => Effect.sync(() => runs.has(keyOf(repo, number)));
 
-  // Only the newest review is posted, so an older one never replaces a newer comment. It holds the
-  // pull request's place in `runs` while it posts, so a review can't start and post beside it. Its
-  // findings go on their lines when the pull request's diff still shows them. One that still can't
-  // be posted keeps waiting, and the next pass tries again.
+  // Posted as the App once a pass comes, or under the owner's sign-in once the owner unlinks or turns
+  // the relay's GitHub access off. Only the newest review is posted, so an older one never replaces
+  // a newer comment. It holds the pull request's place in `runs` while it posts, so a review can't
+  // start and post beside it. Its findings go on their lines when the pull request's diff still
+  // shows them. One that still can't be posted keeps waiting, and the next pass tries again.
   const repost = (repo: string, number: number) =>
     Effect.gen(function* () {
       const newest = (yield* store.list(repo, number)).toSorted((a, b) => b.startedAt.localeCompare(a.startedAt))[0];
@@ -419,7 +422,9 @@ const make = Effect.gen(function* () {
       const settings = yield* reviews.settings;
       const reached = yield* reach;
       if (reached === null || !settings.post.includes(repo)) return null;
-      if ((yield* credential.of(repo, reached.token)).by === "owner") return null;
+      // Still no pass, and nothing the owner changed: it keeps waiting.
+      const poster = yield* credential.of(repo, reached.token);
+      if (poster.by === "owner" && !poster.chosen) return null;
       const key = keyOf(repo, number);
       const { commentWaits: _waits, commentProblem: _problem, botProblem: _why, ...rest } = newest;
       const run: Run = { review: rest, stopped: false, checked: null };

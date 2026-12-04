@@ -7,6 +7,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import type { GitHubReply } from "../github/githubRequest.ts";
 import * as RelayGitHub from "../github/RelayGitHub.ts";
+import { QueueConfig } from "../runners/QueueConfig.ts";
 
 // The one place that decides which credential a review's writes to GitHub go out with: its summary
 // comment, its findings on the changed lines and its status. When the owner let the linked relay
@@ -25,6 +26,7 @@ const LET_GO_BEFORE_MS = 5 * 60_000;
 const LONGEST_PASS_MS = 60 * 60_000;
 // After the relay gave no pass, doesn't offer them, or GitHub refused one, the owner's sign-in is
 // used this long before the relay is asked again, so a refusal costs one request in ten minutes.
+// Tests may shorten it (QueueConfig's `askRelayAgainMs`).
 const ASK_AGAIN_MS = 10 * 60_000;
 const SWEEP_EVERY = "10 seconds";
 // The installation token, before it goes in a header.
@@ -32,8 +34,10 @@ const PASS_TOKEN = /^[\x21-\x7e]{1,1024}$/;
 const isRepositoryName = Schema.is(GitHubRepositoryName);
 
 // `fallback` says why the owner's sign-in was used when the bot was to post: the relay offers
-// passes but gave none, or GitHub refused the one it gave.
-export type Poster = { readonly by: "bot" | "owner"; readonly token: string; readonly fallback: string | null };
+// passes but gave none, or GitHub refused the one it gave. `chosen` is true when the owner's own
+// setup rules the relay out: the machine isn't linked, or the owner turned its GitHub access off.
+// That's a change of who posts, unlike a relay or GitHub failing on its own.
+export type Poster = { readonly by: "bot" | "owner"; readonly token: string; readonly fallback: string | null; readonly chosen: boolean };
 
 // GitHub's answer to a token it won't take for this, or a token without the permission.
 export const refusesToken = (reply: GitHubReply) => (reply.kind === "refused" && reply.status === 401) || (reply.kind === "error" && reply.status === 403);
@@ -55,6 +59,7 @@ export class PostingCredential extends Context.Service<
 
 const make = Effect.gen(function* () {
   const relayGitHub = yield* RelayGitHub.RelayGitHub;
+  const askAgainMs = (yield* QueueConfig).timing.askRelayAgainMs ?? ASK_AGAIN_MS;
   const lock = yield* Semaphore.make(1);
   // The relay and account the held passes were given for, by RelayTarget's `key`.
   let heldFor: string | null = null;
@@ -65,7 +70,8 @@ const make = Effect.gen(function* () {
     passes.clear();
     without.clear();
   };
-  const owner = (ownerToken: string, fallback: string | null): Poster => ({ by: "owner", token: ownerToken, fallback });
+  const owner = (ownerToken: string, fallback: string | null, chosen = false): Poster => ({ by: "owner", token: ownerToken, fallback, chosen });
+  const bot = (token: string): Poster => ({ by: "bot", token, fallback: null, chosen: false });
 
   // A pass for `repo`, or why there's none: null when the relay doesn't offer them, which isn't a
   // fallback but the normal case without the bot.
@@ -89,16 +95,17 @@ const make = Effect.gen(function* () {
     lock.withPermits(1)(
       Effect.gen(function* () {
         const target = yield* relayGitHub.target;
-        if (target === null || !isRepositoryName(repo)) {
-          if (target === null) drop();
-          return owner(ownerToken, null);
+        if (target === null) {
+          drop();
+          return owner(ownerToken, null, true);
         }
+        if (!isRepositoryName(repo)) return owner(ownerToken, null);
         if (heldFor !== target.key) drop();
         heldFor = target.key;
         const name = repo.toLowerCase();
         const now = yield* Clock.currentTimeMillis;
         const held = passes.get(name);
-        if (held !== undefined && held.until > now) return { by: "bot", token: held.token, fallback: null } satisfies Poster;
+        if (held !== undefined && held.until > now) return bot(held.token);
         passes.delete(name);
         const waiting = without.get(name);
         if (waiting !== undefined && waiting.until > now) return owner(ownerToken, waiting.fallback);
@@ -106,11 +113,11 @@ const make = Effect.gen(function* () {
         if (got.kind === "pass") {
           without.delete(name);
           passes.set(name, { token: got.token, until: got.until });
-          return { by: "bot", token: got.token, fallback: null } satisfies Poster;
+          return bot(got.token);
         }
         const fallback = got.code === null ? null : `The linked relay gave no bot pass for this repository (${RelayGitHub.loggable(got.code)}), so this was posted under the owner's GitHub sign-in.`;
         if (got.code !== null) yield* Effect.logWarning(`Bot passes: the relay gave none (${RelayGitHub.loggable(got.code)}); posting under the owner's sign-in.`);
-        without.set(name, { until: (yield* Clock.currentTimeMillis) + ASK_AGAIN_MS, fallback });
+        without.set(name, { until: (yield* Clock.currentTimeMillis) + askAgainMs, fallback });
         return owner(ownerToken, fallback);
       }),
     );
@@ -122,7 +129,7 @@ const make = Effect.gen(function* () {
           Effect.gen(function* () {
             const name = repo.toLowerCase();
             if (passes.get(name)?.token === poster.token) passes.delete(name);
-            without.set(name, { until: (yield* Clock.currentTimeMillis) + ASK_AGAIN_MS, fallback: "GitHub refused the bot pass the linked relay gave for this repository, so this was posted under the owner's GitHub sign-in." });
+            without.set(name, { until: (yield* Clock.currentTimeMillis) + askAgainMs, fallback: "GitHub refused the bot pass the linked relay gave for this repository, so this was posted under the owner's GitHub sign-in." });
             yield* Effect.logWarning("Bot passes: GitHub refused a pass; posting under the owner's sign-in.");
           }),
         );

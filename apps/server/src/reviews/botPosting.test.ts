@@ -80,13 +80,16 @@ function captureLog() {
   return { text: () => written.join(""), restore: () => streams.forEach((stream, index) => void (stream.write = originals[index] as typeof stream.write)) };
 }
 
+// A file gone before it's read was a temporary one the server renamed into place, read under its own name.
 async function filesUnder(dir: string): Promise<string> {
   const entries = await readdir(dir, { recursive: true, withFileTypes: true });
-  const texts = await Promise.all(entries.filter((entry) => entry.isFile()).map((entry) => readFile(join(entry.parentPath, entry.name), "latin1")));
+  const read = (path: string) => readFile(path, "latin1").catch((error: unknown) => (error instanceof Error && "code" in error && error.code === "ENOENT" ? "" : Promise.reject(error)));
+  const texts = await Promise.all(entries.filter((entry) => entry.isFile()).map((entry) => read(join(entry.parentPath, entry.name))));
   return texts.join("\n");
 }
 
-async function start() {
+// `askRelayAgainMs` shortens how long a repository goes without a pass after none came.
+async function start(askRelayAgainMs?: number) {
   const root = await mkdtemp(join(tmpdir(), "runnerbox-bot-test-"));
   const code = makeReviewFixture(root);
   const github = await fakeGitHub(code);
@@ -97,7 +100,7 @@ async function start() {
     await writeGitHubSession(stateDir);
     await relay.linkTo(stateDir, { relayChecksGitHubAccess: true });
   };
-  const server = await startTestServer({ provider, prepare, queue: { apiBase: github.apiBase, gitBase: code.gitBase, app: TEST_APP, reportEnvPath: "/nonexistent/report.env", timing: TIMING } });
+  const server = await startTestServer({ provider, prepare, queue: { apiBase: github.apiBase, gitBase: code.gitBase, app: TEST_APP, reportEnvPath: "/nonexistent/report.env", timing: { ...TIMING, ...(askRelayAgainMs === undefined ? {} : { askRelayAgainMs }) } } });
   const session = async <A, E>(scopes: ReadonlyArray<AuthScope>, use: (client: Effect.Success<ReturnType<typeof openSession>>["client"]) => Effect.Effect<A, E>) => {
     const { code: pairing } = await server.createPairingCode(scopes);
     const { token } = await Effect.runPromise(pairWithCode(server.baseUrl, pairing, "app"));
@@ -105,6 +108,10 @@ async function start() {
   };
   await session(ALL_SCOPES, (client) => client["reviews.setRepo"]({ repo: "owner/name", review: true }));
   await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+  const newest = async () => {
+    const read = await session(["history:read"], (client) => client["reviews.read"]({ repo: "owner/name", number: 7 }));
+    return Exit.isSuccess(read) ? read.value.reviews[0] : undefined;
+  };
   // Starts a review of pull request 7 and returns it once it says how posting went.
   const posted = async (): Promise<Review> => {
     const started = await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
@@ -120,7 +127,7 @@ async function start() {
   const consent = (on: boolean) => Effect.runPromise(server.cloudLink.setRelayChecksGitHubAccess(on));
   // What GitHub was asked to write since `from`, by whom, to which comment or status.
   const writesSince = (from: number) => github.writes().slice(from).map(({ method, path, by }) => `${by} ${method} ${path.replace(/[0-9a-f]{40}/, "<sha>").replace("/repos/owner/name/", "")}`);
-  return { github, relay, server, session, posted, consent, writesSince, close: () => Promise.all([server.close(), github.close(), relay.close(), rm(root, { recursive: true, force: true })]) };
+  return { github, relay, server, session, newest, posted, consent, writesSince, close: () => Promise.all([server.close(), github.close(), relay.close(), rm(root, { recursive: true, force: true })]) };
 }
 
 test("a review posts its comment, findings and status with a bot pass for its repository, reads with the owner's sign-in, and the pass is never written down or logged", async () => {
@@ -171,8 +178,10 @@ test("when the relay gives no pass, the owner's sign-in posts, the review says w
   }
 });
 
-test("over a flaky relay, a pull request's summary moves from the owner to the App once and never back, and a review that waits for a pass is posted once one comes", async () => {
-  const { github, relay, server, posted, consent, writesSince, close } = await start();
+test("over a flaky relay, a pull request's summary moves from the owner to the App once and never back, and a review that waits for a pass is posted as the App once one comes", async () => {
+  const AGAIN_MS = 1500;
+  const { github, relay, server, posted, consent, writesSince, close } = await start(AGAIN_MS);
+  const afterTheWait = () => new Promise((resolve) => setTimeout(resolve, AGAIN_MS + 200));
   try {
     // Without the consent, the owner posts. That's no fallback, so the review says nothing of it.
     await consent(false);
@@ -199,22 +208,61 @@ test("over a flaky relay, a pull request's summary moves from the owner to the A
     assert.ok(!sent.some((each) => each.includes("pulls/7/reviews")), "nor findings");
     assert.equal(sent.filter((each) => each === "owner POST statuses/<sha>").length, 2, "the status is set pending, then settled");
 
-    // Taking the consent back, or unlinking, posts nothing under the owner's name either, and asks the relay nothing.
+    // Then the relay refuses passes: still waiting, still nothing under the owner's name.
     github.script.refusePasses = false;
-    await consent(false);
-    const asked = relay.asked.length;
+    relay.script.refusePass = { status: 502, error: "github_unavailable" };
+    await afterTheWait();
+    from = github.writes().length;
     assert.equal((await posted()).commentWaits, true);
-    assert.equal(relay.asked.length, asked);
+    assert.ok(!writesSince(from).some((each) => each.includes("comments")));
 
     // Once a pass can be had again, the pass over open pull requests posts the newest review as the
     // App, rewriting its summary, and the status links to it.
-    await consent(true);
+    relay.script.refusePass = null;
+    await afterTheWait();
     from = github.writes().length;
     await server.checkReviews();
     const comments = writesSince(from).filter((each) => each.includes("comments") || each.includes("statuses"));
     assert.deepEqual(comments, ["bot PATCH issues/comments/901", "bot POST statuses/<sha>"]);
     assert.deepEqual([...github.comments], [[901, { by: "bot" }]]);
     assert.equal(github.writes().filter(({ method }) => method === "DELETE").length, 1);
+  } finally {
+    await close();
+  }
+});
+
+test("turning the relay's GitHub access off moves the App's summary back to the owner once, a waiting review included, and turning it on moves it to the App once", async () => {
+  const { github, server, newest, posted, consent, writesSince, close } = await start();
+  const commentWrites = (from: number) => writesSince(from).filter((each) => each.includes("comments"));
+  try {
+    assert.deepEqual((await posted()).comment?.id, 900);
+    github.script.refusePasses = true;
+    assert.equal((await posted()).commentWaits, true);
+
+    // Off: the waiting review is posted under the owner's sign-in at the next pass, and the App's
+    // summary is deleted once. It can't be, so it stays and the review says so.
+    github.script.refusePasses = false;
+    github.script.refuseDeletes = true;
+    await consent(false);
+    let from = github.writes().length;
+    await server.checkReviews();
+    assert.deepEqual(commentWrites(from), ["owner POST issues/7/comments", "owner DELETE issues/comments/900"]);
+    const back = await newest();
+    assert.deepEqual([back?.postedAs, back?.comment?.id, back?.commentWaits], ["owner", 901, undefined]);
+    assert.match(back?.commentProblem ?? "", /The earlier summary, posted as the App, couldn't be deleted/);
+
+    // The next review rewrites the owner's summary and doesn't try the delete again.
+    from = github.writes().length;
+    const owner = await posted();
+    assert.deepEqual([owner.postedAs, owner.comment?.id, owner.commentProblem], ["owner", 901, undefined]);
+    assert.deepEqual(commentWrites(from), ["owner PATCH issues/comments/901"]);
+
+    // On again: the App makes a new summary and the owner's goes, once; the next review rewrites it.
+    github.script.refuseDeletes = false;
+    await consent(true);
+    from = github.writes().length;
+    assert.deepEqual([(await posted()).postedAs, (await posted()).comment?.id], ["bot", 902]);
+    assert.deepEqual(commentWrites(from), ["bot POST issues/7/comments", "owner DELETE issues/comments/901", "bot PATCH issues/comments/902"]);
   } finally {
     await close();
   }
