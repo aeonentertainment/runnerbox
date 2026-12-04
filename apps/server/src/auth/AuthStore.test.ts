@@ -128,7 +128,7 @@ test("a full session paired before threads, reproduce, changes or review setting
           // It can hand threads on, since it now holds them.
           delegated: (yield* store.delegatePairingCode(fullSession, ["history:read", "threads:operate"])).scopes,
           narrowDelegates: yield* Effect.flip(store.delegatePairingCode((yield* store.authenticate("rbx_narrow", "client"))!, ["threads:operate"])),
-          // A Connect credential asks for a key-bound code, which still buys only reading.
+          // A Connect credential asks for a key-bound code, which buys at most a Connect admin's scopes.
           bound: (yield* store.createPairingCode(ALL_SCOPES, { proofKeyThumbprint: "key-2" })).scopes,
         };
       }).pipe(Effect.provide(AuthStore.layer.pipe(Layer.provideMerge(ServerPaths.layer(stateDir)), Layer.provideMerge(NodeServices.layer)))),
@@ -141,7 +141,7 @@ test("a full session paired before threads, reproduce, changes or review setting
     assert.deepEqual(outcome.connect, full);
     assert.deepEqual(outcome.delegated, ["history:read", "threads:operate"]);
     assert.equal(outcome.narrowDelegates._tag === "AccessError" && outcome.narrowDelegates.reason, "scope_not_held");
-    assert.deepEqual(outcome.bound, ["history:read", "runners:read"]);
+    assert.deepEqual(outcome.bound, ["history:read", "runners:read", "reviews:configure"]);
     const stored = JSON.parse(await readFile(join(stateDir, ".server", "auth.json"), "utf8")) as { sessions: { id: string; scopes: string[] }[] };
     assert.deepEqual(stored.sessions.find((entry) => entry.id === "full")?.scopes, full, "an older server reads the same scopes");
   } finally {

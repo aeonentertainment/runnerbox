@@ -213,9 +213,10 @@ export type NotifyProofPayload = typeof NotifyProofPayload.Type;
 
 // Signed by the relay, POSTed to `/api/connect/revoke` as a SignedRequest: "end the sessions
 // member `sub` holds through `owner`", after Clerk says they left the organization or changed role.
-// The machine ends only sessions created at or before `changedAt`, when the relay learned of the
-// change, so a late or repeated revoke can't end a session minted after it with the new role. It
-// can only remove sessions. Short-lived, and its `jti` is used once.
+// The machine ends only sessions whose mint request's `iat` is at or before `changedAt`, when the
+// relay learned of the change, so both times are the relay's clock and a late or repeated revoke
+// can't end a session minted after it with the new role. It can only remove sessions.
+// Short-lived, and its `jti` is used once.
 export const RevokeProofPayload = Schema.Struct({
   ...Registered,
   environmentId: Schema.String,

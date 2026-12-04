@@ -119,7 +119,9 @@ export const layerCore = (input: ServicesInput) =>
     Layer.provideMerge(Inbox.layer.pipe(Layer.provideMerge(InboxState.layer))),
     Layer.provideMerge(MachineSetup.layer),
     Layer.provideMerge(RegistrarSocket.layer.pipe(Layer.provideMerge(RunnerRegistrar.layer))),
-    Layer.provideMerge(Layer.mergeAll(JobHistory.layer, DailyTotals.layer, LauncherLogs.layer, RunnersExplained.layer, DailyHealth.layer, CloudLink.layer, Layer.mergeAll(Reviews.layer.pipe(Layer.provide(PullChecks.layer)), MoveCi.layer, JobLogs.layer, Reruns.layer, RunnerQueue.layer).pipe(Layer.provideMerge(GitHub.layer), Layer.provideMerge(GitHubSignIn.layer)), ReviewBot.layer)),
+    Layer.provideMerge(Layer.mergeAll(JobHistory.layer, DailyTotals.layer, LauncherLogs.layer, RunnersExplained.layer, DailyHealth.layer, Layer.mergeAll(Reviews.layer.pipe(Layer.provide(PullChecks.layer)), MoveCi.layer, JobLogs.layer, Reruns.layer, RunnerQueue.layer).pipe(Layer.provideMerge(GitHub.layer), Layer.provideMerge(GitHubSignIn.layer)), ReviewBot.layer)),
+    // Turning reviews on through Connect reads the link's approved accounts, so it sits below Reviews.
+    Layer.provideMerge(CloudLink.layer),
     // Below the inbox, which shows the fix a rule proposed for an item.
     Layer.provideMerge(Proposals.layer.pipe(Layer.provideMerge(UpSocket.layer))),
     Layer.provideMerge(Layer.mergeAll(StateLogs.layer, RunnerState.layer, ReviewStore.layer, ReviewStatus.layer)),

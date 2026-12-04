@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { rm } from "node:fs/promises";
 import { after, before, test } from "node:test";
 import { issueTicket, pairWithCode } from "@runnerbox/client-runtime";
 import { createProof, createProofKey } from "@runnerbox/connect/dpop";
 import * as Effect from "effect/Effect";
+import { TEST_GRANT, writeTestLink } from "../testing/connectGrant.ts";
 import { startTestServer } from "../testing/testServer.ts";
 
 // The tunnel-facing listener, which only cloudflared points at, accepts key-bound Connect
@@ -61,12 +63,19 @@ test("the relay's endpoints refuse a request from a browser page, and answer one
   }
 });
 
-test("a key-bound credential and its session work through the tunnel, with that key only", async () => {
-  const key = await createProofKey();
-  const prove = (request: { method: string; url: string }) => createProof(key, request);
-  const { code } = await Effect.runPromise(server.auth.createPairingCode(["history:read", "runners:read", "access:write"], { proofKeyThumbprint: key.thumbprint }));
-  const paired = await Effect.runPromise(pairWithCode(server.tunnelBaseUrl, code, "connect", prove));
-  assert.deepEqual(paired.scopes, ["history:read", "runners:read"]);
-  assert.equal(await reason(issueTicket(server.tunnelBaseUrl, paired.token, prove)), "ok");
-  assert.equal(await reason(issueTicket(server.tunnelBaseUrl, paired.token)), "unauthorized");
+test("a key-bound credential and its session work through the tunnel, with that key only, while linked", async () => {
+  const link = await writeTestLink(server.stateDir);
+  try {
+    const key = await createProofKey();
+    const prove = (request: { method: string; url: string }) => createProof(key, request);
+    const { code } = await Effect.runPromise(server.auth.createPairingCode(["history:read", "runners:read", "access:write"], { proofKeyThumbprint: key.thumbprint, connect: TEST_GRANT }));
+    const paired = await Effect.runPromise(pairWithCode(server.tunnelBaseUrl, code, "connect", prove));
+    assert.deepEqual(paired.scopes, ["history:read", "runners:read"]);
+    assert.equal(await reason(issueTicket(server.tunnelBaseUrl, paired.token, prove)), "ok");
+    assert.equal(await reason(issueTicket(server.tunnelBaseUrl, paired.token)), "unauthorized");
+    await rm(link);
+    assert.equal(await reason(issueTicket(server.tunnelBaseUrl, paired.token, prove)), "unauthorized");
+  } finally {
+    await rm(link, { force: true });
+  }
 });

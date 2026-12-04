@@ -9,6 +9,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import type { Session } from "../auth/AuthStore.ts";
 import { writeFileAtomic } from "../config/atomicWrite.ts";
 import * as ServerPaths from "../config/ServerPaths.ts";
 import * as Reviews from "./Reviews.ts";
@@ -20,6 +21,7 @@ const decodeFile = Schema.decodeUnknownEffect(Schema.fromJsonString(MemoryFile))
 const NONE: MemoryFile = { v: 1, repos: {} };
 // GitHub's longest owner (39) and repository (100) names, with the slash.
 const MAX_REPO_NAME = 140;
+type Caller = Pick<Session, "proofKeyThumbprint">;
 
 export class ReviewMemory extends Context.Service<
   ReviewMemory,
@@ -27,8 +29,9 @@ export class ReviewMemory extends Context.Service<
     readonly all: Effect.Effect<ReadonlyArray<RepoMemory>, ReviewError>;
     // The rules a review of `repo` is told, oldest first.
     readonly rulesOf: (repo: string) => Effect.Effect<ReadonlyArray<string>, ReviewError>;
-    readonly remember: (repo: string, text: string) => Effect.Effect<ReadonlyArray<RepoMemory>, ReviewError>;
-    readonly forget: (repo: string, id: string) => Effect.Effect<ReadonlyArray<RepoMemory>, ReviewError>;
+    // Through Connect, both need the repository's account approved for it (Reviews.approved).
+    readonly remember: (repo: string, text: string, caller: Caller) => Effect.Effect<ReadonlyArray<RepoMemory>, ReviewError>;
+    readonly forget: (repo: string, id: string, caller: Caller) => Effect.Effect<ReadonlyArray<RepoMemory>, ReviewError>;
   }
 >()("runnerbox/server/reviews/ReviewMemory") {}
 
@@ -58,7 +61,8 @@ const make = Effect.gen(function* () {
 
   // Only a repository with reviews on, so the file holds rules for repositories the owner chose,
   // not any name a client sends.
-  const remember = Effect.fn("ReviewMemory.remember")(function* (repo: string, text: string) {
+  const remember = Effect.fn("ReviewMemory.remember")(function* (repo: string, text: string, caller: Caller) {
+    yield* reviews.approved(repo, caller);
     if (repo.length > MAX_REPO_NAME || !(yield* reviews.settings).repos.includes(repo)) return yield* new ReviewError({ reason: "reviews_off" });
     const addedAt = new Date(yield* Clock.currentTimeMillis).toISOString();
     return yield* change((file) => {
@@ -68,7 +72,8 @@ const make = Effect.gen(function* () {
     });
   });
 
-  const forget = Effect.fn("ReviewMemory.forget")(function* (repo: string, id: string) {
+  const forget = Effect.fn("ReviewMemory.forget")(function* (repo: string, id: string, caller: Caller) {
+    yield* reviews.approved(repo, caller);
     return yield* change((file) => Effect.succeed({ ...file, repos: { ...file.repos, [repo]: (file.repos[repo] ?? []).filter((rule) => rule.id !== id) } }));
   });
 

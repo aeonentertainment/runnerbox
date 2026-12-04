@@ -10,6 +10,8 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import { type Session, viaConnect } from "../auth/AuthStore.ts";
+import * as CloudLink from "../cloud/CloudLink.ts";
 import { writeFileAtomic } from "../config/atomicWrite.ts";
 import * as ServerPaths from "../config/ServerPaths.ts";
 import * as GitHub from "../github/GitHub.ts";
@@ -47,6 +49,13 @@ export const PULLS_FRESH_MS = 20_000;
 type Looked = { readonly at: number; readonly repos: string; readonly pulls: ReadonlyArray<ListedPull>; readonly problem: string | null };
 
 export type May = { readonly configure: boolean; readonly review: boolean };
+type Caller = Pick<Session, "proofKeyThumbprint">;
+
+// GitHub account names are case-insensitive.
+const inAccounts = (accounts: ReadonlyArray<string>, repo: string) => {
+  const account = repo.split("/")[0]?.toLowerCase();
+  return accounts.some((login) => login.toLowerCase() === account);
+};
 
 // A review can't go on without the sign-in, whatever kept it from being read.
 export const withoutGitHub = (error: GitHubError) => new ReviewError({ reason: error.reason === "unreadable" ? "unreadable" : error.reason === "github_unreachable" ? "github_unreachable" : "not_connected" });
@@ -56,11 +65,16 @@ export class Reviews extends Context.Service<
   {
     // `may` is what the asking session may do, which every view says back.
     readonly status: (may: May) => Effect.Effect<ReviewsView, ReviewError>;
-    readonly setRepo: (repo: string, review: boolean, may: May) => Effect.Effect<ReviewsView, ReviewError>;
+    // Through Connect, every write that names a repository needs its account on the owner's approved
+    // list; `approved` is that check, for writes kept elsewhere.
+    readonly approved: (repo: string, caller: Caller) => Effect.Effect<void, ReviewError>;
+    readonly setRepo: (repo: string, review: boolean, may: May, caller: Caller) => Effect.Effect<ReviewsView, ReviewError>;
     // Whether a repository's finished reviews are posted on their pull requests. Only one with reviews on can be.
-    readonly setPost: (repo: string, post: boolean, may: May) => Effect.Effect<ReviewsView, ReviewError>;
+    readonly setPost: (repo: string, post: boolean, may: May, caller: Caller) => Effect.Effect<ReviewsView, ReviewError>;
     readonly setModel: (model: string, may: May) => Effect.Effect<ReviewsView, ReviewError>;
-    readonly setRules: (rules: ReviewRules, may: May) => Effect.Effect<ReviewsView, ReviewError>;
+    // Rules reach every repository with reviews on, so through Connect they change only while each
+    // of those is in an approved account.
+    readonly setRules: (rules: ReviewRules, may: May, caller: Caller) => Effect.Effect<ReviewsView, ReviewError>;
     readonly setLimits: (limits: ReviewLimits, may: May) => Effect.Effect<ReviewsView, ReviewError>;
     // What a review starts from: the repositories with reviews on, the ones that post, the model, the owner's rules and limits.
     readonly settings: Effect.Effect<{ readonly repos: ReadonlyArray<string>; readonly post: ReadonlyArray<string>; readonly model: string; readonly rules: ReviewRules; readonly limits: ReviewLimits }, ReviewError>;
@@ -87,6 +101,7 @@ const make = Effect.gen(function* () {
   const reach = github.reach.pipe(Effect.mapError(withoutGitHub));
   const store = yield* ReviewStore.ReviewStore;
   const checks = yield* PullChecks.PullChecks;
+  const cloud = yield* CloudLink.CloudLink;
   const reader = createGitHubReader(apiBase);
   const path = join(serverDir, "reviews.json");
   const unreadable = () => new ReviewError({ reason: "unreadable" });
@@ -181,7 +196,15 @@ const make = Effect.gen(function* () {
     };
   });
 
-  const setRepo = Effect.fn("Reviews.setRepo")(function* (repo: string, review: boolean, may: May) {
+  // A relay that mints admin sessions reaches no repository past the accounts the owner approved:
+  // not to turn reviews on or off, post, or change what its reviewer remembers.
+  const approvedAccounts = cloud.policy.pipe(Effect.map((policy) => policy.githubAccounts), Effect.mapError(unreadable));
+  const approved = Effect.fn("Reviews.approved")(function* (repo: string, caller: Caller) {
+    if (viaConnect(caller) && !inAccounts(yield* approvedAccounts, repo)) return yield* new ReviewError({ reason: "account_not_approved" });
+  });
+
+  const setRepo = Effect.fn("Reviews.setRepo")(function* (repo: string, review: boolean, may: May, caller: Caller) {
+    yield* approved(repo, caller);
     const reached = yield* reach;
     if (reached === null) return yield* new ReviewError({ reason: "not_connected" });
     // Only a repository the App is installed on can be turned on. Any can be turned off. When
@@ -203,7 +226,8 @@ const make = Effect.gen(function* () {
     return yield* status(may);
   });
 
-  const setPost = Effect.fn("Reviews.setPost")(function* (repo: string, post: boolean, may: May) {
+  const setPost = Effect.fn("Reviews.setPost")(function* (repo: string, post: boolean, may: May, caller: Caller) {
+    yield* approved(repo, caller);
     yield* lock.withPermits(1)(
       Effect.gen(function* () {
         const file = yield* read;
@@ -223,8 +247,15 @@ const make = Effect.gen(function* () {
     return yield* status(may);
   });
 
-  const setRules = Effect.fn("Reviews.setRules")(function* (rules: ReviewRules, may: May) {
-    yield* lock.withPermits(1)(read.pipe(Effect.flatMap((file) => write({ ...file, rules }))));
+  const setRules = Effect.fn("Reviews.setRules")(function* (rules: ReviewRules, may: May, caller: Caller) {
+    const accounts = viaConnect(caller) ? yield* approvedAccounts : null;
+    yield* lock.withPermits(1)(
+      Effect.gen(function* () {
+        const file = yield* read;
+        if (accounts !== null && !file.repos.every((repo) => inAccounts(accounts, repo))) return yield* new ReviewError({ reason: "rules_reach_unapproved" });
+        yield* write({ ...file, rules });
+      }),
+    );
     yield* bump;
     return yield* status(may);
   });
@@ -272,7 +303,7 @@ const make = Effect.gen(function* () {
     return reviewInsights(yield* store.all, yield* Clock.currentTimeMillis, days);
   });
 
-  return Reviews.of({ status, setRepo, setPost, setModel, setRules, setLimits, settings, insights, open, heads, changed: SubscriptionRef.changes(changed) });
+  return Reviews.of({ status, approved, setRepo, setPost, setModel, setRules, setLimits, settings, insights, open, heads, changed: SubscriptionRef.changes(changed) });
 });
 
 export const layer = Layer.effect(Reviews, make);
