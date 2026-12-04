@@ -5,7 +5,9 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import type { GitHubReply } from "../github/githubRequest.ts";
 import * as RelayGitHub from "../github/RelayGitHub.ts";
 import { QueueConfig } from "../runners/QueueConfig.ts";
@@ -20,9 +22,9 @@ import { QueueConfig } from "../runners/QueueConfig.ts";
 // never written to disk or logged, and it's dropped as soon as the link, the consent or the GitHub
 // account changes or can't be read (before any further use, and within 10 seconds otherwise), or
 // GitHub refuses a write made with it.
-// The relay is asked outside any lock, at most once at a time for each repository, so a relay that
-// doesn't answer holds up only the summaries of the repository it was asked about, for 30 seconds
-// at most. A status never waits for it.
+// The relay is asked outside any lock, at most once at a time for each repository and four at a
+// time in all, so a relay that doesn't answer holds up only the summaries of the repositories it was
+// asked about, for 30 seconds at most, waiting for a turn included. A status never waits for it.
 
 // How long before its end a pass is let go, so a write never goes out with one about to expire.
 const LET_GO_BEFORE_MS = 5 * 60_000;
@@ -33,18 +35,22 @@ const LONGEST_PASS_MS = 60 * 60_000;
 // Tests may shorten it (QueueConfig's `askRelayAgainMs`).
 const ASK_AGAIN_MS = 10 * 60_000;
 const ASK_FOR_AT_MOST = "30 seconds";
+const ASKS_AT_ONCE = 4;
 const SWEEP_EVERY = "10 seconds";
 // The installation token, before it goes in a header.
 const PASS_TOKEN = /^[\x21-\x7e]{1,1024}$/;
 const isRepositoryName = Schema.is(GitHubRepositoryName);
 const REFUSED = "GitHub refused the bot pass the linked relay gave for this repository, so this was posted under the owner's GitHub sign-in.";
-const LINK_UNREADABLE = "This machine's link to the relay couldn't be read, so this was posted under the owner's GitHub sign-in.";
+const UNREADABLE = {
+  link_unreadable: "This machine's link to the relay couldn't be read, so this was posted under the owner's GitHub sign-in.",
+  sign_in_unreadable: "This server's GitHub sign-in couldn't be read, so no bot pass was asked for and this was posted under the owner's GitHub sign-in.",
+} as const;
 
 // `fallback` says why the owner's sign-in was used when the bot was to post: the relay offers
-// passes but gave none, GitHub refused the one it gave, or the link couldn't be read. `chosen` is
+// passes but gave none, GitHub refused the one it gave, or the link or sign-in couldn't be read. `chosen` is
 // true when the owner's own setup, read as it is now, rules the relay out: the machine isn't
 // linked, or the owner turned its GitHub access off. That's a change of who posts, unlike a relay
-// or GitHub failing on its own, or a link that can't be read.
+// or GitHub failing on its own, or a link or sign-in that can't be read.
 export type Poster = { readonly by: "bot" | "owner"; readonly token: string; readonly fallback: string | null; readonly chosen: boolean };
 
 // GitHub's answer to a pass it won't take for this: a token it doesn't know (401), one without the
@@ -79,6 +85,7 @@ const make = Effect.gen(function* () {
   const relayGitHub = yield* RelayGitHub.RelayGitHub;
   const askAgainMs = (yield* QueueConfig).timing.askRelayAgainMs ?? ASK_AGAIN_MS;
   const scope = yield* Effect.scope;
+  const turns = yield* Semaphore.make(ASKS_AT_ONCE);
   // The relay and account the held passes were given for, by RelayTarget's `key`.
   let heldFor: string | null = null;
   // Counts the drops, so an ask under way when the passes were dropped keeps nothing it gets.
@@ -99,9 +106,9 @@ const make = Effect.gen(function* () {
   const now = (chose: Poster): InHand => ({ kind: "poster", poster: chose });
 
   // A pass for `repo`, or why there's none: null when the relay doesn't offer them, which isn't a
-  // fallback but the normal case without the bot.
+  // fallback but the normal case without the bot. The 30 seconds include waiting for a turn.
   const ask = (target: RelayGitHub.RelayTarget, repo: string): Effect.Effect<Got> =>
-    Effect.gen(function* () {
+    turns.withPermits(1)(Effect.gen(function* () {
       const ready = yield* relayGitHub.ready(target, "pass");
       if (ready.kind === "not_offered") return { kind: "none", code: null } as const;
       if (ready.kind === "signed_out") return yield* Effect.fail("signed_out");
@@ -111,7 +118,7 @@ const make = Effect.gen(function* () {
       const until = Math.min(Date.parse(answer.expiresAt), at + LONGEST_PASS_MS) - LET_GO_BEFORE_MS;
       if (answer.repository.toLowerCase() !== repo.toLowerCase() || !PASS_TOKEN.test(answer.token) || !(until > at)) return yield* Effect.fail("unexpected_answer");
       return { kind: "pass", token: answer.token, until } as const;
-    }).pipe(
+    })).pipe(
       Effect.timeout(ASK_FOR_AT_MOST),
       Effect.catch((error) => Effect.succeed({ kind: "none", code: typeof error === "string" ? error : "relay_unreachable" } as const)),
     );
@@ -136,20 +143,21 @@ const make = Effect.gen(function* () {
   // one repository. With `start` false, no ask is started or waited on.
   const inHand = (repo: string, ownerToken: string, start: boolean) =>
     Effect.gen(function* () {
-      const target = yield* Effect.option(relayGitHub.target);
-      // A link that can't be read isn't the owner's choice: no pass is used, and nothing moves.
-      if (Option.isNone(target)) {
+      const target = yield* Effect.result(relayGitHub.target);
+      // A link or sign-in that can't be read isn't the owner's choice: no pass is used, and nothing moves.
+      if (Result.isFailure(target)) {
         drop();
-        return now(owner(ownerToken, LINK_UNREADABLE));
+        return now(owner(ownerToken, UNREADABLE[target.failure]));
       }
-      if (target.value === null) {
+      const read = target.success;
+      if (read === null) {
         drop();
         return now(owner(ownerToken, null, true));
       }
       if (!isRepositoryName(repo)) return now(owner(ownerToken, null));
       const at = yield* Clock.currentTimeMillis;
-      if (heldFor !== target.value.key) drop();
-      heldFor = target.value.key;
+      if (heldFor !== read.key) drop();
+      heldFor = read.key;
       const name = repo.toLowerCase();
       const held = passes.get(name);
       if (held !== undefined && held.until > at) return now(bot(held.token));
@@ -162,7 +170,7 @@ const make = Effect.gen(function* () {
       const asked = Deferred.makeUnsafe<void>();
       asking.set(name, asked);
       const from = generation;
-      yield* ask(target.value, repo).pipe(
+      yield* ask(read, repo).pipe(
         Effect.flatMap((got) => keep(name, from, got)),
         Effect.ensuring(Deferred.succeed(asked, undefined)),
         Effect.forkIn(scope),

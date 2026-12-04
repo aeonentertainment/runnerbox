@@ -10,7 +10,8 @@ import { TEST_APP } from "./githubSession.ts";
 // A stand-in for the Connect relay's GitHub routes, from the same contracts and checks as
 // infra/relay. `/v1/config` offers `script.app`. `/v1/github/subscriptions` and `/v1/github/pass`
 // take a proof only as the relay's linkedProof.ts does: signed by the linked environment's key for
-// the linked user, at most 120 seconds, used once. A pass is a token of the stand-in's own, good for
+// the linked user, at most 120 seconds, used once. Every environment linked to it stays linked, so
+// two machines can share it; events go to the last one linked. A pass is a token of the stand-in's own, good for
 // an hour. `sign` and `deliver` send an event as githubForward.ts does.
 // `linkTo` leaves a state directory linked to it, as `runnerbox link` would.
 
@@ -26,7 +27,9 @@ const claimsOf = (proof: string): unknown => JSON.parse(Buffer.from(proof.split(
 
 export async function startStandInRelay() {
   const keys = await generateSigningKeyPair();
-  const environment = { environmentId: "", publicKey: "" };
+  const environment = { environmentId: "" };
+  // Each linked environment's public key, by its ID.
+  const linkedKeys = new Map<string, string>();
   const script: {
     app: RelayGitHubApp | null;
     // Answers subscriptions with this status and error instead.
@@ -56,8 +59,8 @@ export async function startStandInRelay() {
 
   // Whether `proof` is the linked environment's, of this `typ`, current and not used before; it's used up.
   const proven = async (proof: string, unverified: { readonly cloudUserId: string; readonly environmentId: string; readonly sub: string; readonly jti: string; readonly iat: number; readonly exp: number }, typ: string) => {
-    const linked = unverified.cloudUserId === LINKED_USER && unverified.environmentId === environment.environmentId;
-    const verified = linked ? await verifyJwt({ publicKey: environment.publicKey, token: proof, typ, issuer: environmentAudience(unverified.environmentId), audience: RELAY_ISSUER, now: script.now() }).catch(() => null) : null;
+    const publicKey = unverified.cloudUserId === LINKED_USER ? linkedKeys.get(unverified.environmentId) : undefined;
+    const verified = publicKey !== undefined ? await verifyJwt({ publicKey, token: proof, typ, issuer: environmentAudience(unverified.environmentId), audience: RELAY_ISSUER, now: script.now() }).catch(() => null) : null;
     if (!verified || unverified.sub !== unverified.environmentId || !boundedLifetime(unverified, script.now(), 120)) return "proof_invalid";
     if (used.has(unverified.jti)) return "replayed";
     used.add(unverified.jti);
@@ -135,7 +138,7 @@ export async function startStandInRelay() {
       const serverDir = join(stateDir, ".server");
       const pair = await generateSigningKeyPair();
       environment.environmentId = randomUUID();
-      environment.publicKey = pair.publicKey;
+      linkedKeys.set(environment.environmentId, pair.publicKey);
       await mkdir(serverDir, { recursive: true, mode: 0o700 });
       await writeFile(join(serverDir, "environment-id"), `${environment.environmentId}\n`, { mode: 0o600 });
       await writeFile(join(serverDir, "environment-key.json"), JSON.stringify(pair), { mode: 0o600 });

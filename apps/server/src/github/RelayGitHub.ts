@@ -20,6 +20,7 @@ import { GitHubSignIn } from "./GitHubSignIn.ts";
 
 const PROOF_SECONDS = 120;
 const OFFER_KEPT_MS = 5 * 60_000;
+const OFFER_ASKED_FOR_MS = 30_000;
 const LOOPBACK = new Set(["127.0.0.1", "[::1]", "localhost"]);
 
 // The linked relay's origin, if the token may go there: HTTPS, or plain HTTP to this machine,
@@ -49,9 +50,9 @@ export class RelayGitHub extends Context.Service<
   RelayGitHub,
   {
     // The linked relay, when it may get the token: linked, with the owner's consent for this link,
-    // at an origin it may go to, and signed in to GitHub through an App. Else null. Fails when the
-    // link or the sign-in can't be read, which says nothing of what the owner chose.
-    readonly target: Effect.Effect<RelayTarget | null, "unreadable">;
+    // at an origin it may go to, and signed in to GitHub through an App. Else null. Fails, naming
+    // which, when the link or the sign-in can't be read, which says nothing of what the owner chose.
+    readonly target: Effect.Effect<RelayTarget | null, "link_unreadable" | "sign_in_unreadable">;
     // Asks the relay's `/v1/config` whether it offers `part` for this server's App, and only then
     // reads the owner's token. Fails with a short code when the relay can't be asked.
     readonly ready: (target: RelayTarget, part: RelayPart) => Effect.Effect<Ready, string>;
@@ -68,23 +69,27 @@ const make = Effect.gen(function* () {
 
   const target = Effect.gen(function* () {
     if (app === null) return null;
-    const linked = yield* cloud.state.pipe(Effect.mapError(() => "unreadable" as const));
+    const linked = yield* cloud.state.pipe(Effect.mapError(() => "link_unreadable" as const));
     const origin = linked === null ? null : relayOrigin(linked.relayUrl);
     if (linked === null || origin === null || linked.relayChecksGitHubAccess !== true) return null;
-    const { account } = yield* signIn.status.pipe(Effect.mapError(() => "unreadable" as const));
+    const { account } = yield* signIn.status.pipe(Effect.mapError(() => "sign_in_unreadable" as const));
     if (account === null) return null;
     return { linked, origin, slug: app.slug, account, key: JSON.stringify([origin, linked.relayIssuer, linked.cloudUserId, account]) } satisfies RelayTarget;
   });
 
-  // What each origin last said it offers, and when.
+  // What each origin last said it offers, and when, and the one request to it under way, which
+  // every caller shares, so a burst of passes asks once. That request ends on its own clock, not when
+  // a caller gives up.
   const offers = new Map<string, { readonly app: RelayGitHubApp | undefined; readonly at: number }>();
+  const asking = new Map<string, Promise<{ readonly githubApp?: RelayGitHubApp }>>();
   const offerOf = (relay: RelayClient, origin: string) =>
     Effect.gen(function* () {
-      const now = yield* Clock.currentTimeMillis;
       const kept = offers.get(origin);
-      if (kept !== undefined && now - kept.at < OFFER_KEPT_MS) return kept.app;
-      const { githubApp } = yield* Effect.tryPromise({ try: (signal) => relay.githubApp(signal), catch: codeOf });
-      offers.set(origin, { app: githubApp, at: now });
+      if (kept !== undefined && (yield* Clock.currentTimeMillis) - kept.at < OFFER_KEPT_MS) return kept.app;
+      const pending = asking.get(origin) ?? relay.githubApp(AbortSignal.timeout(OFFER_ASKED_FOR_MS)).finally(() => asking.delete(origin));
+      asking.set(origin, pending);
+      const { githubApp } = yield* Effect.tryPromise({ try: () => pending, catch: codeOf });
+      offers.set(origin, { app: githubApp, at: yield* Clock.currentTimeMillis });
       return githubApp;
     });
 

@@ -24,11 +24,12 @@ const PASS = /^Bearer (not-a-real-pass-[\w-]+)$/;
 // the stand-in relay made, and keeps who asked for what. A comment can be rewritten only by
 // whoever left it, as GitHub lets the App rewrite only its own. `script.refusePasses` answers every
 // pass with 403, as after the App lost a permission, `script.refuseDeletes` every delete, and
-// `script.loseComments` makes each new comment but answers 502, as when the answer is lost.
+// `script.loseComments` makes each new comment but answers 502, as when the answer is lost. Every
+// pass is the App's bot user, whichever machine asked for it.
 async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
   const script = { refusePasses: false, refuseDeletes: false, loseComments: false };
   const asked: Array<{ readonly method: string; readonly path: string; readonly by: "owner" | "bot" }> = [];
-  const comments = new Map<number, { readonly by: "owner" | "bot"; readonly at?: string }>();
+  const comments = new Map<number, { readonly by: "owner" | "bot"; readonly at: string; readonly body: string }>();
   let next = 900;
   const server = createServer((request, response) => {
     const path = request.url ?? "";
@@ -39,21 +40,25 @@ async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
     if (by === null) return json(401, {});
     asked.push({ method, path, by });
     if (by === "bot" && script.refusePasses) return json(403, {});
-    request.resume();
+    const chunks: Array<Buffer> = [];
+    request.on("data", (chunk: Buffer) => chunks.push(chunk));
     request.on("end", () => {
+      const sent: unknown = chunks.length === 0 ? null : JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      const text = typeof sent === "object" && sent !== null && "body" in sent && typeof sent.body === "string" ? sent.body : "";
       const pull = { number: 7, title: "A job whose runner is gone waits again", state: "open", body: "", draft: false, user: { login: "someone" }, head: { ref: "fix/queue-gone-runner", sha: code.headSha, repo: { full_name: "owner/name" } }, base: { ref: "main", sha: code.baseSha }, additions: 7, deletions: 3, changed_files: 1, created_at: "2020-01-01T10:00:00Z", updated_at: "2020-01-02T10:00:00Z" };
       const comment = /^\/repos\/owner\/name\/issues\/comments\/(\d+)$/.exec(path);
       const id = Number(comment?.[1]);
       const made = (made: number) => ({ id: made, html_url: `https://github.com/owner/name/pull/7#issuecomment-${made}` });
       if (method === "POST" && path === "/repos/owner/name/issues/7/comments") {
-        comments.set(next, { by, at: new Date().toISOString() });
+        comments.set(next, { by, at: new Date().toISOString(), body: text });
         return script.loseComments ? void (next++, json(502, {})) : json(201, made(next++));
       }
       if (method === "GET" && path.startsWith("/repos/owner/name/issues/7/comments?")) {
         const author = (made: "owner" | "bot") => (made === "bot" ? { login: `${TEST_APP.slug}[bot]`, type: "Bot" } : { login: "owner", type: "User" });
-        return json(200, [...comments].map(([id, each]) => ({ ...made(id), created_at: each.at ?? new Date().toISOString(), user: author(each.by) })));
+        return json(200, [...comments].map(([id, each]) => ({ ...made(id), created_at: each.at, body: each.body, user: author(each.by) })));
       }
-      if (comment && method === "PATCH") return !comments.has(id) ? json(404, {}) : comments.get(id)?.by !== by ? json(403, {}) : json(200, made(id));
+      const old = comments.get(id);
+      if (comment && method === "PATCH") return old === undefined ? json(404, {}) : old.by !== by ? json(403, {}) : (comments.set(id, { ...old, body: text }), json(200, made(id)));
       if (comment && method === "DELETE") return script.refuseDeletes ? json(403, {}) : comments.delete(id) ? void response.writeHead(204).end() : json(404, {});
       if (method === "POST" && /^\/repos\/owner\/name\/statuses\/[0-9a-f]{40}$/.test(path)) return json(201, {});
       if (method === "POST" && path === "/repos/owner/name/pulls/7/reviews") return json(200, { id: 500 });
@@ -93,15 +98,18 @@ async function filesUnder(dir: string): Promise<string> {
   return texts.join("\n");
 }
 
+type Shared = { readonly code: ReturnType<typeof makeReviewFixture>; readonly github: Awaited<ReturnType<typeof fakeGitHub>>; readonly relay: Awaited<ReturnType<typeof startStandInRelay>> };
+
 // `askRelayAgainMs` shortens how long a repository goes without a pass after none came. `app` is
-// what the relay says it serves, which the server keeps for 5 minutes once it has asked.
-async function start(options: { readonly askRelayAgainMs?: number; readonly app?: { readonly slug: string; readonly events: boolean; readonly pass: boolean } } = {}) {
-  const { askRelayAgainMs } = options;
+// what the relay says it serves, which the server keeps for 5 minutes once it has asked. `shared`
+// is another machine's GitHub and relay, which this one reviews the same pull request on.
+async function start(options: { readonly askRelayAgainMs?: number; readonly app?: { readonly slug: string; readonly events: boolean; readonly pass: boolean }; readonly shared?: Shared } = {}) {
+  const { askRelayAgainMs, shared } = options;
   const root = await mkdtemp(join(tmpdir(), "runnerbox-bot-test-"));
-  const code = makeReviewFixture(root);
-  const github = await fakeGitHub(code);
-  const relay = await startStandInRelay();
-  relay.script.app = options.app ?? { slug: TEST_APP.slug, events: true, pass: true };
+  const code = shared?.code ?? makeReviewFixture(root);
+  const github = shared?.github ?? (await fakeGitHub(code));
+  const relay = shared?.relay ?? (await startStandInRelay());
+  if (shared === undefined) relay.script.app = options.app ?? { slug: TEST_APP.slug, events: true, pass: true };
   const provider = makeFakeProvider({ turns: [], review: REVIEW_SCRIPT });
   const prepare = async (stateDir: string) => {
     await writeGitHubSession(stateDir);
@@ -134,7 +142,11 @@ async function start(options: { readonly askRelayAgainMs?: number; readonly app?
   const consent = (on: boolean) => Effect.runPromise(server.cloudLink.setRelayChecksGitHubAccess(on));
   // What GitHub was asked to write since `from`, by whom, to which comment or status.
   const writesSince = (from: number) => github.writes().slice(from).map(({ method, path, by }) => `${by} ${method} ${path.replace(/[0-9a-f]{40}/, "<sha>").replace("/repos/owner/name/", "")}`);
-  return { github, relay, server, session, newest, posted, consent, writesSince, close: () => Promise.all([server.close(), github.close(), relay.close(), rm(root, { recursive: true, force: true })]) };
+  const close = async () => {
+    await Promise.all([server.close(), ...(shared === undefined ? [github.close(), relay.close()] : [])]);
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
+  };
+  return { code, github, relay, server, session, newest, posted, consent, writesSince, close };
 }
 
 test("a review posts its comment, findings and status with a bot pass for its repository, reads with the owner's sign-in, and the pass is never written down or logged", async () => {
@@ -345,30 +357,37 @@ test("the App's summary is the one rewritten after more reviews waited for a pas
     await new Promise((resolve) => setTimeout(resolve, AGAIN_MS + 200));
     const from = github.writes().length;
     await server.checkReviews();
-    assert.deepEqual(writesSince(from).filter((each) => each.includes("comments")), ["bot PATCH issues/comments/900"]);
+    // The findings the first review left on the lines aren't left again.
+    assert.deepEqual(writesSince(from).filter((each) => each.includes("comments") || each.includes("pulls/7/reviews")), ["bot PATCH issues/comments/900"]);
     assert.deepEqual([...github.comments.keys()], [900]);
   } finally {
     await close();
   }
 });
 
-test("a summary the App made whose answer was lost is found among the App's own comments and rewritten, never made twice", async () => {
-  const { github, posted, writesSince, close } = await start();
+test("two machines posting as the App on one pull request each keep their own summary, even when one's answer was lost while the other posted", async () => {
+  const first = await start();
+  const second = await start({ shared: first });
+  const { github } = first;
   try {
+    // The first machine's summary is made, but its answer is lost; the second makes its own just after.
     github.script.loseComments = true;
-    const lost = await posted();
-    assert.deepEqual([lost.comment, lost.commentProblem], [undefined, "This review couldn't be posted on the pull request. The next one tries again."]);
-    // Someone else's comment since, whatever it says, isn't taken for it.
-    github.comments.set(950, { by: "owner", at: new Date().toISOString() });
-
+    assert.deepEqual((await first.posted()).comment, undefined);
     github.script.loseComments = false;
+    assert.equal((await second.posted()).comment?.id, 901);
+    // Someone else's comment carrying a copy of the first's marker isn't taken for it either.
+    github.comments.set(950, { by: "owner", at: new Date().toISOString(), body: github.comments.get(900)?.body ?? "" });
+
+    // Each finds and rewrites its own: the first by its marker among the App's comments, never the
+    // newer one the other machine made as the same bot user.
     const from = github.writes().length;
-    const found = await posted();
-    assert.deepEqual([found.postedAs, found.comment?.id], ["bot", 900]);
-    assert.deepEqual(writesSince(from).filter((each) => each.includes("comments")), ["bot PATCH issues/comments/900"]);
-    assert.deepEqual([...github.comments.keys()], [900, 950]);
+    assert.equal((await first.posted()).comment?.id, 900);
+    assert.equal((await second.posted()).comment?.id, 901);
+    assert.deepEqual(first.writesSince(from).filter((each) => each.includes("comments")), ["bot PATCH issues/comments/900", "bot PATCH issues/comments/901"]);
+    assert.deepEqual([...github.comments.keys()].toSorted(), [900, 901, 950]);
   } finally {
-    await close();
+    await second.close();
+    await first.close();
   }
 });
 

@@ -11,6 +11,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { writeFileAtomic } from "../config/atomicWrite.ts";
 import * as ServerPaths from "../config/ServerPaths.ts";
+import { repoDirectory } from "./repoDirectory.ts";
 
 // Each pull request's reviews, in `.server/reviews/<owner>/<name>/<number>.json`, owner-only, the
 // newest first. A review is written when it starts and again as it ends.
@@ -43,9 +44,7 @@ const make = Effect.gen(function* () {
   const lock = yield* Semaphore.make(1);
   const working = new Set<string>();
   const puts = yield* SubscriptionRef.make(0);
-  // `repo` has passed RepoName, so its two parts are safe as directory names.
-  const dirOf = (repo: string) => join(serverDir, "reviews", ...repo.split("/"));
-  const pathOf = (repo: string, number: number) => join(dirOf(repo), `${number}.json`);
+  const dirOf = (repo: string) => repoDirectory(join(serverDir, "reviews"), repo);
 
   // A review still marked as going that no fiber here was working on was cut short by a restart.
   // `worked` is who was working before the file was read: a review ends by writing its last state,
@@ -57,11 +56,15 @@ const make = Effect.gen(function* () {
       : review;
 
   const read = (repo: string, number: number) =>
-    fs.readFileString(pathOf(repo, number)).pipe(
-      Effect.map(Option.some),
-      Effect.catchTag("PlatformError", (error) => (error.reason._tag === "NotFound" ? Effect.succeed(Option.none<string>()) : Effect.fail(error))),
-      Effect.flatMap((text) => (Option.isSome(text) ? decodeFile(text.value).pipe(Effect.map((file) => file.reviews)) : Effect.succeed<ReadonlyArray<Review>>([]))),
-      Effect.mapError(unreadable),
+    dirOf(repo).pipe(
+      Effect.flatMap((dir) =>
+        fs.readFileString(join(dir, `${number}.json`)).pipe(
+          Effect.map(Option.some),
+          Effect.catchTag("PlatformError", (error) => (error.reason._tag === "NotFound" ? Effect.succeed(Option.none<string>()) : Effect.fail(error))),
+          Effect.flatMap((text) => (Option.isSome(text) ? decodeFile(text.value).pipe(Effect.map((file) => file.reviews)) : Effect.succeed<ReadonlyArray<Review>>([]))),
+          Effect.mapError(unreadable),
+        ),
+      ),
     );
 
   const list = (repo: string, number: number) =>
@@ -70,7 +73,7 @@ const make = Effect.gen(function* () {
       return read(repo, number).pipe(Effect.map((reviews) => reviews.map((review) => settled(review, worked))));
     });
 
-  // A pull request's file as `pathOf` names it, relative to the reviews directory. Anything else there is skipped.
+  // A pull request's file as `read` names it, relative to the reviews directory. Anything else there is skipped.
   const pullOf = (path: string) => {
     const [owner, name, file, ...rest] = path.split(sep);
     const number = file?.match(/^(\d+)\.json$/)?.[1];
@@ -89,8 +92,9 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const others = (yield* read(review.repo, review.number)).filter((each) => each.id !== review.id);
         const reviews = [review, ...others].toSorted((a, b) => b.startedAt.localeCompare(a.startedAt)).slice(0, KEPT_PER_PULL);
-        yield* fs.makeDirectory(dirOf(review.repo), { recursive: true, mode: 0o700 }).pipe(
-          Effect.andThen(writeFileAtomic(fs, pathOf(review.repo, review.number), `${JSON.stringify({ v: 1, reviews })}\n`)),
+        const dir = yield* dirOf(review.repo);
+        yield* fs.makeDirectory(dir, { recursive: true, mode: 0o700 }).pipe(
+          Effect.andThen(writeFileAtomic(fs, join(dir, `${review.number}.json`), `${JSON.stringify({ v: 1, reviews })}\n`)),
           Effect.mapError(unreadable),
         );
         yield* SubscriptionRef.update(puts, (count) => count + 1);
