@@ -252,7 +252,11 @@ const make = Effect.gen(function* () {
     yield* lock.withPermits(1)(
       Effect.gen(function* () {
         const file = yield* read;
-        if (accounts !== null && !file.repos.every((repo) => inAccounts(accounts, repo))) return yield* new ReviewError({ reason: "rules_reach_unapproved" });
+        // The repository is named: it has reviews on, so a session that may change rules already reads it.
+        const outside = accounts === null ? undefined : file.repos.find((repo) => !inAccounts(accounts, repo));
+        if (outside !== undefined) {
+          return yield* new ReviewError({ reason: "rules_reach_unapproved", said: `Rules apply to every repository with reviews on, and reviews are on for ${outside}, whose account the machine's owner hasn't approved for Connect. Only the machine's owner can approve that account or turn reviews off for ${outside}.` });
+        }
         yield* write({ ...file, rules });
       }),
     );

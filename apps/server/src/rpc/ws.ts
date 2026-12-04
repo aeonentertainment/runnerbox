@@ -8,6 +8,7 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as RpcServer from "effect/rpc/RpcServer";
 import * as AuthStore from "../auth/AuthStore.ts";
+import * as CloudLink from "../cloud/CloudLink.ts";
 import * as Handlers from "./handlers.ts";
 import * as RpcAuthorization from "./RpcAuthorization.ts";
 
@@ -20,9 +21,12 @@ export const layer = (entry: AuthStore.Entry, without: ReadonlyArray<RpcMethod> 
   Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
     const store = yield* AuthStore.AuthStore;
+    const cloud = yield* CloudLink.CloudLink;
     const ticket = Option.getOrUndefined(HttpServerRequest.toURL(request))?.searchParams.get("ticket") ?? "";
     const session = yield* store.redeemTicket(ticket, entry);
     if (!session) return HttpServerResponse.jsonUnsafe({ error: "invalid_ticket" }, { status: 401 });
+    // The link may have changed since the ticket was issued; LinkWatch closes sockets it no longer admits.
+    if (entry === "tunnel" && !(yield* cloud.admits(session))) return HttpServerResponse.jsonUnsafe({ error: "invalid_ticket" }, { status: 401 });
     const { protocol, httpEffect } = yield* RpcServer.makeProtocolWithHttpEffectWebsocket;
     const group = RunnerboxRpcGroup.omit(...without);
     yield* RpcServer.make(group, { disableFatalDefects: true }).pipe(

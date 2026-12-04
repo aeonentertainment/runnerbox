@@ -69,7 +69,7 @@ const wsTicket = (entry: AuthStore.Entry) => HttpRouter.add(
     if (proofKeyThumbprint === "invalid") return fail(401, "invalid_proof");
     const session = token === undefined ? undefined : yield* store.authenticate(token, "client", proofKeyThumbprint);
     if (!session) return fail(401, "invalid_credential");
-    // Through the tunnel, only sessions bought with a Connect credential for the current link's owner work.
+    // Through the tunnel, only sessions bought with a Connect credential the current link admits work.
     if (entry === "tunnel" && (session.proofKeyThumbprint === undefined || !(yield* cloud.admits(session)))) return fail(401, "invalid_credential");
     // With the scopes it holds, so the client shows only what this session may do.
     return HttpServerResponse.jsonUnsafe({ ...(yield* store.issueTicket(session, entry)), scopes: session.scopes }, { headers: noStore });

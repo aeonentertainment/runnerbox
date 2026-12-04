@@ -1,65 +1,15 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { createServer } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
-import { generateSigningKeyPair } from "@runnerbox/connect/jwt";
 import { ALL_SCOPES, MCP_SCOPES } from "@runnerbox/contracts";
-import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import { startTestServer } from "../testing/testServer.ts";
+import { fakeLinkRelay, unlinkedServer } from "../testing/linkRelay.ts";
 
 // Making and removing a link, against a stand-in relay's link routes.
 
-const RELAY = "https://relay.example.com";
 const ORG = { kind: "org", id: "org_example" } as const;
-const reason = (exit: Exit.Exit<unknown, unknown>) => (Exit.isSuccess(exit) ? "ok" : Cause.pretty(exit.cause));
-
-// A relay's link routes, answering a link with what `answer` gives for the owner the machine
-// signed: that owner, or none, as a relay older than owners would. It keeps what the machine sent,
-// and answers an unlink with `unlinkStatus`.
-async function fakeLinkRelay(answer: (signedOwner: unknown) => Record<string, unknown>, unlinkStatus = 200) {
-  const { publicKey } = await generateSigningKeyPair();
-  const seen: { path: string; body: Record<string, unknown> }[] = [];
-  let environment = "";
-  const server = createServer(async (request, response) => {
-    let text = "";
-    for await (const chunk of request) text += chunk;
-    const body = (text === "" ? {} : JSON.parse(text)) as Record<string, unknown>;
-    const path = request.url ?? "";
-    seen.push({ path, body });
-    const json = (value: unknown, status = 200) => void response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
-    if (path === "/v1/config") return json({ relayIssuer: RELAY, clerkFrontendApi: "clerk.example.com", cliClientId: "cli", desktopClientId: "desktop" });
-    if (path === "/v1/link/challenge") return json({ challenge: "challenge", expiresAt: new Date(Date.now() + 60_000).toISOString() });
-    if (path === "/v1/unlink") return json(unlinkStatus === 200 ? { ok: true } : { error: "internal_error" }, unlinkStatus);
-    if (path === "/v1/link") {
-      const claims = JSON.parse(Buffer.from(String(body.proof).split(".")[1] ?? "", "base64url").toString()) as { owner?: unknown };
-      return json({ environmentId: environment, httpBaseUrl: "https://rbx-1.example.com", tunnelId: "t1", connectorToken: "not-a-real-connector-token", relayIssuer: RELAY, relayPublicKey: publicKey, ...answer(claims.owner) });
-    }
-    response.writeHead(404).end();
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  return {
-    url: `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`,
-    seen,
-    // The environment the relay answers for, as the real one learns it from the proof.
-    answerFor: (environmentId: string) => void (environment = environmentId),
-    close: () => new Promise((resolve) => server.close(resolve)),
-  };
-}
-
-// A server not yet linked, and relays that answer for it.
-async function unlinkedServer(...relays: ReadonlyArray<Awaited<ReturnType<typeof fakeLinkRelay>>>) {
-  const server = await startTestServer();
-  const { environmentId } = (await (await fetch(`${server.baseUrl}/.well-known/runnerbox/environment`)).json()) as { environmentId: string };
-  for (const relay of relays) relay.answerFor(environmentId);
-  const link = async (relayUrl: string, input: { owner?: typeof ORG; userId?: string } = {}) =>
-    reason(await Effect.runPromise(Effect.exit(server.cloudLink.link({ relayUrl, accessToken: "token", userId: input.userId ?? "user_admin", tunnelPort: server.tunnelPort, ...(input.owner === undefined ? {} : { owner: input.owner, policy: { membersOnly: true, githubAccounts: ["owner"] } }) }))));
-  return { server, link, state: () => Effect.runPromise(server.cloudLink.state) };
-}
-
 test("the machine signs the organization it means to join, and undoes a link the relay made for anyone else", async () => {
   const honest = await fakeLinkRelay((signedOwner) => ({ cloudUserId: ORG.id, owner: signedOwner, linkedBy: "user_admin" }));
   const older = await fakeLinkRelay(() => ({ cloudUserId: "user_admin" }));
@@ -103,7 +53,7 @@ test("a personal link is kept only for the signed-in user's own ID, stores that 
 
 test("a linked machine refuses another link, and a failed undo says what it left behind", async () => {
   const honest = await fakeLinkRelay(() => ({ cloudUserId: "user_admin" }));
-  const stuck = await fakeLinkRelay(() => ({ cloudUserId: "user_other" }), 500);
+  const stuck = await fakeLinkRelay(() => ({ cloudUserId: "user_other" }), { "/v1/unlink": { status: 500, body: { error: "internal_error" } } });
   const machine = await unlinkedServer(honest, stuck);
   try {
     assert.match(await machine.link(stuck.url), /undoing that failed: the relay still holds that link and its tunnel. Nothing was saved on this machine/);

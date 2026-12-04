@@ -45,8 +45,12 @@ const StoredScopes = Schema.Array(ScopeName);
 // What a Connect credential was minted for: the link's owner, the member who asked, the role the
 // machine granted, and when, as the mint request's `iat` on the relay's clock, which a revoke's
 // `changedAt` is compared with. The role is kept as written, like scopes; the scopes are what grant.
-const ConnectGrant = Schema.Struct({ ownerId: Schema.String, memberId: Schema.String, role: Schema.String.check(Schema.isMaxLength(32)), grantedAt: Schema.Int });
+// `linkedAt` names the link it came through, so one from an earlier link is told apart even when
+// the owner is the same; a grant from before it had none.
+const ConnectGrant = Schema.Struct({ ownerId: Schema.String, memberId: Schema.String, role: Schema.String.check(Schema.isMaxLength(32)), grantedAt: Schema.Int, linkedAt: Schema.optionalKey(Schema.String) });
 export type ConnectGrant = typeof ConnectGrant.Type;
+// A key-bound session or credential, as `endConnect` asks whether to keep it: its scopes as stored.
+export type KeyBound = { readonly scopes: ReadonlyArray<string>; readonly connect?: ConnectGrant };
 
 // Only hashes are stored, so reading this file gives nobody a working code or token.
 const StoredSession = Schema.Struct({
@@ -145,9 +149,10 @@ export class AuthStore extends Context.Service<
     // `changedAt` (seconds): sessions, whose sockets close, and credentials not yet redeemed. A grant
     // made after it, at the role the change left, stays. Returns how many sessions ended.
     readonly revokeMember: (input: { readonly ownerId: string; readonly memberId: string; readonly changedAt: number }) => Effect.Effect<number, AuthStoreError>;
-    // Ends every key-bound session and unredeemed credential, or only those holding `holding`, and
-    // closes their sockets: for a link made or removed, or bounds that now grant less.
-    readonly endConnect: (holding?: AuthScope) => Effect.Effect<number, AuthStoreError>;
+    // Ends key-bound sessions and unredeemed credentials, and closes their sockets: for a link made
+    // or removed, or bounds that now grant less. `keeps` says which may stay; without it none do. Sockets this server holds for sessions no
+    // longer in the file close too, since another process, such as `link`, may have removed them.
+    readonly endConnect: (keeps?: (held: KeyBound) => boolean) => Effect.Effect<number, AuthStoreError>;
     // Completes when this server revokes the session, so whatever it opened can be closed.
     readonly revoked: (sessionId: string) => Effect.Effect<void>;
   }
@@ -389,13 +394,20 @@ const make = Effect.gen(function* () {
     return ended.length;
   });
 
-  const endConnect = Effect.fn("AuthStore.endConnect")(function* (holding?: AuthScope) {
-    const ends = (grant: { proofKeyThumbprint?: string; scopes: ReadonlyArray<string> }) => grant.proofKeyThumbprint !== undefined && (holding === undefined || grant.scopes.includes(holding));
-    const ended = yield* update((file) =>
-      Effect.succeed([{ ...file, sessions: file.sessions.filter((session) => !ends(session)), codes: file.codes.filter((code) => !ends(code)) }, file.sessions.filter(ends).map((session) => session.id)] as const),
-    );
-    yield* closeSockets(ended);
-    return ended.length;
+  const endConnect = Effect.fn("AuthStore.endConnect")(function* (keeps: (held: KeyBound) => boolean = () => false) {
+    const ends = (held: KeyBound & { proofKeyThumbprint?: string }) => held.proofKeyThumbprint !== undefined && !keeps(held);
+    const now = yield* readLive;
+    // Writes only when something ends, so the link watch can run this on every look.
+    const { ended, left } =
+      now.sessions.some(ends) || now.codes.some(ends)
+        ? yield* update((file) => {
+            const sessions = file.sessions.filter((session) => !ends(session));
+            return Effect.succeed([{ ...file, sessions, codes: file.codes.filter((code) => !ends(code)) }, { ended: file.sessions.length - sessions.length, left: sessions }] as const);
+          })
+        : { ended: 0, left: now.sessions };
+    const ids = new Set(left.map((session) => session.id));
+    yield* closeSockets([...watchers.keys()].filter((id) => !ids.has(id)));
+    return ended;
   });
 
   const revoked = (sessionId: string) =>

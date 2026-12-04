@@ -161,6 +161,14 @@ export type RecoveryProofPayload = typeof RecoveryProofPayload.Type;
 export const RecoveryResponse = Schema.Struct({ tunnelReleased: Schema.Boolean });
 export const ReplaceResponse = Schema.Struct({ tunnelId: Schema.String, connectorToken: Schema.String });
 
+// The relay's answer, with HTTP status 410, to a request an environment signed for a link the relay
+// removed without it, such as an admin removing an organization's machine at the relay. The relay
+// gives it only to a proof that verifies against the removed link's pinned key, so nobody else
+// learns which links existed; any other refusal reads as an outage, and the machine keeps its link.
+// The recovery, replace, notify and unlink routes answer it.
+export const LINK_REMOVED = { status: 410, error: "link_removed" } as const;
+export const LinkRemovedAnswer = Schema.Struct({ error: Schema.Literal(LINK_REMOVED.error), unlinkedAt: Schema.String });
+
 // A relay older than owners sends neither `owner` nor `role`: every link it lists is the signed-in
 // user's own. GET /v1/environments answers LinkedEnvironments, which leaves out an item this build
 // can't read.

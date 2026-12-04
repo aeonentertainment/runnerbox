@@ -2,6 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as CloudLink from "./CloudLink.ts";
+import * as LinkWatch from "./LinkWatch.ts";
 
 // Runs `cloudflared` for a linked environment, so its tunnel hostname reaches this server's
 // loopback port. Same pins as T3 Code: the release we test against, and the oldest that accepts
@@ -58,6 +59,7 @@ export const ensureTunnel = Effect.fn("connector.ensureTunnel")(function* (link:
 export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const link = yield* CloudLink.CloudLink;
+    const watch = yield* LinkWatch.LinkWatch;
     const linked = yield* link.state.pipe(Effect.orElseSucceed(() => null));
     if (!linked) return;
     const resolved = yield* Effect.tryPromise(() => resolveCloudflared()).pipe(
@@ -66,7 +68,10 @@ export const layer = Layer.effectDiscard(
     );
     if (resolved._tag === "None") return;
     if (resolved.value.version !== CLOUDFLARED_VERSION) yield* Effect.logWarning(`cloudflared ${resolved.value.version} differs from the tested ${CLOUDFLARED_VERSION}.`);
-    let state = (yield* ensureTunnel(link).pipe(Effect.orElseSucceed(() => null))) ?? linked;
+    // Null when the relay answered that it removed the link: nothing to serve.
+    const ensured = yield* ensureTunnel(link).pipe(Effect.orElseSucceed(() => linked));
+    if (ensured === null) return;
+    let state = ensured;
     let checkedAt = Date.now();
     const runOnce = Effect.callback<number | null>((resume) => {
       const { args, env } = connectorCommand(state.connectorToken);
@@ -75,19 +80,25 @@ export const layer = Layer.effectDiscard(
       child.once("error", () => resume(Effect.succeed(null)));
       return Effect.sync(() => void child.kill());
     });
-    yield* Effect.gen(function* () {
+    const keepRunning = Effect.gen(function* () {
       for (let attempt = 0; ; attempt++) {
         const code = yield* runOnce;
         const delay = BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)]!;
         yield* Effect.logWarning(`cloudflared exited (${code ?? "failed to start"}); restarting in ${delay / 1000}s.`);
         yield* Effect.sleep(delay);
-        // An exit may mean the relay reclaimed the tunnel; check, but not on every crash.
+        // An exit may mean the relay reclaimed the tunnel, or removed the link; check, but not on every crash.
         if (Date.now() - checkedAt >= RECOVERY_INTERVAL_MS) {
           checkedAt = Date.now();
           state = (yield* ensureTunnel(link).pipe(Effect.orElseSucceed(() => null))) ?? state;
         }
       }
-    }).pipe(Effect.forkScoped);
+    });
+    // The connector serves only the link it started for: unlinked, linked again, or removed at the
+    // relay, it stops, and its tunnel with it, until `serve` restarts.
+    const leaves = LinkWatch.linkLeaves(watch, linked.linkedAt).pipe(
+      Effect.andThen(Effect.logWarning("Runnerbox Connect: the link changed or ended, so the tunnel connector stopped. Restart serve to start it for a new link.")),
+    );
+    yield* Effect.raceFirst(keepRunning, leaves).pipe(Effect.forkScoped);
     yield* Effect.logInfo(`Runnerbox Connect: serving ${state.httpBaseUrl} through cloudflared ${resolved.value.version}.`);
   }),
 );

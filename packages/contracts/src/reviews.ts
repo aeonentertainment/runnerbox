@@ -241,37 +241,38 @@ export const RepoMemory = Schema.Struct({ repo: RepoName, rules: Schema.Array(Me
 export type RepoMemory = typeof RepoMemory.Type;
 export const MAX_MEMORY_RULES = 100;
 
+// What the server says for each reason a review action failed. A reason can carry words of its own
+// instead, such as which repository it was about.
+const REVIEW_ERROR_SAYS = {
+  unreadable: "Couldn't read or write the review settings on the server.",
+  github_unreachable: "The server couldn't get an answer from GitHub. Try again in a minute.",
+  not_connected: "The server isn't signed in to GitHub. Sign in under Settings, GitHub.",
+  unknown_repo: "The App isn't installed on that repository.",
+  reviews_off: "Reviews are off for that repository. Turn them on in Settings, Reviews.",
+  pull_not_found: "That pull request isn't open, or the App can't see it.",
+  review_running: "A review of that pull request is already running.",
+  no_review: "No review of that pull request is running.",
+  provider_unavailable: "Claude Code isn't ready on the server's machine. Check Settings, Providers.",
+  model_not_offered: "Reviews can't run on that model.",
+  memory_full: "That repository already has as many rules as it can keep. Remove one first.",
+  account_not_approved: "The machine's owner hasn't approved that repository's account for Connect.",
+  rules_reach_unapproved: "Rules apply to every repository with reviews on, and one of them is in an account the machine's owner hasn't approved for Connect. Only the machine's owner can approve it or turn its reviews off.",
+} as const;
+export type ReviewErrorReason = keyof typeof REVIEW_ERROR_SAYS;
+const SAYS: ReadonlyMap<string, string> = new Map(Object.entries(REVIEW_ERROR_SAYS));
+
+// `reason` reads as any short name, so a client older than a reason still decodes the error, and
+// `said` carries the server's words for it, which such a client shows. The server always sends
+// both; an error from a server older than `said` reads the words this build knows for its reason.
 export class ReviewError extends Schema.TaggedError<ReviewError>()("ReviewError", {
-  reason: Schema.Literals(["unreadable", "github_unreachable", "not_connected", "unknown_repo", "reviews_off", "pull_not_found", "review_running", "no_review", "provider_unavailable", "model_not_offered", "memory_full", "account_not_approved", "rules_reach_unapproved"]),
+  reason: Schema.String.check(Schema.isMaxLength(64)),
+  said: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(500))),
 }) {
+  constructor(props: { readonly reason: ReviewErrorReason; readonly said?: string }, options?: Schema.MakeOptions) {
+    super({ reason: props.reason, said: props.said ?? REVIEW_ERROR_SAYS[props.reason] }, options);
+  }
+
   override get message() {
-    switch (this.reason) {
-      case "unreadable":
-        return "Couldn't read or write the review settings on the server.";
-      case "github_unreachable":
-        return "The server couldn't get an answer from GitHub. Try again in a minute.";
-      case "not_connected":
-        return "The server isn't signed in to GitHub. Sign in under Settings, GitHub.";
-      case "unknown_repo":
-        return "The App isn't installed on that repository.";
-      case "reviews_off":
-        return "Reviews are off for that repository. Turn them on in Settings, Reviews.";
-      case "pull_not_found":
-        return "That pull request isn't open, or the App can't see it.";
-      case "review_running":
-        return "A review of that pull request is already running.";
-      case "no_review":
-        return "No review of that pull request is running.";
-      case "provider_unavailable":
-        return "Claude Code isn't ready on the server's machine. Check Settings, Providers.";
-      case "model_not_offered":
-        return "Reviews can't run on that model.";
-      case "memory_full":
-        return "That repository already has as many rules as it can keep. Remove one first.";
-      case "account_not_approved":
-        return "The machine's owner hasn't approved that repository's account for Connect.";
-      case "rules_reach_unapproved":
-        return "Rules apply to every repository with reviews on, and one of them is in an account the machine's owner hasn't approved for Connect. Change them on the machine, or turn that repository off there.";
-    }
+    return this.said ?? SAYS.get(this.reason) ?? `The server refused the request (${this.reason}).`;
   }
 }
