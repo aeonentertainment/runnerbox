@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { join } from "node:path";
 import { test } from "node:test";
 import { openSession, pairWithCode } from "@runnerbox/client-runtime";
-import { ALL_SCOPES, type AuthScope } from "@runnerbox/contracts";
+import { ALL_SCOPES, type AuthScope, DEFAULT_REVIEW_LIMITS } from "@runnerbox/contracts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -39,9 +41,10 @@ async function fakeGitHub() {
   return { apiBase: `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`, script, close: () => new Promise((resolve) => server.close(resolve)) };
 }
 
-async function start(signedIn = true) {
+// `prepare` writes more of the server's files before it starts, beside the sign-in.
+async function start(signedIn = true, prepare: (stateDir: string) => Promise<void> = async () => {}) {
   const github = await fakeGitHub();
-  const server = await startTestServer({ ...(signedIn ? { prepare: writeGitHubSession } : {}), queue: { apiBase: github.apiBase, app: TEST_APP, reportEnvPath: "/nonexistent/report.env", timing: TIMING } });
+  const server = await startTestServer({ ...(signedIn ? { prepare: (stateDir: string) => writeGitHubSession(stateDir).then(() => prepare(stateDir)) } : {}), queue: { apiBase: github.apiBase, app: TEST_APP, reportEnvPath: "/nonexistent/report.env", timing: TIMING } });
   const session = async <A, E>(scopes: ReadonlyArray<AuthScope>, use: (client: Effect.Success<ReturnType<typeof openSession>>["client"]) => Effect.Effect<A, E>) => {
     const { code } = await server.createPairingCode(scopes);
     const { token } = await Effect.runPromise(pairWithCode(server.baseUrl, code, "app"));
@@ -141,6 +144,36 @@ test("a repository's reviewer remembers the owner's rules until the owner remove
     const forgotten = await session(ALL_SCOPES, (client) => client["reviews.forget"]({ repo: "owner/name", id }));
     assert.ok(Exit.isSuccess(forgotten));
     assert.deepEqual(forgotten.value, []);
+  } finally {
+    await close();
+  }
+});
+
+test("review limits read as their defaults from settings saved before them, change only within bounds and with access:write, and the day's limit holds at once", async () => {
+  // Settings from before limits, with a repository on, and one review started unasked an hour ago.
+  const { session, close } = await start(true, async (stateDir) => {
+    await writeFile(join(stateDir, ".server", "reviews.json"), JSON.stringify({ v: 1, repos: ["owner/name"], since: { "owner/name": "2026-11-01T00:00:00Z" } }));
+    await writeFile(join(stateDir, ".server", "review-auto.json"), JSON.stringify({ v: 1, started: [new Date(Date.now() - 3_600_000).toISOString()] }));
+  });
+  try {
+    const before = await session(["history:read"], (client) => client["reviews.status"]());
+    assert.ok(Exit.isSuccess(before));
+    assert.deepEqual([before.value.limits, before.value.autoPaused, before.value.repos[0]], [DEFAULT_REVIEW_LIMITS, false, { repo: "owner/name", review: true, post: false }]);
+
+    for (const limits of [{ autoPerDay: 0, maxChangedLines: 3000 }, { autoPerDay: 501, maxChangedLines: 3000 }, { autoPerDay: 1.5, maxChangedLines: 3000 }, { autoPerDay: 40, maxChangedLines: 99 }, { autoPerDay: 40, maxChangedLines: 5001 }]) {
+      const refused = await session(ALL_SCOPES, (client) => client["reviews.setLimits"]({ limits }));
+      assert.ok(Exit.isFailure(refused), JSON.stringify(limits));
+    }
+    const reader = await session(["history:read", "runners:read", "threads:operate"], (client) => client["reviews.setLimits"]({ limits: { autoPerDay: 1, maxChangedLines: 500 } }));
+    assert.ok(Exit.isFailure(reader));
+    assert.match(Cause.pretty(reader.cause), /access:write/);
+
+    const saved = await session(ALL_SCOPES, (client) => client["reviews.setLimits"]({ limits: { autoPerDay: 1, maxChangedLines: 500 } }));
+    assert.ok(Exit.isSuccess(saved));
+    // The repository stays on, and the one start of the last day now fills it.
+    const after = await session(["history:read"], (client) => client["reviews.status"]());
+    assert.ok(Exit.isSuccess(after));
+    assert.deepEqual([after.value.limits, after.value.autoPaused, after.value.repos[0]?.review], [{ autoPerDay: 1, maxChangedLines: 500 }, true, true]);
   } finally {
     await close();
   }

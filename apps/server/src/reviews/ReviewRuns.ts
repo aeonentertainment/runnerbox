@@ -42,12 +42,11 @@ import * as ReviewStore from "./ReviewStore.ts";
 // their turn.
 
 const GITHUB_GIT = "https://github.com";
-// More than this is too much to review well in one pass, and the review says so instead. Lockfiles
-// and generated files don't count. The diff's size is bounded too, so it fits beside the code the
-// reviewer has to read.
-const MAX_CHANGED_LINES = 3000;
-const MAX_DIFF_CHARS = 300_000;
-const TOO_LARGE = "This pull request changes more than 3,000 lines outside lockfiles and generated files, which is too much to review well.";
+// More changed lines than the owner's limit is too much to review well in one pass, and the review
+// says so instead. Lockfiles and generated files don't count. The diff's size is bounded too, in
+// step with the limit, so it fits beside the code the reviewer has to read.
+const DIFF_CHARS_PER_LINE = 100;
+const tooLarge = (maxChangedLines: number) => `This pull request changes more than ${maxChangedLines.toLocaleString("en-US")} lines outside lockfiles and generated files, which is too much to review well.`;
 const REVIEW_LIMIT = "20 minutes";
 // The turn's MCP token is revoked when the review ends. This only bounds one a crash left behind.
 const TOKEN_TTL_MS = 30 * 60_000;
@@ -224,10 +223,12 @@ const make = Effect.gen(function* () {
       // Stopping the review ends git too, so it never outlives the review holding the repository's locks or the token.
       yield* Effect.promise((signal) => fetchCommits(dir, `${gitBase}/${pull.repo}.git`, token, [pull.headSha], signal)).pipe(Effect.flatMap(gitFailure));
       const diff = yield* Effect.promise(() => pullDiff(config.apiBase, pull.repo, pull.baseSha, pull.headSha, token));
-      if (diff.kind === "too_large") return yield* new ReviewFailed({ why: TOO_LARGE });
+      // The limit as it is when the review runs, so one changed while a review waited applies to it.
+      const { maxChangedLines } = posting.limits;
+      if (diff.kind === "too_large") return yield* new ReviewFailed({ why: tooLarge(maxChangedLines) });
       if (diff.kind === "error") return yield* new ReviewFailed({ why: `Couldn't get the diff from GitHub: ${diff.message}.` });
       const shown = reviewableDiff(diff.diff, matchesAny(rules.ignoreFiles));
-      if (shown.changedLines > MAX_CHANGED_LINES || shown.diff.length > MAX_DIFF_CHARS) return yield* new ReviewFailed({ why: TOO_LARGE });
+      if (shown.changedLines > maxChangedLines || shown.diff.length > maxChangedLines * DIFF_CHARS_PER_LINE) return yield* new ReviewFailed({ why: tooLarge(maxChangedLines) });
       const grant = yield* Effect.acquireRelease(auth.mintMcpToken("review", { ttlMs: TOKEN_TTL_MS }), ({ session }) => auth.revoke(session.id).pipe(Effect.ignore));
       const reading: Reading = { dir, commit: pull.headSha, opened: new Set(), submitted: null };
       yield* Effect.acquireRelease(

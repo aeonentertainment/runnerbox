@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { openSession, pairWithCode } from "@runnerbox/client-runtime";
-import { ALL_SCOPES, type AuthScope, DEFAULT_REVIEW_RULES, type Review, type ReviewRules } from "@runnerbox/contracts";
+import { ALL_SCOPES, type AuthScope, DEFAULT_REVIEW_LIMITS, DEFAULT_REVIEW_RULES, type Review, type ReviewRules } from "@runnerbox/contracts";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -18,7 +18,7 @@ import { mcpSession } from "../testing/mcpClient.ts";
 import { TEST_APP, USER_TOKEN, writeGitHubSession } from "../testing/githubSession.ts";
 import { makeReviewFixture, REVIEW_SCRIPT } from "../testing/reviewFixture.ts";
 import { startTestServer } from "../testing/testServer.ts";
-import { autoBudget, type ListedPull, MAX_AUTO_PER_DAY, wantsReview } from "./autoReview.ts";
+import { autoBudget, type ListedPull, wantsReview } from "./autoReview.ts";
 import { fetchCommits, listPaths, readLines, searchLines } from "./gitObjects.ts";
 import { pullsOf } from "./pullRequests.ts";
 import { matchesAny } from "./pathPatterns.ts";
@@ -347,11 +347,12 @@ test("a bot's pull request, one from a fork, one still being pushed to, and one 
   assert.deepEqual([listed({})?.fork, listed({ repo: null })?.fork, listed({ repo: { full_name: "someone/name" } })?.fork, listed({ repo: { full_name: "owner/name" } })?.fork], [true, true, true, false]);
   assert.equal(listed({})?.bot, true);
 
-  const hourly = Array.from({ length: MAX_AUTO_PER_DAY }, (_, index) => new Date(now - index * 60_000).toISOString());
-  assert.equal(autoBudget(hourly, now).room, false);
-  assert.equal(autoBudget(hourly.slice(1), now).room, true);
+  const perDay = DEFAULT_REVIEW_LIMITS.autoPerDay;
+  const hourly = Array.from({ length: perDay }, (_, index) => new Date(now - index * 60_000).toISOString());
+  assert.equal(autoBudget(hourly, now, perDay).room, false);
+  assert.equal(autoBudget(hourly.slice(1), now, perDay).room, true);
   // A start older than a day no longer counts.
-  assert.deepEqual(autoBudget(["2026-11-14T11:00:00Z", ...hourly.slice(1)], now).recent.length, MAX_AUTO_PER_DAY - 1);
+  assert.deepEqual(autoBudget(["2026-11-14T11:00:00Z", ...hourly.slice(1)], now, perDay).recent.length, perDay - 1);
 });
 
 test("the review's tools answer only a review's own turn", async () => {
@@ -452,6 +453,26 @@ test("a review doesn't start for a session that can't run turns, or a repository
     assert.ok(Exit.isFailure(off));
     assert.match(Cause.pretty(off.cause), /Reviews are off/);
     assert.equal(provider.inputs.length, 0);
+  } finally {
+    await close();
+  }
+});
+
+test("a pull request over the owner's limit on changed lines isn't reviewed, and the same one under it is", async () => {
+  const { code, provider, session, ended, close } = await start(REVIEW_SCRIPT);
+  try {
+    // 150 more changed lines: under the default limit, over a limit of 100.
+    code.diff += `diff --git a/src/more.ts b/src/more.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/more.ts\n@@ -0,0 +1,150 @@\n${Array.from({ length: 150 }, (_, line) => `+export const line${line} = ${line};`).join("\n")}\n`;
+    const set = await session(ALL_SCOPES, (client) => client["reviews.setLimits"]({ limits: { ...DEFAULT_REVIEW_LIMITS, maxChangedLines: 100 } }));
+    assert.ok(Exit.isSuccess(set) && set.value.limits?.maxChangedLines === 100);
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    const over = await ended();
+    assert.deepEqual([over.state, over.problem], ["failed", "This pull request changes more than 100 lines outside lockfiles and generated files, which is too much to review well."]);
+    assert.equal(provider.inputs.length, 0);
+
+    await session(ALL_SCOPES, (client) => client["reviews.setLimits"]({ limits: DEFAULT_REVIEW_LIMITS }));
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    assert.equal((await ended()).state, "done");
   } finally {
     await close();
   }
