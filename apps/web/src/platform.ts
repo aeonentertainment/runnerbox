@@ -9,7 +9,10 @@ declare global {
 }
 
 // Chosen once, before any module that reads the platform runs. Asking for JSON keeps Vite's dev
-// server from answering a missing file with the app's own page.
-export const { kind: platformKind, platform } = await choosePlatform(window.runnerbox, () =>
-  fetch(`${import.meta.env.BASE_URL}config.json`, { headers: { accept: "application/json" }, cache: "no-store", redirect: "error" }),
+// server from answering a missing file with the app's own page. Tests under plain Node import this
+// with a bridge and no Vite env, hence `?.`.
+export const { kind: platformKind, platform } = await choosePlatform(
+  window.runnerbox,
+  () => fetch(`${import.meta.env.BASE_URL}config.json`, { headers: { accept: "application/json" }, cache: "no-store", redirect: "error" }),
+  import.meta.env?.DEV === true,
 );

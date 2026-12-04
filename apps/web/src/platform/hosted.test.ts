@@ -61,7 +61,7 @@ test("a proof key made in the page signs proofs the server's own check accepts, 
   await assert.rejects(crypto.subtle.exportKey("jwk", pair.privateKey));
 });
 
-test("a Connect session opens with the page's Clerk token and key, and nothing is written to the origin's storage", async () => {
+test("a Connect session opens with the page's Clerk token and key, and neither the platform nor the runtime touches browser storage", async () => {
   const { environmentId } = await Effect.runPromise(fetchProvenDescriptor(server.baseUrl));
   const relay = fakeRelay(environmentId);
   const storage = watchStorage();

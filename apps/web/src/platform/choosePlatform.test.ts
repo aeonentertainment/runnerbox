@@ -8,13 +8,13 @@ const serve = (body: string, status = 200) => async () => new Response(body, { s
 
 test("the desktop bridge wins, without asking for config.json", async () => {
   const bridge: ClientPlatform = { catalog: { list: async () => [], save: async () => {}, remove: async () => {} } };
-  const choice = await choosePlatform(bridge, () => assert.fail("config.json was fetched"));
+  const choice = await choosePlatform(bridge, () => assert.fail("config.json was fetched"), false);
   assert.equal(choice.kind, "desktop");
   assert.equal(choice.platform, bridge);
 });
 
 test("a config.json naming a relay makes it the hosted app, with Connect and nothing it can't offer", async () => {
-  const { kind, platform } = await choosePlatform(undefined, serve(JSON.stringify({ relayUrl: "https://relay.example.com" })));
+  const { kind, platform } = await choosePlatform(undefined, serve(JSON.stringify({ relayUrl: "https://relay.example.com" })), false);
   assert.equal(kind, "hosted");
   assert.equal((await platform.connect?.status())?.relayUrl, "https://relay.example.com");
   assert.equal(platform.connect?.signIn, undefined);
@@ -22,9 +22,15 @@ test("a config.json naming a relay makes it the hosted app, with Connect and not
   assert.equal(platform.updates, undefined);
 });
 
-test("no config.json is the dev server, as before", async () => {
-  const choice = await choosePlatform(undefined, serve("not found", 404));
+test("no config.json on the dev server is today's dev platform", async () => {
+  const choice = await choosePlatform(undefined, serve("not found", 404), true);
   assert.deepEqual(choice, { kind: "dev", platform: browserPlatform });
+});
+
+test("a 404 outside the dev server is refused, never the platform that keeps tokens in local storage", async () => {
+  const { kind, platform } = await choosePlatform(undefined, serve("not found", 404), false);
+  assert.equal(kind, "refused");
+  assert.notEqual(platform, browserPlatform);
 });
 
 test("a config.json that isn't as expected is refused, with a platform that reaches nothing", async () => {
@@ -39,7 +45,7 @@ test("a config.json that isn't as expected is refused, with a platform that reac
     () => Promise.reject(new TypeError("network")),
   ];
   for (const fetchConfig of unexpected) {
-    const { kind, platform } = await choosePlatform(undefined, fetchConfig);
+    const { kind, platform } = await choosePlatform(undefined, fetchConfig, true);
     assert.equal(kind, "refused");
     assert.deepEqual(Object.keys(platform), ["catalog"]);
   }

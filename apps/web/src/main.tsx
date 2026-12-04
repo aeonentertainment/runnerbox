@@ -13,10 +13,10 @@ import "./styles.css";
 startTheme();
 const root = document.getElementById("root")!;
 
-// A config.json that's there but not as expected stops the app here, so a broken deploy says why
-// instead of showing an app that reaches nothing.
+// A config.json that's missing, unreachable or not as expected stops the app here, so a broken
+// deploy says why instead of showing an app that reaches nothing.
 if (platformKind === "refused") {
-  root.textContent = "runnerbox can't start: this site's config.json isn't valid.";
+  root.textContent = "runnerbox can't start: this site's config.json is missing, unreachable or not valid.";
 } else {
   void runtime.load();
   createRoot(root).render(

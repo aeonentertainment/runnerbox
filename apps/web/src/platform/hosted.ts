@@ -5,8 +5,9 @@ import { memoryCatalog } from "./memoryCatalog.ts";
 import { proofKeys } from "./proofKeys.ts";
 
 // The web app on a hosted origin: Connect only, through the one relay its deploy names, signed in
-// with Clerk in the page. Keys, environments and sessions live in this page's memory; nothing is
-// written to the origin's storage. With no `ssh`, `updates` or `signIn`, the pages that hide by
+// with Clerk in the page. Its keys, environment list and sessions live in this page's memory, and
+// it writes no credential, token or key anywhere. (The app's own preferences and drafts still sit
+// in local storage.) With no `ssh`, `updates` or `signIn`, the pages that hide by
 // capability hide SSH routes, app updates and the relay URL field.
 export function createHostedPlatform(input: { relayUrl: string; session: HostedSession; openTab?: (url: string) => void }): ClientPlatform {
   const { relayUrl, session, openTab = (url) => void window.open(url, "_blank", "noopener,noreferrer") } = input;
