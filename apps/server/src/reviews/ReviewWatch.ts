@@ -16,7 +16,7 @@ import * as GitHub from "../github/GitHub.ts";
 import * as GitHubEvents from "../github/GitHubEvents.ts";
 import { autoBudget, type ListedPull, QUIET_MS, reviewOf, whyNotReviewed } from "./autoReview.ts";
 import { type CommitStatus, DAY_LIMIT, refusedStatus, settledStatus, skippedStatus } from "./pullStatus.ts";
-import { runEventPasses } from "./eventPasses.ts";
+import { runEventPasses } from "../github/eventPasses.ts";
 import * as ReviewRuns from "./ReviewRuns.ts";
 import * as Reviews from "./Reviews.ts";
 import * as ReviewStatus from "./ReviewStatus.ts";
@@ -29,7 +29,7 @@ import * as ReviewStore from "./ReviewStore.ts";
 // with its status on, every head it doesn't start a review of gets the status pullStatus.ts says,
 // so a branch rule requiring it is never left waiting. A pull request event from the linked relay
 // runs the pass early, and once more when the push it announced has been quiet long enough to review
-// (eventPasses.ts). A review whose comment waits for a bot pass is posted here once one can be had.
+// (github/eventPasses.ts). A review whose comment waits for a bot pass is posted here once one can be had.
 
 const CHECK_EVERY = "1 minute";
 const StartsFile = Schema.Struct({ v: Schema.Literal(1), started: Schema.Array(Schema.String) });

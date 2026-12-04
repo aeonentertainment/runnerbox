@@ -4,6 +4,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { createGitHubReader } from "../github/githubReader.ts";
@@ -30,11 +31,19 @@ export class RunnerQueue extends Context.Service<
     // The jobs waiting for this machine's labels, for an install with a pool, or null when the last
     // good look is too old or there's none. Asking counts as watching, so the poll keeps going.
     readonly demand: Effect.Effect<ReadonlyArray<{ readonly repo: string; readonly label: string }> | null>;
+    // Looks at GitHub now, as the next poll would, so a pool hears of a queued job sooner
+    // (RunnerQueueEvents.ts), and puts the next poll off by its usual pace. Only while someone
+    // watches and the last look left the poll at its usual pace with at least half the token's
+    // hourly budget: never while GitHub asked it to wait, its budget is short or it's backing off.
+    readonly look: Effect.Effect<void>;
   }
 >()("runnerbox/server/RunnerQueue") {}
 
 // A look older than this is too stale to size a pool by.
 const DEMAND_FRESH_MS = 120_000;
+// An early look needs at least this share of the token's hourly budget left, so events never
+// spend the half that reviews and Move CI also read from.
+const EARLY_BUDGET_SHARE = 0.5;
 
 const make = Effect.gen(function* () {
   const config = yield* QueueConfig;
@@ -48,6 +57,12 @@ const make = Effect.gen(function* () {
   const lastLeft = yield* Ref.make(Number.NEGATIVE_INFINITY);
   const failures = yield* Ref.make(0);
   const lastRefusal = yield* Ref.make<string | null>(null);
+  // One look at a time, whether the poll's or an early one. Each sets when the poll may look next,
+  // from what it found: the usual pace, or the wait GitHub or a backoff asked for. Both kinds of look
+  // read these under the lock, so neither can run past a wait the other was just given.
+  const looking = yield* Semaphore.make(1);
+  let nextAt = Number.NEGATIVE_INFINITY;
+  let earlyAllowed = true;
   const { timing } = config;
 
   // The repos with job history, the most recently active first, and each job's and step's usual time.
@@ -129,6 +144,8 @@ const make = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
     const next = afterPoll(outcome, yield* Ref.get(failures), timing, now);
     yield* Ref.set(failures, next.failures);
+    const budget = outcome.kind === "ok" ? outcome.budget : null;
+    earlyAllowed = next.status === "watching" && next.failures === 0 && (budget === null || budget.remaining / budget.limit >= EARLY_BUDGET_SHARE);
     const previous = yield* SubscriptionRef.get(view);
     yield* SubscriptionRef.set(view, {
       status: next.status,
@@ -149,10 +166,22 @@ const make = Effect.gen(function* () {
     return (yield* Ref.get(watchers)) > 0 || now - (yield* Ref.get(lastLeft)) < timing.idleMs;
   });
 
+  // Looks, and sets when the poll may look next. Run under the lock.
+  const lookAndWait = Effect.gen(function* () {
+    const delayMs = yield* poll;
+    nextAt = (yield* Clock.currentTimeMillis) + delayMs;
+  });
+
+  // The poll looks once it's due and someone watches, and checks again at least every `checkMs`,
+  // so an early look that put it off, or a watcher arriving, is seen in time.
   yield* Effect.forkScoped(
     Effect.forever(Effect.gen(function* () {
-      if (!(yield* watched)) return yield* Effect.sleep(timing.checkMs);
-      yield* Effect.sleep(yield* poll);
+      const watching = yield* watched;
+      yield* looking.withPermits(1)(Effect.gen(function* () {
+        if (watching && (yield* Clock.currentTimeMillis) >= nextAt) yield* lookAndWait;
+      }));
+      const untilDue = nextAt - (yield* Clock.currentTimeMillis);
+      yield* Effect.sleep(watching ? Math.max(1, Math.min(timing.checkMs, untilDue)) : timing.checkMs);
     })),
   );
 
@@ -176,7 +205,11 @@ const make = Effect.gen(function* () {
     return waiting;
   });
 
-  return RunnerQueue.of({ changes, demand });
+  const look = looking.withPermits(1)(Effect.gen(function* () {
+    if ((yield* watched) && earlyAllowed) yield* lookAndWait;
+  }));
+
+  return RunnerQueue.of({ changes, demand, look });
 });
 
 export const layer = Layer.effect(RunnerQueue, make);

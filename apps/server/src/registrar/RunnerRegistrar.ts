@@ -6,6 +6,7 @@ import { refusePublicScope } from "runnerbox/src/github/public-scope.ts";
 import { anyRunnerBusy, mintRegistration, removeRunner } from "runnerbox/src/github/runner-registration.ts";
 import type { RegistrarAnswer } from "runnerbox/src/registrar/protocol.ts";
 import { GitHubSignIn } from "../github/GitHubSignIn.ts";
+import { PoolScopes } from "../runners/PoolScopes.ts";
 import { RunnerQueue } from "../runners/RunnerQueue.ts";
 
 // What `up` may ask, checked again here though only this user can reach the socket.
@@ -42,8 +43,10 @@ export const make = (calls: RunnerCalls) =>
   Effect.gen(function* () {
     const signedIn = yield* GitHubSignIn;
     const queue = yield* RunnerQueue;
+    const pools = yield* PoolScopes;
     const answer = Effect.fn("RunnerRegistrar.answer")(function* (request: RegistrarRequest) {
       if (request.op === "demand") {
+        yield* pools.saw(request.wants);
         const jobs = yield* queue.demand;
         // GitHub names are case-insensitive, so an org or repository matches in any case.
         const matches = (want: (typeof request.wants)[number], repo: string) =>

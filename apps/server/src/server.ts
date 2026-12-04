@@ -43,7 +43,9 @@ import * as RuleFixes from "./inbox/RuleFixes.ts";
 import * as Ws from "./rpc/ws.ts";
 import * as LauncherLogs from "./runners/LauncherLogs.ts";
 import * as QueueConfig from "./runners/QueueConfig.ts";
+import * as PoolScopes from "./runners/PoolScopes.ts";
 import * as RunnerQueue from "./runners/RunnerQueue.ts";
+import * as RunnerQueueEvents from "./runners/RunnerQueueEvents.ts";
 import * as RunnersExplained from "./runners/RunnersExplained.ts";
 import * as DailyHealth from "./runners/DailyHealth.ts";
 import * as RunnerRestarts from "./runners/RunnerRestarts.ts";
@@ -105,10 +107,10 @@ type ServicesInput = {
 
 // Every service, shared by the RPC socket and MCP. Built outside `HttpRouter.serve` so all routes
 // see the same instances.
-export const layerServices = (input: ServicesInput) => Layer.mergeAll(Monitors.layer, ReviewWatch.layer.pipe(Layer.provideMerge(GitHubEvents.layer.pipe(Layer.provideMerge(GitHubEventSubscriptions.layer)))), RuleFixes.layer, FlakyTests.layer, AlertDelivery.layer.pipe(Layer.provideMerge(Alerts.layer))).pipe(Layer.provideMerge(layerCore(input)));
+export const layerServices = (input: ServicesInput) => Layer.mergeAll(Monitors.layer, Layer.mergeAll(ReviewWatch.layer, RunnerQueueEvents.layer).pipe(Layer.provideMerge(GitHubEvents.layer.pipe(Layer.provideMerge(GitHubEventSubscriptions.layer)))), RuleFixes.layer, FlakyTests.layer, AlertDelivery.layer.pipe(Layer.provideMerge(Alerts.layer))).pipe(Layer.provideMerge(layerCore(input)));
 
-// Everything but the monitor and the GitHub event subscriptions, which sit on top so a test can
-// run them on a fake clock.
+// Everything but the monitor, the GitHub event subscriptions and what reacts to the events, which
+// sit on top so a test can run them on a fake clock.
 export const layerCore = (input: ServicesInput) =>
   ServerUpdate.layer((input.updates ?? releaseUpdates).source, (input.updates ?? releaseUpdates).keys).pipe(
     Layer.provideMerge(Layer.mergeAll(Threads.layer, Providers.layer, ReviewRuns.layer, (input.updates ?? releaseUpdates).supervision)),
@@ -130,7 +132,7 @@ export const layerCore = (input: ServicesInput) =>
     Layer.provideMerge(LinkWatch.layer.pipe(Layer.provideMerge(CloudLink.layer))),
     // Below the inbox, which shows the fix a rule proposed for an item.
     Layer.provideMerge(Proposals.layer.pipe(Layer.provideMerge(UpSocket.layer))),
-    Layer.provideMerge(Layer.mergeAll(StateLogs.layer, RunnerState.layer, ReviewStore.layer, PullSummaries.layer)),
+    Layer.provideMerge(Layer.mergeAll(StateLogs.layer, RunnerState.layer, ReviewStore.layer, PullSummaries.layer, PoolScopes.layer)),
     Layer.provideMerge(ToolReleases.layer.pipe(Layer.provideMerge(input.queue ?? QueueConfig.layer))),
     Layer.provideMerge(Layer.mergeAll(AuthStore.layer, EnvironmentIdentity.layer(input.label))),
     Layer.provideMerge(ServerPaths.layer(input.stateDir)),

@@ -13,9 +13,9 @@ import * as GitHubEventSubscriptions from "./GitHubEventSubscriptions.ts";
 
 // The GitHub App's events the linked relay forwards here, for whatever in the server would rather
 // not wait for its next poll. Each comes as a JWT signed by the relay this environment linked to;
-// one that fails a check is refused. Only pull request events for a repository this machine is
-// subscribed to are published; runner events wait for a runner subscription, which nothing asks
-// for yet. Nothing of an event is kept but its ID, in memory.
+// one that fails a check is refused. Only events this machine is subscribed to are published: pull
+// request events for its repositories, runner events for its installations. Nothing of an event is
+// kept but its ID, in memory.
 // A listener hears events from when it starts listening. One that falls behind loses the oldest,
 // and with no listener an event is dropped: polling finds whatever it said, a little later.
 
@@ -77,7 +77,7 @@ const make = Effect.gen(function* () {
     }
     // Past `exp` the lifetime check refuses it anyway, so its ID is kept until then.
     if (!firstSighting(payload.jti, payload.exp * 1000, now)) return yield* new GitHubEventReplayed();
-    const asked = event._tag === "pullRequest" && (yield* subscriptions.coversRepository(event.repository));
+    const asked = event._tag === "pullRequest" ? yield* subscriptions.coversRepository(event.repository) : yield* subscriptions.coversInstallation(event.installationId);
     if (asked) yield* PubSub.publish(published, event);
   });
 

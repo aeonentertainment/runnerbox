@@ -9,6 +9,8 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Scope from "effect/Scope";
 import { TestClock } from "effect/testing";
+import type { DemandWant } from "runnerbox/src/registrar/protocol.ts";
+import { serveDemand } from "runnerbox/src/registrar/serve-demand.ts";
 import * as CloudLink from "../cloud/CloudLink.ts";
 import * as QueueConfig from "../runners/QueueConfig.ts";
 import { layerCore } from "../server.ts";
@@ -31,7 +33,8 @@ const until = async (check: () => boolean) => {
   assert.ok(check());
 };
 
-async function start(options: { readonly prepare?: (relay: Relay) => void; readonly consent?: boolean; readonly reviewed?: ReadonlyArray<string> } = {}) {
+// `github` points the server's GitHub at the stand-in, which lists its installations.
+async function start(options: { readonly prepare?: (relay: Relay) => void; readonly consent?: boolean; readonly reviewed?: ReadonlyArray<string>; readonly github?: boolean } = {}) {
   const relay = await startStandInRelay();
   options.prepare?.(relay);
   const stateDir = await mkdtemp(join(tmpdir(), "rbx-subs-"));
@@ -43,7 +46,7 @@ async function start(options: { readonly prepare?: (relay: Relay) => void; reado
   relay.script.now = () => Date.now() + offset;
   // The fake clock starts at the real time, so the relay can check a proof's times against its own.
   const clock = Layer.effectContext(Layer.build(TestClock.layer()).pipe(Effect.tap((context) => TestClock.setTime(startedAt).pipe(Effect.provide(context)))));
-  const queue = QueueConfig.layerTest({ apiBase: "http://127.0.0.1:9", loginBase: "http://127.0.0.1:9", reportEnvPath: "/nonexistent/report.env", app: TEST_APP, timing: { pollMs: 50, slowMs: 200, maxBackoffMs: 400, idleMs: 200, checkMs: 20 } });
+  const queue = QueueConfig.layerTest({ apiBase: options.github === true ? relay.url : "http://127.0.0.1:9", loginBase: "http://127.0.0.1:9", reportEnvPath: "/nonexistent/report.env", app: TEST_APP, timing: { pollMs: 50, slowMs: 200, maxBackoffMs: 400, idleMs: 200, checkMs: 20 } });
   const core = layerCore({ stateDir, host: "127.0.0.1", port: 1, provider: makeFakeProvider({ turns: [], available: false }).layer, queue });
   const scope = Effect.runSync(Scope.make());
   const context = await Effect.runPromise(Layer.buildWithScope(Layer.mergeAll(clock, GitHubEventSubscriptions.layer.pipe(Layer.provide(clock), Layer.provideMerge(core))), scope));
@@ -56,6 +59,9 @@ async function start(options: { readonly prepare?: (relay: Relay) => void; reado
     signOut: () => run(Context.get(context, GitHubSignIn).signOut),
     consent: (allowed: boolean) => run(Context.get(context, CloudLink.CloudLink).setRelayChecksGitHubAccess(allowed)),
     covers: (repository: string) => run(subscriptions.coversRepository(repository)),
+    coversInstallation: (installationId: number) => run(subscriptions.coversInstallation(installationId)),
+    // Asks how many jobs wait for these kinds, as a runner pool in `up` does over the registrar socket.
+    pool: (wants: ReadonlyArray<DemandWant>) => serveDemand(stateDir, wants.map((want, index) => ({ name: `kind-${index}`, want })))(),
     // Moves both clocks on, then lets a pass that woke finish talking to the relay.
     later: async (minutes: number) => {
       offset += minutes * 60_000;
@@ -98,12 +104,13 @@ test("the reviewed repositories are subscribed with the user's token, renewed wi
 });
 
 test("nothing is asked of the relay until the owner lets it check GitHub access, and it stops when they take that back", async () => {
-  const subject = await start({ consent: false });
+  const subject = await start({ consent: false, github: true });
   const { relay } = subject;
   try {
+    await subject.pool([{ label: "example-linux", org: "owner" }]);
     await settle();
     await subject.later(13 * 60);
-    assert.deepEqual(relay.asked, [], "not even its config");
+    assert.deepEqual(relay.asked, [], "not even its config, nor GitHub for the pool's installation");
 
     await subject.consent(true);
     await subject.later(1);
@@ -222,4 +229,62 @@ test("the token goes to the relay over HTTPS, or plain HTTP on this machine only
   assert.equal(relayOrigin("http://relay.example.com"), null);
   assert.equal(relayOrigin("https://user:secret@relay.example.com"), null);
   assert.equal(relayOrigin("not a url"), null);
+});
+
+test("the accounts a runner pool serves get runner events for their installations, and one refused doesn't stop the rest", async () => {
+  const subject = await start({
+    github: true,
+    reviewed: ["owner/name"],
+    prepare: (relay) => {
+      // Installation 200 is on GitHub's second page.
+      const others = Array.from({ length: 120 }, (_, index) => ({ id: 1000 + index, account: `someone-else-${index}` }));
+      relay.script.installations = [{ id: 100, account: "owner" }, ...others, { id: 200, account: "Other-Org" }, { id: 300, account: "someone-else" }];
+      relay.script.notAdmin = [200];
+    },
+  });
+  const { relay } = subject;
+  try {
+    await until(() => relay.subscribed.length === 1);
+    assert.deepEqual(relay.runnersAsked, [], "no pool has asked yet");
+    // One kind in an org, one in a repository of another account, which is its owner's installation.
+    await subject.pool([{ label: "example-linux", org: "owner" }, { label: "example-linux", repo: "other-org/tool" }]);
+    await subject.later(1);
+    await until(() => relay.runnersAsked.length === 2);
+    assert.deepEqual(relay.runnersAsked, [{ githubToken: USER_TOKEN, installationId: 100 }, { githubToken: USER_TOKEN, installationId: 200 }]);
+    assert.deepEqual(
+      relay.asked.filter((asked) => asked.startsWith("GET /user/installations")),
+      ["GET /user/installations?per_page=100&page=1", "GET /user/installations?per_page=100&page=2"],
+      "which installation an account is comes from GitHub, page by page until a short one",
+    );
+    await settle();
+    assert.equal(await subject.coversInstallation(100), true);
+    assert.equal(await subject.coversInstallation(200), false, "refused: not its org's admin");
+    assert.equal(await subject.coversInstallation(300), false, "no pool serves it");
+    assert.equal(await subject.covers("owner/name"), true, "pull request events still renewed alongside");
+  } finally {
+    await subject.close();
+  }
+});
+
+test("a pass that fails partway keeps the installations it subscribed before it failed", async () => {
+  const subject = await start({
+    github: true,
+    reviewed: ["owner/name"],
+    prepare: (relay) => {
+      relay.script.installations = [{ id: 100, account: "owner" }, { id: 200, account: "other-org" }];
+      relay.script.limited = [200];
+    },
+  });
+  const { relay } = subject;
+  try {
+    await until(() => relay.subscribed.length === 1);
+    await subject.pool([{ label: "example-linux", org: "owner" }, { label: "example-linux", org: "other-org" }]);
+    await subject.later(1);
+    await until(() => relay.runnersAsked.length === 2);
+    await settle();
+    assert.equal(await subject.coversInstallation(100), true, "taken before the pass failed");
+    assert.equal(await subject.coversInstallation(200), false);
+  } finally {
+    await subject.close();
+  }
 });

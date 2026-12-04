@@ -4,14 +4,17 @@ import * as Fiber from "effect/Fiber";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
-// When pull request events run the review pass early (ReviewWatch.ts). A burst of events runs one
-// pass once it has been quiet for EVENT_QUIET. A push is reviewed only once it has been quiet for a
-// minute, so that pass usually finds a head still settling: `pass` returns the soonest moment one
-// will be quiet, and one timer runs the pass again just after it. The pass the timer runs sets the
-// next timer from what's still settling, so passes follow settle moments, however many repositories
-// they're on. Passes run here are at least EVENT_GAP_MS apart, so events can't make the server read
-// GitHub faster than that. Events never cancel the timer: only a pass that finds a new soonest
-// moment replaces it, so a steady stream of events can't hold the settle pass off.
+// When the relay's GitHub events run a pass early that otherwise waits for its poll: the review
+// pass on pull request events (ReviewWatch.ts), the runner queue's look on runner events
+// (runners/RunnerQueueEvents.ts). A burst of events runs one pass once it has been quiet for
+// EVENT_QUIET. Passes run here are at least `gapMs` apart, EVENT_GAP_MS unless the caller sets its
+// own, so events can't make the server read GitHub faster than that. A pass may also return a
+// moment to run again, or null for none: a push is reviewed only once it has been quiet for a
+// minute, so that pass usually finds a head still settling, returns the soonest moment one will be
+// quiet, and one timer runs the pass again just after it. The pass the timer runs sets the next
+// timer from what's still settling, so passes follow settle moments, however many repositories
+// they're on. Events never cancel the timer: only a pass that finds a new soonest moment replaces
+// it, so a steady stream of events can't hold the settle pass off.
 
 const EVENT_QUIET = "1 second";
 export const EVENT_GAP_MS = 5_000;
@@ -21,7 +24,7 @@ const AFTER_QUIET_MS = 1_000;
 type Timer = { readonly at: number; readonly fiber: Fiber.Fiber<void> };
 
 // Runs until its scope closes, which also ends the timer.
-export const runEventPasses = <E, R>(events: Stream.Stream<unknown, E, R>, pass: Effect.Effect<number | null>) =>
+export const runEventPasses = <E, R>(events: Stream.Stream<unknown, E, R>, pass: Effect.Effect<number | null>, gapMs = EVENT_GAP_MS) =>
   Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const lock = yield* Semaphore.make(1);
@@ -36,11 +39,11 @@ export const runEventPasses = <E, R>(events: Stream.Stream<unknown, E, R>, pass:
             if (timer !== from) return;
             timer = null;
           }
-          const wait = last + EVENT_GAP_MS - (yield* Clock.currentTimeMillis);
+          const wait = last + gapMs - (yield* Clock.currentTimeMillis);
           if (wait > 0) yield* Effect.sleep(`${wait} millis`);
           last = yield* Clock.currentTimeMillis;
           const soonest = yield* pass;
-          const at = soonest === null ? null : Math.max(soonest + AFTER_QUIET_MS, last + EVENT_GAP_MS);
+          const at = soonest === null ? null : Math.max(soonest + AFTER_QUIET_MS, last + gapMs);
           if (timer?.at === at) return;
           if (timer !== null) yield* Fiber.interrupt(timer.fiber);
           timer = null;

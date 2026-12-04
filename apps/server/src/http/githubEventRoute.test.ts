@@ -8,30 +8,36 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";
+import { serveDemand } from "runnerbox/src/registrar/serve-demand.ts";
 import { TEST_APP, writeGitHubSession } from "../testing/githubSession.ts";
 import { startStandInRelay } from "../testing/standInRelay.ts";
 import { startTestServer } from "../testing/testServer.ts";
 
 // A real server linked to a stand-in relay, which signs and posts events as the relay does. The
-// server is signed in, reviews owner/name, and let the relay check its GitHub access, so it's
-// subscribed to owner/name's pull request events. Only a current event from the linked relay, for
-// this environment and its user, gets through, once, and only one it subscribed to is published.
+// server is signed in, reviews owner/name, has a runner pool in owner's org, and let the relay check
+// its GitHub access, so it's subscribed to owner/name's pull request events and the runner events of
+// owner's installation, 1. Only a current event from the linked relay, for this environment and its
+// user, gets through, once, and only one it subscribed to is published.
 
 let relay: Awaited<ReturnType<typeof startStandInRelay>>;
 let server: Awaited<ReturnType<typeof startTestServer>>;
 before(async () => {
   relay = await startStandInRelay();
+  relay.script.installations = [{ id: 1, account: "owner" }];
   server = await startTestServer({
     fixtures: false,
-    queue: { apiBase: "http://127.0.0.1:9", reportEnvPath: "/nonexistent/report.env", app: TEST_APP, timing: { pollMs: 50, slowMs: 200, maxBackoffMs: 400, idleMs: 200, checkMs: 20 } },
+    // The stand-in also answers as GitHub, listing owner's installation.
+    queue: { apiBase: relay.url, reportEnvPath: "/nonexistent/report.env", app: TEST_APP, timing: { pollMs: 50, slowMs: 200, maxBackoffMs: 400, idleMs: 200, checkMs: 20 } },
     prepare: async (stateDir) => {
       await relay.linkTo(stateDir, { relayChecksGitHubAccess: true });
       await writeGitHubSession(stateDir);
       await writeFile(join(stateDir, ".server", "reviews.json"), JSON.stringify({ v: 1, repos: ["owner/name"] }));
     },
   });
+  await serveDemand(server.stateDir, [{ name: "linux", want: { label: "example-linux", org: "owner" } }])();
   await server.checkGitHubSubscriptions();
   assert.deepEqual(relay.subscribed.map((each) => each.repositories), [["owner/name"]]);
+  assert.deepEqual(relay.runnersAsked.map((each) => each.installationId), [1]);
 });
 after(async () => {
   await server.close();
@@ -83,11 +89,11 @@ test("an event is refused unless it's current, from the linked relay, for this e
   assert.deepEqual(await heard(), [PULL], "only the one good event was published");
 });
 
-test("an event for a repository this machine didn't subscribe to, or a runner event, is taken but not published", async () => {
+test("a runner event for a subscribed installation is published, and one for another installation or repository isn't", async () => {
   const heard = await listen();
   const job: GitHubEvent = { _tag: "workflowJob", installationId: 1, account: "owner", repository: "owner/name", private: true, action: "queued", job: { id: 1, runId: 2, labels: ["self-hosted"], runnerName: null, createdAt: new Date().toISOString(), startedAt: null, completedAt: null } };
-  for (const event of [{ ...PULL, repository: "owner/other" }, job]) assert.equal((await relay.deliver(server.tunnelBaseUrl, await relay.sign(event))).status, 202);
-  assert.deepEqual(await heard(), []);
+  for (const event of [{ ...PULL, repository: "owner/other" }, { ...job, installationId: 2 }, job]) assert.equal((await relay.deliver(server.tunnelBaseUrl, await relay.sign(event))).status, 202);
+  assert.deepEqual(await heard(), [job]);
 });
 
 test("a request from a browser page, or too large, is refused unread", async () => {
