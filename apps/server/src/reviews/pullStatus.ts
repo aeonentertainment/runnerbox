@@ -1,0 +1,86 @@
+import type { Review, ReviewError } from "@runnerbox/contracts";
+import type { NotReviewed } from "./autoReview.ts";
+
+// What the `RunnerBox review` commit status says on a pull request's head, for each way a head on a
+// repository with reviews on can go, so a branch rule that requires it never waits on a head
+// nothing will settle, and never passes one the owner would expect reviewed. Descriptions are the
+// server's own words, never text from the pull request.
+//
+// pending: this server settles it on its own, soon. success: reviewed with nothing to fix, or
+// written by an author the owner's rules skip, the one choice that names who may pass unreviewed.
+// failure: a P1 to fix. error: not reviewed, and nothing will review it until the owner presses Review.
+
+export type CommitStatus = { readonly state: "pending" | "success" | "failure" | "error"; readonly description: string; readonly url?: string };
+
+// A review's problem when the pull request is too large, which its status names whatever the limit was.
+const TOO_LARGE_START = "This pull request changes more than ";
+export const tooLarge = (maxChangedLines: number) => `${TOO_LARGE_START}${maxChangedLines.toLocaleString("en-US")} lines outside lockfiles and generated files, which is too much to review well.`;
+
+const ASK = "Review it in RunnerBox";
+export const QUEUED: CommitStatus = { state: "pending", description: "Queued behind another review" };
+export const REVIEWING: CommitStatus = { state: "pending", description: "Reviewing" };
+export const DAY_LIMIT: CommitStatus = { state: "pending", description: "Queued: the day's automatic reviews have all started" };
+export const DIDNT_FINISH: CommitStatus = { state: "error", description: "The review didn't finish" };
+// What a pending status this server set becomes once the repository's reviews, posting or status is turned off.
+export const TURNED_OFF: CommitStatus = { state: "error", description: "Not settled: RunnerBox's status was turned off for this repository" };
+
+// Least favourable first: two pull requests on one commit get the status the worse of them would.
+const ORDER: ReadonlyArray<CommitStatus["state"]> = ["failure", "error", "pending", "success"];
+export const worse = (a: CommitStatus, b: CommitStatus) => (ORDER.indexOf(b.state) < ORDER.indexOf(a.state) ? b : a);
+
+// A head the pass leaves alone. Null where there's no commit to set it on, or the review of it sets its own.
+export function skippedStatus(why: NotReviewed): CommitStatus | null {
+  switch (why) {
+    case "no_commit":
+    case "reviewed":
+      return null;
+    // A draft can't be merged, and the pass looks again once it's ready.
+    case "draft":
+      return { state: "pending", description: "A draft: waits until it's ready for review" };
+    case "settling":
+      return { state: "pending", description: "Waiting a minute after the last push" };
+    // The owner names the authors to pass, bots among them. A title or label, which whoever opens
+    // the pull request writes, never passes it.
+    case "author":
+      return { state: "success", description: "Not reviewed: the owner's rules skip this author" };
+    case "bot":
+      return { state: "error", description: `Not reviewed: opened by a bot. ${ASK}` };
+    case "title":
+    case "label":
+      return { state: "error", description: `Not reviewed: the owner's rules skip this ${why}. ${ASK}` };
+    // Code from outside the repository is where a review is wanted most, so it's never passed.
+    case "fork":
+      return { state: "error", description: `Not reviewed: from a fork. ${ASK}` };
+    case "push_off":
+      return { state: "error", description: `Not reviewed: reviews on push are off. ${ASK}` };
+    case "opened_before":
+      return { state: "error", description: `Not reviewed: opened before reviews were on. ${ASK}` };
+  }
+}
+
+// A head the pass wanted reviewed but couldn't start. Null where GitHub didn't answer or the pull
+// request closed: there's nothing to set, and the next pass tries again.
+export function refusedStatus(reason: ReviewError["reason"]): CommitStatus | null {
+  if (reason === "review_running") return { state: "pending", description: "Queued behind this pull request's running review" };
+  if (reason === "provider_unavailable") return { state: "error", description: "Not reviewed: Claude Code isn't ready on the server" };
+  return null;
+}
+
+// What a review that has ended says, or null while it's queued or running.
+export function settledStatus(review: Review): CommitStatus | null {
+  switch (review.state) {
+    case "queued":
+    case "running":
+      return null;
+    case "stopped":
+      return { state: "error", description: "The review was stopped" };
+    case "failed":
+      return review.problem?.startsWith(TOO_LARGE_START) ? { state: "error", description: "Not reviewed: too many changed lines to review well" } : DIDNT_FINISH;
+    case "done": {
+      const p1 = review.findings.filter((finding) => finding.priority === "P1").length;
+      const confidence = review.score === null ? "" : `, confidence ${review.score} of 5`;
+      const url = review.comment === undefined ? {} : { url: review.comment.url };
+      return { state: p1 > 0 ? "failure" : "success", description: `${p1 > 0 ? `Fix ${p1} before merging` : "Nothing to fix before merging"}${confidence}`, ...url };
+    }
+  }
+}

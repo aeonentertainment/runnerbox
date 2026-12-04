@@ -30,10 +30,12 @@ import { reviewableDiff } from "./reviewableDiff.ts";
 import { findingComment, reviewComment } from "./reviewComment.ts";
 import { anchorOf, commentableLines } from "./diffLines.ts";
 import { matchesAny } from "./pathPatterns.ts";
+import { type CommitStatus, DIDNT_FINISH, QUEUED, REVIEWING, settledStatus, tooLarge } from "./pullStatus.ts";
 import { reviewPrompt, reviewSystemPrompt } from "./reviewPrompt.ts";
 import * as Reviews from "./Reviews.ts";
 import * as ReviewMemory from "./ReviewMemory.ts";
 import * as ReviewStore from "./ReviewStore.ts";
+import * as ReviewStatus from "./ReviewStatus.ts";
 
 // Runs a review: fetches the pull request's head and base commits into a bare repository on this
 // machine, gives a Claude turn the diff, the repository's brief from the base (reviewBrief.ts) and
@@ -51,7 +53,6 @@ const GITHUB_GIT = "https://github.com";
 // longer diff than one turn was shown to hold.
 const DIFF_CHARS_PER_LINE = 100;
 const MAX_DIFF_CHARS = 300_000;
-const tooLarge = (maxChangedLines: number) => `This pull request changes more than ${maxChangedLines.toLocaleString("en-US")} lines outside lockfiles and generated files, which is too much to review well.`;
 const REVIEW_LIMIT = "20 minutes";
 // The turn's MCP token is revoked when the review ends. This only bounds one a crash left behind.
 const TOKEN_TTL_MS = 30 * 60_000;
@@ -62,8 +63,8 @@ export type ToolRefused = { readonly message: string };
 
 // What a review's turn may read, and what it handed in.
 type Reading = { readonly dir: string; readonly commit: string; readonly opened: Set<string>; submitted: SubmittedReview | null };
-// `checked` holds the token a pending status check was set with, so however the review ends its
-// check is settled and never left pending on the commit.
+// `checked` holds the token a status check was set with, so however the review ends its check is
+// settled and never left pending on the commit.
 type Run = { review: Review; stopped: boolean; fiber?: Fiber.Fiber<void, unknown>; checked: string | null };
 
 export class ReviewRuns extends Context.Service<
@@ -75,6 +76,8 @@ export class ReviewRuns extends Context.Service<
     readonly start: (repo: string, number: number) => Effect.Effect<Review, ReviewError>;
     // Returns once the review has ended and that's kept.
     readonly stop: (repo: string, number: number) => Effect.Effect<Review, ReviewError>;
+    // Whether a review of the pull request is queued or running here. Until it ends, its status is its own to set.
+    readonly running: (repo: string, number: number) => Effect.Effect<boolean>;
     // The agent's tools, for the review its turn's token is bound to.
     readonly readFile: (sessionId: string, path: string, from: number | undefined, to: number | undefined) => Effect.Effect<FileLines, ToolRefused>;
     readonly search: (sessionId: string, pattern: string, options: { readonly glob?: string | undefined; readonly ignoreCase?: boolean | undefined }) => Effect.Effect<Matches, ToolRefused>;
@@ -92,6 +95,7 @@ const make = Effect.gen(function* () {
   const reach = github.reach.pipe(Effect.mapError(Reviews.withoutGitHub));
   const reviews = yield* Reviews.Reviews;
   const store = yield* ReviewStore.ReviewStore;
+  const statuses = yield* ReviewStatus.ReviewStatus;
   const memory = yield* ReviewMemory.ReviewMemory;
   const accounts = yield* AccountStore.AccountStore;
   const auth = yield* AuthStore.AuthStore;
@@ -124,24 +128,18 @@ const make = Effect.gen(function* () {
 
   const decodeComment = Schema.decodeUnknownOption(Schema.Struct({ id: Schema.Int, html_url: Schema.String }));
   const COULD_NOT_POST = "This review couldn't be posted on the pull request. The next one tries again.";
-  // The status check a review sets on the commit it reviewed, which a branch rule can require.
-  const STATUS_CONTEXT = "RunnerBox review";
+  // The status check a review sets on the commit it reviews, which a branch rule can require: only
+  // on a repository that posts, with the owner's switch for it on.
   const STATUS_REFUSED = "GitHub didn't take the status check. The GitHub App needs Commit statuses: Read and write.";
-  const setStatus = (review: Review, token: string, state: "pending" | "success" | "failure" | "error", description: string) =>
-    Effect.promise(() =>
-      githubRequest(config.apiBase, "POST", `repos/${review.repo}/statuses/${review.headSha}`, token, {
-        state,
-        context: STATUS_CONTEXT,
-        description: description.slice(0, 140),
-        ...(review.comment ? { target_url: review.comment.url } : {}),
-      }),
-    );
-  // What the finished review's check says: failing while there's a P1 to fix.
-  const settleStatus = (review: Review, token: string) => {
-    const p1 = review.findings.filter((finding) => finding.priority === "P1").length;
-    const confidence = review.score === null ? "" : `, confidence ${review.score} of 5`;
-    return setStatus(review, token, p1 > 0 ? "failure" : "success", `${p1 > 0 ? `Fix ${p1} before merging` : "Nothing to fix before merging"}${confidence}`);
-  };
+  const statusOn = (settings: Effect.Success<typeof reviews.settings>, repo: string) => settings.post.includes(repo) && settings.rules.status;
+  const headOf = (run: Run) => ({ repo: run.review.repo, number: run.review.number, sha: run.review.headSha });
+  // Sets it with `token`, which the run keeps once GitHub took it, so however the review ends its
+  // check is settled. A refusal is said on the review, and the pass sets the status once it ends.
+  const setStatus = (run: Run, token: string, status: CommitStatus) =>
+    Effect.gen(function* () {
+      if (yield* statuses.set(headOf(run), token, status)) run.checked = token;
+      else yield* keep(run, { statusProblem: STATUS_REFUSED });
+    });
 
   const COULD_NOT_POST_INLINE = "This review's comments on the changed lines couldn't be posted. The next review tries again.";
 
@@ -197,9 +195,9 @@ const make = Effect.gen(function* () {
     const settings = yield* reviews.settings;
     const posted: Partial<Review> = settings.post.includes(run.review.repo) ? yield* postComments(run, token, lines, settings.rules).pipe(Effect.orElseSucceed(() => ({ commentProblem: COULD_NOT_POST }))) : {};
     const checked = run.checked;
-    const settled = checked === null ? null : yield* settleStatus({ ...run.review, ...posted }, checked);
-    run.checked = null;
-    yield* keep(run, { ...posted, ...(settled !== null && settled.kind !== "ok" ? { statusProblem: STATUS_REFUSED } : {}) });
+    const status = settledStatus({ ...run.review, ...posted });
+    const took = checked === null || status === null ? true : yield* statuses.set(headOf(run), checked, status);
+    yield* keep(run, { ...posted, ...(took ? {} : { statusProblem: STATUS_REFUSED }) });
   });
 
   // The lines a finding points at, as the owner will see them. A path or range the agent got wrong leaves it without.
@@ -219,11 +217,7 @@ const make = Effect.gen(function* () {
       if (!reached.repos.includes(pull.repo)) return yield* new ReviewError({ reason: reached.problem === null ? "unknown_repo" : "github_unreachable" });
       const { token } = reached;
       const posting = yield* reviews.settings;
-      if (posting.post.includes(pull.repo) && posting.rules.status) {
-        const pending = yield* setStatus(run.review, token, "pending", "Reviewing");
-        if (pending.kind === "ok") run.checked = token;
-        else yield* keep(run, { statusProblem: STATUS_REFUSED });
-      }
+      if (statusOn(posting, pull.repo)) yield* setStatus(run, token, REVIEWING);
       const dir = codeDir(pull.repo);
       // Stopping the review ends git too, so it never outlives the review holding the repository's locks or the token.
       yield* Effect.promise((signal) => fetchCommits(dir, `${gitBase}/${pull.repo}.git`, token, [pull.headSha], signal)).pipe(Effect.flatMap(gitFailure));
@@ -281,18 +275,20 @@ const make = Effect.gen(function* () {
     }).pipe(Effect.scoped, Effect.timeoutOrElse({ duration: REVIEW_LIMIT, orElse: () => Effect.fail(new ReviewFailed({ why: "The review took longer than 20 minutes and was stopped." })) }));
 
   // However the work ended, the review says so. A stop by the server leaves it to read as cut short.
+  // The run is let go only once its check is settled, so the pass that settles every head (ReviewWatch.ts)
+  // never sets one while the review still might.
   const ended = (run: Run, exit: Exit.Exit<void, ReviewFailed | ReviewError | { readonly message: string }>) =>
     Effect.gen(function* () {
-      runs.delete(keyOf(run.review.repo, run.review.number));
+      if (Exit.isFailure(exit)) {
+        const finishedAt = yield* nowIso;
+        const error = Cause.squash(exit.cause);
+        const problem = error instanceof ReviewFailed ? error.why : error instanceof Error ? error.message : "The review failed.";
+        if (!Cause.hasInterruptsOnly(exit.cause)) yield* keep(run, { state: "failed", finishedAt, problem }).pipe(Effect.ignore);
+        else if (run.stopped) yield* keep(run, { state: "stopped", finishedAt }).pipe(Effect.ignore);
+      }
       // A check set pending is never left that way, which a required check would turn into a merge nobody can make.
-      if (run.checked !== null) yield* setStatus(run.review, run.checked, "error", Exit.isSuccess(exit) ? "The review ended without a result" : "The review didn't finish");
-      if (Exit.isSuccess(exit)) return;
-      const finishedAt = yield* nowIso;
-      if (Cause.hasInterruptsOnly(exit.cause)) return run.stopped ? yield* keep(run, { state: "stopped", finishedAt }) : undefined;
-      const error = Cause.squash(exit.cause);
-      const problem = error instanceof ReviewFailed ? error.why : error instanceof Error ? error.message : "The review failed.";
-      yield* keep(run, { state: "failed", finishedAt, problem });
-    }).pipe(Effect.ignore);
+      if (run.checked !== null) yield* setStatus(run, run.checked, settledStatus(run.review) ?? DIDNT_FINISH).pipe(Effect.ignore);
+    }).pipe(Effect.ensuring(Effect.sync(() => runs.delete(keyOf(run.review.repo, run.review.number)))));
 
   const start = Effect.fn("ReviewRuns.start")(function* (repo: string, number: number) {
     const reached = yield* reach;
@@ -338,9 +334,11 @@ const make = Effect.gen(function* () {
         };
         yield* store.put(review);
         const run: Run = { review, stopped: false, checked: null };
+        // One review runs at a time, so one that starts while another is here waits, and its check says so.
+        const queue = runs.size > 0 && statusOn(settings, repo) ? setStatus(run, reached.token, QUEUED).pipe(Effect.ignore) : Effect.void;
         runs.set(key, run);
         // Forked into the service's scope, so stopping the server interrupts it.
-        run.fiber = yield* store.live(review.id, oneAtATime.withPermits(1)(work(run, pull, { label: account.label, model: settings.model, apiKey: account.apiKey, home: account.home }, settings.rules)).pipe(Effect.onExit((exit) => ended(run, exit)))).pipe(Effect.forkIn(scope));
+        run.fiber = yield* store.live(review.id, queue.pipe(Effect.andThen(oneAtATime.withPermits(1)(work(run, pull, { label: account.label, model: settings.model, apiKey: account.apiKey, home: account.home }, settings.rules)))).pipe(Effect.onExit((exit) => ended(run, exit)))).pipe(Effect.forkIn(scope));
         return review;
       }),
     );
@@ -353,6 +351,8 @@ const make = Effect.gen(function* () {
     if (run.fiber) yield* Fiber.interrupt(run.fiber);
     return run.review;
   });
+
+  const running = (repo: string, number: number) => Effect.sync(() => runs.has(keyOf(repo, number)));
 
   const read = (repo: string, number: number, canReview: boolean) => store.list(repo, number).pipe(Effect.map((kept) => ({ reviews: kept, canReview })));
 
@@ -377,7 +377,7 @@ const make = Effect.gen(function* () {
     reading(sessionId).pipe(Effect.flatMap((found) => Effect.promise((signal) => listPaths(found.dir, found.commit, glob, signal))), Effect.flatMap(answer));
   const submit = (sessionId: string, review: SubmittedReview) => reading(sessionId).pipe(Effect.map((found) => void (found.submitted = review)));
 
-  return ReviewRuns.of({ read, start, stop, readFile, search, listFiles, submit });
+  return ReviewRuns.of({ read, start, stop, running, readFile, search, listFiles, submit });
 });
 
 export const layer = Layer.effect(ReviewRuns, make);
