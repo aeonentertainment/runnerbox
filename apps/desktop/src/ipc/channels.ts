@@ -11,6 +11,7 @@ export const CHANNELS = {
   connectSignIn: "runnerbox:connect:sign-in",
   connectSignOut: "runnerbox:connect:sign-out",
   connectEnvironments: "runnerbox:connect:environments",
+  connectOwners: "runnerbox:connect:owners",
   connectAlertDestinations: "runnerbox:connect:alert-destinations",
   connectSlack: "runnerbox:connect:slack",
   connectDisconnectSlack: "runnerbox:connect:disconnect-slack",

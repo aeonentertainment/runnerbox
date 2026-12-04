@@ -29,12 +29,13 @@ export function createHostedPlatform(input: { relayUrl: string; session: HostedS
         keys.forget();
         await session.signOut();
       },
-      environments: async () => relay.environments(await token()),
+      environments: async () => relay.linked(await token()),
+      owners: async () => relay.owners(await token()),
       alertDestinations: async () => relay.alertDestinations(await token()),
       async disconnectSlack() {
         await relay.disconnectSlack(await token());
       },
-      requestCredential: async (environmentId, clientProofKeyThumbprint) => relay.connect(await token(), environmentId, clientProofKeyThumbprint),
+      requestCredential: async (environmentId, clientProofKeyThumbprint, owner) => relay.connect(await token(), environmentId, clientProofKeyThumbprint, owner),
       createProofKey: keys.createProofKey,
       prove: keys.prove,
     },

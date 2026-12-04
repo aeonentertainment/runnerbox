@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { createProof, createProofKey, type ProofKey } from "@runnerbox/connect/dpop";
 import { clerkEndpoints, loopbackAuthorize, refreshTokens, type Tokens } from "@runnerbox/connect/oauth";
 import { relayClient } from "@runnerbox/connect/relay";
+import type { OrgOwner } from "@runnerbox/contracts";
 import * as Schema from "effect/Schema";
 import type { TokenCipher } from "./catalog.ts";
 import { sealSecret } from "./sealSecret.ts";
@@ -75,7 +76,11 @@ export function createConnect(directory: string, cipher: TokenCipher, openBrowse
     signOut: () => store(null),
     async environments() {
       const { relayUrl, token } = await accessToken();
-      return relayClient(relayUrl).environments(token);
+      return relayClient(relayUrl).linked(token);
+    },
+    async owners() {
+      const { relayUrl, token } = await accessToken();
+      return relayClient(relayUrl).owners(token);
     },
     // Proof keys live here, in main: they can't be exported, and the renderer has no WebCrypto.
     async createProofKey() {
@@ -105,9 +110,9 @@ export function createConnect(directory: string, cipher: TokenCipher, openBrowse
       const { relayUrl, token } = await accessToken();
       await relayClient(relayUrl).disconnectSlack(token);
     },
-    async requestCredential(environmentId: string, clientProofKeyThumbprint: string) {
+    async requestCredential(environmentId: string, clientProofKeyThumbprint: string, owner?: OrgOwner) {
       const { relayUrl, token } = await accessToken();
-      return relayClient(relayUrl).connect(token, environmentId, clientProofKeyThumbprint);
+      return relayClient(relayUrl).connect(token, environmentId, clientProofKeyThumbprint, owner);
     },
   };
 }
