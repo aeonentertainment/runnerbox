@@ -70,10 +70,12 @@ export interface ClientPlatform {
     // False when a token couldn't be kept safely (the desktop app with no keychain). Absent means yes.
     readonly canSaveTokens?: () => Promise<boolean>;
   };
-  // Runnerbox Connect, through the desktop app's main process, which holds the Clerk sign-in.
+  // Runnerbox Connect, through the desktop app's main process, which holds the Clerk sign-in, or
+  // the hosted app's page, which signs in with Clerk itself.
   readonly connect?: {
     readonly status: () => Promise<{ readonly relayUrl: string | null; readonly signedIn: boolean }>;
-    readonly signIn: (relayUrl: string) => Promise<void>;
+    // Signs in at a relay the user names. Absent in the hosted app, whose relay is fixed at deploy.
+    readonly signIn?: (relayUrl: string) => Promise<void>;
     readonly signOut: () => Promise<void>;
     readonly environments: () => Promise<ReadonlyArray<LinkedEnvironment>>;
     // Where the account's alerts go beyond the app, and connecting or leaving Slack, whose install

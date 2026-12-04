@@ -23,6 +23,7 @@ export function ConnectSection() {
   const linked = answerOf(useAtomValue(linkedEnvironmentsAtom));
   if (!connect || !status.data) return null;
   const { relayUrl: signedInAt } = status.data;
+  const signIn = connect.signIn;
   // A new status asks for the linked environments again.
   const refresh = () => appAtomRegistry.refresh(connectStatusAtom);
   const attempt = (run: () => Promise<unknown>) => {
@@ -63,18 +64,18 @@ export function ConnectSection() {
             </tbody>
           </table>
         </>
-      ) : (
+      ) : signIn ? (
         <form
           className="flex items-center gap-3"
           onSubmit={(event) => {
             event.preventDefault();
-            attempt(() => connect.signIn(relayUrl.trim()));
+            attempt(() => signIn(relayUrl.trim()));
           }}
         >
           <Input className="w-80" value={relayUrl} placeholder="https://relay.example.com" onChange={(event) => setRelayUrl(event.target.value)} />
           <Button type="submit" variant="secondary">Sign in</Button>
         </form>
-      )}
+      ) : null}
       {error ? <p className="pt-1 text-destructive">{error}</p> : null}
     </div>
   );

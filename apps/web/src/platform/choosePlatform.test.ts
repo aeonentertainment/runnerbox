@@ -1,0 +1,46 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { ClientPlatform } from "@runnerbox/client-runtime";
+import { browserPlatform } from "./browser.ts";
+import { choosePlatform } from "./choosePlatform.ts";
+
+const serve = (body: string, status = 200) => async () => new Response(body, { status, headers: { "content-type": "application/json" } });
+
+test("the desktop bridge wins, without asking for config.json", async () => {
+  const bridge: ClientPlatform = { catalog: { list: async () => [], save: async () => {}, remove: async () => {} } };
+  const choice = await choosePlatform(bridge, () => assert.fail("config.json was fetched"));
+  assert.equal(choice.kind, "desktop");
+  assert.equal(choice.platform, bridge);
+});
+
+test("a config.json naming a relay makes it the hosted app, with Connect and nothing it can't offer", async () => {
+  const { kind, platform } = await choosePlatform(undefined, serve(JSON.stringify({ relayUrl: "https://relay.example.com" })));
+  assert.equal(kind, "hosted");
+  assert.equal((await platform.connect?.status())?.relayUrl, "https://relay.example.com");
+  assert.equal(platform.connect?.signIn, undefined);
+  assert.equal(platform.ssh, undefined);
+  assert.equal(platform.updates, undefined);
+});
+
+test("no config.json is the dev server, as before", async () => {
+  const choice = await choosePlatform(undefined, serve("not found", 404));
+  assert.deepEqual(choice, { kind: "dev", platform: browserPlatform });
+});
+
+test("a config.json that isn't as expected is refused, with a platform that reaches nothing", async () => {
+  const unexpected = [
+    serve("<!doctype html><html></html>"),
+    serve("{}"),
+    serve(JSON.stringify({ relayUrl: "http://relay.example.com" })),
+    serve(JSON.stringify({ relayUrl: "javascript:alert(1)" })),
+    serve(JSON.stringify({ relayUrl: "https://user:pass@relay.example.com" })),
+    serve(JSON.stringify({ relayUrl: "https://relay.example.com", extra: true })),
+    serve(JSON.stringify({ relayUrl: "https://relay.example.com" }), 500),
+    () => Promise.reject(new TypeError("network")),
+  ];
+  for (const fetchConfig of unexpected) {
+    const { kind, platform } = await choosePlatform(undefined, fetchConfig);
+    assert.equal(kind, "refused");
+    assert.deepEqual(Object.keys(platform), ["catalog"]);
+  }
+});
