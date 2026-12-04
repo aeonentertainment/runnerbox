@@ -34,13 +34,16 @@ const until = async (done: () => boolean) => {
   for (let tries = 0; tries < 200 && !done(); tries += 1) await new Promise((resolve) => setTimeout(resolve, 25));
 };
 
+const forkHead = (index: number) => (0x1000 + index).toString(16).padStart(40, "0");
+
 // A stand-in for GitHub's API: the App installed on owner/name, with pull request 7 open on the
 // fixture's branch, and 8, unlisted, on the base commit. `script` changes pull request 7 between
 // requests: its head commit, its base, when it was opened, whether it's a draft, a bot's or from a
-// fork. With `twin`, a fork's pull request 8 is listed on 7's head. `statusAsks` counts the statuses
-// asked for, taken or not. It answers only the signed-in user's token.
+// fork. With `twin`, a fork's pull request 8 is listed on 7's head, and `forks` lists that many
+// more forks' pull requests after 7, each on its own `forkHead`, 100 to a page. `statusAsks` counts
+// the statuses asked for, taken or not. It answers only the signed-in user's token.
 async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
-  const script = { head: code.headSha, base: code.baseSha, baseRef: "main", openedAt: "2020-01-01T10:00:00Z", draft: false, bot: false, fork: false, twin: false, commentGone: false, statusRefused: false, statusAsks: 0 };
+  const script = { head: code.headSha, base: code.baseSha, baseRef: "main", openedAt: "2020-01-01T10:00:00Z", draft: false, bot: false, fork: false, twin: false, forks: 0, commentGone: false, statusRefused: false, statusAsks: 0 };
   // Every comment written to pull request 7, as GitHub would see them: made, or rewritten by its ID.
   const comments: Array<{ readonly wrote: string; readonly body: string }> = [];
   // Every review left on pull request 7's lines, as sent.
@@ -87,7 +90,12 @@ async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
     }
     if (path.startsWith("/user/installations?")) return json(200, { installations: [{ id: 11, repository_selection: "selected", account: { login: "owner" } }] });
     if (path.startsWith("/user/installations/11/repositories?")) return json(200, { total_count: 1, repositories: [{ full_name: "owner/name" }] });
-    if (path.startsWith("/repos/owner/name/pulls?")) return json(200, script.twin ? [pull, { ...pull, number: 8, head: { ...pull.head, repo: { full_name: "someone/name" } } }] : [pull]);
+    if (path.startsWith("/repos/owner/name/pulls?")) {
+      const fork = (number: number, sha: string) => ({ ...pull, number, head: { ...pull.head, sha, repo: { full_name: "someone/name" } } });
+      const listed = [pull, ...(script.twin ? [fork(8, pull.head.sha)] : []), ...Array.from({ length: script.forks }, (_, index) => fork(100 + index, forkHead(index)))];
+      const page = Number(new URLSearchParams(path.split("?")[1]).get("page") ?? "1");
+      return json(200, listed.slice((page - 1) * 100, page * 100));
+    }
     if (path === "/repos/owner/name/pulls/7") return json(200, pull);
     if (path === "/repos/owner/name/pulls/8") return json(200, { ...pull, number: 8, head: { ...pull.head, sha: code.baseSha } });
     if (path === `/repos/owner/name/compare/${script.base}...${script.head}` && request.headers.accept === "application/vnd.github.diff") return void response.writeHead(200).end(code.diff);
@@ -458,22 +466,42 @@ test("two pull requests on one commit give it one status a pass, the less favour
   }
 });
 
-test("a status GitHub refuses is asked for again a pass later, and one it took isn't asked for again", async () => {
+test("a status GitHub refuses is asked for again after a wait that grows with each refusal, and one it took isn't asked for again", async () => {
   const { github, server, session, close } = await start(REVIEW_SCRIPT);
   try {
     await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
     github.script.fork = true;
     github.script.statusRefused = true;
-    await server.checkReviews();
-    assert.deepEqual([github.script.statusAsks, github.statuses.length], [1, 0]);
-    github.script.statusRefused = false;
-    // It waits out one pass, then is asked again.
-    await server.checkReviews();
-    assert.equal(github.script.statusAsks, 1);
-    await server.checkReviews();
-    assert.deepEqual([github.script.statusAsks, github.statuses.map(({ state }) => state)], [2, ["error"]]);
-    await server.checkReviews();
-    assert.equal(github.script.statusAsks, 2);
+    // Asked on the 1st pass, then after waiting out 1, 2 and 4 passes: the 3rd, 6th and 11th.
+    const asked: number[] = [];
+    for (let pass = 1; pass <= 12; pass += 1) {
+      if (pass === 11) github.script.statusRefused = false;
+      await server.checkReviews();
+      asked.push(github.script.statusAsks);
+    }
+    assert.deepEqual(asked, [1, 1, 2, 2, 2, 3, 3, 3, 3, 3, 4, 4]);
+    assert.deepEqual(github.statuses.map(({ state }) => state), ["error"]);
+  } finally {
+    await close();
+  }
+});
+
+test("a pass sets at most 30 statuses and leaves the rest for the next, over every page of open pull requests", async () => {
+  const { code, github, server, session, close } = await start(REVIEW_SCRIPT);
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    // 120 forks' pull requests beside 7: two pages of 100.
+    github.script.forks = 120;
+    const counts: number[] = [];
+    for (let pass = 1; pass <= 6; pass += 1) {
+      await server.checkReviews();
+      counts.push(github.statuses.length);
+    }
+    assert.deepEqual(counts, [30, 60, 90, 120, 121, 121]);
+    const set = new Set(github.statuses.map(({ sha }) => sha));
+    assert.equal(set.size, 121);
+    // The last pull request listed, on the second page, has its status, and so does 7.
+    assert.ok(set.has(forkHead(119)) && set.has(code.headSha));
   } finally {
     await close();
   }
