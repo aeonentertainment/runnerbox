@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,11 +26,12 @@ const PASS = /^Bearer (not-a-real-pass-[\w-]+)$/;
 // whoever left it, as GitHub lets the App rewrite only its own. `script.refusePasses` answers every
 // pass with 403, as after the App lost a permission, `script.refuseDeletes` every delete, and
 // `script.loseComments` makes each new comment but answers 502, as when the answer is lost. Every
-// pass is the App's bot user, whichever machine asked for it.
+// pass is the App's bot user, whichever machine asked for it. A pull request's comments are listed
+// as GitHub lists them: those changed since `since`, in the order they were made, a page at a time.
 async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
   const script = { refusePasses: false, refuseDeletes: false, loseComments: false };
   const asked: Array<{ readonly method: string; readonly path: string; readonly by: "owner" | "bot" }> = [];
-  const comments = new Map<number, { readonly by: "owner" | "bot"; readonly at: string; readonly body: string }>();
+  const comments = new Map<number, { readonly by: "owner" | "bot"; readonly at: string; readonly body: string; readonly changed?: string }>();
   let next = 900;
   const server = createServer((request, response) => {
     const path = request.url ?? "";
@@ -55,11 +56,14 @@ async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
         return script.loseComments ? void (next++, json(502, {})) : json(201, made(next++));
       }
       if (method === "GET" && path.startsWith("/repos/owner/name/issues/7/comments?")) {
+        const query = new URL(path, "http://github.invalid").searchParams;
+        const [since, size, page] = [query.get("since") ?? "", Number(query.get("per_page") ?? 30), Number(query.get("page") ?? 1)];
         const author = (made: "owner" | "bot") => (made === "bot" ? { login: `${TEST_APP.slug}[bot]`, type: "Bot" } : { login: "owner", type: "User" });
-        return json(200, [...comments].map(([id, each]) => ({ ...made(id), created_at: each.at, body: each.body, user: author(each.by) })));
+        const listed = [...comments].filter(([, each]) => (each.changed ?? each.at) >= since).toSorted(([a], [b]) => a - b);
+        return json(200, listed.slice((page - 1) * size, page * size).map(([id, each]) => ({ ...made(id), created_at: each.at, updated_at: each.changed ?? each.at, body: each.body, user: author(each.by) })));
       }
       const old = comments.get(id);
-      if (comment && method === "PATCH") return old === undefined ? json(404, {}) : old.by !== by ? json(403, {}) : (comments.set(id, { ...old, body: text }), json(200, made(id)));
+      if (comment && method === "PATCH") return old === undefined ? json(404, {}) : old.by !== by ? json(403, {}) : (comments.set(id, { ...old, body: text, changed: new Date().toISOString() }), json(200, made(id)));
       if (comment && method === "DELETE") return script.refuseDeletes ? json(403, {}) : comments.delete(id) ? void response.writeHead(204).end() : json(404, {});
       if (method === "POST" && /^\/repos\/owner\/name\/statuses\/[0-9a-f]{40}$/.test(path)) return json(201, {});
       if (method === "POST" && path === "/repos/owner/name/pulls/7/reviews") return json(200, { id: 500 });
@@ -383,8 +387,11 @@ test("two machines posting as the App on one pull request each keep their own su
     assert.deepEqual((await first.posted()).comment, undefined);
     github.script.loseComments = false;
     assert.equal((await second.posted()).comment?.id, 901);
-    // Someone else's comment carrying a copy of the first's marker isn't taken for it either.
-    github.comments.set(950, { by: "owner", at: new Date().toISOString(), body: github.comments.get(900)?.body ?? "" });
+    // Copies of the first's marker aren't taken for it either: one under someone else's name, and
+    // one made inside the window as the App, as anyone with push access can with a pass of their own.
+    const copied = github.comments.get(900)?.body ?? "";
+    github.comments.set(950, { by: "owner", at: new Date().toISOString(), body: copied });
+    github.comments.set(951, { by: "bot", at: new Date().toISOString(), body: copied });
 
     // Each finds and rewrites its own: the first by its marker among the App's comments, never the
     // newer one the other machine made as the same bot user.
@@ -392,7 +399,8 @@ test("two machines posting as the App on one pull request each keep their own su
     assert.equal((await first.posted()).comment?.id, 900);
     assert.equal((await second.posted()).comment?.id, 901);
     assert.deepEqual(first.writesSince(from).filter((each) => each.includes("comments")), ["bot PATCH issues/comments/900", "bot PATCH issues/comments/901"]);
-    assert.deepEqual([...github.comments.keys()].toSorted(), [900, 901, 950]);
+    assert.deepEqual([...github.comments.keys()].toSorted(), [900, 901, 950, 951]);
+    assert.equal(github.comments.get(951)?.body, copied);
   } finally {
     await second.close();
     await first.close();
@@ -410,6 +418,60 @@ test("a review waiting for a pass on a repository whose posting is turned off st
     const off = await newest();
     assert.deepEqual([off?.commentWaits, off?.comment, off?.botProblem], [undefined, undefined, undefined]);
     assert.match(off?.commentProblem ?? "", /^Not posted: posting on GitHub was turned off for this repository/);
+  } finally {
+    await close();
+  }
+});
+
+// The record of pull request 7's summary in a server's state directory, as JSON.
+const recordOf = (stateDir: string) => join(stateDir, ".server", "review-summaries", "owner", "name", "7.json");
+
+test("a summary whose answer was lost is found past the first page of comments changed since, by when each was made, and given up for good a week on", async () => {
+  const { github, server, posted, writesSince, close } = await start();
+  try {
+    github.script.loseComments = true;
+    assert.equal((await posted()).comment, undefined);
+    github.script.loseComments = false;
+    // 150 comments made long before, all edited since: GitHub lists them first, so the lost one is
+    // on the second page.
+    for (let id = 100; id < 250; id += 1) github.comments.set(id, { by: "owner", at: "2020-01-01T00:00:00Z", body: "earlier", changed: new Date().toISOString() });
+    let from = github.writes().length;
+    assert.equal((await posted()).comment?.id, 900);
+    assert.deepEqual(writesSince(from).filter((each) => each.includes("comments")), ["bot PATCH issues/comments/900"]);
+    assert.ok(github.asked.some(({ path }) => path.includes("/issues/7/comments?") && path.includes("&page=2")));
+
+    // With the summary deleted, another new one's answer is lost, and its record says it was asked for
+    // a week and a minute ago: it isn't looked for any more, so another new summary is made.
+    github.comments.delete(900);
+    github.script.loseComments = true;
+    assert.equal((await posted()).comment, undefined);
+    github.script.loseComments = false;
+    const record = JSON.parse(await readFile(recordOf(server.stateDir), "utf8"));
+    await writeFile(recordOf(server.stateDir), JSON.stringify({ ...record, making: { ...record.making, since: new Date(Date.now() - 7 * 24 * 60 * 60_000 - 60_000).toISOString() } }));
+    const lookups = github.asked.filter(({ path }) => path.includes("/issues/7/comments?")).length;
+    from = github.writes().length;
+    assert.equal((await posted()).comment?.id, 902);
+    assert.deepEqual(writesSince(from).filter((each) => each.includes("comments")), ["bot PATCH issues/comments/900", "bot POST issues/7/comments"]);
+    assert.equal(github.asked.filter(({ path }) => path.includes("/issues/7/comments?")).length, lookups);
+  } finally {
+    await close();
+  }
+});
+
+test("a record of a pull request's summary from a newer server is left alone, and no summary or findings are posted beside it", async () => {
+  const { github, server, posted, writesSince, close } = await start();
+  try {
+    assert.equal((await posted()).comment?.id, 900);
+    const newer = JSON.stringify({ v: 2, something: "this server can't read" });
+    await writeFile(recordOf(server.stateDir), newer);
+    const from = github.writes().length;
+    const review = await posted();
+    assert.deepEqual([review.comment, review.postedAs], [undefined, undefined]);
+    assert.match(review.commentProblem ?? "", /^Not posted: this machine's record of the pull request's summary was written by a newer RunnerBox/);
+    const sent = writesSince(from);
+    assert.ok(!sent.some((each) => each.includes("comments") || each.includes("pulls/7/reviews")), "no comment or finding is posted");
+    assert.ok(sent.some((each) => each.includes("statuses")), "the status still goes out");
+    assert.equal(await readFile(recordOf(server.stateDir), "utf8"), newer);
   } finally {
     await close();
   }
