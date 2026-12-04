@@ -131,7 +131,7 @@ test("a session that can only read sees pull requests but can't turn a repositor
     assert.ok(Exit.isSuccess(read) && read.value.app?.slug === "example-app" && read.value.canConfigure === false);
     const refused = await session(["history:read", "runners:read"], (client) => client["reviews.setRepo"]({ repo: "owner/name", review: true }));
     assert.ok(Exit.isFailure(refused));
-    assert.match(Cause.pretty(refused.cause), /access:write/);
+    assert.match(Cause.pretty(refused.cause), /reviews:configure/);
   } finally {
     await close();
   }
@@ -156,7 +156,7 @@ test("a repository's reviewer remembers the owner's rules until the owner remove
   }
 });
 
-test("review limits read as their defaults from settings saved before them, change only within bounds and with access:write, and the day's limit holds at once", async () => {
+test("review limits read as their defaults from settings saved before them, change only within bounds and with reviews:configure, and the day's limit holds at once", async () => {
   // Settings from before limits, with a repository on, and one review started unasked an hour ago.
   const { session, close } = await start(true, async (stateDir) => {
     await writeFile(join(stateDir, ".server", "reviews.json"), JSON.stringify({ v: 1, repos: ["owner/name"], since: { "owner/name": "2026-11-01T00:00:00Z" } }));
@@ -173,7 +173,7 @@ test("review limits read as their defaults from settings saved before them, chan
     }
     const reader = await session(["history:read", "runners:read", "threads:operate"], (client) => client["reviews.setLimits"]({ limits: { autoPerDay: 1, maxChangedLines: 500 } }));
     assert.ok(Exit.isFailure(reader));
-    assert.match(Cause.pretty(reader.cause), /access:write/);
+    assert.match(Cause.pretty(reader.cause), /reviews:configure/);
 
     const saved = await session(ALL_SCOPES, (client) => client["reviews.setLimits"]({ limits: { autoPerDay: 1, maxChangedLines: 500 } }));
     assert.ok(Exit.isSuccess(saved));

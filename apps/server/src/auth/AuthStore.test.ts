@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { ALL_SCOPES } from "@runnerbox/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as ServerPaths from "../config/ServerPaths.ts";
@@ -63,7 +64,7 @@ test("a socket that starts watching after its session was revoked still hears of
   }
 });
 
-test("a full session paired before threads, reproduce or changes gets them; narrow, MCP and Connect sessions don't, and the file stays as it was", async () => {
+test("a full session paired before threads, reproduce, changes or review settings gets them; narrow, MCP and Connect sessions don't, and the file stays as it was", async () => {
   const stateDir = await mkdtemp(join(tmpdir(), "runnerbox-auth-"));
   try {
     const full = ["history:read", "runners:read", "access:write"];
@@ -96,17 +97,20 @@ test("a full session paired before threads, reproduce or changes gets them; narr
           // It can hand threads on, since it now holds them.
           delegated: (yield* store.delegatePairingCode(fullSession, ["history:read", "threads:operate"])).scopes,
           narrowDelegates: yield* Effect.flip(store.delegatePairingCode((yield* store.authenticate("rbx_narrow", "client"))!, ["threads:operate"])),
+          // A Connect credential asks for a key-bound code, which still buys only reading.
+          bound: (yield* store.createPairingCode(ALL_SCOPES, { proofKeyThumbprint: "key-2" })).scopes,
         };
       }).pipe(Effect.provide(AuthStore.layer.pipe(Layer.provideMerge(ServerPaths.layer(stateDir)), Layer.provideMerge(NodeServices.layer)))),
     );
-    assert.deepEqual(outcome.full, [...full, "threads:operate", "threads:reproduce", "changes:approve"]);
-    assert.deepEqual(outcome.threads, [...full, "threads:operate", "threads:reproduce", "changes:approve"]);
-    assert.deepEqual(outcome.listed, [...full, "threads:operate", "threads:reproduce", "changes:approve"]);
+    assert.deepEqual(outcome.full, [...full, "threads:operate", "threads:reproduce", "changes:approve", "reviews:configure"]);
+    assert.deepEqual(outcome.threads, [...full, "threads:operate", "threads:reproduce", "changes:approve", "reviews:configure"]);
+    assert.deepEqual(outcome.listed, [...full, "threads:operate", "threads:reproduce", "changes:approve", "reviews:configure"]);
     assert.deepEqual(outcome.narrow, ["history:read", "runners:read"]);
     assert.deepEqual(outcome.agent, full);
     assert.deepEqual(outcome.connect, full);
     assert.deepEqual(outcome.delegated, ["history:read", "threads:operate"]);
     assert.equal(outcome.narrowDelegates._tag === "AccessError" && outcome.narrowDelegates.reason, "scope_not_held");
+    assert.deepEqual(outcome.bound, ["history:read", "runners:read"]);
     const stored = JSON.parse(await readFile(join(stateDir, ".server", "auth.json"), "utf8")) as { sessions: { id: string; scopes: string[] }[] };
     assert.deepEqual(stored.sessions.find((entry) => entry.id === "full")?.scopes, full, "an older server reads the same scopes");
   } finally {

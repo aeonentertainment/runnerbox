@@ -50,4 +50,5 @@ export const SCOPE_WORDS: Record<AuthScope, string> = {
   "threads:reproduce": "start a container the agent can run commands in",
   "changes:approve": "approve changes to how runners run",
   "access:write": "manage access and accounts",
+  "reviews:configure": "change review settings and memory",
 };

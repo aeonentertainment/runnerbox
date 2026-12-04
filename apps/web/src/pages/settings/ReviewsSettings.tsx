@@ -1,3 +1,4 @@
+import { RPC_METHODS, RPC_SCOPES } from "@runnerbox/contracts";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { ReviewRulesSections } from "../../components/settings/ReviewRulesSections.tsx";
@@ -5,6 +6,7 @@ import { SettingsIntro } from "../../components/settings/SettingsIntro.tsx";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "../../components/settings/settingsLayout.tsx";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../components/ui/select.tsx";
 import { Switch } from "../../components/ui/switch.tsx";
+import { useActiveEnvironment } from "../../hooks/useEnvironment.ts";
 import { useReviews } from "../../hooks/useReviews.ts";
 import type { RootSearch } from "../../lib/search.ts";
 
@@ -15,6 +17,7 @@ const words = (cause: unknown) => (cause instanceof Error ? cause.message : "Tha
 // the model that reviews. The sign-in they read through is GitHub's page.
 export function ReviewsSettings() {
   const { view, available, posting, rulesAvailable, setRepo, setPost, setModel, setRules } = useReviews();
+  const { environment } = useActiveEnvironment();
   const [error, setError] = useState<string | null>(null);
   if (!available) return <SettingsPageContainer><SettingsIntro>This server is older than reviews. Update it under About.</SettingsIntro></SettingsPageContainer>;
   if (view === null) return null;
@@ -23,6 +26,8 @@ export function ReviewsSettings() {
     work.catch((cause: unknown) => setError(words(cause)));
   };
   const { app, canConfigure } = view;
+  // The model takes more than the other review settings, and a session's own scopes say whether it holds that.
+  const canPickModel = canConfigure && RPC_SCOPES[RPC_METHODS.reviewsSetModel].every((scope) => environment?.scopes.includes(scope));
   return (
     <SettingsPageContainer>
       <SettingsIntro>
@@ -77,7 +82,7 @@ export function ReviewsSettings() {
                 title="Model"
                 description={`Reviews run on your Claude account, one at a time, and at most ${view.limits?.autoPerDay ?? 40} a day start on their own.`}
                 control={
-                  <Select value={view.model} disabled={!canConfigure} onValueChange={(value) => value && act(setModel(value))}>
+                  <Select value={view.model} disabled={!canPickModel} onValueChange={(value) => value && act(setModel(value))}>
                     <SelectTrigger className="w-32" aria-label="Review model">
                       <SelectValue>{() => view.models?.find((each) => each.id === view.model)?.label ?? view.model}</SelectValue>
                     </SelectTrigger>
