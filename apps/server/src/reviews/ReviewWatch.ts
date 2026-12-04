@@ -12,15 +12,20 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import { writeFileAtomic } from "../config/atomicWrite.ts";
 import * as ServerPaths from "../config/ServerPaths.ts";
-import { autoBudget, wantsReview } from "./autoReview.ts";
+import * as GitHub from "../github/GitHub.ts";
+import { autoBudget, type ListedPull, whyNotReviewed } from "./autoReview.ts";
+import { type CommitStatus, DAY_LIMIT, refusedStatus, settledStatus, skippedStatus } from "./pullStatus.ts";
 import * as ReviewRuns from "./ReviewRuns.ts";
 import * as Reviews from "./Reviews.ts";
+import * as ReviewStatus from "./ReviewStatus.ts";
 import * as ReviewStore from "./ReviewStore.ts";
 
 // Reviews a pull request when it opens and on every push, without anyone pressing Review. Once a
 // minute it reads the open pull requests on the repositories with reviews on and starts a review
 // of each commit that autoReview.ts says wants one. When it started each is kept in
-// `.server/review-auto.json`, so the day's limit holds across restarts.
+// `.server/review-auto.json`, so the day's limit holds across restarts. On a repository that posts
+// with its status on, every head it doesn't start a review of gets the status pullStatus.ts says,
+// so a branch rule requiring it is never left waiting.
 
 const CHECK_EVERY = "1 minute";
 const StartsFile = Schema.Struct({ v: Schema.Literal(1), started: Schema.Array(Schema.String) });
@@ -46,6 +51,8 @@ const make = Effect.gen(function* () {
   const reviews = yield* Reviews.Reviews;
   const store = yield* ReviewStore.ReviewStore;
   const runs = yield* ReviewRuns.ReviewRuns;
+  const statuses = yield* ReviewStatus.ReviewStatus;
+  const github = yield* GitHub.GitHub;
   const path = join(serverDir, "review-auto.json");
   const checking = yield* Semaphore.make(1);
 
@@ -61,14 +68,41 @@ const make = Effect.gen(function* () {
 
   const pass = Effect.gen(function* () {
     const { pulls, since, rules } = yield* reviews.open;
+    const settings = yield* reviews.settings;
+    const token = (yield* github.reach.pipe(Effect.orElseSucceed(() => null)))?.token ?? null;
+    const mark = (pull: ListedPull, status: CommitStatus | null) =>
+      token !== null && status !== null && pull.headSha !== "" && settings.post.includes(pull.repo) && settings.rules.status ? statuses.set(pull.repo, pull.headSha, token, status).pipe(Effect.asVoid) : Effect.void;
     for (const pull of pulls) {
       const now = yield* Clock.currentTimeMillis;
-      if (!wantsReview(pull, { since: since[pull.repo], reviews: yield* store.list(pull.repo, pull.number), now, rules })) continue;
+      const kept = yield* store.list(pull.repo, pull.number);
+      const why = whyNotReviewed(pull, { since: since[pull.repo], reviews: kept, now, rules });
+      // A commit's review sets its own status while it runs. Once it has ended, its status is set
+      // again here only when this server's last word on the commit was something else, such as
+      // after a restart cut the review short or posting was turned on since.
+      if (why === "reviewed") {
+        const review = kept.find((each) => each.headSha === pull.headSha);
+        if (review !== undefined && !(yield* runs.running(pull.repo, pull.number))) yield* mark(pull, settledStatus(review));
+        continue;
+      }
+      if (why !== null) {
+        yield* mark(pull, skippedStatus(why));
+        continue;
+      }
       const { recent, room } = yield* budget;
-      if (!room) return;
+      if (!room) {
+        yield* mark(pull, DAY_LIMIT);
+        continue;
+      }
       // Counted only once it has started. One that couldn't, such as while an earlier commit's review
       // still runs or with Claude signed out, is tried again next pass and doesn't hold up the rest.
-      if ((yield* Effect.exit(runs.start(pull.repo, pull.number)))._tag === "Failure") continue;
+      const refused = yield* runs.start(pull.repo, pull.number).pipe(
+        Effect.as(null),
+        Effect.catch((error) => Effect.succeed(refusedStatus(error.reason))),
+      );
+      if (refused !== null) {
+        yield* mark(pull, refused);
+        continue;
+      }
       yield* fs.makeDirectory(serverDir, { recursive: true, mode: 0o700 }).pipe(Effect.andThen(writeFileAtomic(fs, path, `${JSON.stringify({ v: 1, started: [...recent, new Date(now).toISOString()] })}\n`)));
     }
   });
