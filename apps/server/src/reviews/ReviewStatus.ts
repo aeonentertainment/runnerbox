@@ -18,10 +18,12 @@ import { statusContext } from "./statusContext.ts";
 // reviews' word, the worse of two. Without one, it shows the most favourable reason it wasn't
 // reviewed, since each says only who opened the pull request, never what the code does.
 //
-// Each status goes out with the credential PostingCredential.ts picks, which falls back to the
-// owner's sign-in whenever the App can't, so a required check never waits on the relay. A status
-// isn't set again only because the credential changed, and a pass GitHub refuses never counts
-// toward a repository refusing every status: only the owner's own refusals do.
+// Each status goes out with the credential PostingCredential.ts picks, which never waits on the
+// relay: the App's pass when one is in hand, else the owner's sign-in at once, and the owner's again
+// whenever GitHub refuses the pass. A status isn't set again only because the credential changed,
+// so one the owner set before a pass came isn't set twice. What GitHub answers a pass never counts
+// toward a repository refusing every status, nor drops a status as one GitHub won't take: only its
+// answers to the owner's own token do.
 
 // Commits whose last status is remembered. Past this the oldest are forgotten, which costs at most a repeat.
 const REMEMBERED = 5000;
@@ -109,12 +111,12 @@ const make = Effect.gen(function* () {
     Effect.gen(function* () {
       const key = targetOf(target);
       const { repo, sha, base } = target;
-      const { reply } = yield* credential.write(repo, token, (as) =>
+      const { reply, poster } = yield* credential.write(repo, token, (as) =>
         githubRequest(apiBase, "POST", `repos/${repo}/statuses/${sha}`, as, { state: status.state, context: statusContext(base), description: status.description.slice(0, 140), ...(status.url === undefined ? {} : { target_url: status.url }) }),
       );
       if (reply.kind === "error" && reply.status === 403) refusals.set(key, (refusals.get(key) ?? 0) + 1);
       else refusals.delete(key);
-      if ((reply.kind === "refused" && reply.status === 404) || (reply.kind === "error" && reply.status === 422)) {
+      if (poster.by === "owner" && ((reply.kind === "refused" && reply.status === 404) || (reply.kind === "error" && reply.status === 422))) {
         waiting.delete(key);
         dropped.set(key, JSON.stringify(status));
         return false;

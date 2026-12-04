@@ -106,8 +106,8 @@ export const relayClient = (relayUrl: string) => ({
   disconnectSlack: (token: string, owner?: OrgOwner) => call(relayUrl, `/v1/alerts/slack${orgQuery(owner)}`, Schema.Struct({ ok: Schema.Boolean }), { method: "DELETE", token }),
   // Signed by the environment's key, like unlinking, so a headless machine sends its own alerts.
   notify: (proof: string) => call(relayUrl, "/v1/alerts/notify", Schema.Struct({ sent: Schema.Boolean, reason: Schema.optionalKey(Schema.String) }), { method: "POST", body: { proof } }),
-  // Which GitHub App the relay serves, if any, from the same config clients read.
-  githubApp: (signal: AbortSignal) => call(relayUrl, "/v1/config", RelayGitHubDiscovery, { signal }),
+  // Which GitHub App the relay serves, if any, from the same config clients read, up to 16 KB.
+  githubApp: (signal: AbortSignal) => call(relayUrl, "/v1/config", RelayGitHubDiscovery, { signal, maxBytes: 16 * 1024 }),
   // Signed by the environment's key, and carrying the user's GitHub token, which the relay checks
   // at GitHub in this one request and drops.
   githubSubscribe: (proof: string, githubToken: string, signal: AbortSignal) =>

@@ -23,11 +23,12 @@ const PASS = /^Bearer (not-a-real-pass-[\w-]+)$/;
 // GitHub's API for owner/name with pull request 7 open. It answers the owner's token and any pass
 // the stand-in relay made, and keeps who asked for what. A comment can be rewritten only by
 // whoever left it, as GitHub lets the App rewrite only its own. `script.refusePasses` answers every
-// pass with 403, as after the App lost a permission, and `script.refuseDeletes` every delete.
+// pass with 403, as after the App lost a permission, `script.refuseDeletes` every delete, and
+// `script.loseComments` makes each new comment but answers 502, as when the answer is lost.
 async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
-  const script = { refusePasses: false, refuseDeletes: false };
+  const script = { refusePasses: false, refuseDeletes: false, loseComments: false };
   const asked: Array<{ readonly method: string; readonly path: string; readonly by: "owner" | "bot" }> = [];
-  const comments = new Map<number, { readonly by: "owner" | "bot" }>();
+  const comments = new Map<number, { readonly by: "owner" | "bot"; readonly at?: string }>();
   let next = 900;
   const server = createServer((request, response) => {
     const path = request.url ?? "";
@@ -45,8 +46,12 @@ async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
       const id = Number(comment?.[1]);
       const made = (made: number) => ({ id: made, html_url: `https://github.com/owner/name/pull/7#issuecomment-${made}` });
       if (method === "POST" && path === "/repos/owner/name/issues/7/comments") {
-        comments.set(next, { by });
-        return json(201, made(next++));
+        comments.set(next, { by, at: new Date().toISOString() });
+        return script.loseComments ? void (next++, json(502, {})) : json(201, made(next++));
+      }
+      if (method === "GET" && path.startsWith("/repos/owner/name/issues/7/comments?")) {
+        const author = (made: "owner" | "bot") => (made === "bot" ? { login: `${TEST_APP.slug}[bot]`, type: "Bot" } : { login: "owner", type: "User" });
+        return json(200, [...comments].map(([id, each]) => ({ ...made(id), created_at: each.at ?? new Date().toISOString(), user: author(each.by) })));
       }
       if (comment && method === "PATCH") return !comments.has(id) ? json(404, {}) : comments.get(id)?.by !== by ? json(403, {}) : json(200, made(id));
       if (comment && method === "DELETE") return script.refuseDeletes ? json(403, {}) : comments.delete(id) ? void response.writeHead(204).end() : json(404, {});
@@ -88,13 +93,15 @@ async function filesUnder(dir: string): Promise<string> {
   return texts.join("\n");
 }
 
-// `askRelayAgainMs` shortens how long a repository goes without a pass after none came.
-async function start(askRelayAgainMs?: number) {
+// `askRelayAgainMs` shortens how long a repository goes without a pass after none came. `app` is
+// what the relay says it serves, which the server keeps for 5 minutes once it has asked.
+async function start(options: { readonly askRelayAgainMs?: number; readonly app?: { readonly slug: string; readonly events: boolean; readonly pass: boolean } } = {}) {
+  const { askRelayAgainMs } = options;
   const root = await mkdtemp(join(tmpdir(), "runnerbox-bot-test-"));
   const code = makeReviewFixture(root);
   const github = await fakeGitHub(code);
   const relay = await startStandInRelay();
-  relay.script.app = { slug: TEST_APP.slug, events: true, pass: true };
+  relay.script.app = options.app ?? { slug: TEST_APP.slug, events: true, pass: true };
   const provider = makeFakeProvider({ turns: [], review: REVIEW_SCRIPT });
   const prepare = async (stateDir: string) => {
     await writeGitHubSession(stateDir);
@@ -139,8 +146,10 @@ test("a review posts its comment, findings and status with a bot pass for its re
     // The relay was asked for one repository, with the owner's token, after it said it offers passes.
     assert.deepEqual(relay.passes.map(({ githubToken, repository }) => [githubToken, repository]), [[USER_TOKEN, "owner/name"]]);
     assert.ok(relay.asked.indexOf("GET /v1/config") < relay.asked.indexOf("POST /v1/github/pass"));
+    // The first status doesn't wait for the relay, so it goes out under the owner's sign-in while
+    // the pass is asked for; the comment waits for that ask, and the rest go out with the pass.
     const writes = github.writes().map(({ method, path, by }) => `${by} ${method} ${path.replace(/[0-9a-f]{40}/, "<sha>")}`);
-    assert.deepEqual(writes, ["bot POST /repos/owner/name/statuses/<sha>", "bot POST /repos/owner/name/issues/7/comments", "bot POST /repos/owner/name/pulls/7/reviews", "bot POST /repos/owner/name/statuses/<sha>"]);
+    assert.deepEqual(writes, ["owner POST /repos/owner/name/statuses/<sha>", "bot POST /repos/owner/name/issues/7/comments", "bot POST /repos/owner/name/pulls/7/reviews", "bot POST /repos/owner/name/statuses/<sha>"]);
     assert.ok(github.asked.filter(({ method }) => method === "GET").every(({ by }) => by === "owner"));
 
     // The next review rewrites the App's comment with the pass it already holds.
@@ -180,7 +189,7 @@ test("when the relay gives no pass, the owner's sign-in posts, the review says w
 
 test("over a flaky relay, a pull request's summary moves from the owner to the App once and never back, and a review that waits for a pass is posted as the App once one comes", async () => {
   const AGAIN_MS = 1500;
-  const { github, relay, server, posted, consent, writesSince, close } = await start(AGAIN_MS);
+  const { github, relay, server, posted, consent, writesSince, close } = await start({ askRelayAgainMs: AGAIN_MS });
   const afterTheWait = () => new Promise((resolve) => setTimeout(resolve, AGAIN_MS + 200));
   try {
     // Without the consent, the owner posts. That's no fallback, so the review says nothing of it.
@@ -224,7 +233,7 @@ test("over a flaky relay, a pull request's summary moves from the owner to the A
     await server.checkReviews();
     const comments = writesSince(from).filter((each) => each.includes("comments") || each.includes("statuses"));
     assert.deepEqual(comments, ["bot PATCH issues/comments/901", "bot POST statuses/<sha>"]);
-    assert.deepEqual([...github.comments], [[901, { by: "bot" }]]);
+    assert.deepEqual([...github.comments].map(([id, { by }]) => [id, by]), [[901, "bot"]]);
     assert.equal(github.writes().filter(({ method }) => method === "DELETE").length, 1);
   } finally {
     await close();
@@ -312,13 +321,68 @@ test("a relay answer too large to read gives no pass, and the owner posts", asyn
 });
 
 test("a relay offering passes for another App never gets the token for one, and the owner posts with nothing to say", async () => {
-  const { github, relay, posted, close } = await start();
+  const { github, relay, posted, close } = await start({ app: { slug: "another-app", events: true, pass: true } });
   try {
-    relay.script.app = { slug: "another-app", events: true, pass: true };
     const review = await posted();
     assert.deepEqual([review.postedAs, review.botProblem], ["owner", undefined]);
     assert.ok(!relay.asked.includes("POST /v1/github/pass") && relay.passes.length === 0);
     assert.ok(github.writes().every(({ by }) => by === "owner"));
+  } finally {
+    await close();
+  }
+});
+
+test("the App's summary is the one rewritten after more reviews waited for a pass than a pull request keeps, and the owner never posts beside it", async () => {
+  const AGAIN_MS = 1500;
+  const { github, server, posted, writesSince, close } = await start({ askRelayAgainMs: AGAIN_MS });
+  try {
+    assert.equal((await posted()).comment?.id, 900);
+    github.script.refusePasses = true;
+    for (let each = 0; each < 21; each += 1) assert.equal((await posted()).commentWaits, true);
+    assert.ok(!github.writes().some(({ by, path }) => by === "owner" && path.includes("/comments")), "the owner never posts a summary");
+
+    github.script.refusePasses = false;
+    await new Promise((resolve) => setTimeout(resolve, AGAIN_MS + 200));
+    const from = github.writes().length;
+    await server.checkReviews();
+    assert.deepEqual(writesSince(from).filter((each) => each.includes("comments")), ["bot PATCH issues/comments/900"]);
+    assert.deepEqual([...github.comments.keys()], [900]);
+  } finally {
+    await close();
+  }
+});
+
+test("a summary the App made whose answer was lost is found among the App's own comments and rewritten, never made twice", async () => {
+  const { github, posted, writesSince, close } = await start();
+  try {
+    github.script.loseComments = true;
+    const lost = await posted();
+    assert.deepEqual([lost.comment, lost.commentProblem], [undefined, "This review couldn't be posted on the pull request. The next one tries again."]);
+    // Someone else's comment since, whatever it says, isn't taken for it.
+    github.comments.set(950, { by: "owner", at: new Date().toISOString() });
+
+    github.script.loseComments = false;
+    const from = github.writes().length;
+    const found = await posted();
+    assert.deepEqual([found.postedAs, found.comment?.id], ["bot", 900]);
+    assert.deepEqual(writesSince(from).filter((each) => each.includes("comments")), ["bot PATCH issues/comments/900"]);
+    assert.deepEqual([...github.comments.keys()], [900, 950]);
+  } finally {
+    await close();
+  }
+});
+
+test("a review waiting for a pass on a repository whose posting is turned off stops waiting and says posting is off", async () => {
+  const { github, server, session, newest, posted, close } = await start();
+  try {
+    assert.equal((await posted()).comment?.id, 900);
+    github.script.refusePasses = true;
+    assert.equal((await posted()).commentWaits, true);
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: false }));
+    await server.checkReviews();
+    const off = await newest();
+    assert.deepEqual([off?.commentWaits, off?.comment, off?.botProblem], [undefined, undefined, undefined]);
+    assert.match(off?.commentProblem ?? "", /^Not posted: posting on GitHub was turned off for this repository/);
   } finally {
     await close();
   }

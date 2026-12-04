@@ -56,7 +56,7 @@ const make = Effect.gen(function* () {
   // What should be subscribed now, or null for nothing. `key` changes with anything that calls
   // for subscribing again before the renewal is due.
   const wanted = Effect.gen(function* () {
-    const target = yield* relayGitHub.target;
+    const target = yield* relayGitHub.target.pipe(Effect.orElseSucceed(() => null));
     if (target === null) return null;
     const repos = yield* reviews.settings.pipe(
       Effect.map((settings) => settings.repos),

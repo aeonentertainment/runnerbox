@@ -62,6 +62,7 @@ import * as MoveCi from "./moveCi/MoveCi.ts";
 import * as PostingCredential from "./reviews/PostingCredential.ts";
 import * as ReviewMemory from "./reviews/ReviewMemory.ts";
 import * as ReviewStatus from "./reviews/ReviewStatus.ts";
+import * as PullSummaries from "./reviews/PullSummaries.ts";
 import * as ReviewStore from "./reviews/ReviewStore.ts";
 import * as ReviewWatch from "./reviews/ReviewWatch.ts";
 import * as UpSocket from "./reproduce/UpSocket.ts";
@@ -129,7 +130,7 @@ export const layerCore = (input: ServicesInput) =>
     Layer.provideMerge(LinkWatch.layer.pipe(Layer.provideMerge(CloudLink.layer))),
     // Below the inbox, which shows the fix a rule proposed for an item.
     Layer.provideMerge(Proposals.layer.pipe(Layer.provideMerge(UpSocket.layer))),
-    Layer.provideMerge(Layer.mergeAll(StateLogs.layer, RunnerState.layer, ReviewStore.layer)),
+    Layer.provideMerge(Layer.mergeAll(StateLogs.layer, RunnerState.layer, ReviewStore.layer, PullSummaries.layer)),
     Layer.provideMerge(ToolReleases.layer.pipe(Layer.provideMerge(input.queue ?? QueueConfig.layer))),
     Layer.provideMerge(Layer.mergeAll(AuthStore.layer, EnvironmentIdentity.layer(input.label))),
     Layer.provideMerge(ServerPaths.layer(input.stateDir)),
