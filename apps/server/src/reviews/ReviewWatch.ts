@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import type { Review, ReviewError, ReviewsView } from "@runnerbox/contracts";
+import type { GitHubEvent, Review, ReviewError, ReviewsView } from "@runnerbox/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -13,6 +13,7 @@ import * as Stream from "effect/Stream";
 import { writeFileAtomic } from "../config/atomicWrite.ts";
 import * as ServerPaths from "../config/ServerPaths.ts";
 import * as GitHub from "../github/GitHub.ts";
+import * as GitHubEvents from "../github/GitHubEvents.ts";
 import { autoBudget, type ListedPull, reviewOf, whyNotReviewed } from "./autoReview.ts";
 import { type CommitStatus, DAY_LIMIT, refusedStatus, settledStatus, skippedStatus } from "./pullStatus.ts";
 import * as ReviewRuns from "./ReviewRuns.ts";
@@ -25,9 +26,15 @@ import * as ReviewStore from "./ReviewStore.ts";
 // of each commit that autoReview.ts says wants one. When it started each is kept in
 // `.server/review-auto.json`, so the day's limit holds across restarts. On a repository that posts
 // with its status on, every head it doesn't start a review of gets the status pullStatus.ts says,
-// so a branch rule requiring it is never left waiting.
+// so a branch rule requiring it is never left waiting. A pull request event from the linked relay
+// runs the pass early.
 
 const CHECK_EVERY = "1 minute";
+// A burst of events, such as a push that opens a pull request, runs one pass once they've been quiet
+// this long, and passes they start are at least EVENT_GAP apart, so events can't make the server
+// read GitHub faster than that.
+const EVENT_QUIET = "1 second";
+const EVENT_GAP = "5 seconds";
 const StartsFile = Schema.Struct({ v: Schema.Literal(1), started: Schema.Array(Schema.String) });
 const decodeFile = Schema.decodeUnknownOption(Schema.fromJsonString(StartsFile));
 
@@ -53,6 +60,7 @@ const make = Effect.gen(function* () {
   const runs = yield* ReviewRuns.ReviewRuns;
   const statuses = yield* ReviewStatus.ReviewStatus;
   const github = yield* GitHub.GitHub;
+  const events = yield* GitHubEvents.GitHubEvents;
   const path = join(serverDir, "review-auto.json");
   const checking = yield* Semaphore.make(1);
 
@@ -128,6 +136,23 @@ const make = Effect.gen(function* () {
       Stream.changesWith((a, b) => JSON.stringify(a) === JSON.stringify(b)),
     );
 
+  // A pull request event the relay forwards for a repository with reviews on runs the same pass
+  // soon, rather than at the next minute. It's only a hint: the pass reads everything from GitHub
+  // again, so an event that's wrong or never comes costs nothing but the wait.
+  const reviewing = (event: GitHubEvent) =>
+    event._tag !== "pullRequest"
+      ? Effect.succeed(false)
+      : reviews.settings.pipe(
+          Effect.map((settings) => settings.repos.some((repo) => repo.toLowerCase() === event.repository.toLowerCase())),
+          Effect.orElseSucceed(() => false),
+        );
+  yield* Effect.forkScoped(
+    events.events.pipe(
+      Stream.filterEffect(reviewing),
+      Stream.debounce(EVENT_QUIET),
+      Stream.runForEach(() => check.pipe(Effect.andThen(Effect.sleep(EVENT_GAP)))),
+    ),
+  );
   yield* Effect.forkScoped(check.pipe(Effect.repeat(Schedule.spaced(CHECK_EVERY))));
   return ReviewWatch.of({ check, status, changes });
 });
