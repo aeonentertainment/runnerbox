@@ -7,7 +7,7 @@ import { clerkEndpoints, deviceAuthorize, loopbackAuthorize } from "@runnerbox/c
 import { RelayError, relayClient } from "@runnerbox/connect/relay";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { ALL_SCOPES, AuthScope, GitHubLogin, type OrgOwner } from "@runnerbox/contracts";
+import { ALL_SCOPES, AuthScope, GitHubLogin, type OrgOwner, type OwnersResponse } from "@runnerbox/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -15,7 +15,6 @@ import { stateDir } from "runnerbox/src/tracking/state-dir.ts";
 import * as AuthStore from "./auth/AuthStore.ts";
 import * as CloudLink from "./cloud/CloudLink.ts";
 import { organizationNamed } from "./cloud/organizationNamed.ts";
-import { signedInUser } from "./cloud/signedInUser.ts";
 import * as ServerPaths from "./config/ServerPaths.ts";
 import * as EnvironmentIdentity from "./environment/EnvironmentIdentity.ts";
 import { SERVER_COMMANDS } from "./commandNames.ts";
@@ -105,7 +104,12 @@ export function runServerCommand(args: string[]) {
       const link = yield* CloudLink.CloudLink;
       if (command === "link-status") {
         const state = yield* link.state;
-        if (!state) return console.log("Not linked.");
+        if (!state) {
+          const removed = yield* link.ended;
+          if (removed === null) return console.log("Not linked.");
+          console.log(`The relay removed this machine's link at ${removed.unlinkedAt} (learned at ${removed.learnedAt}). It was to ${removed.link.relayUrl} as ${removed.link.httpBaseUrl}, for ${CloudLink.ownerOf(removed.link).id}.`);
+          return console.log("No Connect session is served and the tunnel connector stops. The link's files are kept in the state directory; `runnerbox unlink` clears them, or `runnerbox link` links again.");
+        }
         const owner = CloudLink.ownerOf(state);
         const policy = yield* link.policy;
         console.log(`Linked to ${state.relayUrl} as ${state.httpBaseUrl}, since ${state.linkedAt}.`);
@@ -126,10 +130,8 @@ export function runServerCommand(args: string[]) {
       if (!githubAccounts.every(isGitHubLogin)) return yield* Effect.fail(new Error("--github-account takes a GitHub login, such as example"));
       if ((yield* link.state) !== null) return yield* new CloudLink.AlreadyLinked();
       const accessToken = yield* Effect.tryPromise(() => signIn(relayUrl, values.device));
-      const userId = signedInUser(accessToken);
-      if (userId === undefined) return yield* Effect.fail(new Error("The relay's sign-in didn't say who signed in."));
-      const owner = yield* Effect.tryPromise(() => chooseOwner(relayUrl, accessToken, values.org));
-      const state = yield* link.link({ relayUrl, accessToken, userId, tunnelPort, relayChecksGitHubAccess: values["relay-checks-github"], ...(owner === undefined ? {} : { owner }), policy: { membersOnly: values["members-only"], githubAccounts } });
+      const { owner, userId } = yield* Effect.tryPromise(() => chooseOwner(relayUrl, accessToken, values.org));
+      const state = yield* link.link({ relayUrl, accessToken, ...(userId === undefined ? {} : { userId }), tunnelPort, relayChecksGitHubAccess: values["relay-checks-github"], ...(owner === undefined ? {} : { owner }), policy: { membersOnly: values["members-only"], githubAccounts } });
       console.log(`Linked. ${owner === undefined ? "Apps signed in to the same account" : "Members of the organization, signed in to its relay,"} can reach this environment at ${state.httpBaseUrl}.`);
       console.log("Restart serve to start the tunnel connector.");
     });
@@ -217,16 +219,22 @@ async function codexLogin(serverDir: string, device: boolean, signOut: boolean) 
   process.exitCode = code;
 }
 
-// The organization to link for, or none for the person. `org` names one by ID or name, which must
-// be one the person is an admin of. Without it, a terminal asks when they're an admin of any; a
-// relay older than owners has none to offer.
-async function chooseOwner(relayUrl: string, accessToken: string, org: string | undefined): Promise<OrgOwner | undefined> {
+// The organization to link for, or none for the person, and who signed in as the relay's verified
+// answer says. `org` names one by ID or name, which must be one the person is an admin of. Without
+// it, a terminal asks when they're an admin of any; a relay older than owners has none to offer,
+// and doesn't say who signed in.
+async function chooseOwner(relayUrl: string, accessToken: string, org: string | undefined): Promise<{ readonly owner?: OrgOwner; readonly userId?: string }> {
   const listed = await relayClient(relayUrl)
     .owners(accessToken)
     .catch((error: unknown) => {
       if (error instanceof RelayError && error.status === 404) return null;
       throw error;
     });
+  const owner = await pickOwner(listed, org);
+  return { ...(owner === undefined ? {} : { owner }), ...(listed === null ? {} : { userId: listed.userId }) };
+}
+
+async function pickOwner(listed: OwnersResponse | null, org: string | undefined): Promise<OrgOwner | undefined> {
   const administered = (listed?.owners ?? []).flatMap((choice) => (choice.owner.kind === "org" && choice.role === "admin" ? [{ owner: choice.owner, name: choice.name }] : []));
   if (org !== undefined) {
     if (listed === null) throw new Error("This relay doesn't link machines to organizations yet.");

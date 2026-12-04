@@ -183,7 +183,9 @@ A link stays pinned to the key the machine linked with (`.server/environment-key
 
 An account can link at most 4 machines. A fifth is refused with `link_limit_reached` until one of the others is unlinked.
 
-`node runnerbox.js link-status` shows the link, and `node runnerbox.js unlink` removes it and its tunnel. Unlinking needs no sign-in.
+`node runnerbox.js link-status` shows the link, and `node runnerbox.js unlink` removes it and its tunnel. Unlinking needs no sign-in. A running `serve` notices a link made, removed or replaced from another shell within a few seconds and ends the Connect sessions it no longer admits; restart it to start the tunnel for a new link.
+
+If the relay removed the link without the machine, the machine finds out on its next signed call to the relay, then stops the tunnel and every Connect session and keeps its link files. `link-status` says when the relay removed it; `unlink` clears the files and `link` links again.
 
 ## 7. Connect from the desktop app
 

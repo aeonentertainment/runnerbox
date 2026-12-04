@@ -6,13 +6,16 @@ import * as Schema from "effect/Schema";
 // without signing in again. A call given no organization sends exactly what it did before owners,
 // which every relay reads as the signed-in user's own link; a relay older than owners ignores one.
 
+// `body` is the refusal as the relay sent it, for a caller that reads more than its code.
 export class RelayError extends Error {
   readonly status: number;
   readonly code: string;
-  constructor(status: number, code: string) {
+  readonly body: unknown;
+  constructor(status: number, code: string, body: unknown = undefined) {
     super(`The relay refused the request: ${code} (${status}).`);
     this.status = status;
     this.code = code;
+    this.body = body;
   }
 }
 
@@ -35,8 +38,9 @@ async function call<S extends Schema.Top & { readonly DecodingServices: never }>
   });
   const body: unknown = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const code = typeof body === "object" && body !== null && "error" in body && typeof body.error === "string" ? body.error : "request_failed";
-    throw new RelayError(response.status, code);
+    // The code ends up in messages people read, so only a short lowercase word is kept.
+    const code = typeof body === "object" && body !== null && "error" in body && typeof body.error === "string" && /^[a-z0-9_]{1,64}$/.test(body.error) ? body.error : "request_failed";
+    throw new RelayError(response.status, code, body);
   }
   return Schema.decodeUnknownSync(schema)(body);
 }

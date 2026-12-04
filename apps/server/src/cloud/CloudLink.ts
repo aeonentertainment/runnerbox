@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { boundedLifetime, signJwt, verifyJwt } from "@runnerbox/connect/jwt";
-import { relayClient } from "@runnerbox/connect/relay";
+import { RelayError, relayClient } from "@runnerbox/connect/relay";
 import {
   cloudUserIsOwner,
   CONNECT_ROLE_SCOPES,
@@ -9,6 +9,9 @@ import {
   type ConnectPolicyView,
   environmentAudience,
   HealthRequestPayload,
+  IsoTime,
+  LINK_REMOVED,
+  LinkRemovedAnswer,
   MintRequestPayload,
   OrgId,
   type OrgOwner,
@@ -22,6 +25,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as AuthStore from "../auth/AuthStore.ts";
@@ -115,6 +119,19 @@ const sameOwner = (a: Owner, b: Owner) => a.kind === b.kind && a.id === b.id;
 const PolicyFile = Schema.Struct({ v: Schema.Literal(1), linkedAt: Schema.String, ...ConnectPolicy.fields });
 const decodePolicy = Schema.decodeUnknownEffect(Schema.fromJsonString(PolicyFile));
 const UNSET: ConnectPolicy = { membersOnly: true, githubAccounts: [] };
+// Written when the relay answers that it removed the link made at `linkedAt` without this machine.
+// The link's files stay for the owner to look at, but the link reads as gone: no tunnel, no Connect
+// session, no signed call to the relay, until the owner unlinks or links again.
+const EndedFile = Schema.Struct({ v: Schema.Literal(1), linkedAt: Schema.String, unlinkedAt: IsoTime, learnedAt: IsoTime });
+const decodeEnded = Schema.decodeUnknownEffect(Schema.fromJsonString(EndedFile));
+const decodeRemoved = Schema.decodeUnknownOption(LinkRemovedAnswer);
+// The relay's answer that the link is gone, told apart from an outage, which keeps the link, with
+// when the relay removed it if it said.
+const removal = (cause: unknown): { readonly unlinkedAt: string | undefined } | undefined =>
+  cause instanceof RelayError && cause.status === LINK_REMOVED.status && cause.code === LINK_REMOVED.error
+    ? { unlinkedAt: Option.getOrUndefined(decodeRemoved(cause.body))?.unlinkedAt }
+    : undefined;
+
 // Bounds that turn members-only on or drop an account grant less than before, so admin sessions end.
 const narrows = (was: ConnectPolicy, next: ConnectPolicy) =>
   (next.membersOnly && !was.membersOnly) || was.githubAccounts.some((login) => !next.githubAccounts.some((kept) => kept.toLowerCase() === login.toLowerCase()));
@@ -123,11 +140,13 @@ const narrows = (was: ConnectPolicy, next: ConnectPolicy) =>
 const CREDENTIAL_TTL_MS = 2 * 60_000;
 const LINK_PROOF_SECONDS = 120;
 
-// `owner` is an organization to link for; without it, the signed-in person, `userId`.
+// `owner` is an organization to link for; without it, the signed-in person. `userId` is that
+// person as the relay's `owners()` answered; a relay older than owners has no such answer, and then
+// any user's ID it links for is kept, since only a user's ID can read back as a person's link.
 type LinkInput = {
   readonly relayUrl: string;
   readonly accessToken: string;
-  readonly userId: string;
+  readonly userId?: string;
   readonly tunnelPort: number;
   readonly relayChecksGitHubAccess?: boolean;
   readonly owner?: OrgOwner;
@@ -137,15 +156,21 @@ type LinkInput = {
 export class CloudLink extends Context.Service<
   CloudLink,
   {
+    // The live link: null when not linked, or when the relay removed it (`ended`).
     readonly state: Effect.Effect<LinkState | null, CloudLinkError>;
+    // The link the relay removed without this machine, kept for the owner to look at, and when.
+    readonly ended: Effect.Effect<{ readonly link: LinkState; readonly unlinkedAt: string; readonly learnedAt: string } | null, CloudLinkError>;
     // A new link starts with the relay's GitHub access check off unless `relayChecksGitHubAccess`
     // says otherwise, and with `policy` or members-only. Linking and unlinking both end every
-    // Connect session, so none outlives the link it was minted through.
+    // Connect session, so none outlives the link it was minted through. A link the relay removed
+    // can be linked over, or unlinked, which then only clears this machine's files.
     readonly link: (input: LinkInput) => Effect.Effect<LinkState, CloudLinkError | AlreadyLinked>;
     readonly unlink: Effect.Effect<void, CloudLinkError | NotLinked>;
-    // Whether a Connect session may still be used through the tunnel: only one minted for the
-    // current link's owner.
-    readonly admits: (session: Pick<AuthStore.Session, "connect">) => Effect.Effect<boolean>;
+    // Which Connect sessions and credentials the link as it stands now admits: only ones minted
+    // through this very link, and none holding review settings while members only is on. None
+    // when not linked, or when the link or its bounds can't be read.
+    readonly admitter: Effect.Effect<(held: AuthStore.KeyBound) => boolean>;
+    readonly admits: (session: AuthStore.KeyBound) => Effect.Effect<boolean>;
     // Turns the owner's consent to the relay's GitHub access check on or off, for the current link.
     readonly setRelayChecksGitHubAccess: (allowed: boolean) => Effect.Effect<LinkState, CloudLinkError | NotLinked>;
     // The owner's bounds on Connect sessions for the current link; members-only when not linked.
@@ -153,6 +178,8 @@ export class CloudLink extends Context.Service<
     // Bounds that grant less end, in the same step, every Connect session and credential they'd
     // no longer grant.
     readonly setPolicy: (policy: ConnectPolicy) => Effect.Effect<ConnectPolicyView, CloudLinkError | NotLinked>;
+    // The calls below are signed with the environment's key. One the relay answers with
+    // LINK_REMOVED marks the link ended (`ended`), ends every Connect session, and fails NotLinked.
     // Asks the relay to send an alert wherever the linked owner connected, such as Slack. Signed
     // with the environment's key, so it needs no sign-in. False when the relay didn't send it.
     readonly notify: (alert: { readonly kind: string; readonly title: string }) => Effect.Effect<boolean, CloudLinkError | NotLinked>;
@@ -175,6 +202,7 @@ const make = Effect.gen(function* () {
   const auth = yield* AuthStore.AuthStore;
   const statePath = join(serverDir, "connect.json");
   const policyPath = join(serverDir, "connect-policy.json");
+  const endedPath = join(serverDir, "connect-ended.json");
   const audience = environmentAudience(descriptor.environmentId);
   const promise = <A>(operation: CloudLinkError["operation"], run: () => Promise<A>) =>
     Effect.tryPromise({ try: run, catch: (cause) => new CloudLinkError({ operation, cause }) });
@@ -185,10 +213,28 @@ const make = Effect.gen(function* () {
   const readOrEmpty = (path: string) =>
     fs.readFileString(path).pipe(Effect.catchTag("PlatformError", (error) => (error.reason._tag === "NotFound" ? Effect.succeed("") : Effect.fail(error))));
 
-  const state = readOrEmpty(statePath).pipe(
+  const readError = Effect.mapError((cause: unknown) => new CloudLinkError({ operation: "read", cause }));
+  // The link on disk, live or ended.
+  const stored = readOrEmpty(statePath).pipe(
     Effect.flatMap((text) => (text === "" ? Effect.succeed(null) : decodeState(text))),
-    Effect.mapError((cause) => new CloudLinkError({ operation: "read", cause })),
+    readError,
   );
+  // The relay's removal of `current`, if it said so; a marker for an earlier link is ignored.
+  const endedOf = (current: LinkState) =>
+    readOrEmpty(endedPath).pipe(
+      Effect.flatMap((text) => (text === "" ? Effect.succeed(null) : decodeEnded(text))),
+      Effect.map((file) => (file === null || file.linkedAt !== current.linkedAt ? null : file)),
+      readError,
+    );
+  const ended = Effect.gen(function* () {
+    const current = yield* stored;
+    const file = current === null ? null : yield* endedOf(current);
+    return current === null || file === null ? null : { link: current, unlinkedAt: file.unlinkedAt, learnedAt: file.learnedAt };
+  });
+  const state = Effect.gen(function* () {
+    const current = yield* stored;
+    return current === null || (yield* endedOf(current)) !== null ? null : current;
+  });
 
   const linked = state.pipe(Effect.flatMap((current) => (current === null ? Effect.fail(new NotLinked()) : Effect.succeed(current))));
 
@@ -202,7 +248,8 @@ const make = Effect.gen(function* () {
     );
   const viewOf = (current: LinkState, policy: ConnectPolicy): ConnectPolicyView => ({ relayUrl: current.relayUrl, owner: ownerOf(current), ...policy });
   const writePolicy = (linkedAt: string, policy: ConnectPolicy) => writeFileAtomic(fs, policyPath, JSON.stringify({ v: 1, linkedAt, ...policy }, null, 2)).pipe(writeError);
-  const endConnect = (holding?: "reviews:configure") => auth.endConnect(holding).pipe(writeError);
+  const endConnect = (keeps?: (held: AuthStore.KeyBound) => boolean) => auth.endConnect(keeps).pipe(writeError);
+  const holdsReviewSettings = (held: AuthStore.KeyBound) => held.scopes.includes("reviews:configure");
 
   // Changes the stored link from what's on disk now, one change at a time, so a tunnel replaced
   // while the owner changes a setting keeps both.
@@ -228,11 +275,31 @@ const make = Effect.gen(function* () {
     );
   });
 
+  // Marks `current` ended, if it's still the link on disk, and ends every Connect session.
+  const markEnded = (current: LinkState, unlinkedAt: string | undefined) =>
+    writing.withPermits(1)(
+      Effect.gen(function* () {
+        if ((yield* stored)?.linkedAt !== current.linkedAt) return;
+        const learnedAt = new Date(yield* Clock.currentTimeMillis).toISOString();
+        yield* writeFileAtomic(fs, endedPath, JSON.stringify({ v: 1, linkedAt: current.linkedAt, unlinkedAt: unlinkedAt ?? learnedAt, learnedAt }, null, 2)).pipe(writeError);
+        yield* endConnect();
+        yield* Effect.logWarning(`Runnerbox Connect: the relay removed this machine's link${unlinkedAt === undefined ? "" : ` at ${unlinkedAt}`}. No Connect session is served; \`runnerbox link-status\` shows it.`);
+      }),
+    );
+  // A signed call to the relay for `current`. Its answer that the link is gone ends the link here;
+  // any other failure, an outage among them, leaves it.
+  const signedCall = <A>(current: LinkState, run: () => Promise<A>) =>
+    promise("relay", run).pipe(
+      Effect.catchTag("CloudLinkError", (error) => {
+        const removed = removal(error.cause);
+        return removed === undefined ? Effect.fail(error) : markEnded(current, removed.unlinkedAt).pipe(Effect.andThen(Effect.fail(new NotLinked())));
+      }),
+    );
+
   // A machine already linked keeps its link: replacing it here could break a good link for a bad one.
   const link = Effect.fn("CloudLink.link")(function* (input: LinkInput) {
     if ((yield* state) !== null) return yield* new AlreadyLinked();
-    const asked: Owner = input.owner ?? { kind: "user", id: input.userId };
-    if (asked.kind === "user" && !isUserId(asked.id)) return yield* new CloudLinkError({ operation: "relay", cause: new Error("its sign-in didn't name a user.") });
+    if (input.userId !== undefined && !isUserId(input.userId)) return yield* new CloudLinkError({ operation: "relay", cause: new Error("it named someone other than a user as signed in.") });
     const relay = relayClient(input.relayUrl);
     const { publicKey, privateKey } = key;
     const { relayIssuer } = yield* promise("relay", () => relay.config());
@@ -268,7 +335,8 @@ const make = Effect.gen(function* () {
     // owners links an organization's request to the person instead. A personal link must be the
     // signed-in person's own, so it can't later read as an organization's.
     const linkedFor = ownerOrPersonal(response.owner, response.cloudUserId);
-    if (!sameOwner(linkedFor, asked)) {
+    const asked: Owner | null = input.owner ?? (input.userId === undefined ? null : { kind: "user", id: input.userId });
+    if (asked === null ? linkedFor.kind !== "user" || !isUserId(linkedFor.id) : !sameOwner(linkedFor, asked)) {
       const undone = yield* signUnlink(relayIssuer).pipe(
         Effect.flatMap((undo) => promise("relay", () => relay.unlink(undo))),
         Effect.as(true),
@@ -289,29 +357,44 @@ const make = Effect.gen(function* () {
         writeError,
         Effect.andThen(writePolicy(linkedAt, input.policy ?? UNSET)),
         Effect.andThen(writeFileAtomic(fs, statePath, JSON.stringify(stored, null, 2)).pipe(writeError)),
+        Effect.andThen(fs.remove(endedPath, { force: true }).pipe(writeError)),
         Effect.andThen(endConnect()),
       ),
     );
     return stored;
   });
 
-  // Local state goes only once the relay has agreed, so a failed attempt can be retried.
+  // Local state goes only once the relay has agreed, so a failed attempt can be retried. For a link
+  // the relay said it removed, the unlink is still sent, since anything that answers for the relay
+  // can say that, but its failure doesn't keep the files.
   const unlink = Effect.gen(function* () {
-    const current = yield* linked;
+    const current = yield* stored;
+    if (current === null) return yield* new NotLinked();
     const proof = yield* signUnlink(current.relayIssuer);
-    yield* promise("relay", () => relayClient(current.relayUrl).unlink(proof));
+    const send = () => relayClient(current.relayUrl).unlink(proof);
+    yield* (yield* endedOf(current)) === null ? signedCall(current, send).pipe(Effect.catchTag("NotLinked", () => Effect.void)) : promise("relay", send).pipe(Effect.timeout("10 seconds"), Effect.ignore);
     yield* writing.withPermits(1)(
-      fs.remove(statePath).pipe(Effect.andThen(fs.remove(policyPath, { force: true })), writeError, Effect.andThen(endConnect())),
+      fs.remove(statePath).pipe(
+        Effect.andThen(fs.remove(policyPath, { force: true })),
+        Effect.andThen(fs.remove(endedPath, { force: true })),
+        writeError,
+        Effect.andThen(endConnect()),
+      ),
     );
   }).pipe(Effect.withSpan("CloudLink.unlink"));
 
-  // A session minted through an earlier link, for another owner, is refused even if a rewritten
-  // file brought it back. A link or file that can't be read admits none.
-  const admits = (session: Pick<AuthStore.Session, "connect">) =>
-    state.pipe(
-      Effect.map((current) => current !== null && session.connect !== undefined && session.connect.ownerId === ownerOf(current).id),
-      Effect.orElseSucceed(() => false),
-    );
+  // A session from an earlier link, even one for the same owner, is refused, also when a file
+  // another process rewrote brought it back, and so is one holding review settings once members
+  // only is on.
+  const admitter = Effect.gen(function* () {
+    const current = yield* state;
+    if (current === null) return () => false;
+    const { membersOnly } = yield* policyOf(current);
+    const owner = ownerOf(current);
+    return (held: AuthStore.KeyBound) =>
+      held.connect !== undefined && held.connect.ownerId === owner.id && held.connect.linkedAt === current.linkedAt && !(membersOnly && holdsReviewSettings(held));
+  }).pipe(Effect.orElseSucceed(() => () => false));
+  const admits = (session: AuthStore.KeyBound) => admitter.pipe(Effect.map((admitted) => admitted(session)));
 
   const notify = Effect.fn("CloudLink.notify")(function* (alert: { readonly kind: string; readonly title: string }) {
     const current = yield* linked;
@@ -323,7 +406,7 @@ const make = Effect.gen(function* () {
         payload: { iss: audience, aud: current.relayIssuer, sub: descriptor.environmentId, jti: crypto.randomUUID(), iat: now, exp: now + LINK_PROOF_SECONDS, environmentId: descriptor.environmentId, cloudUserId: current.cloudUserId, owner: ownerOf(current), alert: { kind: alert.kind, title: alert.title.slice(0, 300) } },
       }),
     );
-    return (yield* promise("relay", () => relayClient(current.relayUrl).notify(proof))).sent;
+    return (yield* signedCall(current, () => relayClient(current.relayUrl).notify(proof))).sent;
   });
 
   const signRecovery = Effect.fnUntraced(function* (typ: string, current: LinkState) {
@@ -353,13 +436,13 @@ const make = Effect.gen(function* () {
   const registerRecovery = Effect.gen(function* () {
     const current = yield* linked;
     const proof = yield* signRecovery(CONNECT_TYP.recovery, current);
-    return yield* promise("relay", () => relayClient(current.relayUrl).registerRecovery(proof));
+    return yield* signedCall(current, () => relayClient(current.relayUrl).registerRecovery(proof));
   }).pipe(Effect.withSpan("CloudLink.registerRecovery"));
 
   const replaceTunnel = Effect.gen(function* () {
     const current = yield* linked;
     const proof = yield* signRecovery(CONNECT_TYP.replace, current);
-    const replaced = yield* promise("relay", () => relayClient(current.relayUrl).replaceTunnel(proof));
+    const replaced = yield* signedCall(current, () => relayClient(current.relayUrl).replaceTunnel(proof));
     return yield* rewrite((latest) => ({ ...latest, tunnelId: replaced.tunnelId, connectorToken: replaced.connectorToken }));
   }).pipe(Effect.withSpan("CloudLink.replaceTunnel"));
 
@@ -368,6 +451,8 @@ const make = Effect.gen(function* () {
   });
 
   const policy = Effect.gen(function* () {
+    const removed = yield* ended;
+    if (removed !== null) return { ...viewOf(removed.link, UNSET), unlinkedByRelayAt: removed.unlinkedAt };
     const current = yield* state;
     if (current === null) return { relayUrl: null, owner: null, ...UNSET };
     return viewOf(current, yield* policyOf(current));
@@ -381,7 +466,7 @@ const make = Effect.gen(function* () {
         const current = yield* linked;
         const narrowed = yield* policyOf(current).pipe(Effect.map((was) => narrows(was, next)), Effect.orElseSucceed(() => true));
         yield* writePolicy(current.linkedAt, next);
-        if (narrowed) yield* endConnect("reviews:configure");
+        if (narrowed) yield* endConnect((held) => !holdsReviewSettings(held));
         return viewOf(current, next);
       }),
     );
@@ -432,7 +517,7 @@ const make = Effect.gen(function* () {
         if ((yield* state)?.linkedAt !== current.linkedAt) return yield* new ConnectProofRejected({ request: "mint" });
         const role = (yield* policyOf(current)).membersOnly ? "member" : payload.role;
         const code = yield* auth
-          .createPairingCode(CONNECT_ROLE_SCOPES[role], { proofKeyThumbprint: payload.clientProofKeyThumbprint, ttlMs: CREDENTIAL_TTL_MS, connect: { ownerId: owner.id, memberId: payload.sub, role, grantedAt: payload.iat } })
+          .createPairingCode(CONNECT_ROLE_SCOPES[role], { proofKeyThumbprint: payload.clientProofKeyThumbprint, ttlMs: CREDENTIAL_TTL_MS, connect: { ownerId: owner.id, memberId: payload.sub, role, grantedAt: payload.iat, linkedAt: current.linkedAt } })
           .pipe(writeError);
         return { role, code };
       }),
@@ -488,7 +573,7 @@ const make = Effect.gen(function* () {
     return { revoked };
   });
 
-  return CloudLink.of({ state, link, unlink, admits, setRelayChecksGitHubAccess, policy, setPolicy, notify, registerRecovery, replaceTunnel, mint, health, revoke });
+  return CloudLink.of({ state, ended, link, unlink, admitter, admits, setRelayChecksGitHubAccess, policy, setPolicy, notify, registerRecovery, replaceTunnel, mint, health, revoke });
 });
 
 export const layer = Layer.effect(CloudLink, make);

@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { cloudUserIsOwner, ConnectRole, OrgId, OrgOwner, Owner, shownItems, UserId } from "./connectOwner.ts";
 import { EnvironmentDescriptor } from "./environment.ts";
+import { IsoTime, ShownUrl } from "./shownText.ts";
 
 // Runnerbox Connect: what the relay, an environment and a client send each other. The relay
 // brokers identity and tunnels; it never holds an environment session and proxies no app traffic.
@@ -131,7 +132,8 @@ export const LinkChallengeResponse = Schema.Struct({ challenge: Schema.String, e
 export const LinkResponse = Schema.Struct({
   environmentId: Schema.String,
   cloudUserId: Schema.String,
-  httpBaseUrl: Schema.String,
+  // Shown by `link` and `link-status`.
+  httpBaseUrl: ShownUrl,
   tunnelId: Schema.String,
   // For `cloudflared` on the environment. Only the environment ever receives it.
   connectorToken: Schema.String,
@@ -160,6 +162,14 @@ export const RecoveryProofPayload = Schema.Struct({
 export type RecoveryProofPayload = typeof RecoveryProofPayload.Type;
 export const RecoveryResponse = Schema.Struct({ tunnelReleased: Schema.Boolean });
 export const ReplaceResponse = Schema.Struct({ tunnelId: Schema.String, connectorToken: Schema.String });
+
+// The relay's answer, with HTTP status 410, to a request an environment signed for a link the relay
+// removed without it, such as an admin removing an organization's machine at the relay. The relay
+// gives it only to a proof that verifies against the removed link's pinned key, so nobody else
+// learns which links existed; any other refusal reads as an outage, and the machine keeps its link.
+// The recovery, replace, notify and unlink routes answer it.
+export const LINK_REMOVED = { status: 410, error: "link_removed" } as const;
+export const LinkRemovedAnswer = Schema.Struct({ error: Schema.Literal(LINK_REMOVED.error), unlinkedAt: IsoTime });
 
 // A relay older than owners sends neither `owner` nor `role`: every link it lists is the signed-in
 // user's own. GET /v1/environments answers LinkedEnvironments, which leaves out an item this build

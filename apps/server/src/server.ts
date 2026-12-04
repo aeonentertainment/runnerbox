@@ -15,6 +15,7 @@ import * as Deferred from "effect/Deferred";
 import * as Attachments from "./attachments/Attachments.ts";
 import * as AuthStore from "./auth/AuthStore.ts";
 import * as CloudLink from "./cloud/CloudLink.ts";
+import * as LinkWatch from "./cloud/LinkWatch.ts";
 import * as Connector from "./cloud/connector.ts";
 import * as ListeningPorts from "./config/ListeningPorts.ts";
 import * as LocalEndpoint from "./config/LocalEndpoint.ts";
@@ -121,7 +122,7 @@ export const layerCore = (input: ServicesInput) =>
     Layer.provideMerge(RegistrarSocket.layer.pipe(Layer.provideMerge(RunnerRegistrar.layer))),
     Layer.provideMerge(Layer.mergeAll(JobHistory.layer, DailyTotals.layer, LauncherLogs.layer, RunnersExplained.layer, DailyHealth.layer, Layer.mergeAll(Reviews.layer.pipe(Layer.provide(PullChecks.layer)), MoveCi.layer, JobLogs.layer, Reruns.layer, RunnerQueue.layer).pipe(Layer.provideMerge(GitHub.layer), Layer.provideMerge(GitHubSignIn.layer)), ReviewBot.layer)),
     // Turning reviews on through Connect reads the link's approved accounts, so it sits below Reviews.
-    Layer.provideMerge(CloudLink.layer),
+    Layer.provideMerge(LinkWatch.layer.pipe(Layer.provideMerge(CloudLink.layer))),
     // Below the inbox, which shows the fix a rule proposed for an item.
     Layer.provideMerge(Proposals.layer.pipe(Layer.provideMerge(UpSocket.layer))),
     Layer.provideMerge(Layer.mergeAll(StateLogs.layer, RunnerState.layer, ReviewStore.layer, ReviewStatus.layer)),

@@ -11,8 +11,11 @@ export const GitHubLogin = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9-]{1
 export const ConnectPolicy = Schema.Struct({ membersOnly: Schema.Boolean, githubAccounts: Schema.Array(GitHubLogin).check(Schema.isMaxLength(100)) });
 export type ConnectPolicy = typeof ConnectPolicy.Type;
 
-// `relayUrl` and `owner` are null when the machine isn't linked.
-export const ConnectPolicyView = Schema.Struct({ relayUrl: Schema.NullOr(Schema.String), owner: Schema.NullOr(Owner), ...ConnectPolicy.fields });
+// `relayUrl` and `owner` are null when the machine isn't linked. `unlinkedByRelayAt` is when the
+// relay removed the link without the machine, such as an organization's admin removing it there:
+// the machine then keeps its files for the owner to look at, serves no Connect session, and the
+// bounds read as members-only. A server older than it leaves it out.
+export const ConnectPolicyView = Schema.Struct({ relayUrl: Schema.NullOr(Schema.String), owner: Schema.NullOr(Owner), ...ConnectPolicy.fields, unlinkedByRelayAt: Schema.optionalKey(Schema.String) });
 export type ConnectPolicyView = typeof ConnectPolicyView.Type;
 
 export class ConnectPolicyError extends Schema.TaggedError<ConnectPolicyError>()("ConnectPolicyError", {

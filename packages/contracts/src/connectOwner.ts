@@ -1,6 +1,7 @@
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
+import { shownText } from "./shownText.ts";
 
 // Who a Connect link belongs to: one person, or an organization whose members all reach it.
 
@@ -33,7 +34,7 @@ export const cloudUserIsOwner = Schema.makeFilter(
 );
 
 // A name as Clerk shows it, for pickers and lists only.
-export const OwnerName = Schema.String.check(Schema.isMaxLength(128));
+export const OwnerName = shownText(128);
 
 // A list the apps only show, such as the machines a relay lists: an item this build can't read,
 // such as one naming a role added later, is left out rather than costing the others.
