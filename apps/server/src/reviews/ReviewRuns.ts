@@ -30,7 +30,7 @@ import { reviewableDiff } from "./reviewableDiff.ts";
 import { findingComment, reviewComment } from "./reviewComment.ts";
 import { anchorOf, commentableLines } from "./diffLines.ts";
 import { matchesAny } from "./pathPatterns.ts";
-import { type CommitStatus, DIDNT_FINISH, QUEUED, REVIEWING, settledStatus, tooLarge } from "./pullStatus.ts";
+import { type CommitStatus, DIDNT_FINISH, MOVED, QUEUED, REVIEWING, settledStatus, tooLarge } from "./pullStatus.ts";
 import { reviewPrompt, reviewSystemPrompt } from "./reviewPrompt.ts";
 import * as Reviews from "./Reviews.ts";
 import * as ReviewMemory from "./ReviewMemory.ts";
@@ -65,7 +65,8 @@ export type ToolRefused = { readonly message: string };
 type Reading = { readonly dir: string; readonly commit: string; readonly opened: Set<string>; submitted: SubmittedReview | null };
 // `checked` holds the token a status check was set with, so however the review ends its check is
 // settled and never left pending on the commit.
-type Run = { review: Review; stopped: boolean; fiber?: Fiber.Fiber<void, unknown>; checked: string | null };
+// `moved` is whether its pull request had moved to another base when it finished, once asked.
+type Run = { review: Review; stopped: boolean; fiber?: Fiber.Fiber<void, unknown>; checked: string | null; moved: boolean | null };
 
 export class ReviewRuns extends Context.Service<
   ReviewRuns,
@@ -189,6 +190,21 @@ const make = Effect.gen(function* () {
     return { comment: { id: posted.value.id, url: posted.value.html_url }, ...inline };
   });
 
+  // A finished review's status, unless its pull request moved to another base while it ran: the
+  // review was into the old one, so the head waits, pending, for the pass to review it into the new.
+  // A pull request GitHub doesn't answer for counts as moved, and the pass settles it once it can.
+  // Asked once a run, so the status set as it ends says the same.
+  const unlessMoved = (run: Run, token: string, status: CommitStatus) =>
+    Effect.gen(function* () {
+      if (run.review.state !== "done") return status;
+      if (run.moved === null) {
+        const { repo, number, base } = run.review;
+        const reply = yield* Effect.promise(() => githubRequest(config.apiBase, "GET", `repos/${repo}/pulls/${number}`, token));
+        run.moved = (reply.kind === "ok" ? pullToReview(repo, reply.body) : null)?.base !== base;
+      }
+      return run.moved ? MOVED : status;
+    });
+
   // The comments, where posting is on, then the status check, which links to the summary. Kept in
   // one write, so whoever reads the review once it says it was posted sees all of it.
   const post = Effect.fn("ReviewRuns.post")(function* (run: Run, token: string, lines: ReturnType<typeof commentableLines>) {
@@ -196,7 +212,7 @@ const make = Effect.gen(function* () {
     const posted: Partial<Review> = settings.post.includes(run.review.repo) ? yield* postComments(run, token, lines, settings.rules).pipe(Effect.orElseSucceed(() => ({ commentProblem: COULD_NOT_POST }))) : {};
     const checked = run.checked;
     const status = settledStatus({ ...run.review, ...posted });
-    const took = checked === null || status === null ? true : yield* statuses.set(headOf(run), checked, status);
+    const took = checked === null || status === null ? true : yield* statuses.set(headOf(run), checked, yield* unlessMoved(run, checked, status));
     yield* keep(run, { ...posted, ...(took ? {} : { statusProblem: STATUS_REFUSED }) });
   });
 
@@ -286,8 +302,10 @@ const make = Effect.gen(function* () {
         if (!Cause.hasInterruptsOnly(exit.cause)) yield* keep(run, { state: "failed", finishedAt, problem }).pipe(Effect.ignore);
         else if (run.stopped) yield* keep(run, { state: "stopped", finishedAt }).pipe(Effect.ignore);
       }
-      // A check set pending is never left that way, which a required check would turn into a merge nobody can make.
-      if (run.checked !== null) yield* setStatus(run, run.checked, settledStatus(run.review) ?? DIDNT_FINISH).pipe(Effect.ignore);
+      // A check set pending is never left that way, which a required check would turn into a merge
+      // nobody can make; only a moved pull request's stays pending, for the pass to review it again.
+      const { checked } = run;
+      if (checked !== null) yield* unlessMoved(run, checked, settledStatus(run.review) ?? DIDNT_FINISH).pipe(Effect.flatMap((status) => setStatus(run, checked, status)), Effect.ignore);
     }).pipe(Effect.ensuring(Effect.sync(() => runs.delete(keyOf(run.review.repo, run.review.number)))));
 
   const start = Effect.fn("ReviewRuns.start")(function* (repo: string, number: number) {
@@ -333,12 +351,13 @@ const make = Effect.gen(function* () {
           problem: null,
         };
         yield* store.put(review);
-        const run: Run = { review, stopped: false, checked: null };
+        const run: Run = { review, stopped: false, checked: null, moved: null };
         // One review runs at a time, so one that starts while another is here waits, and its check says so.
         const queue = runs.size > 0 && statusOn(settings, repo) ? setStatus(run, reached.token, QUEUED).pipe(Effect.ignore) : Effect.void;
         runs.set(key, run);
-        // Forked into the service's scope, so stopping the server interrupts it.
-        run.fiber = yield* store.live(review.id, queue.pipe(Effect.andThen(oneAtATime.withPermits(1)(work(run, pull, { label: account.label, model: settings.model, apiKey: account.apiKey, home: account.home }, settings.rules)))).pipe(Effect.onExit((exit) => ended(run, exit)))).pipe(Effect.forkIn(scope));
+        // Forked into the service's scope, so stopping the server interrupts it. Started at once, so the
+        // store counts it as worked on before anyone can read it back, and never as cut short by a restart.
+        run.fiber = yield* store.live(review.id, queue.pipe(Effect.andThen(oneAtATime.withPermits(1)(work(run, pull, { label: account.label, model: settings.model, apiKey: account.apiKey, home: account.home }, settings.rules)))).pipe(Effect.onExit((exit) => ended(run, exit)))).pipe(Effect.forkIn(scope, { startImmediately: true }));
         return review;
       }),
     );
