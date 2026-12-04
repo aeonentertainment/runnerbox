@@ -80,7 +80,7 @@ const environmentId = async () => ((await (await fetch(`${server.baseUrl}/.well-
 const prover = (key: ProofKey) => (request: { method: string; url: string }) => createProof(key, request);
 const refusal = (promise: Promise<unknown>) => promise.then(() => null, (error: unknown) => (error instanceof RelayError ? error.code : String(error)));
 
-test("a linked environment is listed, online, and a client reads it with a read-only session", async () => {
+test("a linked environment is listed, online, and its owner's client reads it with an admin's session", async () => {
   const id = await environmentId();
   const listed = (await client().environments("token-alice")).find((environment) => environment.environmentId === id);
   assert.equal(listed?.httpBaseUrl, server.tunnelBaseUrl);
@@ -93,7 +93,8 @@ test("a linked environment is listed, online, and a client reads it with a read-
   const key = await createProofKey();
   const granted = await client().connect("token-alice", listed!.environmentId, key.thumbprint);
   const paired = await Effect.runPromise(pairWithCode(granted.httpBaseUrl, granted.credential, "connect", prover(key)));
-  assert.deepEqual(paired.scopes, ["history:read", "runners:read"]);
+  // The relay asks for an admin on a person's own link, and the bounds this link was made with allow one.
+  assert.deepEqual(paired.scopes, ["history:read", "runners:read", "reviews:configure"]);
 
   const outcome = await Effect.runPromise(
     Effect.scoped(
@@ -170,22 +171,22 @@ test("the environment refuses relay requests it didn't get from its relay, or go
   assert.equal(await mint(captured.proof), 409);
 });
 
-test("the machine grants from its own table: this relay's mint buys a member's reading, and the same relay naming the person an admin buys review settings too", async () => {
+test("the machine grants from its own table: this relay's mint for the owner buys review settings, and the same relay naming no role buys a member's reading", async () => {
   const id = await environmentId();
   const key = await createProofKey();
   const granted = await client().connect("token-alice", id, key.thumbprint);
-  assert.deepEqual((await Effect.runPromise(pairWithCode(granted.httpBaseUrl, granted.credential, "connect", prover(key)))).scopes, ["history:read", "runners:read"]);
+  assert.deepEqual((await Effect.runPromise(pairWithCode(granted.httpBaseUrl, granted.credential, "connect", prover(key)))).scopes, ["history:read", "runners:read", "reviews:configure"]);
 
-  // Signed with this relay's own key, as a relay that names roles would ask for the linked person.
-  const admin = await createProofKey();
+  // Signed with this relay's own key, as a relay older than roles asks for the linked person.
+  const reader = await createProofKey();
   const now = Math.floor(Date.now() / 1000);
   const proof = await signJwt({
     privateKey: relayConfig.signingPrivateKey,
     typ: CONNECT_TYP.mintRequest,
-    payload: { iss: relayConfig.issuer, aud: environmentAudience(id), sub: "user_alice", jti: crypto.randomUUID(), iat: now, exp: now + 120, environmentId: id, clientProofKeyThumbprint: admin.thumbprint, cnf: { jkt: admin.thumbprint }, nonce: crypto.randomUUID(), scope: ["environment:connect"], role: "admin" },
+    payload: { iss: relayConfig.issuer, aud: environmentAudience(id), sub: "user_alice", jti: crypto.randomUUID(), iat: now, exp: now + 120, environmentId: id, clientProofKeyThumbprint: reader.thumbprint, cnf: { jkt: reader.thumbprint }, nonce: crypto.randomUUID(), scope: ["environment:connect"] },
   });
   const minted = (await (await fetch(`${server.tunnelBaseUrl}/api/connect/mint`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ proof }) })).json()) as { credential: string };
-  assert.deepEqual((await Effect.runPromise(pairWithCode(server.tunnelBaseUrl, minted.credential, "connect", prover(admin)))).scopes, ["history:read", "runners:read", "reviews:configure"]);
+  assert.deepEqual((await Effect.runPromise(pairWithCode(server.tunnelBaseUrl, minted.credential, "connect", prover(reader)))).scopes, ["history:read", "runners:read"]);
 });
 
 test("the relay rejects an answer that isn't the linked environment's, or that redirects", async () => {
