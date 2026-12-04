@@ -1,8 +1,10 @@
 import type { IdentityVerifier } from "../identity.ts";
 import { RateLimited, type TunnelProvider, type TunnelStatus } from "../tunnels.ts";
 
-// Clerk, as a fixed map from token to user.
-export const fakeIdentity = (users: Record<string, string>): IdentityVerifier => ({ verify: async (token) => (users[token] ? { userId: users[token] } : null) });
+// Clerk, as fixed maps from token to user: OAuth sign-ins, and the hosted web app's browser ones.
+export const fakeIdentity = (users: Record<string, string>, browserUsers: Record<string, string> = {}): IdentityVerifier => ({
+  verify: async (token) => (users[token] ? { userId: users[token], via: "oauth" } : browserUsers[token] ? { userId: browserUsers[token], via: "browser" } : null),
+});
 
 // Cloudflare, as a table of tunnels and a record of what was asked. Every hostname routes to
 // `target`, the local server. Tests set a tunnel's status and age, can make the next list

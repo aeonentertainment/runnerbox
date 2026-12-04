@@ -3,6 +3,7 @@ import type { CleanupMode } from "./reaper.ts";
 import { createRelay } from "./relay.ts";
 import { createStore, type D1Like } from "./store.ts";
 import { cloudflareTunnels } from "./tunnels.ts";
+import { type WebAppConfig, webAppOrigins } from "./webApp.ts";
 
 // The Cloudflare Worker entry. Every account-specific value is a binding set at deploy time; see
 // docs/connect-setup.md. Nothing here is specific to one deployment.
@@ -31,6 +32,10 @@ export type Env = {
   GITHUB_WEBHOOK_SECRET?: string;
   GITHUB_APP_CLIENT_ID?: string;
   GITHUB_APP_PRIVATE_KEY?: string;
+  // The hosted web app, all three or none. See the relay's README.
+  CLERK_PUBLISHABLE_KEY?: string;
+  CLERK_WEB_JWT_TEMPLATE?: string;
+  WEB_APP_ORIGINS?: string;
 };
 
 // The part of the Worker's ExecutionContext the relay uses.
@@ -53,10 +58,20 @@ const slackOf = (env: Env) =>
     ? { clientId: env.SLACK_CLIENT_ID, clientSecret: env.SLACK_CLIENT_SECRET, signingSecret: env.SLACK_SIGNING_SECRET, sealingKey: env.ALERT_SEALING_KEY }
     : undefined;
 
-const cleanupMode = (value: string | undefined): CleanupMode => (value === "dry-run" || value === "enabled" ? value : "off");
+const webAppOf = (env: Env): WebAppConfig | undefined => {
+  const origins = webAppOrigins(env.WEB_APP_ORIGINS ?? "");
+  return env.CLERK_PUBLISHABLE_KEY && env.CLERK_WEB_JWT_TEMPLATE && origins.length > 0
+    ? { publishableKey: env.CLERK_PUBLISHABLE_KEY, jwtTemplate: env.CLERK_WEB_JWT_TEMPLATE, origins }
+    : undefined;
+};
+
+const cleanupMode =(value: string | undefined): CleanupMode => (value === "dry-run" || value === "enabled" ? value : "off");
 
 function relayFor(env: Env, context?: Context) {
   const now = () => Date.now();
+  const webApp = webAppOf(env);
+  // A browser token's `aud` must be the issuer exactly as `/v1/config` names it.
+  const issuer = env.RELAY_ISSUER.replace(/\/+$/, "");
   return createRelay({
       config: {
         issuer: env.RELAY_ISSUER,
@@ -71,10 +86,15 @@ function relayFor(env: Env, context?: Context) {
       },
       slack: slackOf(env),
       github: githubOf(env),
+      webApp,
       // Counts only: nothing from the event, and not who it went to.
       background: (task) => context?.waitUntil(task.then((counts) => console.log(JSON.stringify({ githubEvent: counts })))),
       store: createStore(env.DB, now),
-      identity: clerkIdentity({ frontendApi: env.CLERK_FRONTEND_API, clientIds: [env.CLERK_CLI_CLIENT_ID, env.CLERK_DESKTOP_CLIENT_ID] }),
+      identity: clerkIdentity({
+        frontendApi: env.CLERK_FRONTEND_API,
+        clientIds: [env.CLERK_CLI_CLIENT_ID, env.CLERK_DESKTOP_CLIENT_ID],
+        browser: webApp ? { audience: issuer, origins: webApp.origins } : undefined,
+      }),
       tunnels: cloudflareTunnels({ accountId: env.CLOUDFLARE_ACCOUNT_ID, zoneId: env.CLOUDFLARE_ZONE_ID, apiToken: env.CLOUDFLARE_API_TOKEN }),
       now,
       fetch: (input, init) => fetch(input, init),

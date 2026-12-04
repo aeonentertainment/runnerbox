@@ -19,11 +19,13 @@ import type { GitHubAppConfig } from "./githubConfig.ts";
 import { githubEventRoutes } from "./githubEvents.ts";
 import type { DeliveryCounts } from "./githubForward.ts";
 import { githubPassRoutes } from "./githubPass.ts";
+import { isBrowserRoute } from "./browserRoutes.ts";
 import { json, Refusal } from "./http.ts";
 import type { IdentityVerifier } from "./identity.ts";
 import { type CleanupMode, sweepIdleTunnels } from "./reaper.ts";
 import type { Link, RelayStore } from "./store.ts";
 import type { TunnelProvider } from "./tunnels.ts";
+import type { WebAppConfig } from "./webApp.ts";
 
 // The Runnerbox Connect relay. It knows who a user is (Clerk), which environments they linked,
 // and the tunnel each one has. It asks an environment to mint a one-time credential bound to a
@@ -50,6 +52,8 @@ export type RelayDeps = {
   slack?: SlackConfig | undefined;
   // Unset until the relay's owner sets up a GitHub App; the GitHub routes then answer 404.
   github?: GitHubAppConfig | undefined;
+  // Unset unless the relay's owner runs the hosted web app; `/v1/config` then names no web sign-in.
+  webApp?: WebAppConfig | undefined;
   // Work that outlives the response, such as forwarding an event. The Worker hands it to waitUntil.
   background?: (task: Promise<DeliveryCounts>) => void;
   store: RelayStore;
@@ -89,10 +93,12 @@ export function createRelay(deps: RelayDeps) {
 
   const sign = (typ: string, payload: Record<string, unknown>) => signJwt({ privateKey: config.signingPrivateKey, typ, payload });
 
+  // A browser sign-in counts only on the routes the hosted web app calls; see browserRoutes.ts.
   async function userOf(request: Request) {
     const token = /^Bearer\s+(\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
     const user = token ? await identity.verify(token) : null;
     if (!user) throw new Refusal(401, "not_signed_in");
+    if (user.via === "browser" && !isBrowserRoute(request.method, new URL(request.url).pathname)) throw new Refusal(403, "browser_sign_in_not_allowed");
     return user.userId;
   }
 
@@ -146,6 +152,7 @@ export function createRelay(deps: RelayDeps) {
         clerkFrontendApi: config.clerkFrontendApi,
         cliClientId: config.cliClientId,
         desktopClientId: config.desktopClientId,
+        ...(deps.webApp ? { clerkPublishableKey: deps.webApp.publishableKey, webJwtTemplate: deps.webApp.jwtTemplate } : {}),
         ...(deps.github ? { githubApp: { slug: deps.github.slug, events: deps.github.webhookSecret !== undefined, pass: deps.github.app !== undefined } } : {}),
       }),
 

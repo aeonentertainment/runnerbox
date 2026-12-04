@@ -96,6 +96,10 @@ export const RelayConfig = Schema.Struct({
   clerkFrontendApi: Schema.String,
   cliClientId: Schema.String,
   desktopClientId: Schema.String,
+  // Only on a relay that takes sign-ins from the hosted web app: the Clerk instance's publishable
+  // key and the JWT template the page asks Clerk for its token with.
+  clerkPublishableKey: Schema.optional(Schema.String),
+  webJwtTemplate: Schema.optional(Schema.String),
 });
 export type RelayConfig = typeof RelayConfig.Type;
 
