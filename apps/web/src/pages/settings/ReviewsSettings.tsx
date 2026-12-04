@@ -75,7 +75,7 @@ export function ReviewsSettings() {
             <SettingsSection title="Reviewer">
               <SettingsRow
                 title="Model"
-                description="Reviews run on your Claude account, one at a time, and at most 40 a day start on their own."
+                description={`Reviews run on your Claude account, one at a time, and at most ${view.limits?.autoPerDay ?? 40} a day start on their own.`}
                 control={
                   <Select value={view.model} disabled={!canConfigure} onValueChange={(value) => value && act(setModel(value))}>
                     <SelectTrigger className="w-32" aria-label="Review model">

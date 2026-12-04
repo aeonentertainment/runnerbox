@@ -36,6 +36,17 @@ export const DEFAULT_REVIEW_RULES: ReviewRules = { onPush: true, drafts: false, 
 export const patternsText = (patterns: ReadonlyArray<string>) => patterns.join(", ");
 export const patternsFromText = (text: string) => [...new Set(text.split(",").map((part) => part.trim().slice(0, 200)).filter((part) => part !== ""))].slice(0, 50);
 
+// How many reviews start unasked in any 24 hours, and how many changed lines outside lockfiles and
+// generated files a pull request may have and still be reviewed. Kept apart from the rules, so an
+// app from before limits, which saves rules whole, can't put them back to their defaults. Past
+// 5,000 lines the diff and the code the reviewer reads no longer fit in one turn.
+export const ReviewLimits = Schema.Struct({
+  autoPerDay: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 500 })),
+  maxChangedLines: Schema.Int.check(Schema.isBetween({ minimum: 100, maximum: 5000 })),
+});
+export type ReviewLimits = typeof ReviewLimits.Type;
+export const DEFAULT_REVIEW_LIMITS: ReviewLimits = { autoPerDay: 40, maxChangedLines: 3000 };
+
 export const RuleSkip = Schema.Literals(["author", "title", "label"]);
 export type RuleSkip = typeof RuleSkip.Type;
 
@@ -191,6 +202,8 @@ export const ReviewsView = Schema.Struct({
   // True once as many reviews as a day allows have started unasked. Pressing Review still works.
   autoPaused: Schema.optionalKey(Schema.Boolean),
   rules: Schema.optionalKey(ReviewRules),
+  // A server older than limits leaves them out.
+  limits: Schema.optionalKey(ReviewLimits),
 });
 export type ReviewsView = typeof ReviewsView.Type;
 

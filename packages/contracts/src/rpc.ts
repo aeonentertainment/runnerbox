@@ -24,7 +24,7 @@ import { Provider, ProviderAccount, SaveProviderAccount } from "./providers.ts";
 import { ApplyWhen, Proposal, ProposalError, ProposalList } from "./proposals.ts";
 import { MonitorError, MonitorSettings, MonitorStatus } from "./monitors.ts";
 import { MoveCiError, MoveCiView, RunnerLabel, RunnerVariable } from "./moveCi.ts";
-import { MemoryRuleText, PullNumber, PullReviews, RepoMemory, Review, ReviewError, ReviewInsights, ReviewRules, ReviewsView } from "./reviews.ts";
+import { MemoryRuleText, PullNumber, PullReviews, RepoMemory, Review, ReviewError, ReviewInsights, ReviewLimits, ReviewRules, ReviewsView } from "./reviews.ts";
 import { ReleaseCheck, ReleaseVersion, ServerUpdateError, UpdateProgress, UpdateStatus } from "./update.ts";
 import { CreateThread, MAX_REFERENCES, MessageText, ThreadReference, ProviderStatus, ReproduceCheck, ReproduceError, ReproduceNetwork, ThreadDetail, ThreadError, ThreadEvent, ThreadSubject, ThreadSummary } from "./threads.ts";
 
@@ -161,6 +161,7 @@ export const RPC_METHODS = {
   reviewsSetPost: "reviews.setPost",
   reviewsSetModel: "reviews.setModel",
   reviewsSetRules: "reviews.setRules",
+  reviewsSetLimits: "reviews.setLimits",
   reviewsRead: "reviews.read",
   reviewsMemory: "reviews.memory",
   reviewsRemember: "reviews.remember",
@@ -371,6 +372,8 @@ export const RunnerboxRpcGroup = RpcGroup.make(
   Rpc.make(RPC_METHODS.reviewsSetPost, { payload: { repo: RepoName, post: Schema.Boolean }, success: ReviewsView, error: ReviewFailure }),
   Rpc.make(RPC_METHODS.reviewsSetModel, { payload: { model: Schema.String.check(Schema.isMaxLength(60)) }, success: ReviewsView, error: ReviewFailure }),
   Rpc.make(RPC_METHODS.reviewsSetRules, { payload: { rules: ReviewRules }, success: ReviewsView, error: ReviewFailure }),
+  // The day's limit on reviews that start unasked, and the most changed lines a review takes. A value out of bounds is refused.
+  Rpc.make(RPC_METHODS.reviewsSetLimits, { payload: { limits: ReviewLimits }, success: ReviewsView, error: ReviewFailure }),
   // A pull request's reviews as the server keeps them, each saying whether it was posted on the pull request.
   Rpc.make(RPC_METHODS.reviewsMemory, { success: Schema.Array(RepoMemory), error: ReviewFailure }),
   Rpc.make(RPC_METHODS.reviewsRemember, { payload: { repo: RepoName, text: MemoryRuleText }, success: Schema.Array(RepoMemory), error: ReviewFailure }),
@@ -526,6 +529,8 @@ export const RPC_SCOPES = {
   [RPC_METHODS.reviewsSetPost]: ACCESS,
   [RPC_METHODS.reviewsSetModel]: ACCESS,
   [RPC_METHODS.reviewsSetRules]: ACCESS,
+  // How much of the owner's Claude account reviews may spend: the same bar as the other review settings.
+  [RPC_METHODS.reviewsSetLimits]: ACCESS,
   [RPC_METHODS.reviewsRead]: HISTORY,
   [RPC_METHODS.reviewsMemory]: HISTORY,
   // What every review of a repository is told: the same bar as the other review settings.
