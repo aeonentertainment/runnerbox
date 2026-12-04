@@ -51,6 +51,16 @@ test("MCP isn't served through the tunnel, and the relay's endpoints aren't serv
   assert.deepEqual(served, { error: "not_linked" }, "served on the tunnel, and refused since this test server isn't linked");
 });
 
+test("the relay's endpoints refuse a request from a browser page, and answer one without an Origin as before", async () => {
+  const request = (origin?: string) => ({ method: "POST", headers: { "content-type": "application/json", ...(origin ? { origin } : {}) }, body: JSON.stringify({ proof: "x" }) });
+  for (const path of ["/api/connect/mint", "/api/connect/health"]) {
+    const refused = await fetch(`${server.tunnelBaseUrl}${path}`, request("https://example.com"));
+    assert.deepEqual([refused.status, await refused.json()], [403, { error: "origin_refused" }], path);
+    const answered = await fetch(`${server.tunnelBaseUrl}${path}`, request());
+    assert.deepEqual([answered.status, await answered.json()], [404, { error: "not_linked" }], path);
+  }
+});
+
 test("a key-bound credential and its session work through the tunnel, with that key only", async () => {
   const key = await createProofKey();
   const prove = (request: { method: string; url: string }) => createProof(key, request);

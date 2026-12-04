@@ -7,7 +7,8 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as CloudLink from "../cloud/CloudLink.ts";
 
 // The relay's two requests to this environment. Each carries a proof signed by the linked relay,
-// which is the only authority these accept; the environment signs its answer in turn.
+// which is the only authority these accept; the environment signs its answer in turn. The relay
+// sends no Origin, so one means a browser page, which is refused before anything is read.
 const respond = (body: unknown, status = 200) => HttpServerResponse.jsonUnsafe(body, { status, headers: { "cache-control": "no-store" } });
 
 const route = (path: `/${string}`, handle: (link: CloudLink.CloudLink["Service"], proof: string) => Effect.Effect<unknown, CloudLink.CloudLinkError | CloudLink.NotLinked | CloudLink.ConnectProofRejected | CloudLink.ConnectProofReplayed>) =>
@@ -15,6 +16,7 @@ const route = (path: `/${string}`, handle: (link: CloudLink.CloudLink["Service"]
     "POST",
     path,
     Effect.gen(function* () {
+      if ((yield* HttpServerRequest.HttpServerRequest).headers.origin !== undefined) return respond({ error: "origin_refused" }, 403);
       const link = yield* CloudLink.CloudLink;
       const { proof } = yield* HttpServerRequest.schemaBodyJson(SignedRequest);
       return respond(yield* handle(link, proof));
