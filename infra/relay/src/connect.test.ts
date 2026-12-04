@@ -253,7 +253,7 @@ test("teardown claims the allocation first, so a stale cleanup never deletes a n
   const releasesBefore = tunnels.calls.filter((call) => call.startsWith("release")).length;
   assert.equal(await store.claimForTeardown(key, read!.generation), false);
   assert.equal(tunnels.calls.filter((call) => call.startsWith("release")).length, releasesBefore);
-  assert.equal(await relay.releaseAllocation(key), true, "a claim at the current generation goes through");
+  assert.equal(await relay.releaseAllocation(key), "released", "a claim at the current generation goes through");
   assert.equal(await store.allocation(key), null);
 });
 

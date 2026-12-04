@@ -31,6 +31,8 @@ export type RemovedLink = { owner_id: string; environment_id: string; environmen
 
 // How long a removed link's machine can still be told so, for a machine that's off for weeks.
 const REMOVED_LINK_MS = 90 * 24 * 60 * 60_000;
+// An owner holds at most 4 links at once, so 16 removals cover any real churn.
+export const REMOVED_LINKS_PER_OWNER = 16;
 
 export type Allocation = {
   owner_id: string;
@@ -46,7 +48,16 @@ export type Allocation = {
   updated_at: string;
   recovery_registered_at: string | null;
   tunnel_released_at: string | null;
+  // A teardown Cloudflare failed; see migrations/0007_teardown_retries.sql.
+  teardown_attempts: number;
+  teardown_retry_at: number | null;
+  teardown_key: string | null;
 };
+
+// A teardown just claimed is left to the request that claimed it for this long before the sweep
+// may retry it; after each failure the wait doubles, up to TEARDOWN_BACKOFF_MAX_MS.
+const TEARDOWN_GRACE_MS = 5 * 60_000;
+const TEARDOWN_BACKOFF_MAX_MS = 6 * 60 * 60_000;
 
 // A link and its allocation are keyed by the owner's ID alone: Clerk's person and organization IDs
 // can't collide.
@@ -178,13 +189,17 @@ export function createStore(db: D1Like, now: () => number) {
         db.prepare("DELETE FROM github_subscriptions WHERE owner_id = ? AND environment_id = ?").bind(ownerId, environmentId),
       ]),
     // Deletes a link its machine didn't ask to end, keeping its pinned key and the time, so the
-    // machine can be told; expired records go in the same step.
+    // machine can be told. Expired records go in the same step, and so does all but the owner's
+    // newest REMOVED_LINKS_PER_OWNER, so linking and removing in a loop can't grow the table.
     deleteLinkWithoutMachine: (link: Link) =>
       db.batch([
         db.prepare("DELETE FROM removed_links WHERE expires_at <= ?").bind(now()),
         db
           .prepare("INSERT OR REPLACE INTO removed_links (owner_id, environment_id, environment_public_key, unlinked_at, expires_at) VALUES (?, ?, ?, ?, ?)")
           .bind(link.owner_id, link.environment_id, link.environment_public_key, now(), now() + REMOVED_LINK_MS),
+        db
+          .prepare("DELETE FROM removed_links WHERE owner_id = ?1 AND rowid NOT IN (SELECT rowid FROM removed_links WHERE owner_id = ?1 ORDER BY unlinked_at DESC, rowid DESC LIMIT ?2)")
+          .bind(link.owner_id, REMOVED_LINKS_PER_OWNER),
         db.prepare("DELETE FROM links WHERE owner_id = ? AND environment_id = ?").bind(link.owner_id, link.environment_id),
         db.prepare("DELETE FROM github_subscriptions WHERE owner_id = ? AND environment_id = ?").bind(link.owner_id, link.environment_id),
       ]),
@@ -206,7 +221,8 @@ export function createStore(db: D1Like, now: () => number) {
           `INSERT INTO allocations (owner_id, environment_id, hostname, http_base_url, origin_host, origin_port, state, generation, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, 'provisioning', 1, ?)
            ON CONFLICT (owner_id, environment_id) DO UPDATE SET origin_host = excluded.origin_host, origin_port = excluded.origin_port,
-             state = 'provisioning', generation = allocations.generation + 1, updated_at = excluded.updated_at`,
+             state = 'provisioning', generation = allocations.generation + 1, updated_at = excluded.updated_at,
+             teardown_attempts = 0, teardown_retry_at = NULL, teardown_key = NULL`,
         )
         .bind(key.ownerId, key.environmentId, fields.hostname, fields.httpBaseUrl, fields.originHost, fields.originPort, iso())
         .run();
@@ -252,14 +268,41 @@ export function createStore(db: D1Like, now: () => number) {
         .bind(tunnelId, iso(), key.ownerId, key.environmentId, claimedGeneration)
         .run(),
     // Claims the allocation for teardown at the generation the caller read. False when anything
-    // changed since, in which case the caller must not touch the tunnel.
-    async claimForTeardown(key: Key, generation: number) {
+    // changed since, in which case the caller must not touch the tunnel. `pinnedKey` is the removed
+    // link's, kept while the teardown is pending.
+    async claimForTeardown(key: Key, generation: number, pinnedKey?: string) {
       const { meta } = await db
-        .prepare("UPDATE allocations SET state = 'deleting', generation = generation + 1, updated_at = ? WHERE owner_id = ? AND environment_id = ? AND generation = ?")
-        .bind(iso(), key.ownerId, key.environmentId, generation)
+        .prepare(
+          `UPDATE allocations SET state = 'deleting', generation = generation + 1, updated_at = ?, teardown_retry_at = ?, teardown_key = COALESCE(?, teardown_key)
+           WHERE owner_id = ? AND environment_id = ? AND generation = ?`,
+        )
+        .bind(iso(), now() + TEARDOWN_GRACE_MS, pinnedKey ?? null, key.ownerId, key.environmentId, generation)
         .run();
       return meta.changes === 1;
     },
+    // After a failed teardown: the sweep tries again later, waiting twice as long each time.
+    deferTeardown: (key: Key, claimedGeneration: number) =>
+      db
+        .prepare(
+          `UPDATE allocations SET teardown_attempts = teardown_attempts + 1,
+             teardown_retry_at = ?1 + MIN(?2, ?3 * (1 << MIN(teardown_attempts, 10))), updated_at = ?4
+           WHERE owner_id = ?5 AND environment_id = ?6 AND generation = ?7 AND state = 'deleting'`,
+        )
+        .bind(now(), TEARDOWN_BACKOFF_MAX_MS, TEARDOWN_GRACE_MS, iso(), key.ownerId, key.environmentId, claimedGeneration)
+        .run(),
+    // Teardowns the sweep may retry now, longest waiting first.
+    dueTeardowns: async (limit: number) =>
+      (
+        await db
+          .prepare("SELECT * FROM allocations WHERE state = 'deleting' AND COALESCE(teardown_retry_at, 0) <= ? ORDER BY COALESCE(teardown_retry_at, 0) LIMIT ?")
+          .bind(now(), limit)
+          .all<Allocation>()
+      ).results,
+    teardownsForOwner: async (ownerId: string) =>
+      (await db.prepare("SELECT * FROM allocations WHERE owner_id = ? AND state = 'deleting'").bind(ownerId).all<Allocation>()).results,
+    // This environment's pending teardowns that kept the removed link's key.
+    pendingTeardowns: async (environmentId: string) =>
+      (await db.prepare("SELECT * FROM allocations WHERE environment_id = ? AND state = 'deleting' AND teardown_key IS NOT NULL").bind(environmentId).all<Allocation>()).results,
     deleteClaimed: (key: Key, claimedGeneration: number) =>
       db.prepare("DELETE FROM allocations WHERE owner_id = ? AND environment_id = ? AND generation = ? AND state = 'deleting'").bind(key.ownerId, key.environmentId, claimedGeneration).run(),
   };

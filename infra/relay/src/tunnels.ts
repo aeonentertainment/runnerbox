@@ -23,6 +23,8 @@ const decodeTunnel = Schema.decodeUnknownSync(TunnelJson);
 
 // Cloudflare said to slow down. A sweep stops for this run rather than retrying.
 export class RateLimited extends Error {}
+// Cloudflare answered 404: for a delete, the thing is already gone.
+class NotFound extends Error {}
 
 export interface TunnelProvider {
   // The public address clients use for this hostname.
@@ -55,10 +57,15 @@ export function cloudflareTunnels(config: CloudflareConfig): TunnelProvider {
     });
     const json = (await response.json().catch(() => null)) as { success?: boolean; result?: unknown; result_info?: { total_count?: number } } | null;
     if (response.status === 429) throw new RateLimited("Cloudflare rate limit");
+    if (response.status === 404) throw new NotFound(`Cloudflare ${method} ${path.split("/").slice(0, 4).join("/")} found nothing`);
     if (!response.ok || !json?.success) throw new Error(`Cloudflare ${method} ${path.split("/").slice(0, 4).join("/")} failed (${response.status})`);
     return { result: json.result, totalCount: json.result_info?.total_count ?? null };
   };
   const call = async (method: string, path: string, body?: unknown) => (await api(method, path, body)).result;
+  const remove = (path: string) =>
+    call("DELETE", path).catch((error: unknown) => {
+      if (!(error instanceof NotFound)) throw error;
+    });
   const toStatus = (raw: unknown): TunnelStatus => {
     const tunnel = decodeTunnel(raw);
     return { id: tunnel.id, name: tunnel.name, status: tunnel.status, createdAt: tunnel.created_at, connsInactiveAt: tunnel.conns_inactive_at ?? null };
@@ -89,9 +96,10 @@ export function cloudflareTunnels(config: CloudflareConfig): TunnelProvider {
       const connectorToken = (await call("GET", `${account}/${tunnelId}/token`)) as string;
       return { tunnelId, dnsRecordId, connectorToken };
     },
+    // Safe to run again after a partial failure: what's already deleted answers 404, which is done.
     async release({ tunnelId, dnsRecordId }) {
-      if (dnsRecordId) await call("DELETE", `/zones/${config.zoneId}/dns_records/${dnsRecordId}`);
-      if (tunnelId) await call("DELETE", `${account}/${tunnelId}?cascade=true`);
+      if (dnsRecordId) await remove(`/zones/${config.zoneId}/dns_records/${dnsRecordId}`);
+      if (tunnelId) await remove(`${account}/${tunnelId}?cascade=true`);
     },
     async list({ status, namePrefix, page, perPage }) {
       const query = new URLSearchParams({ is_deleted: "false", status, include_prefix: namePrefix, page: String(page), per_page: String(perPage) });

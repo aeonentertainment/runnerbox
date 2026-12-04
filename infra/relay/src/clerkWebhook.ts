@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 import type { ClerkObjects } from "./clerkObjects.ts";
 import { json, Refusal } from "./http.ts";
 import type { Link, RelayStore } from "./store.ts";
+import { readCapped } from "./readCapped.ts";
 import { verifySvix } from "./svixSignature.ts";
 
 // Clerk telling the relay that a membership, an organization or a person changed, through a
@@ -28,6 +29,8 @@ type Deps = {
   // Unlinks a machine without it, releasing everything the link holds and keeping its key so the
   // machine's next call is answered link_removed.
   removeLink: (link: Link) => Promise<void>;
+  // Retries the owner's teardowns that Cloudflare failed and are due; how many are still pending.
+  finishTeardowns: (ownerId: string) => Promise<number>;
   dropSlackDestination: (ownerId: string) => Promise<void>;
 };
 
@@ -81,19 +84,24 @@ export function clerkWebhookRoutes(deps: Deps): Record<string, (request: Request
     // Together, so machines that are off cost one push timeout, not one each, inside Svix's own.
     await Promise.all(links.map((link) => deps.removeLink(link)));
     await deps.dropSlackDestination(owner.id);
+    // A tunnel or DNS record Cloudflare didn't delete fails the delivery, so Svix's retry, as well
+    // as the sweep, finishes it; the retry finds the links gone and only retries what's due.
+    if ((await deps.finishTeardowns(owner.id)) > 0) throw new Refusal(503, "teardown_pending");
     return { removed: links.length };
   }
 
   return {
     "POST /v1/clerk/webhook": async (request) => {
       const { secret } = webhook();
-      const body = await request.text();
-      if (new TextEncoder().encode(body).length > MAX_BODY_BYTES) throw new Refusal(413, "too_large");
+      const raw = await readCapped(request, MAX_BODY_BYTES);
+      if (!raw) throw new Refusal(413, "too_large");
+      const body = new TextDecoder().decode(raw);
       const id = await verifySvix({ secret, headers: request.headers, body, nowSeconds: seconds() });
       if (!id) throw new Refusal(401, "signature_invalid");
       const key = `svix:${id}`;
-      // Kept past the 5 minutes a signed message is good for, so it can't be spent twice.
-      if (!(await store.consumeOnce(key, now() + 10 * 60_000))) return json({ outcome: "duplicate" });
+      // Kept well past the 5 minutes either side of now that a signed message is good for, so it
+      // can't be spent twice.
+      if (!(await store.consumeOnce(key, now() + 15 * 60_000))) return json({ outcome: "duplicate" });
       const event = decodeEvent(body);
       if (event._tag === "None") return json({ outcome: "ignored" });
       const { value } = event;

@@ -48,3 +48,22 @@ test("a replacement tunnel repoints the hostname's existing record, and a 429 is
   limited = true;
   await assert.rejects(provider.list({ status: "down", namePrefix: "rbx-", page: 1, perPage: 100 }), RateLimited);
 });
+
+test("releasing again after a partial failure counts what's already deleted as done, and any other failure as a failure", async () => {
+  const deleted = new Set<string>();
+  let failing = "";
+  const fakeFetch: typeof fetch = async (input, init) => {
+    const path = new URL(String(input)).pathname.replace("/client/v4", "");
+    if (init?.method !== "DELETE") return Response.json({ success: true, result: {} });
+    if (path === failing) return Response.json({ success: false }, { status: 500 });
+    if (deleted.has(path)) return Response.json({ success: false, errors: [{ code: 1003 }] }, { status: 404 });
+    deleted.add(path);
+    return Response.json({ success: true, result: {} });
+  };
+  const provider = cloudflareTunnels({ accountId: "account", zoneId: "zone", apiToken: "token", fetch: fakeFetch });
+  failing = "/accounts/account/cfd_tunnel/tunnel-1";
+  await assert.rejects(provider.release({ tunnelId: "tunnel-1", dnsRecordId: "dns-1" }));
+  failing = "";
+  await provider.release({ tunnelId: "tunnel-1", dnsRecordId: "dns-1" });
+  assert.deepEqual([...deleted], ["/zones/zone/dns_records/dns-1", "/accounts/account/cfd_tunnel/tunnel-1"]);
+});

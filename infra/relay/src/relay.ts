@@ -35,6 +35,7 @@ import { grantFits } from "./mintGrant.ts";
 import { ownerAccess } from "./ownerAccess.ts";
 import { type CleanupMode, sweepIdleTunnels } from "./reaper.ts";
 import { refuseIfRemoved } from "./removedLink.ts";
+import { releaseAllocation, retryTeardowns } from "./teardown.ts";
 import type { Link, RelayStore } from "./store.ts";
 import type { TunnelProvider } from "./tunnels.ts";
 import type { WebAppConfig } from "./webApp.ts";
@@ -88,6 +89,11 @@ const ENVIRONMENT_TIMEOUT_MS = 10_000;
 // Each link is a tunnel and a DNS record in the operator's Cloudflare account, so an owner (a
 // person or an organization) can hold only a few. T3 Code's relay caps its accounts the same way.
 export const MAX_LINKS_PER_OWNER = 4;
+// Links an owner may make in a day, counting re-links. A person sets up a machine a few times at
+// most, even while fixing one; 20 is five times the link cap, and still bounds a loop of linking
+// and removing. The day is a fixed window, so a burst across midnight UTC can reach 40.
+export const LINKS_PER_OWNER_PER_DAY = 20;
+const DAY_MS = 24 * 60 * 60_000;
 
 const LOOPBACK = new Set(["127.0.0.1", "::1", "localhost"]);
 const decodeLinkProof = Schema.decodeUnknownSync(LinkProofPayload);
@@ -119,6 +125,7 @@ export function createRelay(deps: RelayDeps) {
 
   const sign = (typ: string, payload: Record<string, unknown>) => signJwt({ privateKey: config.signingPrivateKey, typ, payload });
   const access = ownerAccess({ memberships: deps.memberships, store });
+  const teardown = { store, tunnels };
 
   // A browser sign-in counts only on the routes the hosted web app calls; see browserRoutes.ts.
   async function userOf(request: Request) {
@@ -203,6 +210,7 @@ export function createRelay(deps: RelayDeps) {
       sign,
       deliver: (link, path, proof) => askEnvironment(link, path, proof, PUSH_TIMEOUT_MS),
       removeLink,
+      finishTeardowns,
       dropSlackDestination: (ownerId) => dropSlackDestination({ slack: deps.slack, store, fetch: deps.fetch }, ownerId),
     }),
     "GET /v1/config": async () =>
@@ -274,6 +282,9 @@ export function createRelay(deps: RelayDeps) {
       ) {
         throw new Refusal(400, "replayed");
       }
+      // Each link makes or repoints a tunnel and a DNS record, so linking and removing in a loop
+      // would spend the operator's Cloudflare API calls.
+      if (!(await store.countWithin(`links:${owner.id}`, DAY_MS, LINKS_PER_OWNER_PER_DAY))) throw new Refusal(429, "link_rate_limited");
 
       const key = { ownerId: owner.id, environmentId: candidate.environmentId };
       // Named from the owner and environment together, so the hostname gives away neither. For a
@@ -348,13 +359,16 @@ export function createRelay(deps: RelayDeps) {
         if (!(await store.consumeOnce(`unlink-proof:${link.environment_id}:${link.owner_id}:${claimed.jti}`, claimed.exp * 1000))) throw new Refusal(400, "replayed");
         const key = { ownerId: link.owner_id, environmentId: link.environment_id };
         await store.deleteLink(key);
-        await releaseAllocation(key);
+        await releaseAllocation(teardown, key, link.environment_public_key);
         removed++;
       }
-      // A machine whose link was removed without it, unlinking after it heard so, is told again:
-      // there's nothing left to remove, and the record stays for its other calls.
       if (removed === 0) {
+        // A machine whose link was removed without it, unlinking after it heard so, is told again:
+        // there's nothing left to remove, and the record stays for its other calls.
         await refuseIfRemoved({ store, issuer, now }, { proof, typ: CONNECT_TYP.unlinkProof, claimed });
+        // The same machine asking again while its teardown is pending: done, and Cloudflare is
+        // asked once more. Only the removed link's own key gets this answer.
+        if (await retryOwnTeardown(proof, claimed)) return json({ ok: true });
         throw new Refusal(403, "unlink_proof_invalid");
       }
       return json({ ok: true });
@@ -413,10 +427,19 @@ export function createRelay(deps: RelayDeps) {
       const environmentId = decodeURIComponent(match[1]!);
       const { owner } = decodeRemoveLink(await optionalBody(request));
       const asked = await access.resolve(userId, owner, "admin");
-      const link = await store.link({ ownerId: asked.owner.id, environmentId });
-      if (!link) throw new Refusal(403, "environment_link_not_found");
-      await removeLink(link);
-      return json({ ok: true });
+      const key = { ownerId: asked.owner.id, environmentId };
+      const link = await store.link(key);
+      if (link) {
+        await removeLink(link);
+        return json({ ok: true });
+      }
+      // Asked again after the link went but its teardown didn't: done, and Cloudflare is asked once
+      // more. Only an admin of the owner gets here, who could have removed it.
+      if ((await store.allocation(key))?.state === "deleting") {
+        await releaseAllocation(teardown, key);
+        return json({ ok: true });
+      }
+      throw new Refusal(403, "environment_link_not_found");
     },
 
     "POST /v1/environments/([^/]+)/connect": async (request, match) => {
@@ -544,21 +567,36 @@ export function createRelay(deps: RelayDeps) {
   }
 
   // Unlinks a machine without it asking: the link, its subscriptions and its slot go, and its tunnel
-  // and DNS record are released. The removed link's key is kept, so the machine's next signed call
-  // is answered 410 link_removed (see removedLink.ts); its connector loses the deleted tunnel
-  // meanwhile, and asking for a new one is such a call.
+  // and DNS record are released, or left to the sweep if Cloudflare fails. The removed link's key is
+  // kept, so the machine's next signed call is answered 410 link_removed (see removedLink.ts); its
+  // connector loses the deleted tunnel meanwhile, and asking for a new one is such a call.
   async function removeLink(link: Link) {
     await store.deleteLinkWithoutMachine(link);
-    await releaseAllocation({ ownerId: link.owner_id, environmentId: link.environment_id });
+    await releaseAllocation(teardown, { ownerId: link.owner_id, environmentId: link.environment_id });
   }
 
-  // Tears down an allocation's tunnel only after claiming its current generation.
-  async function releaseAllocation(key: { ownerId: string; environmentId: string }) {
-    const allocation = await store.allocation(key);
-    if (!allocation || !(await store.claimForTeardown(key, allocation.generation))) return false;
-    await tunnels.release({ tunnelId: allocation.tunnel_id, dnsRecordId: allocation.dns_record_id });
-    await store.deleteClaimed(key, allocation.generation + 1);
-    return true;
+  // Whether `proof` is the machine's own unlink for a link whose teardown is pending, checked
+  // against the key that link had; if so, its teardown is tried again.
+  async function retryOwnTeardown(proof: string, claimed: typeof UnlinkProofPayload.Type) {
+    if (!boundedLifetime(claimed, now())) return false;
+    for (const allocation of await store.pendingTeardowns(claimed.environmentId)) {
+      const verified = await verifyJwt({ publicKey: allocation.teardown_key ?? "", token: proof, typ: CONNECT_TYP.unlinkProof, issuer: environmentAudience(claimed.environmentId), audience: issuer, now: now() }).catch(() => null);
+      if (!verified) continue;
+      await releaseAllocation(teardown, { ownerId: allocation.owner_id, environmentId: allocation.environment_id });
+      return true;
+    }
+    return false;
+  }
+
+  // Retries an owner's pending teardowns that are due, and says how many are still pending.
+  async function finishTeardowns(ownerId: string) {
+    let pending = 0;
+    for (const allocation of await store.teardownsForOwner(ownerId)) {
+      const due = (allocation.teardown_retry_at ?? 0) <= now();
+      const outcome = due ? await releaseAllocation(teardown, { ownerId, environmentId: allocation.environment_id }) : "deferred";
+      if (outcome !== "released") pending++;
+    }
+    return pending;
   }
 
   async function dispatch(request: Request) {
@@ -584,8 +622,12 @@ export function createRelay(deps: RelayDeps) {
   const cors = deps.webApp ? corsFor(deps.webApp.origins) : null;
 
   return {
-    releaseAllocation,
-    sweep: () => sweepIdleTunnels({ store, tunnels, mode: config.cleanupMode, tunnelBaseDomain: config.tunnelBaseDomain, now }),
+    releaseAllocation: (key: { ownerId: string; environmentId: string }) => releaseAllocation(teardown, key),
+    // Pending teardowns run whatever the cleanup mode: the relay already decided to delete those.
+    sweep: async () => ({
+      ...(await sweepIdleTunnels({ store, tunnels, mode: config.cleanupMode, tunnelBaseDomain: config.tunnelBaseDomain, now })),
+      teardowns: await retryTeardowns(teardown),
+    }),
     async fetch(request: Request) {
       if (!cors) return dispatch(request);
       return cors.preflight(request) ?? cors.answer(request, await dispatch(request));
