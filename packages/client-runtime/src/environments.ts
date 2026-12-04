@@ -47,16 +47,27 @@ const LegacySavedEnvironment = Schema.Struct({
 });
 const decodeSaved = Schema.decodeUnknownOption(Schema.Union([SavedEnvironment, LegacySavedEnvironment]));
 
+// One stored entry, or undefined when this build can't read it (a later build may have written it).
+export function readSavedEnvironment(entry: unknown): SavedEnvironment | undefined {
+  const decoded = decodeSaved(entry);
+  if (decoded._tag === "None") return undefined;
+  const value = decoded.value;
+  if ("routes" in value) return value;
+  const { route, ...rest } = value;
+  return { ...rest, routes: [route] };
+}
+
 export function readSavedEnvironments(stored: unknown): SavedEnvironment[] {
   if (!Array.isArray(stored)) return [];
-  return stored.flatMap((entry) => {
-    const decoded = decodeSaved(entry);
-    if (decoded._tag === "None") return [];
-    const value = decoded.value;
-    if ("routes" in value) return [value];
-    const { route, ...rest } = value;
-    return [{ ...rest, routes: [route] }];
-  });
+  return stored.flatMap((entry) => readSavedEnvironment(entry) ?? []);
+}
+
+// The stored entries other than `environmentId`'s, each exactly as it was stored, for a catalog to
+// write back around the one it saves or removes. An entry this build can't read is kept, so going
+// back to an older build and forward again loses no environment.
+export function storedExcept(stored: unknown, environmentId: string): unknown[] {
+  if (!Array.isArray(stored)) return [];
+  return stored.filter((entry) => typeof entry !== "object" || entry === null || !("environmentId" in entry) || entry.environmentId !== environmentId);
 }
 
 // What the host app provides. The desktop app keeps the catalog in its main process, with tokens
