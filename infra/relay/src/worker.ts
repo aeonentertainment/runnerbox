@@ -25,23 +25,33 @@ export type Env = {
   SLACK_CLIENT_SECRET?: string;
   SLACK_SIGNING_SECRET?: string;
   ALERT_SEALING_KEY?: string;
-  // The GitHub App, optional. The slug turns it on; the webhook secret adds events. See docs/relay-github.md.
+  // The GitHub App, optional. The slug turns it on; the webhook secret adds events, and the client
+  // ID with the private key adds bot passes. See docs/relay-github.md.
   GITHUB_APP_SLUG?: string;
   GITHUB_WEBHOOK_SECRET?: string;
+  GITHUB_APP_CLIENT_ID?: string;
+  GITHUB_APP_PRIVATE_KEY?: string;
 };
 
 // The part of the Worker's ExecutionContext the relay uses.
 type Context = { waitUntil(task: Promise<unknown>): void };
 
-const githubOf = (env: Env) => (env.GITHUB_APP_SLUG ? { slug: env.GITHUB_APP_SLUG, webhookSecret: env.GITHUB_WEBHOOK_SECRET || undefined } : undefined);
+// Wrangler stores PEM secrets with escaped newlines.
+const pem = (value: string) => value.replace(/\\n/g, "\n");
+
+const githubOf = (env: Env) =>
+  env.GITHUB_APP_SLUG
+    ? {
+        slug: env.GITHUB_APP_SLUG,
+        webhookSecret: env.GITHUB_WEBHOOK_SECRET || undefined,
+        app: env.GITHUB_APP_CLIENT_ID && env.GITHUB_APP_PRIVATE_KEY ? { clientId: env.GITHUB_APP_CLIENT_ID, privateKey: pem(env.GITHUB_APP_PRIVATE_KEY) } : undefined,
+      }
+    : undefined;
 
 const slackOf = (env: Env) =>
   env.SLACK_CLIENT_ID && env.SLACK_CLIENT_SECRET && env.SLACK_SIGNING_SECRET && env.ALERT_SEALING_KEY
     ? { clientId: env.SLACK_CLIENT_ID, clientSecret: env.SLACK_CLIENT_SECRET, signingSecret: env.SLACK_SIGNING_SECRET, sealingKey: env.ALERT_SEALING_KEY }
     : undefined;
-
-// Wrangler stores PEM secrets with escaped newlines.
-const pem = (value: string) => value.replace(/\\n/g, "\n");
 
 const cleanupMode = (value: string | undefined): CleanupMode => (value === "dry-run" || value === "enabled" ? value : "off");
 
