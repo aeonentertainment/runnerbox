@@ -11,12 +11,15 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { writeFileAtomic } from "../config/atomicWrite.ts";
 import * as ServerPaths from "../config/ServerPaths.ts";
+import * as Reviews from "./Reviews.ts";
 
 // Each repository's rules for its reviewer, in `.server/review-memory.json`.
 const MemoryFile = Schema.Struct({ v: Schema.Literal(1), repos: Schema.Record(Schema.String, Schema.Array(MemoryRule)) });
 type MemoryFile = typeof MemoryFile.Type;
 const decodeFile = Schema.decodeUnknownEffect(Schema.fromJsonString(MemoryFile));
 const NONE: MemoryFile = { v: 1, repos: {} };
+// GitHub's longest owner (39) and repository (100) names, with the slash.
+const MAX_REPO_NAME = 140;
 
 export class ReviewMemory extends Context.Service<
   ReviewMemory,
@@ -35,6 +38,7 @@ const make = Effect.gen(function* () {
   const path = join(serverDir, "review-memory.json");
   const unreadable = () => new ReviewError({ reason: "unreadable" });
   const lock = yield* Semaphore.make(1);
+  const reviews = yield* Reviews.Reviews;
 
   const read = fs.readFileString(path).pipe(
     Effect.map(Option.some),
@@ -52,7 +56,10 @@ const make = Effect.gen(function* () {
   const change = (update: (file: MemoryFile) => Effect.Effect<MemoryFile, ReviewError>) =>
     lock.withPermits(1)(read.pipe(Effect.flatMap(update), Effect.tap(write), Effect.map(listed)));
 
+  // Only a repository with reviews on, so the file holds rules for repositories the owner chose,
+  // not any name a client sends.
   const remember = Effect.fn("ReviewMemory.remember")(function* (repo: string, text: string) {
+    if (repo.length > MAX_REPO_NAME || !(yield* reviews.settings).repos.includes(repo)) return yield* new ReviewError({ reason: "reviews_off" });
     const addedAt = new Date(yield* Clock.currentTimeMillis).toISOString();
     return yield* change((file) => {
       const rules = file.repos[repo] ?? [];

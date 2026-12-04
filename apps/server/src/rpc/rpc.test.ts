@@ -3,7 +3,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { createClientRuntime, issueTicket, openSession, pairWithCode, type SavedEnvironment } from "@runnerbox/client-runtime";
-import { type AuthScope, DEFAULT_REVIEW_LIMITS, DEFAULT_REVIEW_RULES } from "@runnerbox/contracts";
+import { type AuthScope, DEFAULT_REVIEW_LIMITS, DEFAULT_REVIEW_RULES, MCP_SCOPES, RPC_SCOPES } from "@runnerbox/contracts";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { createJobLog } from "runnerbox/src/tracking/job-log.ts";
@@ -80,41 +80,40 @@ test("only a session with access:write reads or changes whether the relay may ch
   }
 });
 
-test("reviews:configure reaches the six review settings and no other write; a full session paired before it keeps them", async () => {
+// The five review settings `reviews:configure` reaches. Anything else put under it fails the table below.
+const CONFIGURE_METHODS = ["reviews.setRepo", "reviews.setPost", "reviews.setRules", "reviews.remember", "reviews.forget"];
+
+test("a session holding reviews:configure and the read scopes may call the five review settings and the read methods, nothing else", () => {
+  const allowedWith = (scopes: ReadonlyArray<AuthScope>) => Object.entries(RPC_SCOPES).filter(([, needs]) => needs.every((scope) => scopes.includes(scope))).map(([method]) => method);
+  const allowed = allowedWith(["history:read", "runners:read", "reviews:configure"]);
+  assert.deepEqual(allowed.toSorted(), [...allowedWith(MCP_SCOPES), ...CONFIGURE_METHODS].toSorted());
+  // Whether the relay may check GitHub access stays with access:write, out of a Connect admin's reach.
+  for (const method of ["connect.githubAccess", "connect.setGitHubAccess"]) assert.ok(method in RPC_SCOPES && !allowed.includes(method), method);
+});
+
+test("reviews:configure gets past the server's scope check for the five, and a full session paired before it keeps them", async () => {
   // Each call's outcome by tag: a refusal is an AuthorizationError, anything else got past the scope check.
   const outcome = <A, E extends { readonly _tag: string }, R>(call: Effect.Effect<A, E, R>) => call.pipe(Effect.match({ onFailure: (error) => error._tag, onSuccess: () => "ok" }));
   const configure = (token: string) =>
     withClient(token, (client) =>
       Effect.all({
-        setRepo: outcome(client["reviews.setRepo"]({ repo: "owner/name", review: false })),
-        setPost: outcome(client["reviews.setPost"]({ repo: "owner/name", post: false })),
-        setRules: outcome(client["reviews.setRules"]({ rules: DEFAULT_REVIEW_RULES })),
-        setLimits: outcome(client["reviews.setLimits"]({ limits: DEFAULT_REVIEW_LIMITS })),
-        remember: outcome(client["reviews.remember"]({ repo: "owner/name", text: "Generated files are fine." })),
-        forget: outcome(client["reviews.forget"]({ repo: "owner/name", id: "none" })),
+        "reviews.setRepo": outcome(client["reviews.setRepo"]({ repo: "owner/name", review: false })),
+        "reviews.setPost": outcome(client["reviews.setPost"]({ repo: "owner/name", post: false })),
+        "reviews.setRules": outcome(client["reviews.setRules"]({ rules: DEFAULT_REVIEW_RULES })),
+        "reviews.remember": outcome(client["reviews.remember"]({ repo: "owner/name", text: "Generated files are fine." })),
+        "reviews.forget": outcome(client["reviews.forget"]({ repo: "owner/name", id: "none" })),
+        "reviews.setLimits": outcome(client["reviews.setLimits"]({ limits: DEFAULT_REVIEW_LIMITS })),
       }),
     );
   const refused = (outcomes: Record<string, string>) => Object.entries(outcomes).filter(([, tag]) => tag === "AuthorizationError").map(([method]) => method);
 
   const admin = await pairAs(["history:read", "reviews:configure"]);
-  assert.deepEqual(refused(await configure(admin.token)), []);
-  const elsewhere = await withClient(admin.token, (client) =>
-    Effect.all({
-      setModel: outcome(client["reviews.setModel"]({ model: "example" })),
-      start: outcome(client["reviews.start"]({ repo: "owner/name", number: 1 })),
-      githubSignIn: outcome(client["github.signIn"]()),
-      accessSessions: outcome(client["access.sessions"]()),
-      serverUpdateStatus: outcome(client["server.updateStatus"]()),
-      restart: outcome(client["runners.restartWhenIdle"]({ install: "example" })),
-    }),
-  );
-  assert.deepEqual(refused(elsewhere), Object.keys(elsewhere));
-
+  assert.deepEqual(refused(await configure(admin.token)), ["reviews.setLimits"]);
   // Stored as an older server paired it; the scope comes from the widening, not the file.
   const full = await pairAs(["history:read", "runners:read", "access:write"]);
   assert.deepEqual(refused(await configure(full.token)), []);
   const reader = await pairAs(["history:read", "runners:read"]);
-  assert.deepEqual(refused(await configure(reader.token)), ["setRepo", "setPost", "setRules", "setLimits", "remember", "forget"]);
+  assert.deepEqual(refused(await configure(reader.token)), [...CONFIGURE_METHODS, "reviews.setLimits"]);
 });
 
 test("a session can only delegate scopes it holds, and a revoked session can't open a socket", async () => {

@@ -13,3 +13,8 @@ test("environments saved with one route keep working after routes became a list"
     ],
   );
 });
+
+test("an environment saved by a newer app, with a scope this one doesn't know, still loads", () => {
+  const saved = { environmentId: "env-1", label: "example", routes: [{ kind: "direct", url: "http://127.0.0.1:4517" }], token: "rbx_x", scopes: ["history:read", "future:scope"], pairedAt: "2026-01-01T00:00:00.000Z" };
+  assert.deepEqual(readSavedEnvironments([saved]).map((environment) => environment.scopes), [["history:read"]]);
+});

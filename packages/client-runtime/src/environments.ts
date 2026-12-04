@@ -1,4 +1,4 @@
-import { type AlertDestinations, AuthScope, type ConnectResponse, type LinkedEnvironment } from "@runnerbox/contracts";
+import { type AlertDestinations, AuthScopes, type ConnectResponse, type LinkedEnvironment } from "@runnerbox/contracts";
 import * as Schema from "effect/Schema";
 import type { UpdateChannel, UpdateState } from "./updates.ts";
 
@@ -30,7 +30,7 @@ export const SavedEnvironment = Schema.Struct({
   label: Schema.String,
   routes: Schema.Array(Route),
   token: Schema.NullOr(Schema.String),
-  scopes: Schema.Array(AuthScope),
+  scopes: AuthScopes,
   pairedAt: Schema.String,
   serverPublicKey: Schema.optional(Schema.String),
 });
@@ -42,7 +42,7 @@ const LegacySavedEnvironment = Schema.Struct({
   label: Schema.String,
   route: Schema.Union([DirectRoute, SshRoute]),
   token: Schema.String,
-  scopes: Schema.Array(AuthScope),
+  scopes: AuthScopes,
   pairedAt: Schema.String,
 });
 const decodeSaved = Schema.decodeUnknownOption(Schema.Union([SavedEnvironment, LegacySavedEnvironment]));

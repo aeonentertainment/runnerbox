@@ -9,7 +9,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as ServerPaths from "../config/ServerPaths.ts";
 import * as AuthStore from "./AuthStore.ts";
-import { sha256 } from "./secrets.ts";
+import { normalizeCode, sha256 } from "./secrets.ts";
 
 test("a Connect session expires and is pruned, while a paired app's session lasts until revoked", async () => {
   const stateDir = await mkdtemp(join(tmpdir(), "runnerbox-auth-"));
@@ -39,6 +39,37 @@ test("a Connect session expires and is pruned, while a paired app's session last
     const expiresIn = Date.parse(stored.sessions[1]!.expiresAt!) - Date.now();
     assert.ok(expiresIn > 55 * 60_000 && expiresIn <= 60 * 60_000, `expires in ${expiresIn} ms`);
     assert.equal(stored.sessions[0]!.expiresAt, undefined);
+  } finally {
+    await rm(stateDir, { recursive: true, force: true });
+  }
+});
+
+test("a scope a newer server wrote grants nothing here, and survives this server's rewrites of the file", async () => {
+  const stateDir = await mkdtemp(join(tmpdir(), "runnerbox-auth-"));
+  try {
+    const scopes = ["history:read", "future:scope"];
+    const authPath = join(stateDir, ".server", "auth.json");
+    await mkdir(join(stateDir, ".server"), { recursive: true });
+    await writeFile(
+      authPath,
+      JSON.stringify({
+        v: 1,
+        codes: [{ codeHash: sha256(normalizeCode("ABCD-EFGH-JKLM")), scopes, expiresAt: "2999-01-01T00:00:00.000Z" }],
+        sessions: [{ id: "newer", tokenHash: sha256("rbx_newer"), label: "newer", audience: "client", scopes, createdAt: "2026-01-01T00:00:00.000Z", lastSeenAt: null }],
+      }),
+    );
+    const outcome = await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* AuthStore.AuthStore;
+        const found = yield* store.authenticate("rbx_newer", "client");
+        const paired = yield* store.pair({ code: "ABCD-EFGH-JKLM", label: "paired here" });
+        return { found: found?.scopes, paired: paired.session.scopes, listed: (yield* store.list("")).map((entry) => entry.scopes) };
+      }).pipe(Effect.provide(AuthStore.layer.pipe(Layer.provideMerge(ServerPaths.layer(stateDir)), Layer.provideMerge(NodeServices.layer)))),
+    );
+    assert.deepEqual(outcome, { found: ["history:read"], paired: ["history:read"], listed: [["history:read"], ["history:read"]] });
+    // Pairing rewrote the file; a newer server reading it again finds its scope on both sessions.
+    const stored = JSON.parse(await readFile(authPath, "utf8")) as { sessions: { scopes: string[] }[] };
+    assert.deepEqual(stored.sessions.map((entry) => entry.scopes), [scopes, scopes]);
   } finally {
     await rm(stateDir, { recursive: true, force: true });
   }

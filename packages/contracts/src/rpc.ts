@@ -421,8 +421,8 @@ const ACCESS = ["access:write"] as const;
 const THREADS = ["history:read", "runners:read", "threads:operate"] as const;
 const REPRODUCE = [...THREADS, "threads:reproduce"] as const;
 // Which repositories are reviewed, what reviews may post, and what every review is told. Its own
-// scope so a Connect admin can manage reviews without managing access; not the model, which can
-// raise spending, nor starting a review, which is an agent turn.
+// scope so a Connect admin can manage reviews without managing access; not the model or the limits,
+// which raise spending, nor starting a review, which is an agent turn.
 const REVIEWS_CONFIGURE = ["history:read", "reviews:configure"] as const;
 export const RPC_SCOPES = {
   [RPC_METHODS.historyRepos]: HISTORY,
@@ -544,8 +544,8 @@ export const RPC_SCOPES = {
   // The model sets what each review costs, so it stays with whoever manages the account.
   [RPC_METHODS.reviewsSetModel]: ACCESS,
   [RPC_METHODS.reviewsSetRules]: REVIEWS_CONFIGURE,
-  // How much reviews may spend, but only within bounds the server holds (500 a day at most).
-  [RPC_METHODS.reviewsSetLimits]: REVIEWS_CONFIGURE,
+  // How many reviews start unasked (up to 500 a day) is spending, like the model.
+  [RPC_METHODS.reviewsSetLimits]: ACCESS,
   [RPC_METHODS.reviewsRead]: HISTORY,
   [RPC_METHODS.reviewsMemory]: HISTORY,
   [RPC_METHODS.reviewsRemember]: REVIEWS_CONFIGURE,
