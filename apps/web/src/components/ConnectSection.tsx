@@ -1,6 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
 import { isConnectRouteThrough, linkOrganization } from "@runnerbox/client-runtime";
-import type { OrgOwner } from "@runnerbox/contracts";
 import { Input } from "./ui/input.tsx";
 import { Button } from "./ui/button.tsx";
 import { useState } from "react";
@@ -9,7 +8,8 @@ import { answerOf } from "../lib/answer.ts";
 import { appAtomRegistry } from "../rpc/atomRegistry.ts";
 import { runtime } from "../runtime.ts";
 import { signOut } from "../signOut.ts";
-import { connectOwnersAtom, connectStatusAtom, linkedEnvironmentsAtom } from "../state/connect.ts";
+import { useOwnerName } from "../hooks/useOwnerName.ts";
+import { connectStatusAtom, linkedEnvironmentsAtom } from "../state/connect.ts";
 import { usePreferences } from "../state/preferences.ts";
 import { Heading } from "./Heading.tsx";
 
@@ -25,9 +25,7 @@ export function ConnectSection() {
   const [error, setError] = useState<string | null>(null);
   const status = answerOf(useAtomValue(connectStatusAtom));
   const linked = answerOf(useAtomValue(linkedEnvironmentsAtom));
-  const owners = answerOf(useAtomValue(connectOwnersAtom)).data?.owners ?? [];
-  // An organization the relay can't name just now, or one an older relay never lists, shows its ID.
-  const ownerName = (organization: OrgOwner | undefined) => (organization === undefined ? "Personal" : (owners.find((choice) => choice.owner.id === organization.id)?.name ?? organization.id));
+  const { ownerName } = useOwnerName();
   if (!connect || !status.data) return null;
   const { relayUrl: signedInAt } = status.data;
   const signIn = connect.signIn;

@@ -1,5 +1,5 @@
 import type { RelayClient } from "@runnerbox/connect/relay";
-import { type AlertDestinations, AuthScopes, type ConnectResponse, OrgOwner, type OwnersResponse } from "@runnerbox/contracts";
+import { type AlertDestinations, AuthScopes, type ConnectResponse, ConnectRole, OrgOwner, type OwnersResponse } from "@runnerbox/contracts";
 import * as Schema from "effect/Schema";
 import type { UpdateChannel, UpdateState } from "./updates.ts";
 
@@ -19,7 +19,13 @@ export const SshRoute = Schema.Struct({
 // bound to a key this client makes, and the client then talks to the environment's tunnel.
 // `owner` is the organization whose link it goes through, which the relay checks the person still
 // belongs to. Absent means the person's own link, as on every route saved before organizations.
-export const ConnectRoute = Schema.Struct({ kind: Schema.Literal("connect"), relayUrl: Schema.String, owner: Schema.optionalKey(OrgOwner) });
+// `role` is the person's role there as the relay listed it when the route was added, which only
+// orders the routes; what a session may do is what its server grants.
+// A release older than organizations reads an organization's route as the person's own: it asks
+// the relay for a personal link the person doesn't have, is refused on every retry, and its next
+// save drops `owner` and `role` from every saved route. A route of a new kind would be worse: that
+// release drops the whole environment, and its next save erases it.
+export const ConnectRoute = Schema.Struct({ kind: Schema.Literal("connect"), relayUrl: Schema.String, owner: Schema.optionalKey(OrgOwner), role: Schema.optionalKey(ConnectRole) });
 export const Route = Schema.Union([DirectRoute, SshRoute, ConnectRoute]);
 export type SshRoute = typeof SshRoute.Type;
 export type Route = typeof Route.Type;

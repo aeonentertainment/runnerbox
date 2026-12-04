@@ -8,7 +8,9 @@ import { SettingsIntro } from "../../components/settings/SettingsIntro.tsx";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "../../components/settings/settingsLayout.tsx";
 import { Button } from "../../components/ui/button.tsx";
 import { Dialog, DialogDescription, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../../components/ui/dialog.tsx";
+import { orderedRoutes } from "@runnerbox/client-runtime";
 import { useActiveEnvironment } from "../../hooks/useEnvironment.ts";
+import { useOwnerName } from "../../hooks/useOwnerName.ts";
 import { routeAddress, routePhrase } from "../../lib/routes.ts";
 import { offersPairing } from "../../platform.ts";
 import { runtime } from "../../runtime.ts";
@@ -22,6 +24,7 @@ export function ConnectionsSettings() {
   const { environment } = useActiveEnvironment();
   const setActive = usePreferences((state) => state.setActive);
   const [adding, setAdding] = useState(false);
+  const { ownerName } = useOwnerName();
   return (
     <SettingsPageContainer>
       <SettingsIntro>The runnerbox servers this app has paired with. Each is one machine and its history.</SettingsIntro>
@@ -44,7 +47,9 @@ export function ConnectionsSettings() {
                 {saved.environmentId === environment?.environmentId ? <span className="font-normal text-muted-foreground"> shown now</span> : null}
               </>
             }
-            description={saved.routes.map((route) => `${routePhrase(route)}, ${routeAddress(route)}`).join("; ")}
+            description={orderedRoutes(saved.routes)
+              .map((route) => `${routePhrase(route)}${route.kind === "connect" ? ` (${ownerName(route.owner)})` : ""}, ${routeAddress(route)}`)
+              .join("; ")}
             control={
               <>
                 <ConnectionState connection={connections[saved.environmentId]} className="text-xs" />

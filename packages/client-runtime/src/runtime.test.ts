@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 import { DESCRIPTOR_PATH, LinkedEnvironments, type OrgOwner, PROTOCOL_VERSION, serverProofMessage } from "@runnerbox/contracts";
 import * as Schema from "effect/Schema";
-import { readSavedEnvironments, type SavedEnvironment } from "./environments.ts";
+import type { SavedEnvironment } from "./environments.ts";
 import { createClientRuntime } from "./runtime.ts";
 
 // A stub server's identity: its own Ed25519 key, and the descriptor it answers with, signing
@@ -215,36 +215,55 @@ test("a key pinned at pairing beats the relay's, and an unpinned Connect environ
   }
 });
 
-test("a machine linked personally and through an organization is one environment, with a route through each that asks the relay for its own link", async () => {
+test("a machine linked personally and through an organization is one environment, with one route through each link", async () => {
   const relayUrl = "https://relay.example.com";
   const org = { kind: "org", id: "org_example" } as const;
   const key = stubIdentity("env-1").publicKey;
-  // A relay that records which organization each request names, and is otherwise down.
-  const recording = (asked: Array<string | undefined>) => ({
-    ...quietConnect(false),
-    requestCredential: async (_environmentId: string, _thumbprint: string, owner?: OrgOwner) => {
-      asked.push(owner?.id);
-      throw new Error("relay unreachable");
-    },
-  });
-  const catalog = (saved: ReadonlyArray<SavedEnvironment>) => ({ list: async () => saved, save: async () => {}, remove: async () => {} });
-  const adding = createClientRuntime({ catalog: catalog([]), connect: recording([]) });
+  const runtime = createClientRuntime({ catalog: { list: async () => [], save: async () => {}, remove: async () => {} }, connect: quietConnect(false) });
   // As the relay lists it under each owner, a personal link both with an owner and, older, without.
   for (const owner of [undefined, org, { kind: "user", id: "user_example" } as const, org]) {
-    await adding.addConnectRoute({ environmentId: "env-1", label: "example", environmentPublicKey: key, ...(owner === undefined ? {} : { owner }) }, relayUrl);
+    await runtime.addConnectRoute({ environmentId: "env-1", label: "example", environmentPublicKey: key, role: "member", ...(owner === undefined ? {} : { owner }) }, relayUrl);
   }
-  const [saved, ...others] = adding.store.getState().environments;
-  await adding.remove("env-1");
-  assert.deepEqual([saved?.routes, others], [[{ kind: "connect", relayUrl }, { kind: "connect", relayUrl, owner: org }], []]);
+  const [saved, ...others] = runtime.store.getState().environments;
+  await runtime.remove("env-1");
+  assert.deepEqual([saved?.routes, others], [[{ kind: "connect", relayUrl }, { kind: "connect", relayUrl, owner: org, role: "member" }], []]);
+});
 
-  // Read back as stored: the route without an owner, as every one saved before organizations, is the person's own.
+test("routes are tried by what they are, and the environment stops only once every route has failed for good, with its own link's reason", async () => {
+  const relayUrl = "https://relay.example.com";
+  const pinned = stubIdentity("env-1");
+  // Another machine answering at the tunnel, which can't prove the pinned key.
+  const other = stubIdentity("env-1");
+  const server = createServer((request, response) => void response.end(other.describe(request) ?? "{}"));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const asked: Array<string | undefined> = [];
-  const loaded = createClientRuntime({ catalog: catalog(readSavedEnvironments(JSON.parse(JSON.stringify([saved])))), connect: recording(asked) });
-  const walked = disconnected(loaded, "env-1");
-  await loaded.load();
-  await walked;
-  await loaded.remove("env-1");
-  assert.deepEqual(asked, [undefined, "org_example"]);
+  const connect = {
+    ...quietConnect(false),
+    // The person's own link reaches the other machine; they've left every organization.
+    requestCredential: async (environmentId: string, _thumbprint: string, owner?: OrgOwner) => {
+      asked.push(owner?.id);
+      if (owner !== undefined) throw new Error("The relay refused the request: not_a_member (403).");
+      return { environmentId, httpBaseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, credential: "AAAAA-BBBBB-CCCCC-DDDDD", expiresAt: new Date(Date.now() + 60_000).toISOString() };
+    },
+  };
+  // Saved in the order they were added: a member's link, an admin's, then the person's own.
+  const routes: SavedEnvironment["routes"] = [
+    { kind: "connect", relayUrl, owner: { kind: "org", id: "org_member" }, role: "member" },
+    { kind: "connect", relayUrl, owner: { kind: "org", id: "org_admin" }, role: "admin" },
+    { kind: "connect", relayUrl },
+  ];
+  const saved: SavedEnvironment = { environmentId: "env-1", label: "example", routes, token: null, scopes: ["history:read"], pairedAt: new Date(0).toISOString(), serverPublicKey: pinned.publicKey };
+  const runtime = createClientRuntime({ catalog: { list: async () => [saved], save: async () => {}, remove: async () => {} }, connect });
+  try {
+    const stopped = disconnected(runtime, "env-1");
+    await runtime.load();
+    const state = await stopped;
+    assert.deepEqual(asked, [undefined, "org_admin", "org_member"]);
+    assert.deepEqual(state, { ...state, reason: "server_unproven", retryAt: null });
+  } finally {
+    await runtime.remove("env-1");
+    server.close();
+  }
 });
 
 test("a platform that keeps no pins refuses a linked environment the relay sent without one, and the relay's other links still add", async () => {
