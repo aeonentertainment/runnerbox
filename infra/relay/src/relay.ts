@@ -2,14 +2,18 @@ import { boundedLifetime, signJwt, verifyJwt } from "@runnerbox/connect/jwt";
 import {
   CONNECT_TYP,
   ConnectRequest,
+  type ConnectRole,
   environmentAudience,
   HealthResponse,
   HealthResponsePayload,
+  LinkChallengeRequest,
   LinkProofPayload,
+  OrgOwner,
   RecoveryProofPayload,
   MintResponse,
   MintResponsePayload,
   SignedRequest,
+  StatusQuery,
   UnlinkProofPayload,
 } from "@runnerbox/contracts";
 import * as Schema from "effect/Schema";
@@ -23,14 +27,18 @@ import { isBrowserRoute } from "./browserRoutes.ts";
 import { corsFor } from "./cors.ts";
 import { json, Refusal } from "./http.ts";
 import type { IdentityVerifier } from "./identity.ts";
+import type { Memberships } from "./membership.ts";
+import { grantFits } from "./mintGrant.ts";
+import { ownerAccess } from "./ownerAccess.ts";
 import { type CleanupMode, sweepIdleTunnels } from "./reaper.ts";
 import type { Link, RelayStore } from "./store.ts";
 import type { TunnelProvider } from "./tunnels.ts";
 import type { WebAppConfig } from "./webApp.ts";
 
-// The Runnerbox Connect relay. It knows who a user is (Clerk), which environments they linked,
-// and the tunnel each one has. It asks an environment to mint a one-time credential bound to a
-// client's key and checks the environment's signed answer. It never sees an environment session
+// The Runnerbox Connect relay. It knows who a user is (Clerk), which organizations they belong to
+// (Clerk again, asked each time), which environments each owner linked, and the tunnel each one
+// has. It asks an environment to mint a one-time credential bound to a client's key and checks
+// the environment's signed answer. It never sees an environment session
 // and never carries app traffic: clients talk to the environment's own hostname.
 
 export type RelayConfig = {
@@ -55,6 +63,9 @@ export type RelayDeps = {
   github?: GitHubAppConfig | undefined;
   // Unset unless the relay's owner runs the hosted web app; `/v1/config` then names no web sign-in.
   webApp?: WebAppConfig | undefined;
+  // Unset unless the relay holds Clerk's secret key; every link is then a person's own, and a
+  // request naming an organization is refused.
+  memberships?: Memberships | undefined;
   // Work that outlives the response, such as forwarding an event. The Worker hands it to waitUntil.
   background?: (task: Promise<DeliveryCounts>) => void;
   store: RelayStore;
@@ -77,6 +88,10 @@ const decodeUnlinkProof = Schema.decodeUnknownSync(UnlinkProofPayload);
 const decodeRecoveryProof = Schema.decodeUnknownSync(RecoveryProofPayload);
 const decodeSigned = Schema.decodeUnknownSync(SignedRequest);
 const decodeConnect = Schema.decodeUnknownSync(ConnectRequest);
+const decodeChallengeRequest = Schema.decodeUnknownSync(LinkChallengeRequest);
+const decodeOrgOwner = Schema.decodeUnknownSync(OrgOwner);
+// `?org=<id>`, as a status check and the Slack routes name an organization.
+const decodeOrgQuery = Schema.decodeUnknownSync(StatusQuery);
 const decodeMintResponse = Schema.decodeUnknownSync(MintResponse);
 const decodeMintResponsePayload = Schema.decodeUnknownSync(MintResponsePayload);
 const decodeHealthResponse = Schema.decodeUnknownSync(HealthResponse);
@@ -93,6 +108,7 @@ export function createRelay(deps: RelayDeps) {
   const issuer = config.issuer.replace(/\/+$/, "");
 
   const sign = (typ: string, payload: Record<string, unknown>) => signJwt({ privateKey: config.signingPrivateKey, typ, payload });
+  const access = ownerAccess({ memberships: deps.memberships, store });
 
   // A browser sign-in counts only on the routes the hosted web app calls; see browserRoutes.ts.
   async function userOf(request: Request) {
@@ -109,6 +125,28 @@ export function createRelay(deps: RelayDeps) {
     } catch {
       throw new Refusal(400, "invalid_request");
     }
+  }
+
+  // A body a client may leave out, as it does a link challenge for its own link.
+  async function optionalBody(request: Request) {
+    const text = await request.text();
+    if (!text.trim()) return {};
+    try {
+      return JSON.parse(text) as unknown;
+    } catch {
+      throw new Refusal(400, "invalid_request");
+    }
+  }
+
+  const orgOf = (request: Request) => {
+    const { org } = decodeOrgQuery(Object.fromEntries(new URL(request.url).searchParams));
+    return org === undefined ? undefined : ({ kind: "org", id: org } as const);
+  };
+
+  // The owner a Slack route acts for, and so whose destination it reads or changes.
+  async function ownerOf(request: Request, need: ConnectRole) {
+    const userId = await userOf(request);
+    return (await access.resolve(userId, orgOf(request), need)).owner.id;
   }
 
   // Asks the environment, at the address the relay itself allocated, and refuses a redirect: a
@@ -132,7 +170,7 @@ export function createRelay(deps: RelayDeps) {
     });
   }
 
-  // The link this user has to this environment, served from the relay's own allocation.
+  // The owner's link to this environment, served from the relay's own allocation.
   async function readyLink(ownerId: string, environmentId: string) {
     const link = await store.link({ ownerId, environmentId });
     if (!link) throw new Refusal(403, "environment_link_not_found");
@@ -144,7 +182,7 @@ export function createRelay(deps: RelayDeps) {
   }
 
   const routes: Record<string, (request: Request, match: RegExpExecArray) => Promise<Response>> = {
-    ...alertRoutes({ slack: deps.slack, store, issuer, signingPrivateKey: config.signingPrivateKey, signingPublicKey: config.signingPublicKey, userOf, now, fetch: deps.fetch }),
+    ...alertRoutes({ slack: deps.slack, store, issuer, signingPrivateKey: config.signingPrivateKey, signingPublicKey: config.signingPublicKey, ownerOf, now, fetch: deps.fetch }),
     ...githubEventRoutes({ github: deps.github, store, issuer, sign, now, fetch: deps.fetch, background: deps.background ?? ((task) => void task.catch(() => undefined)) }),
     ...githubPassRoutes({ github: deps.github, store, issuer, now, fetch: deps.fetch }),
     "GET /v1/config": async () =>
@@ -157,11 +195,21 @@ export function createRelay(deps: RelayDeps) {
         ...(deps.github ? { githubApp: { slug: deps.github.slug, events: deps.github.webhookSecret !== undefined, pass: deps.github.app !== undefined } } : {}),
       }),
 
-    // A one-use challenge naming the signed-in user, which the environment signs into its link proof.
+    // The signed-in user and everyone whose machines they can link or reach, for pickers.
+    "GET /v1/owners": async (request) => {
+      const userId = await userOf(request);
+      const owners = await access.reachable(userId);
+      return json({ userId, owners: owners.map(({ owner, name, role }) => ({ owner, name, role })) });
+    },
+
+    // A one-use challenge naming the signed-in user, and the organization they link for if any,
+    // which the environment signs into its link proof. Only an organization's admins link to it.
     "POST /v1/link/challenge": async (request) => {
       const userId = await userOf(request);
+      const { owner } = decodeChallengeRequest(await optionalBody(request));
+      await access.resolve(userId, owner, "admin");
       const exp = seconds() + PROOF_SECONDS;
-      const challenge = await sign(CHALLENGE_TYP, { iss: issuer, aud: issuer, sub: userId, jti: crypto.randomUUID(), iat: seconds(), exp });
+      const challenge = await sign(CHALLENGE_TYP, { iss: issuer, aud: issuer, sub: userId, jti: crypto.randomUUID(), iat: seconds(), exp, ...(owner ? { owner } : {}) });
       return json({ challenge, expiresAt: new Date(exp * 1000).toISOString() });
     },
 
@@ -188,6 +236,11 @@ export function createRelay(deps: RelayDeps) {
       }
       const challenge = await verifyJwt({ publicKey: config.signingPublicKey, token: candidate.challenge, typ: CHALLENGE_TYP, issuer, audience: issuer, now: now() }).catch(() => null);
       if (!challenge || challenge.sub !== userId || typeof challenge.jti !== "string") throw new Refusal(400, "challenge_invalid");
+      // The machine signs the owner it means to join, so neither the relay nor whoever holds the
+      // challenge can move it to another. Membership is asked again: the challenge is a minute old.
+      const challengeOwner = challenge.owner === undefined ? undefined : decodeOrgOwner(challenge.owner);
+      if (candidate.owner?.id !== challengeOwner?.id) throw new Refusal(400, "owner_mismatch");
+      const { owner } = await access.resolve(userId, challengeOwner, "admin");
       // Tunnels reach only a loopback port on the environment, never another host on its network.
       const { localHttpHost, localHttpPort } = candidate.origin;
       if (!LOOPBACK.has(localHttpHost.toLowerCase()) || !Number.isInteger(localHttpPort) || localHttpPort < 1 || localHttpPort > 65535) {
@@ -202,21 +255,21 @@ export function createRelay(deps: RelayDeps) {
         throw new Refusal(400, "replayed");
       }
 
-      const key = { ownerId: userId, environmentId: candidate.environmentId };
+      const key = { ownerId: owner.id, environmentId: candidate.environmentId };
       // Named from the owner and environment together, so the hostname gives away neither. For a
       // person's own link that's the same hash as before owners, so hostnames never moved.
-      const name = `rbx-${(await sha256Hex(`${userId}\0${candidate.environmentId}`)).slice(0, 16)}`;
+      const name = `rbx-${(await sha256Hex(`${owner.id}\0${candidate.environmentId}`)).slice(0, 16)}`;
       const hostname = `${name}.${config.tunnelBaseDomain}`;
       const httpBaseUrl = tunnels.baseUrlFor(hostname);
       if (config.requireHttps && !httpBaseUrl.startsWith("https://")) throw new Refusal(500, "endpoint_not_secure");
-      // A link stays pinned to the key it was made with. Someone holding the user's sign-in could
+      // A link stays pinned to the key it was made with. Someone holding an owner's sign-in could
       // otherwise link a key of their own and take over the tunnel; only an unlink signed by the
       // pinned key frees the link for another. The claim comes before anything touches the
       // allocation, so a request that loses, even to a concurrent one, gets no tunnel or token.
       const claim = await store.claimLink(
         {
-          owner_id: userId,
-          owner_kind: "user",
+          owner_id: owner.id,
+          owner_kind: owner.kind,
           linked_by: userId,
           environment_id: candidate.environmentId,
           label: candidate.descriptor.label,
@@ -244,7 +297,10 @@ export function createRelay(deps: RelayDeps) {
       await store.checkpoint(key, allocation.generation, { tunnelId: provisioned.tunnelId, dnsRecordId: provisioned.dnsRecordId, ready: true });
       return json({
         environmentId: candidate.environmentId,
-        cloudUserId: userId,
+        // The owner's ID, which a machine a release older reads as its owner.
+        cloudUserId: owner.id,
+        owner,
+        linkedBy: userId,
         httpBaseUrl,
         tunnelId: provisioned.tunnelId,
         connectorToken: provisioned.connectorToken,
@@ -301,9 +357,12 @@ export function createRelay(deps: RelayDeps) {
       return json({ tunnelId: provisioned.tunnelId, connectorToken: provisioned.connectorToken });
     },
 
+    // The person's own links, then each organization's, with the role they hold there.
     "GET /v1/environments": async (request) => {
       const userId = await userOf(request);
-      const links = await store.linksForOwner(userId);
+      const owners = await access.reachable(userId);
+      const rank = new Map(owners.map((each, index) => [each.owner.id, { ...each, index }]));
+      const links = (await store.linksForOwners([...rank.keys()])).toSorted((a, b) => rank.get(a.owner_id)!.index - rank.get(b.owner_id)!.index);
       return json(
         links.map((link) => ({
           environmentId: link.environment_id,
@@ -311,6 +370,8 @@ export function createRelay(deps: RelayDeps) {
           httpBaseUrl: link.http_base_url,
           linkedAt: link.linked_at,
           environmentPublicKey: link.environment_public_key,
+          owner: rank.get(link.owner_id)!.owner,
+          role: rank.get(link.owner_id)!.role,
         })),
       );
     },
@@ -318,10 +379,13 @@ export function createRelay(deps: RelayDeps) {
     "POST /v1/environments/([^/]+)/connect": async (request, match) => {
       const userId = await userOf(request);
       const environmentId = decodeURIComponent(match[1]!);
-      const { clientProofKeyThumbprint } = decodeConnect(await body(request));
+      const { clientProofKeyThumbprint, owner } = decodeConnect(await body(request));
       if (!clientProofKeyThumbprint.trim()) throw new Refusal(400, "client_proof_key_missing");
-      const link = await readyLink(userId, environmentId);
+      const asked = await access.resolve(userId, owner, "member");
+      const link = await readyLink(asked.owner.id, environmentId);
       const nonce = crypto.randomUUID();
+      // For the member asking, through the owner, at the role Clerk gives them there. A person is
+      // an admin of their own machine.
       const proof = await sign(CONNECT_TYP.mintRequest, {
         iss: issuer,
         aud: environmentAudience(environmentId),
@@ -334,6 +398,8 @@ export function createRelay(deps: RelayDeps) {
         cnf: { jkt: clientProofKeyThumbprint },
         nonce,
         scope: ["environment:connect"],
+        ...(owner ? { owner } : {}),
+        role: asked.role,
       });
       const answer = decodeMintResponse(await askEnvironment(link, "/api/connect/mint", proof));
       // Only the linked environment's key can produce this, bound to our nonce and the client's key,
@@ -351,22 +417,26 @@ export function createRelay(deps: RelayDeps) {
       ) {
         throw new Refusal(502, "environment_response_invalid");
       }
+      if (!grantFits(signed, { ...asked, memberId: userId })) throw new Refusal(502, "environment_grant_invalid");
       return json({ environmentId, httpBaseUrl: link.http_base_url, credential: answer.credential, expiresAt: answer.expiresAt });
     },
 
     "GET /v1/environments/([^/]+)/status": async (request, match) => {
       const userId = await userOf(request);
       const environmentId = decodeURIComponent(match[1]!);
-      const link = await readyLink(userId, environmentId).catch((error: unknown) => {
+      const { owner } = await access.resolve(userId, orgOf(request), "member");
+      const link = await readyLink(owner.id, environmentId).catch((error: unknown) => {
         if (error instanceof Refusal && error.message === "tunnel_released") return null;
         throw error;
       });
       if (!link) return json({ environmentId, status: "offline", checkedAt: null });
       const nonce = crypto.randomUUID();
+      // A health check asks nothing for anyone, so it names the owner the machine is linked to,
+      // which every machine checks `sub` against, rather than the member.
       const proof = await sign(CONNECT_TYP.healthRequest, {
         iss: issuer,
         aud: environmentAudience(environmentId),
-        sub: userId,
+        sub: owner.id,
         jti: crypto.randomUUID(),
         iat: seconds(),
         exp: seconds() + PROOF_SECONDS,
@@ -385,8 +455,8 @@ export function createRelay(deps: RelayDeps) {
     },
   };
 
-  // Checks a recovery or replace request: signed by the environment's pinned key for its linked
-  // user, short-lived, used once, for a loopback origin, with an allocation to act on.
+  // Checks a recovery or replace request: signed by the environment's pinned key for its link's
+  // owner, short-lived, used once, for a loopback origin, with an allocation to act on.
   async function recoveryRequest(request: Request, typ: string) {
     const { proof } = decodeSigned(await body(request));
     let claimed: typeof RecoveryProofPayload.Type;

@@ -19,7 +19,8 @@ export type GitHubSubscriptionTopic = typeof GitHubSubscriptionTopic.Type;
 
 // Signed by the environment's linked key, with `typ` RELAY_GITHUB_TYP.subscribe: issuer
 // environmentAudience(environmentId), audience the relay's issuer, subject the environment, and a
-// lifetime of at most 120 seconds. Each `jti` is used once.
+// lifetime of at most 120 seconds. Each `jti` is used once. `cloudUserId` is the link's owner, a person's
+// or an organization's ID, as LinkResponse gives it; the relay finds the link by that ID alone.
 export const GitHubSubscribeProofPayload = Schema.Struct({
   ...RelayRegisteredClaims,
   cloudUserId: Schema.String,

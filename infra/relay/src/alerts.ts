@@ -1,15 +1,16 @@
 import { boundedLifetime, signJwt, verifyJwt } from "@runnerbox/connect/jwt";
-import { CONNECT_TYP, environmentAudience, NotifyProofPayload, SignedRequest } from "@runnerbox/contracts";
+import { CONNECT_TYP, type ConnectRole, environmentAudience, NotifyProofPayload, SignedRequest } from "@runnerbox/contracts";
 import * as Schema from "effect/Schema";
 import { decodeJwt } from "jose";
 import { json, Refusal } from "./http.ts";
 import { seal, unseal } from "./sealed.ts";
 import type { createStore } from "./store.ts";
 
-// Alerts sent beyond the app, for a user signed in to their RunnerBox account. Slack first: one
-// Slack app, owned by whoever runs the relay, installs to a channel the user picks; the relay keeps
-// that channel's webhook sealed, and a linked environment asks the relay to post to it. No
-// environment ever holds a Slack secret.
+// Alerts sent beyond the app, for an owner: a person, or an organization whose admins choose where
+// its alerts go and whose members can see where. Slack first: one Slack app, owned by whoever runs
+// the relay, installs to a channel the owner picks; the relay keeps that channel's webhook sealed,
+// and a linked environment asks the relay to post to its owner's. No environment ever holds a
+// Slack secret.
 
 export type SlackConfig = {
   clientId: string;
@@ -26,7 +27,8 @@ type Deps = {
   issuer: string;
   signingPrivateKey: string;
   signingPublicKey: string;
-  userOf: (request: Request) => Promise<string>;
+  // The owner a request names with `?org=`, or the signed-in person's own, if they hold `need` there.
+  ownerOf: (request: Request, need: ConnectRole) => Promise<string>;
   now: () => number;
   fetch: typeof fetch;
 };
@@ -35,7 +37,7 @@ const STATE_TYP = "rbx-relay-slack-state+jwt";
 const STATE_SECONDS = 600;
 const SLACK_API = "https://slack.com/api";
 const WEBHOOK_PREFIX = "https://hooks.slack.com/";
-// Per user: at most this many alerts an hour, and the same alert once in ten minutes.
+// Per owner, as one destination is: at most this many alerts an hour, and the same alert once in ten minutes.
 export const HOURLY_ALERTS = 30;
 const REPEAT_MS = 10 * 60_000;
 const SIGNATURE_WINDOW_SECONDS = 300;
@@ -82,22 +84,22 @@ export function alertRoutes(deps: Deps): Record<string, (request: Request) => Pr
 
   return {
     "GET /v1/alerts/destinations": async (request) => {
-      const userId = await deps.userOf(request);
-      const row = await store.slackDestination(userId);
+      const ownerId = await deps.ownerOf(request, "member");
+      const row = await store.slackDestination(ownerId);
       return json({ slack: row ? { team: row.team_name, channel: row.channel, connectedAt: row.connected_at } : null });
     },
 
-    // The address of Slack's install screen, with a state only this user's callback can spend.
+    // The address of Slack's install screen, with a state naming the owner, spent once.
     "POST /v1/alerts/slack/connect": async (request) => {
       const config = slack();
-      const userId = await deps.userOf(request);
-      const state = await signJwt({ privateKey: deps.signingPrivateKey, typ: STATE_TYP, payload: { iss: issuer, aud: issuer, sub: userId, jti: crypto.randomUUID(), iat: seconds(), exp: seconds() + STATE_SECONDS } });
+      const ownerId = await deps.ownerOf(request, "admin");
+      const state = await signJwt({ privateKey: deps.signingPrivateKey, typ: STATE_TYP, payload: { iss: issuer, aud: issuer, sub: ownerId, jti: crypto.randomUUID(), iat: seconds(), exp: seconds() + STATE_SECONDS } });
       const url = new URL("https://slack.com/oauth/v2/authorize");
       url.search = new URLSearchParams({ client_id: config.clientId, scope: "incoming-webhook", redirect_uri: redirectUri, state }).toString();
       return json({ url: url.toString() });
     },
 
-    // Where Slack sends the browser back. The state names the user and is spent once.
+    // Where Slack sends the browser back. The state names the owner and is spent once.
     "GET /v1/alerts/slack/callback": async (request) => {
       const config = slack();
       const query = new URL(request.url).searchParams;
@@ -133,10 +135,10 @@ export function alertRoutes(deps: Deps): Record<string, (request: Request) => Pr
 
     "DELETE /v1/alerts/slack": async (request) => {
       const config = slack();
-      const userId = await deps.userOf(request);
-      const row = await store.slackDestination(userId);
+      const ownerId = await deps.ownerOf(request, "admin");
+      const row = await store.slackDestination(ownerId);
       if (row) {
-        await store.deleteSlackDestination(userId);
+        await store.deleteSlackDestination(ownerId);
         await revoke(config, row.token_encrypted);
       }
       return json({ ok: true });
@@ -161,7 +163,7 @@ export function alertRoutes(deps: Deps): Record<string, (request: Request) => Pr
       return json({ ok: true });
     },
 
-    // A linked environment asking to tell its user something, signed with its pinned key.
+    // A linked environment asking to tell its owner something, signed with its pinned key.
     "POST /v1/alerts/notify": async (request) => {
       const { proof } = decodeSigned(await request.json().catch(() => null));
       let claimed: NotifyProofPayload;
@@ -176,19 +178,20 @@ export function alertRoutes(deps: Deps): Record<string, (request: Request) => Pr
         : null;
       if (!link || !verified || claimed.sub !== claimed.environmentId || !boundedLifetime(claimed, now())) throw new Refusal(403, "notify_proof_invalid");
       if (!(await store.consumeOnce(`notify:${claimed.environmentId}:${claimed.jti}`, claimed.exp * 1000))) throw new Refusal(400, "replayed");
-      const userId = claimed.cloudUserId;
-      const row = deps.slack ? await store.slackDestination(userId) : null;
+      // The link's owner, a person or an organization; see NotifyProofPayload.
+      const ownerId = claimed.cloudUserId;
+      const row = deps.slack ? await store.slackDestination(ownerId) : null;
       if (!deps.slack || !row) return json({ sent: false, reason: "no_destination" });
-      if (!(await store.consumeOnce(`alert:${userId}:${await sha256(claimed.alert.title)}`, now() + REPEAT_MS))) return json({ sent: false, reason: "repeat" });
-      const within = await store.countAlert(userId, HOURLY_ALERTS);
+      if (!(await store.consumeOnce(`alert:${ownerId}:${await sha256(claimed.alert.title)}`, now() + REPEAT_MS))) return json({ sent: false, reason: "repeat" });
+      const within = await store.countAlert(ownerId, HOURLY_ALERTS);
       // Past the limit, one message says so and the rest of the hour's alerts stay in the app.
-      const over = !within && (await store.consumeOnce(`alert-limit:${userId}:${Math.floor(now() / 3_600_000)}`, now() + 3_600_000));
+      const over = !within && (await store.consumeOnce(`alert-limit:${ownerId}:${Math.floor(now() / 3_600_000)}`, now() + 3_600_000));
       if (!within && !over) return json({ sent: false, reason: "limited" });
       const text = over ? `*RunnerBox*: more alerts than ${HOURLY_ALERTS} this hour. The rest are in RunnerBox.` : `*RunnerBox* · ${slackText(link.label)}: ${slackText(claimed.alert.title)}`;
       const webhook = await unseal(deps.slack.sealingKey, row.webhook_encrypted);
       const sent = await deps.fetch(webhook, { method: "POST", redirect: "error", headers: { "content-type": "application/json" }, body: JSON.stringify({ text, unfurl_links: false, unfurl_media: false }) }).catch(() => null);
       // Slack answers 404 or 410 once the channel or the install is gone.
-      if (sent && (sent.status === 404 || sent.status === 410)) await store.deleteSlackDestination(userId);
+      if (sent && (sent.status === 404 || sent.status === 410)) await store.deleteSlackDestination(ownerId);
       return json({ sent: sent?.ok === true });
     },
   };
