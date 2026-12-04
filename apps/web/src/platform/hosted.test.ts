@@ -1,11 +1,16 @@
 import assert from "node:assert/strict";
+import { rm } from "node:fs/promises";
+import { join } from "node:path";
 import { after, before, mock, test } from "node:test";
-import { createClientRuntime, fetchProvenDescriptor } from "@runnerbox/client-runtime";
+import { ConnectionError, createClientRuntime, fetchProvenDescriptor } from "@runnerbox/client-runtime";
 import { verifyProof } from "@runnerbox/connect/dpop";
-import { CONNECT_ROLE_SCOPES, type ConnectRole } from "@runnerbox/contracts";
+import { type ConnectRole, ReviewError, RPC_METHODS } from "@runnerbox/contracts";
 import { TEST_GRANT, writeTestLink } from "@runnerbox/server/src/testing/connectGrant.ts";
+import { fakeConnectRelay } from "@runnerbox/server/src/testing/fakeConnectRelay.ts";
+import { connectionSettled, reviewSettingsSeen, reviewUnapprovedRepo } from "@runnerbox/server/src/testing/reviewSettingsSeen.ts";
 import { startTestServer } from "@runnerbox/server/src/testing/testServer.ts";
 import * as Effect from "effect/Effect";
+import { sessionMay } from "../lib/sessionMay.ts";
 import { endHostedSession } from "./endHostedSession.ts";
 import { createHostedPlatform } from "./hosted.ts";
 import type { HostedSession } from "./hostedSession.ts";
@@ -15,6 +20,7 @@ import type { HostedSession } from "./hostedSession.ts";
 
 const relayUrl = "https://relay.example.com";
 const signedIn = { getToken: async () => "clerk-jwt", signOut: async () => {} };
+const ORG = { kind: "org", id: "org_example" } as const;
 
 let server: Awaited<ReturnType<typeof startTestServer>>;
 before(async () => {
@@ -24,21 +30,8 @@ before(async () => {
 });
 after(() => server.close());
 
-// The relay's connect call, as the real relay answers it: a one-time credential the environment
-// minted for the client key named in the request.
-function fakeRelay(environmentId: string, role: ConnectRole = "member") {
-  const realFetch = globalThis.fetch;
-  const tokens: Array<string | null> = [];
-  const fetchMock = mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = new URL(input instanceof Request ? input.url : input);
-    if (url.origin !== relayUrl) return realFetch(input, init);
-    tokens.push(new Headers(init?.headers).get("authorization"));
-    const { clientProofKeyThumbprint } = JSON.parse(String(init?.body));
-    const { code } = await Effect.runPromise(server.auth.createPairingCode(CONNECT_ROLE_SCOPES[role], { proofKeyThumbprint: clientProofKeyThumbprint, connect: { ...TEST_GRANT, role } }));
-    return Response.json({ environmentId, httpBaseUrl: server.tunnelBaseUrl, credential: code, expiresAt: new Date(Date.now() + 60_000).toISOString() });
-  });
-  return { tokens, restore: () => fetchMock.mock.restore() };
-}
+// The relay, which grants the person `roles` by owner: by default, a member on their own link.
+const fakeRelay = (environmentId: string, roles: Readonly<Record<string, ConnectRole>> = { [TEST_GRANT.ownerId]: "member" }) => fakeConnectRelay({ relayUrl, server, environmentId, roles });
 
 // Any read of a browser storage API counts, so a write can't slip past.
 function watchStorage() {
@@ -76,10 +69,10 @@ test("a Connect session opens with the page's Clerk token and key, and neither t
     await runtime.load();
     // As the relay lists it, with the key it pinned at link.
     await runtime.addConnectRoute({ environmentId, label: "example", environmentPublicKey: publicKey }, relayUrl);
-    const deadline = Date.now() + 5_000;
-    while (runtime.store.getState().connections[environmentId]?.status !== "connected" && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
-    assert.equal(runtime.store.getState().connections[environmentId]?.status, "connected");
+    assert.equal((await connectionSettled(runtime, environmentId))?.status, "connected");
     assert.deepEqual(relay.tokens, ["Bearer clerk-jwt"]);
+    // The person's own link names no organization, as before organizations.
+    assert.deepEqual(relay.asked, [null]);
     await runtime.remove(environmentId);
     assert.deepEqual(storage.touched, []);
   } finally {
@@ -95,24 +88,65 @@ async function connectedRuntime(session: HostedSession) {
   const runtime = createClientRuntime(platform);
   await runtime.load();
   await runtime.addConnectRoute({ environmentId, label: "example", environmentPublicKey: publicKey }, relayUrl);
-  const deadline = Date.now() + 5_000;
-  while (runtime.store.getState().connections[environmentId]?.status !== "connected" && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+  await connectionSettled(runtime, environmentId);
   return { environmentId, platform, runtime };
 }
 
-test("a Connect session holds what the server granted its role: a member reads, an admin also configures reviews", async () => {
-  const { environmentId: id } = await Effect.runPromise(fetchProvenDescriptor(server.baseUrl));
-  for (const [role, expected] of [["member", "history:read runners:read"], ["admin", "history:read runners:read reviews:configure"]] as const) {
-    const relay = fakeRelay(id, role);
+// The test server linked to ORG for `run`, with reviews on for a repository whose account no one
+// approved for Connect, and linked as before after.
+async function linkedToOrg(run: (linked: { environmentId: string; publicKey: string }) => Promise<void>) {
+  const linked = await Effect.runPromise(fetchProvenDescriptor(server.baseUrl));
+  await writeTestLink(server.stateDir, ORG);
+  await reviewUnapprovedRepo(server.stateDir);
+  try {
+    await run(linked);
+  } finally {
+    await writeTestLink(server.stateDir);
+    await rm(join(server.stateDir, ".server", "reviews.json"), { force: true });
+  }
+}
+
+test("through an organization's link, a member reads, and an admin also configures reviews within the accounts the owner approved", async () => {
+  await linkedToOrg(async ({ environmentId, publicKey }) => {
+    for (const role of ["member", "admin"] as const) {
+      const relay = fakeRelay(environmentId, { [ORG.id]: role });
+      try {
+        const runtime = createClientRuntime(createHostedPlatform({ relayUrl, session: signedIn }));
+        await runtime.load();
+        await runtime.addConnectRoute({ environmentId, label: "example", environmentPublicKey: publicKey, owner: ORG }, relayUrl);
+        assert.equal((await connectionSettled(runtime, environmentId))?.status, "connected", role);
+        const seen = await reviewSettingsSeen(runtime, environmentId);
+        assert.deepEqual(relay.asked, [ORG.id]);
+        if (role === "member") {
+          assert.deepEqual([seen.scopes, seen.canConfigure, sessionMay(seen.scopes, RPC_METHODS.reviewsSetRules)], [["history:read", "runners:read"], false, false]);
+        } else {
+          assert.deepEqual([seen.scopes, seen.canConfigure, sessionMay(seen.scopes, RPC_METHODS.reviewsSetRules)], [["history:read", "runners:read", "reviews:configure"], true, true]);
+          // The two refusals an admin can meet, in the server's words.
+          assert.equal(seen.setRepo, new ReviewError({ reason: "account_not_approved" }).message);
+          assert.equal(seen.setRules, new ReviewError({ reason: "rules_reach_unapproved" }).message);
+        }
+        await runtime.remove(environmentId);
+      } finally {
+        relay.restore();
+      }
+    }
+  });
+});
+
+test("a person no longer in the organization ends in a state that says so, without retrying", async () => {
+  await linkedToOrg(async ({ environmentId, publicKey }) => {
+    const relay = fakeRelay(environmentId, {});
     try {
-      const { environmentId, runtime } = await connectedRuntime(signedIn);
-      const connection = runtime.store.getState().connections[environmentId];
-      assert.equal(connection?.status === "connected" ? connection.scopes.join(" ") : connection?.status, expected, role);
+      const runtime = createClientRuntime(createHostedPlatform({ relayUrl, session: signedIn }));
+      await runtime.load();
+      await runtime.addConnectRoute({ environmentId, label: "example", environmentPublicKey: publicKey, owner: ORG }, relayUrl);
+      const connection = await connectionSettled(runtime, environmentId);
+      assert.deepEqual(connection?.status === "disconnected" ? [connection.message, connection.retryAt] : connection?.status, [new ConnectionError({ reason: "membership_ended" }).message, null]);
       await runtime.remove(environmentId);
     } finally {
       relay.restore();
     }
-  }
+  });
 });
 
 test("signing out closes every connection and forgets its machines, keys and app stores, even when Clerk's sign-out fails", async () => {

@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@noble/curves": "2.4.0",
+    "@runnerbox/connect": "workspace:*",
     "@runnerbox/contracts": "workspace:*",
     "effect": "4.1.2",
     "zustand": "5.0.16"

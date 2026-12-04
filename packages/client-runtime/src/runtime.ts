@@ -1,3 +1,4 @@
+import { refusalCode } from "@runnerbox/connect/relay";
 import { type AuthScope, heldScopes, type LinkedEnvironment } from "@runnerbox/contracts";
 import * as Cause from "effect/Cause";
 import * as Duration from "effect/Duration";
@@ -8,6 +9,7 @@ import * as Stream from "effect/Stream";
 import { createStore } from "zustand/vanilla";
 import type { ClientPlatform, Route, SavedEnvironment, SshRoute } from "./environments.ts";
 import { ConnectionError, fetchProvenDescriptor, pairWithCode, type ProveRequest } from "./http.ts";
+import { isConnectRouteThrough, linkOrganization } from "./linkOwner.ts";
 import { openSession, type RunnerboxClient } from "./session.ts";
 
 // `scopes` are what the session holds, as its server says: over Connect, only what a key-bound
@@ -29,7 +31,10 @@ export type ClientState = {
 // Seconds before each retry: quick at first, then every 15 seconds while the server stays away.
 const BACKOFF_SECONDS = [1, 2, 5, 10, 15];
 // These won't fix themselves by retrying, so the connection waits for the user.
-const FINAL: ReadonlySet<ConnectionError["reason"]> = new Set(["unauthorized", "incompatible", "wrong_environment", "server_unproven"]);
+const FINAL: ReadonlySet<ConnectionError["reason"]> = new Set(["unauthorized", "incompatible", "wrong_environment", "server_unproven", "membership_ended"]);
+
+// The relay refuses an organization's link to someone no longer in it, which no retry changes.
+const refused = (cause: unknown) => new ConnectionError({ reason: refusalCode(cause) === "not_a_member" ? "membership_ended" : "relay_refused", cause });
 
 const asConnectionError = (error: unknown) =>
   error instanceof ConnectionError ? error : new ConnectionError({ reason: "unreachable", cause: error });
@@ -75,8 +80,8 @@ export function createClientRuntime(platform: ClientPlatform) {
       const key = yield* Effect.tryPromise({ try: () => connect.createProofKey(), catch: (cause) => new ConnectionError({ reason: "relay_refused", cause }) });
       const prove: ProveRequest = (request) => connect.prove(key.keyId, request);
       const granted = yield* Effect.tryPromise({
-        try: () => connect.requestCredential(environment.environmentId, key.thumbprint),
-        catch: (cause) => new ConnectionError({ reason: "relay_refused", cause }),
+        try: () => connect.requestCredential(environment.environmentId, key.thumbprint, route.owner),
+        catch: refused,
       });
       const authenticate = pairWithCode(granted.httpBaseUrl, granted.credential, "connect", prove).pipe(Effect.map((paired) => ({ token: paired.token, prove, scopes: paired.scopes })));
       return { baseUrl: granted.httpBaseUrl, authenticate };
@@ -198,22 +203,25 @@ export function createClientRuntime(platform: ClientPlatform) {
     canUseSsh: platform.ssh !== undefined,
     connect: platform.connect,
 
-    // Adds a Connect route to an environment, after any routes it already has, or saves a new
-    // environment reachable only through Connect, which reads and nothing more. The key the relay
-    // pinned at link becomes the environment's pin unless it already has one, so the server at the
-    // tunnel must prove it before a credential reaches it. An older relay sends no key; the
-    // environment then pins the key its first session proves, as a paired one without a pin does,
-    // except on a platform that keeps no pins, which would trust whatever answers on every load.
-    addConnectRoute(linked: Pick<LinkedEnvironment, "environmentId" | "label" | "environmentPublicKey">, relayUrl: string) {
+    // Adds a Connect route through `linked`'s owner to an environment, after any routes it already
+    // has, or saves a new environment reachable only through Connect. The machine's ID is the key,
+    // so a machine linked under two owners is one environment with a route through each. The key
+    // the relay pinned at link becomes the environment's pin unless it already has one, so the
+    // server at every route's tunnel must prove that one key before a credential reaches it. An
+    // older relay sends no key; the environment then pins the key its first session proves, as a
+    // paired one without a pin does, except on a platform that keeps no pins, which would trust
+    // whatever answers on every load.
+    addConnectRoute(linked: Pick<LinkedEnvironment, "environmentId" | "label" | "environmentPublicKey" | "owner">, relayUrl: string) {
       const existing = store.getState().environments.find((saved) => saved.environmentId === linked.environmentId);
       const serverPublicKey = existing?.serverPublicKey ?? linked.environmentPublicKey;
       if (serverPublicKey === undefined && platform.connect?.requiresRelayPin) return Promise.reject(new ConnectionError({ reason: "relay_unpinned" }));
       const pinned = serverPublicKey === undefined ? {} : { serverPublicKey };
-      if (existing?.routes.some((other) => other.kind === "connect")) {
-        // Already reachable through Connect; it takes the relay's key only if it has no pin yet.
+      const organization = linkOrganization(linked);
+      if (existing?.routes.some((other) => isConnectRouteThrough(other, organization))) {
+        // Already reachable through this link; it takes the relay's key only if it has no pin yet.
         return existing.serverPublicKey === undefined && serverPublicKey !== undefined ? save({ ...existing, ...pinned }) : Promise.resolve(existing);
       }
-      const route: Route = { kind: "connect", relayUrl };
+      const route: Route = { kind: "connect", relayUrl, ...(organization === undefined ? {} : { owner: organization }) };
       return save(
         existing
           ? { ...existing, ...pinned, routes: [...existing.routes, route] }

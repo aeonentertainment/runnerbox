@@ -1,4 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
+import { isConnectRouteThrough, linkOrganization } from "@runnerbox/client-runtime";
+import type { OrgOwner } from "@runnerbox/contracts";
 import { Input } from "./ui/input.tsx";
 import { Button } from "./ui/button.tsx";
 import { useState } from "react";
@@ -7,13 +9,14 @@ import { answerOf } from "../lib/answer.ts";
 import { appAtomRegistry } from "../rpc/atomRegistry.ts";
 import { runtime } from "../runtime.ts";
 import { signOut } from "../signOut.ts";
-import { connectStatusAtom, linkedEnvironmentsAtom } from "../state/connect.ts";
+import { connectOwnersAtom, connectStatusAtom, linkedEnvironmentsAtom } from "../state/connect.ts";
 import { usePreferences } from "../state/preferences.ts";
 import { Heading } from "./Heading.tsx";
 
 
-// Runnerbox Connect: sign in once, then reach any environment linked to the same account through
-// its managed tunnel. Sessions bought this way read and nothing more.
+// Runnerbox Connect: sign in once, then reach any environment linked to the same account, or to an
+// organization it belongs to, through its managed tunnel. What a session bought this way may do is
+// the machine's to say, from the account's role there.
 export function ConnectSection() {
   const connect = runtime.connect;
   const environments = useStore(runtime.store, (state) => state.environments);
@@ -22,6 +25,9 @@ export function ConnectSection() {
   const [error, setError] = useState<string | null>(null);
   const status = answerOf(useAtomValue(connectStatusAtom));
   const linked = answerOf(useAtomValue(linkedEnvironmentsAtom));
+  const owners = answerOf(useAtomValue(connectOwnersAtom)).data?.owners ?? [];
+  // An organization the relay can't name just now, or one an older relay never lists, shows its ID.
+  const ownerName = (organization: OrgOwner | undefined) => (organization === undefined ? "Personal" : (owners.find((choice) => choice.owner.id === organization.id)?.name ?? organization.id));
   if (!connect || !status.data) return null;
   const { relayUrl: signedInAt } = status.data;
   const signIn = connect.signIn;
@@ -41,15 +47,20 @@ export function ConnectSection() {
             <span className="text-muted-foreground">Signed in at {status.data.relayUrl}</span>
             <Button variant="ghost-muted" size="xs" onClick={() => attempt(signOut)}>Sign out</Button>
           </div>
-          {linked.data?.length === 0 ? <p className="text-muted-foreground">No environments linked to this account. On a machine, run runnerbox link.</p> : null}
+          {linked.data?.environments.length === 0 ? <p className="text-muted-foreground">No environments linked to this account. On a machine, run runnerbox link.</p> : null}
+          {linked.data?.organizationsUnavailable ? <p className="text-muted-foreground">Organizations are unavailable right now, so only your own environments are listed.</p> : null}
           <table className="border-collapse">
             <tbody>
-              {(linked.data ?? []).map((environment) => {
-                const added = environments.some((saved) => saved.environmentId === environment.environmentId && saved.routes.some((route) => route.kind === "connect"));
+              {(linked.data?.environments ?? []).map((environment) => {
+                const organization = linkOrganization(environment);
+                const added = environments.some((saved) => saved.environmentId === environment.environmentId && saved.routes.some((route) => isConnectRouteThrough(route, organization)));
+                // One machine can be linked under more than one owner, so the row is the link's.
                 return (
-                  <tr key={environment.environmentId}>
+                  <tr key={`${organization?.id ?? "personal"}/${environment.environmentId}`}>
                     <td className="py-0.5 pr-4">{environment.label}</td>
                     <td className="py-0.5 pr-4 text-muted-foreground">{new URL(environment.httpBaseUrl).host}</td>
+                    <td className="py-0.5 pr-4 text-muted-foreground">{ownerName(organization)}</td>
+                    <td className="py-0.5 pr-4 text-muted-foreground">{environment.role ?? ""}</td>
                     <td className="py-0.5">
                       {added ? (
                         <span className="text-muted-foreground">added</span>
