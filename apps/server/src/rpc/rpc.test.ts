@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { createClientRuntime, issueTicket, openSession, pairWithCode, type SavedEnvironment } from "@runnerbox/client-runtime";
@@ -55,6 +55,29 @@ test("each call is checked against the session's scopes", async () => {
   assert.equal(result.runs._tag, "AuthorizationError");
   assert.equal(result.inbox._tag === "AuthorizationError" && result.inbox.requiredScope, "history:read");
   assert.equal(result.sessions._tag === "AuthorizationError" && result.sessions.requiredScope, "access:write");
+});
+
+test("only a session with access:write reads or changes whether the relay may check GitHub access, and it's off until set", async () => {
+  // What a Connect session holds, which must never let the relay turn this on for itself.
+  const connect = await pairAs(["history:read", "runners:read"]);
+  const refused = await withClient(connect.token, (client) => Effect.all([Effect.flip(client["connect.githubAccess"]()), Effect.flip(client["connect.setGitHubAccess"]({ allowed: true }))]));
+  assert.deepEqual(refused.map((error) => error._tag === "AuthorizationError" && error.requiredScope), ["access:write", "access:write"]);
+
+  const { token } = await pairAs(["access:write"]);
+  const unlinked = await withClient(token, (client) => Effect.flip(client["connect.setGitHubAccess"]({ allowed: true })));
+  assert.equal(unlinked._tag === "RelayGitHubAccessError" && unlinked.reason, "not_linked");
+
+  const link = join(server.stateDir, ".server", "connect.json");
+  const relayUrl = "https://relay.example.com";
+  await writeFile(link, JSON.stringify({ relayUrl, relayIssuer: relayUrl, relayPublicKey: "not-a-key", cloudUserId: "user_example", httpBaseUrl: "https://example.connect.example.com", connectorToken: "not-a-real-connector-token", tunnelPort: 1, linkedAt: new Date().toISOString() }), { mode: 0o600 });
+  try {
+    const seen = await withClient(token, (client) =>
+      Effect.all([client["connect.githubAccess"](), client["connect.setGitHubAccess"]({ allowed: true }), client["connect.setGitHubAccess"]({ allowed: false })]),
+    );
+    assert.deepEqual(seen, [{ relayUrl, allowed: false }, { relayUrl, allowed: true }, { relayUrl, allowed: false }]);
+  } finally {
+    await rm(link, { force: true });
+  }
 });
 
 test("a session can only delegate scopes it holds, and a revoked session can't open a socket", async () => {

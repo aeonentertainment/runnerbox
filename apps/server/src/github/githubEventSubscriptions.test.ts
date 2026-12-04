@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -9,17 +9,19 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Scope from "effect/Scope";
 import { TestClock } from "effect/testing";
+import * as CloudLink from "../cloud/CloudLink.ts";
 import * as QueueConfig from "../runners/QueueConfig.ts";
 import { layerCore } from "../server.ts";
 import { makeFakeProvider } from "../testing/FakeProvider.ts";
 import { TEST_APP, USER_TOKEN, writeGitHubSession } from "../testing/githubSession.ts";
 import { startStandInRelay } from "../testing/standInRelay.ts";
-import * as GitHubEventSubscriptions from "./githubEventSubscriptions.ts";
+import * as GitHubEventSubscriptions from "./GitHubEventSubscriptions.ts";
 import { GitHubSignIn } from "./GitHubSignIn.ts";
 
 // The subscriptions on a fake clock, over the real link, sign-in and review settings, against a
 // stand-in relay on a real socket. The relay's clock moves with the fake one, so proofs stay current.
 
+type Relay = Awaited<ReturnType<typeof startStandInRelay>>;
 const writeReviewed = (stateDir: string, repos: ReadonlyArray<string>) => writeFile(join(stateDir, ".server", "reviews.json"), JSON.stringify({ v: 1, repos }));
 const settle = () => new Promise((resolve) => setTimeout(resolve, 200));
 // Waits for `check` to hold, as the stand-in answers on a real socket.
@@ -28,13 +30,13 @@ const until = async (check: () => boolean) => {
   assert.ok(check());
 };
 
-async function start(prepare: (relay: Awaited<ReturnType<typeof startStandInRelay>>) => void = () => {}) {
+async function start(options: { readonly prepare?: (relay: Relay) => void; readonly consent?: boolean; readonly reviewed?: ReadonlyArray<string> } = {}) {
   const relay = await startStandInRelay();
-  prepare(relay);
-  const stateDir = await mkdtemp(join(tmpdir(), "runnerbox-subscriptions-test-"));
-  await relay.linkTo(stateDir);
+  options.prepare?.(relay);
+  const stateDir = await mkdtemp(join(tmpdir(), "rbx-subs-"));
+  await relay.linkTo(stateDir, { relayChecksGitHubAccess: options.consent ?? true });
   await writeGitHubSession(stateDir);
-  await writeReviewed(stateDir, ["owner/other", "owner/name"]);
+  await writeReviewed(stateDir, options.reviewed ?? ["owner/other", "owner/name"]);
   const startedAt = Date.now();
   let offset = 0;
   relay.script.now = () => Date.now() + offset;
@@ -45,18 +47,22 @@ async function start(prepare: (relay: Awaited<ReturnType<typeof startStandInRela
   const scope = Effect.runSync(Scope.make());
   const context = await Effect.runPromise(Layer.buildWithScope(Layer.mergeAll(clock, GitHubEventSubscriptions.layer.pipe(Layer.provide(clock), Layer.provideMerge(core))), scope));
   const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect.pipe(Effect.provide(context)));
-  const posts = () => relay.asked.filter((asked) => asked === "POST /v1/github/subscriptions").length;
+  const subscriptions = Context.get(context, GitHubEventSubscriptions.GitHubEventSubscriptions);
   return {
     relay,
     stateDir,
-    posts,
+    posts: () => relay.asked.filter((asked) => asked === "POST /v1/github/subscriptions").length,
     signOut: () => run(Context.get(context, GitHubSignIn).signOut),
+    consent: (allowed: boolean) => run(Context.get(context, CloudLink.CloudLink).setRelayChecksGitHubAccess(allowed)),
+    covers: (repository: string) => run(subscriptions.coversRepository(repository)),
     // Moves both clocks on, then lets a pass that woke finish talking to the relay.
     later: async (minutes: number) => {
       offset += minutes * 60_000;
       await run(TestClock.adjust(`${minutes * 60_000} millis`));
       await settle();
     },
+    // Shuts the services down, as stopping `serve` does, and leaves the relay up.
+    stop: () => Effect.runPromise(Scope.close(scope, Exit.void)),
     close: async () => {
       await Effect.runPromise(Scope.close(scope, Exit.void));
       await relay.close();
@@ -72,6 +78,7 @@ test("the reviewed repositories are subscribed with the user's token, renewed wi
     await until(() => relay.subscribed.length === 1);
     assert.deepEqual(relay.subscribed[0], { githubToken: USER_TOKEN, repositories: ["owner/name", "owner/other"] });
     assert.deepEqual(relay.asked.slice(0, 2), ["GET /v1/config", "POST /v1/github/subscriptions"], "the App is checked before the token goes");
+    assert.equal(await subject.covers("Owner/Name"), true);
 
     await subject.later(11 * 60);
     assert.equal(subject.posts(), 1, "not renewed while more than half a day is left");
@@ -83,13 +90,35 @@ test("the reviewed repositories are subscribed with the user's token, renewed wi
     await subject.later(1);
     await until(() => relay.subscribed.length === 3);
     assert.deepEqual(relay.subscribed[2]?.repositories, ["owner/name"]);
+    assert.equal(await subject.covers("owner/other"), false, "a repository no longer reviewed stops counting");
+  } finally {
+    await subject.close();
+  }
+});
+
+test("nothing is asked of the relay until the owner lets it check GitHub access, and it stops when they take that back", async () => {
+  const subject = await start({ consent: false });
+  const { relay } = subject;
+  try {
+    await settle();
+    await subject.later(13 * 60);
+    assert.deepEqual(relay.asked, [], "not even its config");
+
+    await subject.consent(true);
+    await subject.later(1);
+    await until(() => relay.subscribed.length === 1);
+
+    await subject.consent(false);
+    await subject.later(13 * 60);
+    assert.equal(subject.posts(), 1);
+    assert.equal(await subject.covers("owner/name"), false);
   } finally {
     await subject.close();
   }
 });
 
 test("a relay that offers another App, or no events, never gets the token, and a redirect isn't followed", async () => {
-  const subject = await start((relay) => void (relay.script.app = { slug: "another-app", events: true, pass: true }));
+  const subject = await start({ prepare: (relay) => void (relay.script.app = { slug: "another-app", events: true, pass: true }) });
   const { relay } = subject;
   try {
     await until(() => relay.asked.length === 1);
@@ -113,8 +142,10 @@ test("a relay that offers another App, or no events, never gets the token, and a
   }
 });
 
-test("a refusal is asked again after a wait that doubles", async () => {
-  const subject = await start((relay) => void (relay.script.refuse = { status: 429, error: "rate_limited" }));
+test("a refusal is asked again after a wait that doubles, and the relay calling the token invalid leaves the sign-in alone", async () => {
+  const subject = await start({ prepare: (relay) => void (relay.script.refuse = { status: 401, error: "github_token_invalid" }) });
+  const session = join(subject.stateDir, ".server", "github-session.json");
+  const before = await readFile(session, "utf8");
   try {
     await until(() => subject.posts() === 1);
     await subject.later(0.5);
@@ -125,6 +156,23 @@ test("a refusal is asked again after a wait that doubles", async () => {
     assert.equal(subject.posts(), 2, "the second wait is two minutes");
     await subject.later(1.5);
     await until(() => subject.posts() === 3);
+    assert.equal(await readFile(session, "utf8"), before);
+    assert.ok(subject.relay.bodies.filter((body) => body.includes(USER_TOKEN)).length === 3, "the same token each time");
+  } finally {
+    await subject.close();
+  }
+});
+
+test("a partial refusal subscribes the rest, and past 20 repositories only the first 20 are asked for", async () => {
+  const many = Array.from({ length: 25 }, (_, index) => `owner/repo-${String(index).padStart(2, "0")}`);
+  const subject = await start({ reviewed: many, prepare: (relay) => void (relay.script.noPush = ["owner/repo-03"]) });
+  try {
+    await until(() => subject.relay.subscribed.length === 1);
+    assert.deepEqual(subject.relay.subscribed[0]?.repositories, many.slice(0, 20));
+    await settle();
+    assert.equal(await subject.covers("owner/repo-02"), true);
+    assert.equal(await subject.covers("owner/repo-03"), false, "refused");
+    assert.equal(await subject.covers("owner/repo-21"), false, "never asked for");
   } finally {
     await subject.close();
   }
@@ -152,10 +200,25 @@ test("signing out of GitHub, or unlinking, stops renewing", async () => {
   }
 });
 
+test("shutting down mid-call drops the request to the relay at once", async () => {
+  const subject = await start({ prepare: (relay) => void (relay.script.hang = true) });
+  try {
+    await until(() => subject.posts() === 1);
+    const started = Date.now();
+    await subject.stop();
+    assert.ok(Date.now() - started < 2_000);
+    await until(() => subject.relay.hung.closed === 1);
+  } finally {
+    await subject.close();
+  }
+});
+
 test("the token goes to the relay over HTTPS, or plain HTTP on this machine only", () => {
   const { relayOrigin } = GitHubEventSubscriptions;
   assert.equal(relayOrigin("https://relay.example.com/some/path"), "https://relay.example.com");
   assert.equal(relayOrigin("http://127.0.0.1:8787"), "http://127.0.0.1:8787");
+  assert.equal(relayOrigin("http://[::1]:8787"), "http://[::1]:8787");
+  assert.equal(relayOrigin("http://localhost.:8787"), null);
   assert.equal(relayOrigin("http://relay.example.com"), null);
   assert.equal(relayOrigin("https://user:secret@relay.example.com"), null);
   assert.equal(relayOrigin("not a url"), null);

@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { createClientRuntime, issueTicket, openSession, pairWithCode } from "@runnerbox/client-runtime";
 import { createProof, createProofKey, type ProofKey } from "@runnerbox/connect/dpop";
@@ -6,17 +8,21 @@ import { generateSigningKeyPair, signJwt } from "@runnerbox/connect/jwt";
 import { RelayError, relayClient } from "@runnerbox/connect/relay";
 import { CONNECT_TYP, environmentAudience } from "@runnerbox/contracts";
 import { ensureTunnel } from "@runnerbox/server/src/cloud/connector.ts";
+import { TEST_APP, USER_TOKEN, writeGitHubSession } from "@runnerbox/server/src/testing/githubSession.ts";
 import { startTestServer } from "@runnerbox/server/src/testing/testServer.ts";
 import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
+import type { DeliveryCounts } from "./githubForward.ts";
 import { createRelay } from "./relay.ts";
 import { createStore } from "./store.ts";
+import { fakeGitHub } from "./testing/fakeGitHub.ts";
 import { fakeIdentity, fakeTunnels } from "./testing/fakes.ts";
 import { serveFetch } from "./testing/serveFetch.ts";
 import { sqliteD1 } from "./testing/sqliteD1.ts";
 
 // The whole Connect exchange, locally: a real runnerbox server, the relay's fetch handler over
 // HTTP with D1 on node:sqlite, the server's own link code, and a client with a proof key. Clerk
-// and Cloudflare are fakes. Nothing reaches the internet.
+// and Cloudflare are fakes, and so is GitHub's API. Nothing reaches the internet.
 
 let server: Awaited<ReturnType<typeof startTestServer>>;
 let relayHttp: Awaited<ReturnType<typeof serveFetch>>;
@@ -360,5 +366,56 @@ test("unlinking with the environment's key removes the link and its tunnel", asy
   const key = await createProofKey();
   assert.equal(await refusal(client().connect("token-alice", id, key.thumbprint)), "environment_link_not_found");
   assert.equal(await Effect.runPromise(server.cloudLink.state), null);
+});
+
+test("a pull request webhook reaches a machine that let its relay check its GitHub access, through its own subscription", async () => {
+  // A relay with the App's webhook, a stand-in GitHub where the server's user can push to
+  // owner/name, and a second server that reviews owner/name and is signed in to GitHub.
+  const secret = "webhook-secret";
+  const github = fakeGitHub({ installations: [], repositories: { "owner/name": { id: 501, private: true } }, users: { [USER_TOKEN]: { id: 1, installations: [], admin: [], push: ["owner/name"], read: [] } } });
+  const forwarding: Promise<DeliveryCounts>[] = [];
+  const reviewer = await startTestServer({
+    fixtures: false,
+    queue: { apiBase: "http://127.0.0.1:9", reportEnvPath: "/nonexistent/report.env", app: TEST_APP, timing: { pollMs: 50, slowMs: 200, maxBackoffMs: 400, idleMs: 200, checkMs: 20 } },
+    prepare: async (stateDir) => {
+      await writeGitHubSession(stateDir);
+      await writeFile(join(stateDir, ".server", "reviews.json"), JSON.stringify({ v: 1, repos: ["owner/name"] }));
+    },
+  });
+  const githubRelay = createRelay({
+    config: relayConfig,
+    github: { slug: TEST_APP.slug, webhookSecret: secret, app: undefined },
+    background: (task) => void forwarding.push(task),
+    store: createStore(sqliteD1(), Date.now),
+    identity: fakeIdentity({ "token-carol": "user_carol" }),
+    tunnels: fakeTunnels(() => reviewer.tunnelBaseUrl).provider,
+    now: Date.now,
+    fetch: (input, init) => (new URL(input instanceof Request ? input.url : String(input)).origin === "https://api.github.com" ? github.fetch(input, init) : fetch(input, init)),
+  });
+  const githubRelayHttp = await serveFetch((request) => githubRelay.fetch(request));
+  try {
+    await Effect.runPromise(reviewer.cloudLink.link({ relayUrl: githubRelayHttp.url, accessToken: "token-carol", tunnelPort: reviewer.tunnelPort, relayChecksGitHubAccess: true }));
+    await reviewer.checkGitHubSubscriptions();
+    assert.ok(github.calls.some((call) => call.url === "https://api.github.com/repos/owner/name" && call.authorization === `Bearer ${USER_TOKEN}`), "the relay checked push access with the user's token");
+
+    const heard = Effect.runPromise(reviewer.githubEvents.events.pipe(Stream.take(1), Stream.runCollect));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const body = JSON.stringify({
+      action: "opened",
+      number: 7,
+      installation: { id: 100 },
+      repository: { id: 501, full_name: "owner/name", private: true, owner: { login: "owner" } },
+      pull_request: { draft: false, user: { login: "octocat" }, head: { sha: "a".repeat(40), repo: { id: 501 } }, base: { ref: "main" } },
+    });
+    const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    const signature = Buffer.from(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(body))).toString("hex");
+    const webhook = await fetch(`${githubRelayHttp.url}/v1/github/events`, { method: "POST", body, headers: { "content-type": "application/json", "x-github-event": "pull_request", "x-github-delivery": crypto.randomUUID(), "x-hub-signature-256": `sha256=${signature}` } });
+    assert.deepEqual(await webhook.json(), { outcome: "accepted", environments: 1 });
+    assert.deepEqual(await Promise.all(forwarding), [{ environments: 1, forwarded: 1, failed: 0 }]);
+    assert.deepEqual(await heard, [{ _tag: "pullRequest", installationId: 100, repository: "owner/name", private: true, action: "opened", number: 7, headSha: "a".repeat(40), baseRef: "main", draft: false, author: "octocat", headIsFork: false }]);
+  } finally {
+    await githubRelayHttp.close();
+    await reviewer.close();
+  }
 });
 

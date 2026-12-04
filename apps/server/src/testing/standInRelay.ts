@@ -28,14 +28,20 @@ export async function startStandInRelay() {
     refuse: { readonly status: number; readonly error: string } | null;
     // Answers subscriptions with a redirect here instead.
     redirectTo: string | null;
+    // Never answers subscriptions, as a relay that hangs.
+    hang: boolean;
+    // Repositories whose subscription is refused, as for a user without push access.
+    noPush: ReadonlyArray<string>;
     // The relay's clock, which a test on a fake clock moves along with its own.
     now: () => number;
-  } = { app: { slug: TEST_APP.slug, events: true, pass: false }, refuse: null, redirectTo: null, now: () => Date.now() };
+  } = { app: { slug: TEST_APP.slug, events: true, pass: false }, refuse: null, redirectTo: null, hang: false, noPush: [], now: () => Date.now() };
   // Every request, as "METHOD /path", and every body, to look for a token where it shouldn't be.
   const asked: string[] = [];
   const bodies: string[] = [];
   const subscribed: Array<{ readonly githubToken: string; readonly repositories: ReadonlyArray<string> }> = [];
   const used = new Set<string>();
+  // Hung subscription requests the caller gave up on.
+  const hung = { closed: 0 };
 
   const subscribe = async (body: string) => {
     const { proof, githubToken } = decodeRequest(JSON.parse(body));
@@ -51,7 +57,9 @@ export async function startStandInRelay() {
     const { repositories } = unverified.topic;
     subscribed.push({ githubToken, repositories });
     const expiresAt = new Date(script.now() + DAY_MS).toISOString();
-    return { status: 200, body: { _tag: "pullRequests", subscribed: repositories.map((repository) => ({ repository, expiresAt })), refused: [] } };
+    const pushable = repositories.filter((repository) => !script.noPush.includes(repository));
+    const refused = repositories.filter((repository) => script.noPush.includes(repository)).map((repository) => ({ repository, reason: "no_push_access" }));
+    return { status: 200, body: { _tag: "pullRequests", subscribed: pushable.map((repository) => ({ repository, expiresAt })), refused } };
   };
 
   const server = createServer((request, response) => {
@@ -69,6 +77,7 @@ export async function startStandInRelay() {
         return answer(200, { relayIssuer: RELAY_ISSUER, clerkFrontendApi: "clerk.example.com", cliClientId: "cli", desktopClientId: "desktop", ...(script.app ? { githubApp: script.app } : {}) });
       }
       if (request.method === "POST" && request.url === "/v1/github/subscriptions") {
+        if (script.hang) return void response.on("close", () => void (hung.closed += 1));
         if (script.redirectTo !== null) return answer(307, {}, { location: script.redirectTo });
         if (script.refuse !== null) return answer(script.refuse.status, { error: script.refuse.error });
         const result = await subscribe(body).catch(() => ({ status: 400, body: { error: "invalid_request" } }));
@@ -87,9 +96,10 @@ export async function startStandInRelay() {
     asked,
     bodies,
     subscribed,
+    hung,
     // Leaves `stateDir` linked to this relay, with an environment key made here, so the relay
-    // knows it before the server starts.
-    linkTo: async (stateDir: string) => {
+    // knows it before the server starts. `relayChecksGitHubAccess` is the owner's consent.
+    linkTo: async (stateDir: string, consent: { readonly relayChecksGitHubAccess?: boolean } = {}) => {
       const serverDir = join(stateDir, ".server");
       const pair = await generateSigningKeyPair();
       environment.environmentId = randomUUID();
@@ -97,7 +107,7 @@ export async function startStandInRelay() {
       await mkdir(serverDir, { recursive: true, mode: 0o700 });
       await writeFile(join(serverDir, "environment-id"), `${environment.environmentId}\n`, { mode: 0o600 });
       await writeFile(join(serverDir, "environment-key.json"), JSON.stringify(pair), { mode: 0o600 });
-      const link = { relayUrl: url, relayIssuer: RELAY_ISSUER, relayPublicKey: keys.publicKey, cloudUserId: LINKED_USER, httpBaseUrl: "https://example.connect.example.com", tunnelId: "example-tunnel", connectorToken: "not-a-real-connector-token", tunnelPort: 1, linkedAt: new Date().toISOString() };
+      const link = { relayUrl: url, relayIssuer: RELAY_ISSUER, relayPublicKey: keys.publicKey, cloudUserId: LINKED_USER, httpBaseUrl: "https://example.connect.example.com", tunnelId: "example-tunnel", connectorToken: "not-a-real-connector-token", tunnelPort: 1, linkedAt: new Date().toISOString(), ...consent };
       await writeFile(join(serverDir, "connect.json"), JSON.stringify(link), { mode: 0o600 });
       return environment.environmentId;
     },
@@ -110,6 +120,10 @@ export async function startStandInRelay() {
     // Posts a signed event to `/api/github/events` at `baseUrl`, as the relay forwards one.
     deliver: (baseUrl: string, event: string, headers: Record<string, string> = {}) =>
       fetch(new URL("/api/github/events", baseUrl), { method: "POST", redirect: "manual", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify({ event }) }),
-    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      }),
   };
 }

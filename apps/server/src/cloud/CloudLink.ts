@@ -8,6 +8,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as AuthStore from "../auth/AuthStore.ts";
 import { writeFileAtomic } from "../config/atomicWrite.ts";
 import * as ServerPaths from "../config/ServerPaths.ts";
@@ -56,6 +57,10 @@ export const LinkState = Schema.Struct({
   // only Connect, separate from the one apps and agents use on this machine.
   tunnelPort: Schema.Int,
   linkedAt: Schema.String,
+  // The owner's consent, for this link alone, to let the relay check this machine's GitHub access,
+  // which sends it the signed-in user's GitHub token: for event delivery, and later bot passes.
+  // Absent means no, so a link made before it existed, or a file a server without it rewrote, is off.
+  relayChecksGitHubAccess: Schema.optionalKey(Schema.Boolean),
 });
 export type LinkState = typeof LinkState.Type;
 const decodeState = Schema.decodeUnknownEffect(Schema.fromJsonString(LinkState));
@@ -66,12 +71,17 @@ const decodeHealthRequest = Schema.decodeUnknownEffect(HealthRequestPayload);
 const CREDENTIAL_TTL_MS = 2 * 60_000;
 const LINK_PROOF_SECONDS = 120;
 
+type LinkInput = { readonly relayUrl: string; readonly accessToken: string; readonly tunnelPort: number; readonly relayChecksGitHubAccess?: boolean };
+
 export class CloudLink extends Context.Service<
   CloudLink,
   {
     readonly state: Effect.Effect<LinkState | null, CloudLinkError>;
-    readonly link: (input: { readonly relayUrl: string; readonly accessToken: string; readonly tunnelPort: number }) => Effect.Effect<LinkState, CloudLinkError>;
+    // A new link starts with the relay's GitHub access check off unless `relayChecksGitHubAccess` says otherwise.
+    readonly link: (input: LinkInput) => Effect.Effect<LinkState, CloudLinkError>;
     readonly unlink: Effect.Effect<void, CloudLinkError | NotLinked>;
+    // Turns the owner's consent to the relay's GitHub access check on or off, for the current link.
+    readonly setRelayChecksGitHubAccess: (allowed: boolean) => Effect.Effect<LinkState, CloudLinkError | NotLinked>;
     // Asks the relay to send an alert wherever the linked user connected, such as Slack. Signed with
     // the environment's key, so it needs no sign-in. False when the relay didn't send it.
     readonly notify: (alert: { readonly kind: string; readonly title: string }) => Effect.Effect<boolean, CloudLinkError | NotLinked>;
@@ -106,7 +116,19 @@ const make = Effect.gen(function* () {
 
   const linked = state.pipe(Effect.flatMap((current) => (current === null ? Effect.fail(new NotLinked()) : Effect.succeed(current))));
 
-  const link = Effect.fn("CloudLink.link")(function* (input: { readonly relayUrl: string; readonly accessToken: string; readonly tunnelPort: number }) {
+  // Changes the stored link from what's on disk now, one change at a time, so a tunnel replaced
+  // while the owner changes a setting keeps both.
+  const writing = yield* Semaphore.make(1);
+  const rewrite = (change: (current: LinkState) => LinkState) =>
+    writing.withPermits(1)(
+      Effect.gen(function* () {
+        const next = change(yield* linked);
+        yield* writeFileAtomic(fs, statePath, JSON.stringify(next, null, 2)).pipe(Effect.mapError((cause) => new CloudLinkError({ operation: "write", cause })));
+        return next;
+      }),
+    );
+
+  const link = Effect.fn("CloudLink.link")(function* (input: LinkInput) {
     const relay = relayClient(input.relayUrl);
     const { publicKey, privateKey } = key;
     const { relayIssuer } = yield* promise("relay", () => relay.config());
@@ -136,7 +158,8 @@ const make = Effect.gen(function* () {
     if (response.environmentId !== descriptor.environmentId || response.relayIssuer !== relayIssuer) {
       return yield* new CloudLinkError({ operation: "relay", cause: new Error("The relay answered for another environment.") });
     }
-    const next = { ...response, relayUrl: input.relayUrl, tunnelPort: input.tunnelPort, linkedAt: new Date(now * 1000).toISOString() };
+    // A new link never carries over the consent given for an earlier one.
+    const next = { ...response, relayUrl: input.relayUrl, tunnelPort: input.tunnelPort, linkedAt: new Date(now * 1000).toISOString(), ...(input.relayChecksGitHubAccess === true ? { relayChecksGitHubAccess: true } : {}) };
     const { environmentId: _id, ...stored } = next;
     yield* fs.makeDirectory(serverDir, { recursive: true, mode: 0o700 }).pipe(
       Effect.andThen(writeFileAtomic(fs, statePath, JSON.stringify(stored, null, 2))),
@@ -208,10 +231,12 @@ const make = Effect.gen(function* () {
     const current = yield* linked;
     const proof = yield* signRecovery(CONNECT_TYP.replace, current);
     const replaced = yield* promise("relay", () => relayClient(current.relayUrl).replaceTunnel(proof));
-    const next = { ...current, tunnelId: replaced.tunnelId, connectorToken: replaced.connectorToken };
-    yield* writeFileAtomic(fs, statePath, JSON.stringify(next, null, 2)).pipe(Effect.mapError((cause) => new CloudLinkError({ operation: "write", cause })));
-    return next;
+    return yield* rewrite((latest) => ({ ...latest, tunnelId: replaced.tunnelId, connectorToken: replaced.connectorToken }));
   }).pipe(Effect.withSpan("CloudLink.replaceTunnel"));
+
+  const setRelayChecksGitHubAccess = Effect.fn("CloudLink.setRelayChecksGitHubAccess")(function* (allowed: boolean) {
+    return yield* rewrite(({ relayChecksGitHubAccess: _was, ...rest }) => (allowed ? { ...rest, relayChecksGitHubAccess: true } : rest));
+  });
 
   // Checks a relay request: signed by the relay this environment linked to, for this environment
   // and its linked user, current, short-lived, and never seen before.
@@ -286,7 +311,7 @@ const make = Effect.gen(function* () {
     return { checkedAt, descriptor, proof: signed };
   });
 
-  return CloudLink.of({ state, link, unlink, notify, registerRecovery, replaceTunnel, mint, health });
+  return CloudLink.of({ state, link, unlink, setRelayChecksGitHubAccess, notify, registerRecovery, replaceTunnel, mint, health });
 });
 
 export const layer = Layer.effect(CloudLink, make);

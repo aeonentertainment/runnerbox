@@ -1,4 +1,4 @@
-import { RPC_METHODS, RPC_SCOPES, RunnerboxRpcGroup, StateReadError, type TurnRequest } from "@runnerbox/contracts";
+import { RelayGitHubAccessError, RPC_METHODS, RPC_SCOPES, RunnerboxRpcGroup, StateReadError, type TurnRequest } from "@runnerbox/contracts";
 import * as Alerts from "../alerts/Alerts.ts";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
@@ -20,6 +20,7 @@ import * as RunnerState from "../runners/RunnerState.ts";
 import * as DailyHealth from "../runners/DailyHealth.ts";
 import * as Monitors from "../monitors/Monitors.ts";
 import * as Proposals from "../proposals/Proposals.ts";
+import * as CloudLink from "../cloud/CloudLink.ts";
 import * as GitHub from "../github/GitHub.ts";
 import * as ReviewBot from "../github/ReviewBot.ts";
 import * as MoveCi from "../moveCi/MoveCi.ts";
@@ -36,6 +37,9 @@ import * as RunnerRestarts from "../runners/RunnerRestarts.ts";
 import * as ServerUpdate from "../update/ServerUpdate.ts";
 
 const toWire = Effect.mapError((error: LogReadError) => new StateReadError({ what: error.what }));
+// The link's consent to the relay's GitHub access check, as clients see it.
+const gitHubAccessOf = (link: CloudLink.LinkState | null) => ({ relayUrl: link?.relayUrl ?? null, allowed: link?.relayChecksGitHubAccess === true });
+const toAccessError = Effect.mapError((error: CloudLink.CloudLinkError | CloudLink.NotLinked) => new RelayGitHubAccessError({ reason: error._tag === "NotLinked" ? "not_linked" : "unreadable" }));
 
 // Each handler decodes nothing itself (the RPC layer did), calls one service method and maps its
 // error to the wire's. Built per connection, since access methods act as that connection's session.
@@ -61,6 +65,7 @@ export const layer = (session: Session, answered: ReadonlyArray<string> = Object
       const canConfigureMonitors = RPC_SCOPES[RPC_METHODS.monitorsSave].every((scope) => session.scopes.includes(scope));
       const github = yield* GitHub.GitHub;
       const reviewBot = yield* ReviewBot.ReviewBot;
+      const cloud = yield* CloudLink.CloudLink;
       const moveCi = yield* MoveCi.MoveCi;
       // The same scopes the server checks on moveCi.setRunner, so the switch is never offered when it would be refused.
       const mayMove = { switch: RPC_SCOPES[RPC_METHODS.moveCiSetRunner].every((scope) => session.scopes.includes(scope)) };
@@ -165,6 +170,8 @@ export const layer = (session: Session, answered: ReadonlyArray<string> = Object
         "github.botStatus": () => reviewBot.status,
         "github.botSetup": ({ redirectBase, organization }) => reviewBot.startSetup(redirectBase, organization),
         "github.botRemove": () => reviewBot.remove,
+        "connect.githubAccess": () => cloud.state.pipe(Effect.map(gitHubAccessOf), toAccessError),
+        "connect.setGitHubAccess": ({ allowed }) => cloud.setRelayChecksGitHubAccess(allowed).pipe(Effect.map(gitHubAccessOf), toAccessError),
         "moveCi.status": () => moveCi.status(mayMove),
         "moveCi.subscribe": () => moveCi.changes(mayMove),
         "moveCi.setRunner": ({ repo, variable, label }) => moveCi.setRunner(repo, variable, label, mayMove),

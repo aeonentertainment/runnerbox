@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { rename } from "node:fs/promises";
+import { rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { generateSigningKeyPair } from "@runnerbox/connect/jwt";
@@ -8,17 +8,30 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";
+import { TEST_APP, writeGitHubSession } from "../testing/githubSession.ts";
 import { startStandInRelay } from "../testing/standInRelay.ts";
 import { startTestServer } from "../testing/testServer.ts";
 
-// A real server linked to a stand-in relay, which signs and posts events as the relay does. Only a
-// current event from the linked relay, for this environment and its user, gets through, once.
+// A real server linked to a stand-in relay, which signs and posts events as the relay does. The
+// server is signed in, reviews owner/name, and let the relay check its GitHub access, so it's
+// subscribed to owner/name's pull request events. Only a current event from the linked relay, for
+// this environment and its user, gets through, once, and only one it subscribed to is published.
 
 let relay: Awaited<ReturnType<typeof startStandInRelay>>;
 let server: Awaited<ReturnType<typeof startTestServer>>;
 before(async () => {
   relay = await startStandInRelay();
-  server = await startTestServer({ fixtures: false, prepare: async (stateDir) => void (await relay.linkTo(stateDir)) });
+  server = await startTestServer({
+    fixtures: false,
+    queue: { apiBase: "http://127.0.0.1:9", reportEnvPath: "/nonexistent/report.env", app: TEST_APP, timing: { pollMs: 50, slowMs: 200, maxBackoffMs: 400, idleMs: 200, checkMs: 20 } },
+    prepare: async (stateDir) => {
+      await relay.linkTo(stateDir, { relayChecksGitHubAccess: true });
+      await writeGitHubSession(stateDir);
+      await writeFile(join(stateDir, ".server", "reviews.json"), JSON.stringify({ v: 1, repos: ["owner/name"] }));
+    },
+  });
+  await server.checkGitHubSubscriptions();
+  assert.deepEqual(relay.subscribed.map((each) => each.repositories), [["owner/name"]]);
 });
 after(async () => {
   await server.close();
@@ -62,11 +75,19 @@ test("an event is refused unless it's current, from the linked relay, for this e
   assert.deepEqual(await refused(relay.sign(PULL, { exp: now + 3600 })), rejected, "living longer than the relay gives an event");
   // @ts-expect-error: an event the contract doesn't have
   assert.deepEqual(await refused(relay.sign({ ...PULL, _tag: "push" })), rejected, "not an event the contract knows");
+  assert.deepEqual(await refused(relay.sign({ ...PULL, repository: "../../etc" })), rejected, "not a repository name");
 
   const event = await relay.sign(PULL);
   assert.equal((await relay.deliver(server.tunnelBaseUrl, event)).status, 202);
   assert.deepEqual(await refused(Promise.resolve(event)), [409, { error: "proof_replayed" }], "replayed");
   assert.deepEqual(await heard(), [PULL], "only the one good event was published");
+});
+
+test("an event for a repository this machine didn't subscribe to, or a runner event, is taken but not published", async () => {
+  const heard = await listen();
+  const job: GitHubEvent = { _tag: "workflowJob", installationId: 1, account: "owner", repository: "owner/name", private: true, action: "queued", job: { id: 1, runId: 2, labels: ["self-hosted"], runnerName: null, createdAt: new Date().toISOString(), startedAt: null, completedAt: null } };
+  for (const event of [{ ...PULL, repository: "owner/other" }, job]) assert.equal((await relay.deliver(server.tunnelBaseUrl, await relay.sign(event))).status, 202);
+  assert.deepEqual(await heard(), []);
 });
 
 test("a request from a browser page, or too large, is refused unread", async () => {

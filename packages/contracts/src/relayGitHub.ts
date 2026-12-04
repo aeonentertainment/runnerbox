@@ -23,6 +23,21 @@ export const RelayGitHubApp = Schema.Struct({
 export type RelayGitHubApp = typeof RelayGitHubApp.Type;
 export const RelayGitHubDiscovery = Schema.Struct({ githubApp: Schema.optionalKey(RelayGitHubApp) });
 
+// Whether the owner lets the relay this machine is linked to check the machine's GitHub access. A
+// check sends the relay the signed-in user's GitHub token, so the relay can deliver the App's
+// events and, later, hand out bot passes. Off until the owner turns it on, and given per link:
+// unlinking or linking again turns it off. `relayUrl` is null when the machine isn't linked.
+export const RelayGitHubAccess = Schema.Struct({ relayUrl: Schema.NullOr(Schema.String), allowed: Schema.Boolean });
+export type RelayGitHubAccess = typeof RelayGitHubAccess.Type;
+
+export class RelayGitHubAccessError extends Schema.TaggedError<RelayGitHubAccessError>()("RelayGitHubAccessError", {
+  reason: Schema.Literals(["not_linked", "unreadable"]),
+}) {
+  override get message() {
+    return this.reason === "not_linked" ? "This machine isn't linked to a Connect relay." : "Couldn't read or write the Connect link on the server.";
+  }
+}
+
 // `owner/name`, as GitHub spells a repository. A name of `.` or `..` is refused, so it can't move
 // the path of a request made with it.
 export const GitHubRepositoryName = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9-]{1,39}\/(?!\.\.?$)[\w.-]{1,100}$/));

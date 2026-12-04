@@ -22,7 +22,7 @@ import * as ServerPaths from "./config/ServerPaths.ts";
 import * as EnvironmentIdentity from "./environment/EnvironmentIdentity.ts";
 import * as GitHub from "./github/GitHub.ts";
 import * as GitHubEvents from "./github/GitHubEvents.ts";
-import * as GitHubEventSubscriptions from "./github/githubEventSubscriptions.ts";
+import * as GitHubEventSubscriptions from "./github/GitHubEventSubscriptions.ts";
 import * as GitHubSignIn from "./github/GitHubSignIn.ts";
 import * as ReviewBot from "./github/ReviewBot.ts";
 import * as DailyTotals from "./history/DailyTotals.ts";
@@ -101,7 +101,7 @@ type ServicesInput = {
 
 // Every service, shared by the RPC socket and MCP. Built outside `HttpRouter.serve` so all routes
 // see the same instances.
-export const layerServices = (input: ServicesInput) => Layer.mergeAll(Monitors.layer, ReviewWatch.layer, RuleFixes.layer, FlakyTests.layer, GitHubEventSubscriptions.layer, AlertDelivery.layer.pipe(Layer.provideMerge(Alerts.layer))).pipe(Layer.provideMerge(layerCore(input)));
+export const layerServices = (input: ServicesInput) => Layer.mergeAll(Monitors.layer, ReviewWatch.layer, RuleFixes.layer, FlakyTests.layer, GitHubEvents.layer.pipe(Layer.provideMerge(GitHubEventSubscriptions.layer)), AlertDelivery.layer.pipe(Layer.provideMerge(Alerts.layer))).pipe(Layer.provideMerge(layerCore(input)));
 
 // Everything but the monitor and the GitHub event subscriptions, which sit on top so a test can
 // run them on a fake clock.
@@ -118,7 +118,6 @@ export const layerCore = (input: ServicesInput) =>
     Layer.provideMerge(Inbox.layer.pipe(Layer.provideMerge(InboxState.layer))),
     Layer.provideMerge(MachineSetup.layer),
     Layer.provideMerge(RegistrarSocket.layer.pipe(Layer.provideMerge(RunnerRegistrar.layer))),
-    Layer.provideMerge(GitHubEvents.layer),
     Layer.provideMerge(Layer.mergeAll(JobHistory.layer, DailyTotals.layer, LauncherLogs.layer, RunnersExplained.layer, DailyHealth.layer, CloudLink.layer, Layer.mergeAll(Reviews.layer.pipe(Layer.provide(PullChecks.layer)), MoveCi.layer, JobLogs.layer, Reruns.layer, RunnerQueue.layer).pipe(Layer.provideMerge(GitHub.layer), Layer.provideMerge(GitHubSignIn.layer)), ReviewBot.layer)),
     // Below the inbox, which shows the fix a rule proposed for an item.
     Layer.provideMerge(Proposals.layer.pipe(Layer.provideMerge(UpSocket.layer))),
