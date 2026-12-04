@@ -32,10 +32,15 @@ export type ClientState = {
 // Seconds before each retry: quick at first, then every 15 seconds while the server stays away.
 const BACKOFF_SECONDS = [1, 2, 5, 10, 15];
 // These won't fix themselves by retrying the same route, so it waits for the user.
-const FINAL: ReadonlySet<ConnectionError["reason"]> = new Set(["unauthorized", "incompatible", "wrong_environment", "server_unproven", "membership_ended"]);
+const FINAL: ReadonlySet<ConnectionError["reason"]> = new Set(["unauthorized", "incompatible", "wrong_environment", "server_unproven", "membership_ended", "link_gone"]);
 
-// The relay refuses an organization's link to someone no longer in it, which no retry changes.
-const refused = (cause: unknown) => new ConnectionError({ reason: refusalCode(cause) === "not_a_member" ? "membership_ended" : "relay_refused", cause });
+// Relay refusals no retry changes: an organization's link to someone no longer in it, and a link
+// the relay doesn't hold for this person, such as one an admin removed.
+const FINAL_REFUSALS: ReadonlyMap<string, ConnectionError["reason"]> = new Map([
+  ["not_a_member", "membership_ended"],
+  ["environment_link_not_found", "link_gone"],
+]);
+const refused = (cause: unknown) => new ConnectionError({ reason: FINAL_REFUSALS.get(refusalCode(cause) ?? "") ?? "relay_refused", cause });
 
 const asConnectionError = (error: unknown) =>
   error instanceof ConnectionError ? error : new ConnectionError({ reason: "unreachable", cause: error });
@@ -186,6 +191,17 @@ export function createClientRuntime(platform: ClientPlatform) {
     return environment;
   };
 
+  const remove = async (environmentId: string) => {
+    const environment = store.getState().environments.find((saved) => saved.environmentId === environmentId);
+    stop(environmentId);
+    await platform.catalog.remove(environmentId);
+    for (const route of environment?.routes ?? []) if (route.kind === "ssh") await platform.ssh?.closeTunnel(route);
+    store.setState((current) => {
+      const { [environmentId]: _removed, ...connections } = current.connections;
+      return { environments: current.environments.filter((saved) => saved.environmentId !== environmentId), connections };
+    });
+  };
+
   const pair = (route: Exclude<Route, { kind: "connect" }>, code: string, label: string) =>
     Effect.runPromise(
       Effect.gen(function* () {
@@ -246,6 +262,25 @@ export function createClientRuntime(platform: ClientPlatform) {
       );
     },
 
+    // On a platform that follows the relay's list, takes out the Connect routes through `relayUrl`
+    // that `listed` no longer holds, as after an admin removed the machine, and any environment
+    // left with no route. An organization's route stays while the list says organizations couldn't
+    // be read.
+    async forgetUnlisted(listed: { readonly environments: ReadonlyArray<LinkedEnvironment>; readonly organizationsUnavailable: boolean }, relayUrl: string) {
+      if (!platform.connect?.followsRelayList) return;
+      const stillListed = (environmentId: string, route: Route) =>
+        route.kind !== "connect" ||
+        route.relayUrl !== relayUrl ||
+        (route.owner !== undefined && listed.organizationsUnavailable) ||
+        listed.environments.some((linked) => linked.environmentId === environmentId && isConnectRouteThrough(route, linkOrganization(linked)));
+      for (const environment of store.getState().environments) {
+        const routes = environment.routes.filter((route) => stillListed(environment.environmentId, route));
+        if (routes.length === environment.routes.length) continue;
+        if (routes.length === 0) await remove(environment.environmentId);
+        else await save({ ...environment, routes });
+      }
+    },
+
     async load() {
       const environments = await platform.catalog.list();
       store.setState({ loaded: true, environments });
@@ -260,16 +295,7 @@ export function createClientRuntime(platform: ClientPlatform) {
       return pair(route, fetched, label);
     },
 
-    async remove(environmentId: string) {
-      const environment = store.getState().environments.find((saved) => saved.environmentId === environmentId);
-      stop(environmentId);
-      await platform.catalog.remove(environmentId);
-      for (const route of environment?.routes ?? []) if (route.kind === "ssh") await platform.ssh?.closeTunnel(route);
-      store.setState((current) => {
-        const { [environmentId]: _removed, ...connections } = current.connections;
-        return { environments: current.environments.filter((saved) => saved.environmentId !== environmentId), connections };
-      });
-    },
+    remove,
 
     reconnect(environmentId: string) {
       const environment = store.getState().environments.find((saved) => saved.environmentId === environmentId);

@@ -4,7 +4,7 @@ import * as Schema from "effect/Schema";
 import { newServerNonce, verifyServerProof } from "./serverProof.ts";
 
 export class ConnectionError extends Schema.TaggedError<ConnectionError>()("ConnectionError", {
-  reason: Schema.Literals(["unreachable", "unauthorized", "wrong_environment", "incompatible", "pairing_rejected", "tunnel_failed", "relay_refused", "already_paired", "no_keychain", "server_unproven", "relay_unpinned", "membership_ended"]),
+  reason: Schema.Literals(["unreachable", "unauthorized", "wrong_environment", "incompatible", "pairing_rejected", "tunnel_failed", "relay_refused", "already_paired", "no_keychain", "server_unproven", "relay_unpinned", "membership_ended", "link_gone"]),
   cause: Schema.optional(Schema.Defect()),
 }) {
   override get message() {
@@ -33,6 +33,9 @@ export class ConnectionError extends Schema.TaggedError<ConnectionError>()("Conn
         return "Runnerbox Connect couldn't reach this environment. Check you're signed in and it's online.";
       case "membership_ended":
         return "You're no longer in the organization this environment belongs to. Once one of its admins adds you back, Retry now reconnects.";
+      case "link_gone":
+        // The relay says the same for a link that was removed, never made, or isn't the person's to see.
+        return "Runnerbox Connect has no link to this machine for you through this owner. If it's linked again, Retry now tries again.";
     }
   }
 }

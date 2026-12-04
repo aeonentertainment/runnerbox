@@ -116,6 +116,10 @@ export interface ClientPlatform {
     // must then come with the key the relay pinned, or it isn't added. The desktop keeps the key
     // its first session proves, so it can take one from an older relay that sends none.
     readonly requiresRelayPin?: boolean;
+    // True where saved environments last one sign-in (the hosted app), so a Connect route the relay
+    // stops listing is forgotten. The desktop's outlive a sign-in, and one account's list says
+    // nothing of routes another account added, so there such a route stays until it's forgotten.
+    readonly followsRelayList?: boolean;
     // Where the account's alerts go beyond the app, and connecting or leaving Slack, whose install
     // screen opens in the browser.
     readonly alertDestinations?: () => Promise<AlertDestinations>;
