@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { openSession, pairWithCode } from "@runnerbox/client-runtime";
 import { ALL_SCOPES, type AuthScope, DEFAULT_REVIEW_RULES, type Review } from "@runnerbox/contracts";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import { makeFakeProvider } from "../testing/FakeProvider.ts";
@@ -127,10 +128,17 @@ async function start(options: { readonly askRelayAgainMs?: number; readonly app?
     const read = await session(["history:read"], (client) => client["reviews.read"]({ repo: "owner/name", number: 7 }));
     return Exit.isSuccess(read) ? read.value.reviews[0] : undefined;
   };
-  // Starts a review of pull request 7 and returns it once it says how posting went.
+  // Starts a review of pull request 7 and returns it once it says how posting went. The last one
+  // says so a moment before it lets go of the pull request, so a start it refuses as still running
+  // is asked again.
   const posted = async (): Promise<Review> => {
-    const started = await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
-    assert.ok(Exit.isSuccess(started));
+    const start = () => session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    let started = await start();
+    for (let tries = 0; tries < 200 && Exit.isFailure(started) && Cause.pretty(started.cause).includes("already running"); tries += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      started = await start();
+    }
+    assert.ok(Exit.isSuccess(started), Exit.isFailure(started) ? Cause.pretty(started.cause) : "");
     for (let tries = 0; tries < 200; tries += 1) {
       const read = await session(["history:read"], (client) => client["reviews.read"]({ repo: "owner/name", number: 7 }));
       const newest = Exit.isSuccess(read) ? read.value.reviews[0] : undefined;
