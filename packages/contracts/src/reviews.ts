@@ -242,7 +242,7 @@ export type RepoMemory = typeof RepoMemory.Type;
 export const MAX_MEMORY_RULES = 100;
 
 export class ReviewError extends Schema.TaggedError<ReviewError>()("ReviewError", {
-  reason: Schema.Literals(["unreadable", "github_unreachable", "not_connected", "unknown_repo", "reviews_off", "pull_not_found", "review_running", "no_review", "provider_unavailable", "model_not_offered", "memory_full"]),
+  reason: Schema.Literals(["unreadable", "github_unreachable", "not_connected", "unknown_repo", "reviews_off", "pull_not_found", "review_running", "no_review", "provider_unavailable", "model_not_offered", "memory_full", "account_not_approved"]),
 }) {
   override get message() {
     switch (this.reason) {
@@ -268,6 +268,8 @@ export class ReviewError extends Schema.TaggedError<ReviewError>()("ReviewError"
         return "Reviews can't run on that model.";
       case "memory_full":
         return "That repository already has as many rules as it can keep. Remove one first.";
+      case "account_not_approved":
+        return "The machine's owner hasn't approved that repository's account for Connect.";
     }
   }
 }

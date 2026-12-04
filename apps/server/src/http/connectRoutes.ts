@@ -6,7 +6,7 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as CloudLink from "../cloud/CloudLink.ts";
 
-// The relay's two requests to this environment. Each carries a proof signed by the linked relay,
+// The relay's requests to this environment. Each carries a proof signed by the linked relay,
 // which is the only authority these accept; the environment signs its answer in turn. The relay
 // sends no Origin, so one means a browser page, which is refused before anything is read.
 const respond = (body: unknown, status = 200) => HttpServerResponse.jsonUnsafe(body, { status, headers: { "cache-control": "no-store" } });
@@ -35,4 +35,5 @@ const route = (path: `/${string}`, handle: (link: CloudLink.CloudLink["Service"]
 export const layer = Layer.mergeAll(
   route("/api/connect/mint", (link, proof) => link.mint(proof)),
   route("/api/connect/health", (link, proof) => link.health(proof)),
+  route("/api/connect/revoke", (link, proof) => link.revoke(proof)),
 );

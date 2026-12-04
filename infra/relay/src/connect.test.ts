@@ -169,6 +169,24 @@ test("the environment refuses relay requests it didn't get from its relay, or go
   assert.equal(await mint(captured.proof), 409);
 });
 
+test("the machine grants from its own table: this relay's mint buys a member's reading, and the same relay naming the person an admin buys review settings too", async () => {
+  const id = await environmentId();
+  const key = await createProofKey();
+  const granted = await client().connect("token-alice", id, key.thumbprint);
+  assert.deepEqual((await Effect.runPromise(pairWithCode(granted.httpBaseUrl, granted.credential, "connect", prover(key)))).scopes, ["history:read", "runners:read"]);
+
+  // Signed with this relay's own key, as a relay that names roles would ask for the linked person.
+  const admin = await createProofKey();
+  const now = Math.floor(Date.now() / 1000);
+  const proof = await signJwt({
+    privateKey: relayConfig.signingPrivateKey,
+    typ: CONNECT_TYP.mintRequest,
+    payload: { iss: relayConfig.issuer, aud: environmentAudience(id), sub: "user_alice", jti: crypto.randomUUID(), iat: now, exp: now + 120, environmentId: id, clientProofKeyThumbprint: admin.thumbprint, cnf: { jkt: admin.thumbprint }, nonce: crypto.randomUUID(), scope: ["environment:connect"], role: "admin" },
+  });
+  const minted = (await (await fetch(`${server.tunnelBaseUrl}/api/connect/mint`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ proof }) })).json()) as { credential: string };
+  assert.deepEqual((await Effect.runPromise(pairWithCode(server.tunnelBaseUrl, minted.credential, "connect", prover(admin)))).scopes, ["history:read", "runners:read", "reviews:configure"]);
+});
+
 test("the relay rejects an answer that isn't the linked environment's, or that redirects", async () => {
   const id = await environmentId();
   const key = await createProofKey();

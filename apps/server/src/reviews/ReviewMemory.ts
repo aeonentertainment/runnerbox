@@ -9,6 +9,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import { type Session, viaConnect } from "../auth/AuthStore.ts";
 import { writeFileAtomic } from "../config/atomicWrite.ts";
 import * as ServerPaths from "../config/ServerPaths.ts";
 import * as Reviews from "./Reviews.ts";
@@ -28,7 +29,8 @@ export class ReviewMemory extends Context.Service<
     // The rules a review of `repo` is told, oldest first.
     readonly rulesOf: (repo: string) => Effect.Effect<ReadonlyArray<string>, ReviewError>;
     readonly remember: (repo: string, text: string) => Effect.Effect<ReadonlyArray<RepoMemory>, ReviewError>;
-    readonly forget: (repo: string, id: string) => Effect.Effect<ReadonlyArray<RepoMemory>, ReviewError>;
+    // Through Connect, only on a repository with reviews on, like remembering.
+    readonly forget: (repo: string, id: string, caller: Pick<Session, "proofKeyThumbprint">) => Effect.Effect<ReadonlyArray<RepoMemory>, ReviewError>;
   }
 >()("runnerbox/server/reviews/ReviewMemory") {}
 
@@ -68,7 +70,8 @@ const make = Effect.gen(function* () {
     });
   });
 
-  const forget = Effect.fn("ReviewMemory.forget")(function* (repo: string, id: string) {
+  const forget = Effect.fn("ReviewMemory.forget")(function* (repo: string, id: string, caller: Pick<Session, "proofKeyThumbprint">) {
+    if (viaConnect(caller) && !(yield* reviews.settings).repos.includes(repo)) return yield* new ReviewError({ reason: "reviews_off" });
     return yield* change((file) => Effect.succeed({ ...file, repos: { ...file.repos, [repo]: (file.repos[repo] ?? []).filter((rule) => rule.id !== id) } }));
   });
 

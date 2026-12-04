@@ -1,4 +1,4 @@
-import { RelayGitHubAccessError, RPC_METHODS, RPC_SCOPES, RunnerboxRpcGroup, StateReadError, type TurnRequest } from "@runnerbox/contracts";
+import { ConnectPolicyError, RelayGitHubAccessError, RPC_METHODS, RPC_SCOPES, RunnerboxRpcGroup, StateReadError, type TurnRequest } from "@runnerbox/contracts";
 import * as Alerts from "../alerts/Alerts.ts";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
@@ -40,6 +40,7 @@ const toWire = Effect.mapError((error: LogReadError) => new StateReadError({ wha
 // The link's consent to the relay's GitHub access check, as clients see it.
 const gitHubAccessOf = (link: CloudLink.LinkState | null) => ({ relayUrl: link?.relayUrl ?? null, allowed: link?.relayChecksGitHubAccess === true });
 const toAccessError = Effect.mapError((error: CloudLink.CloudLinkError | CloudLink.NotLinked) => new RelayGitHubAccessError({ reason: error._tag === "NotLinked" ? "not_linked" : "unreadable" }));
+const toPolicyError = Effect.mapError((error: CloudLink.CloudLinkError | CloudLink.NotLinked) => new ConnectPolicyError({ reason: error._tag === "NotLinked" ? "not_linked" : "unreadable" }));
 
 // Each handler decodes nothing itself (the RPC layer did), calls one service method and maps its
 // error to the wire's. Built per connection, since access methods act as that connection's session.
@@ -172,10 +173,12 @@ export const layer = (session: Session, answered: ReadonlyArray<string> = Object
         "github.botRemove": () => reviewBot.remove,
         "connect.githubAccess": () => cloud.state.pipe(Effect.map(gitHubAccessOf), toAccessError),
         "connect.setGitHubAccess": ({ allowed }) => cloud.setRelayChecksGitHubAccess(allowed).pipe(Effect.map(gitHubAccessOf), toAccessError),
+        "connect.policy": () => cloud.policy.pipe(toPolicyError),
+        "connect.setPolicy": (policy) => cloud.setPolicy(policy).pipe(toPolicyError),
         "moveCi.status": () => moveCi.status(mayMove),
         "moveCi.subscribe": () => moveCi.changes(mayMove),
         "moveCi.setRunner": ({ repo, variable, label }) => moveCi.setRunner(repo, variable, label, mayMove),
-        "reviews.setRepo": ({ repo, review }) => reviews.setRepo(repo, review, mayReview),
+        "reviews.setRepo": ({ repo, review }) => reviews.setRepo(repo, review, mayReview, session),
         "reviews.setPost": ({ repo, post }) => reviews.setPost(repo, post, mayReview),
         "reviews.setModel": ({ model }) => reviews.setModel(model, mayReview),
         "reviews.setRules": ({ rules }) => reviews.setRules(rules, mayReview),
@@ -183,7 +186,7 @@ export const layer = (session: Session, answered: ReadonlyArray<string> = Object
         "reviews.insights": ({ days }) => reviews.insights(days),
         "reviews.memory": () => memory.all,
         "reviews.remember": ({ repo, text }) => memory.remember(repo, text),
-        "reviews.forget": ({ repo, id }) => memory.forget(repo, id),
+        "reviews.forget": ({ repo, id }) => memory.forget(repo, id, session),
         "reviews.read": ({ repo, number }) => reviewRuns.read(repo, number, mayReview.review),
         "reviews.start": ({ repo, number }) => reviewRuns.start(repo, number),
         "reviews.stop": ({ repo, number }) => reviewRuns.stop(repo, number),

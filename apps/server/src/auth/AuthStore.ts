@@ -2,6 +2,7 @@ import { join } from "node:path";
 import {
   AccessError,
   type AuthScope,
+  CONNECT_ROLE_SCOPES,
   knownScopes,
   MCP_SCOPES,
   type PairingCode,
@@ -41,6 +42,12 @@ export class PairingRejected extends Schema.TaggedError<PairingRejected>()("Pair
 // server to read again; `knownScopes` decides what it grants here.
 const StoredScopes = Schema.Array(ScopeName);
 
+// What a Connect credential was minted for: the link's owner, the member who asked, the role the
+// machine granted, and when, in seconds, which a revoke for a later change is compared with. The
+// role is kept as written, like scopes; the scopes are what grant.
+const ConnectGrant = Schema.Struct({ ownerId: Schema.String, memberId: Schema.String, role: Schema.String.check(Schema.isMaxLength(32)), grantedAt: Schema.Int });
+export type ConnectGrant = typeof ConnectGrant.Type;
+
 // Only hashes are stored, so reading this file gives nobody a working code or token.
 const StoredSession = Schema.Struct({
   id: Schema.String,
@@ -55,12 +62,16 @@ const StoredSession = Schema.Struct({
   proofKeyThumbprint: Schema.optionalKey(Schema.String),
   // Key-bound sessions and a thread turn's MCP token expire; others last until revoked.
   expiresAt: Schema.optionalKey(Schema.String),
+  // A server a release older drops this when it rewrites the file, so such a session can't be
+  // revoked by member; it still expires within the hour.
+  connect: Schema.optionalKey(ConnectGrant),
 });
 const StoredCode = Schema.Struct({
   codeHash: Schema.String,
   scopes: StoredScopes,
   expiresAt: Schema.String,
   proofKeyThumbprint: Schema.optionalKey(Schema.String),
+  connect: Schema.optionalKey(ConnectGrant),
 });
 const AuthFile = Schema.Struct({
   v: Schema.Literal(1),
@@ -76,10 +87,13 @@ const decodeAuthFile = Schema.decodeUnknownEffect(Schema.fromJsonString(AuthFile
 // accepts key-bound Connect credentials and sessions and nothing else.
 export type Entry = "local" | "tunnel";
 
-export type Session = Pick<typeof StoredSession.Type, "id" | "label" | "audience" | "proofKeyThumbprint"> & { readonly scopes: ReadonlyArray<AuthScope> };
+export type Session = Pick<typeof StoredSession.Type, "id" | "label" | "audience" | "proofKeyThumbprint" | "connect"> & { readonly scopes: ReadonlyArray<AuthScope> };
 
-// A credential bound to a proof key never buys more than reading, whoever asked for it.
-const PROOF_BOUND_SCOPES: ReadonlyArray<AuthScope> = MCP_SCOPES;
+// Bought with a Connect credential, the only kind bound to a proof key, so it came through the relay.
+export const viaConnect = (session: Pick<Session, "proofKeyThumbprint">) => session.proofKeyThumbprint !== undefined;
+
+// A credential bound to a proof key never buys more than a Connect admin's scopes, whoever asked.
+const PROOF_BOUND_SCOPES: ReadonlyArray<AuthScope> = CONNECT_ROLE_SCOPES.admin;
 
 const CODE_TTL_MS = 15 * 60_000;
 const TICKET_TTL_MS = 30_000;
@@ -95,9 +109,10 @@ const unexpired = (now: number) => (session: { expiresAt?: string }) => session.
 export class AuthStore extends Context.Service<
   AuthStore,
   {
+    // `connect` is kept on a key-bound code and the session it buys.
     readonly createPairingCode: (
       scopes: ReadonlyArray<AuthScope>,
-      options?: { readonly proofKeyThumbprint?: string; readonly ttlMs?: number },
+      options?: { readonly proofKeyThumbprint?: string; readonly ttlMs?: number; readonly connect?: ConnectGrant },
     ) => Effect.Effect<PairingCode, AuthStoreError>;
     // A session can hand on only scopes it holds itself.
     readonly delegatePairingCode: (
@@ -126,6 +141,10 @@ export class AuthStore extends Context.Service<
     readonly redeemTicket: (ticket: string, entry: Entry) => Effect.Effect<Session | undefined, AuthStoreError>;
     readonly list: (currentId: string) => Effect.Effect<ReadonlyArray<SessionSummary>, AuthStoreError>;
     readonly revoke: (id: string) => Effect.Effect<void, AuthStoreError | AccessError>;
+    // Ends what `memberId` holds through the link of `ownerId` that was granted at or before
+    // `changedAt` (seconds): sessions, whose sockets close, and credentials not yet redeemed. A grant
+    // made after it, at the role the change left, stays. Returns how many sessions ended.
+    readonly revokeMember: (input: { readonly ownerId: string; readonly memberId: string; readonly changedAt: number }) => Effect.Effect<number, AuthStoreError>;
     // Completes when this server revokes the session, so whatever it opened can be closed.
     readonly revoked: (sessionId: string) => Effect.Effect<void>;
   }
@@ -152,6 +171,7 @@ const toSession = (stored: typeof StoredSession.Type): Session => ({
   audience: stored.audience,
   scopes: effectiveScopes(stored),
   ...(stored.proofKeyThumbprint === undefined ? {} : { proofKeyThumbprint: stored.proofKeyThumbprint }),
+  ...(stored.connect === undefined ? {} : { connect: stored.connect }),
 });
 
 const make = Effect.gen(function* () {
@@ -213,7 +233,7 @@ const make = Effect.gen(function* () {
 
   const createPairingCode = Effect.fn("AuthStore.createPairingCode")(function* (
     scopes: ReadonlyArray<AuthScope>,
-    options: { readonly proofKeyThumbprint?: string; readonly ttlMs?: number } = {},
+    options: { readonly proofKeyThumbprint?: string; readonly ttlMs?: number; readonly connect?: ConnectGrant } = {},
   ) {
     const code = newPairingCode();
     return yield* update((file, now) => {
@@ -223,7 +243,7 @@ const make = Effect.gen(function* () {
         codeHash: sha256(normalizeCode(code)),
         scopes: [...new Set(scopes)].filter((scope) => bound === undefined || PROOF_BOUND_SCOPES.includes(scope)),
         expiresAt,
-        ...(bound === undefined ? {} : { proofKeyThumbprint: bound }),
+        ...(bound === undefined ? {} : { proofKeyThumbprint: bound, ...(options.connect === undefined ? {} : { connect: options.connect }) }),
       };
       return Effect.succeed([{ ...file, codes: [...file.codes, stored] }, { code, scopes: stored.scopes, expiresAt }] as const);
     });
@@ -259,7 +279,11 @@ const make = Effect.gen(function* () {
           scopes: grant.proofKeyThumbprint === undefined ? grant.scopes : knownScopes(grant.scopes).filter((scope) => PROOF_BOUND_SCOPES.includes(scope)),
           ...(grant.proofKeyThumbprint === undefined
             ? {}
-            : { proofKeyThumbprint: grant.proofKeyThumbprint, expiresAt: new Date(now + KEY_BOUND_SESSION_TTL_MS).toISOString() }),
+            : {
+                proofKeyThumbprint: grant.proofKeyThumbprint,
+                expiresAt: new Date(now + KEY_BOUND_SESSION_TTL_MS).toISOString(),
+                ...(grant.connect === undefined ? {} : { connect: grant.connect }),
+              }),
         }),
       );
     });
@@ -339,14 +363,31 @@ const make = Effect.gen(function* () {
     }));
   });
 
+  // Tells the sockets of sessions just removed, so they close.
+  const closeSockets = Effect.fnUntraced(function* (ids: ReadonlyArray<string>) {
+    for (const id of ids) {
+      for (const watcher of watchers.get(id) ?? []) yield* Deferred.succeed(watcher, undefined);
+      watchers.delete(id);
+    }
+  });
+
   const revoke = Effect.fn("AuthStore.revoke")(function* (id: string) {
     yield* update((file) =>
       file.sessions.some((session) => session.id === id)
         ? Effect.succeed([{ ...file, sessions: file.sessions.filter((session) => session.id !== id) }, undefined] as const)
         : Effect.fail(new AccessError({ reason: "unknown_session" })),
     );
-    for (const watcher of watchers.get(id) ?? []) yield* Deferred.succeed(watcher, undefined);
-    watchers.delete(id);
+    yield* closeSockets([id]);
+  });
+
+  const revokeMember = Effect.fn("AuthStore.revokeMember")(function* (input: { readonly ownerId: string; readonly memberId: string; readonly changedAt: number }) {
+    const ends = (connect: ConnectGrant | undefined) => connect !== undefined && connect.ownerId === input.ownerId && connect.memberId === input.memberId && connect.grantedAt <= input.changedAt;
+    const ended = yield* update((file) => {
+      const ending = file.sessions.filter((session) => ends(session.connect)).map((session) => session.id);
+      return Effect.succeed([{ ...file, sessions: file.sessions.filter((session) => !ends(session.connect)), codes: file.codes.filter((code) => !ends(code.connect)) }, ending] as const);
+    });
+    yield* closeSockets(ended);
+    return ended.length;
   });
 
   const revoked = (sessionId: string) =>
@@ -367,7 +408,7 @@ const make = Effect.gen(function* () {
       (watcher) => Effect.sync(() => void watchers.get(sessionId)?.delete(watcher)),
     );
 
-  return AuthStore.of({ createPairingCode, delegatePairingCode, pair, mintMcpToken, authenticate, consumeOnce, issueTicket, redeemTicket, list, revoke, revoked });
+  return AuthStore.of({ createPairingCode, delegatePairingCode, pair, mintMcpToken, authenticate, consumeOnce, issueTicket, redeemTicket, list, revoke, revokeMember, revoked });
 });
 
 export const layer = Layer.effect(AuthStore, make);

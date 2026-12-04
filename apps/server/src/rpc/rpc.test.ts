@@ -87,8 +87,9 @@ test("a session holding reviews:configure and the read scopes may call the five 
   const allowedWith = (scopes: ReadonlyArray<AuthScope>) => Object.entries(RPC_SCOPES).filter(([, needs]) => needs.every((scope) => scopes.includes(scope))).map(([method]) => method);
   const allowed = allowedWith(["history:read", "runners:read", "reviews:configure"]);
   assert.deepEqual(allowed.toSorted(), [...allowedWith(MCP_SCOPES), ...CONFIGURE_METHODS].toSorted());
-  // Whether the relay may check GitHub access stays with access:write, out of a Connect admin's reach.
-  for (const method of ["connect.githubAccess", "connect.setGitHubAccess"]) assert.ok(method in RPC_SCOPES && !allowed.includes(method), method);
+  // Whether the relay may check GitHub access, and the bounds on what it grants, stay with
+  // access:write, out of a Connect admin's reach.
+  for (const method of ["connect.githubAccess", "connect.setGitHubAccess", "connect.policy", "connect.setPolicy"]) assert.ok(method in RPC_SCOPES && !allowed.includes(method), method);
 });
 
 test("reviews:configure gets past the server's scope check for the five, and a full session paired before it keeps them", async () => {

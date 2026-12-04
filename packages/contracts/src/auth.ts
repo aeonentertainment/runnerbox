@@ -1,5 +1,6 @@
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
+import type { ConnectRole } from "./connectOwner.ts";
 
 // What a session may do. Reading history and runners is separate from managing who has access,
 // from running agent turns, from starting a container the agent can run commands in, from
@@ -8,9 +9,12 @@ export const AuthScope = Schema.Literals(["history:read", "runners:read", "acces
 export type AuthScope = typeof AuthScope.Type;
 
 export const ALL_SCOPES: ReadonlyArray<AuthScope> = ["history:read", "runners:read", "access:write", "threads:operate", "threads:reproduce", "changes:approve", "reviews:configure"];
-// What an outside agent and a Connect session get: everything it can read, nothing that changes
+// What an outside agent and a Connect member get: everything it can read, nothing that changes
 // access or spends the environment's Claude subscription.
 export const MCP_SCOPES: ReadonlyArray<AuthScope> = ["history:read", "runners:read"];
+// What a Connect session gets for its role, from the machine's own table, never from the relay. An
+// admin also changes review settings and memory; the admin set is the most any Connect session holds.
+export const CONNECT_ROLE_SCOPES: Readonly<Record<ConnectRole, ReadonlyArray<AuthScope>>> = { member: MCP_SCOPES, admin: [...MCP_SCOPES, "reviews:configure"] };
 // A client session paired by address or SSH with `access:write` holds these too, whatever it was
 // paired with: they were added after such sessions were given everything the server offered.
 export const WIDENED_BY_ACCESS_WRITE: ReadonlyArray<AuthScope> = ["threads:operate", "threads:reproduce", "changes:approve", "reviews:configure"];

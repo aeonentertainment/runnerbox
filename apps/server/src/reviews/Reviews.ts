@@ -10,6 +10,8 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import { type Session, viaConnect } from "../auth/AuthStore.ts";
+import * as CloudLink from "../cloud/CloudLink.ts";
 import { writeFileAtomic } from "../config/atomicWrite.ts";
 import * as ServerPaths from "../config/ServerPaths.ts";
 import * as GitHub from "../github/GitHub.ts";
@@ -56,7 +58,8 @@ export class Reviews extends Context.Service<
   {
     // `may` is what the asking session may do, which every view says back.
     readonly status: (may: May) => Effect.Effect<ReviewsView, ReviewError>;
-    readonly setRepo: (repo: string, review: boolean, may: May) => Effect.Effect<ReviewsView, ReviewError>;
+    // Through Connect, `caller` may turn on only a repository whose account the owner approved for it.
+    readonly setRepo: (repo: string, review: boolean, may: May, caller: Pick<Session, "proofKeyThumbprint">) => Effect.Effect<ReviewsView, ReviewError>;
     // Whether a repository's finished reviews are posted on their pull requests. Only one with reviews on can be.
     readonly setPost: (repo: string, post: boolean, may: May) => Effect.Effect<ReviewsView, ReviewError>;
     readonly setModel: (model: string, may: May) => Effect.Effect<ReviewsView, ReviewError>;
@@ -87,6 +90,7 @@ const make = Effect.gen(function* () {
   const reach = github.reach.pipe(Effect.mapError(withoutGitHub));
   const store = yield* ReviewStore.ReviewStore;
   const checks = yield* PullChecks.PullChecks;
+  const cloud = yield* CloudLink.CloudLink;
   const reader = createGitHubReader(apiBase);
   const path = join(serverDir, "reviews.json");
   const unreadable = () => new ReviewError({ reason: "unreadable" });
@@ -181,7 +185,14 @@ const make = Effect.gen(function* () {
     };
   });
 
-  const setRepo = Effect.fn("Reviews.setRepo")(function* (repo: string, review: boolean, may: May) {
+  const setRepo = Effect.fn("Reviews.setRepo")(function* (repo: string, review: boolean, may: May, caller: Pick<Session, "proofKeyThumbprint">) {
+    // A relay that mints admin sessions can't widen what's reviewed past the accounts the owner
+    // approved. Turning one off, like the other settings, reaches only what's already on.
+    if (review && viaConnect(caller)) {
+      const { githubAccounts } = yield* cloud.policy.pipe(Effect.mapError(unreadable));
+      const account = repo.split("/")[0]?.toLowerCase();
+      if (!githubAccounts.some((login) => login.toLowerCase() === account)) return yield* new ReviewError({ reason: "account_not_approved" });
+    }
     const reached = yield* reach;
     if (reached === null) return yield* new ReviewError({ reason: "not_connected" });
     // Only a repository the App is installed on can be turned on. Any can be turned off. When

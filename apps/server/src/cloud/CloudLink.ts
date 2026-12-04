@@ -1,7 +1,22 @@
 import { join } from "node:path";
 import { boundedLifetime, signJwt, verifyJwt } from "@runnerbox/connect/jwt";
 import { relayClient } from "@runnerbox/connect/relay";
-import { CONNECT_TYP, environmentAudience, HealthRequestPayload, MCP_SCOPES, MintRequestPayload } from "@runnerbox/contracts";
+import {
+  cloudUserIsOwner,
+  CONNECT_ROLE_SCOPES,
+  CONNECT_TYP,
+  ConnectPolicy,
+  type ConnectPolicyView,
+  environmentAudience,
+  HealthRequestPayload,
+  MintRequestPayload,
+  OrgId,
+  type OrgOwner,
+  Owner,
+  ownerOrPersonal,
+  RevokeProofPayload,
+  UserId,
+} from "@runnerbox/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -14,10 +29,11 @@ import { writeFileAtomic } from "../config/atomicWrite.ts";
 import * as ServerPaths from "../config/ServerPaths.ts";
 import * as EnvironmentIdentity from "../environment/EnvironmentIdentity.ts";
 
-// This environment's link to a Runnerbox Connect relay. The environment holds its own signing
-// key; the relay knows only the public half. The relay may ask for a credential for the linked
-// user, and the environment checks every such request before minting a one-time code that only
-// the requesting client's key can redeem, and that buys reading, nothing more.
+// This environment's link to a Runnerbox Connect relay, for one owner: a person, or an
+// organization whose members the relay vouches for. The environment holds its own signing key; the
+// relay knows only the public half. The relay may ask for a credential for a member, and the
+// environment checks every such request before minting a one-time code that only the requesting
+// client's key can redeem, granting the scopes its own table gives the role, nothing more.
 
 export class CloudLinkError extends Schema.TaggedError<CloudLinkError>()("CloudLinkError", {
   operation: Schema.Literals(["read", "write", "key", "relay"]),
@@ -36,18 +52,22 @@ export class NotLinked extends Schema.TaggedError<NotLinked>()("NotLinked", {}) 
   }
 }
 
+const RelayRequest = Schema.Literals(["mint", "health", "revoke"]);
+
 export class ConnectProofRejected extends Schema.TaggedError<ConnectProofRejected>()("ConnectProofRejected", {
-  request: Schema.Literals(["mint", "health"]),
+  request: RelayRequest,
 }) {}
 
 export class ConnectProofReplayed extends Schema.TaggedError<ConnectProofReplayed>()("ConnectProofReplayed", {
-  request: Schema.Literals(["mint", "health"]),
+  request: RelayRequest,
 }) {}
 
 export const LinkState = Schema.Struct({
   relayUrl: Schema.String,
   relayIssuer: Schema.String,
   relayPublicKey: Schema.String,
+  // The owner's ID, kept for a server a release older, which reads only this. For an organization
+  // that server then refuses every mint, since no member's ID is the organization's.
   cloudUserId: Schema.String,
   httpBaseUrl: Schema.String,
   // Optional so links made before recovery existed still read; they register once they have it.
@@ -61,29 +81,59 @@ export const LinkState = Schema.Struct({
   // which sends it the signed-in user's GitHub token: for event delivery, and later bot passes.
   // Absent means no, so a link made before it existed, or a file a server without it rewrote, is off.
   relayChecksGitHubAccess: Schema.optionalKey(Schema.Boolean),
-});
+  // Who the link is for, and the member who made it. A link made before owners has neither.
+  owner: Schema.optionalKey(Owner),
+  linkedBy: Schema.optionalKey(UserId),
+}).check(cloudUserIsOwner);
 export type LinkState = typeof LinkState.Type;
 const decodeState = Schema.decodeUnknownEffect(Schema.fromJsonString(LinkState));
 const decodeMintRequest = Schema.decodeUnknownEffect(MintRequestPayload);
 const decodeHealthRequest = Schema.decodeUnknownEffect(HealthRequestPayload);
+const decodeRevokeRequest = Schema.decodeUnknownEffect(RevokeProofPayload);
+const isOrgId = Schema.is(OrgId);
+const isUserId = Schema.is(UserId);
+
+// The link's owner. A server a release older drops `owner` when it rewrites the file, so without it
+// the ID says which: Clerk gives organizations and users IDs of their own prefixes.
+export const ownerOf = (state: LinkState): Owner => state.owner ?? (isOrgId(state.cloudUserId) ? { kind: "org", id: state.cloudUserId } : { kind: "user", id: state.cloudUserId });
+const sameOwner = (a: Owner, b: Owner) => a.kind === b.kind && a.id === b.id;
+
+// The owner's bounds on Connect sessions live in a file of their own, which a server a release
+// older never reads or rewrites, so they can't be dropped along the way. They hold only for the
+// link made at `linkedAt`: a new link starts with none.
+const PolicyFile = Schema.Struct({ v: Schema.Literal(1), linkedAt: Schema.String, ...ConnectPolicy.fields });
+const decodePolicy = Schema.decodeUnknownEffect(Schema.fromJsonString(PolicyFile));
+const NO_POLICY: ConnectPolicy = { membersOnly: false, githubAccounts: [] };
 
 // A Connect credential must be redeemed at once; the client is waiting on the relay's answer.
 const CREDENTIAL_TTL_MS = 2 * 60_000;
 const LINK_PROOF_SECONDS = 120;
 
-type LinkInput = { readonly relayUrl: string; readonly accessToken: string; readonly tunnelPort: number; readonly relayChecksGitHubAccess?: boolean };
+// `owner` is an organization to link for; without it, the signed-in person.
+type LinkInput = {
+  readonly relayUrl: string;
+  readonly accessToken: string;
+  readonly tunnelPort: number;
+  readonly relayChecksGitHubAccess?: boolean;
+  readonly owner?: OrgOwner;
+  readonly policy?: ConnectPolicy;
+};
 
 export class CloudLink extends Context.Service<
   CloudLink,
   {
     readonly state: Effect.Effect<LinkState | null, CloudLinkError>;
-    // A new link starts with the relay's GitHub access check off unless `relayChecksGitHubAccess` says otherwise.
+    // A new link starts with the relay's GitHub access check off unless `relayChecksGitHubAccess`
+    // says otherwise, and with `policy` or none.
     readonly link: (input: LinkInput) => Effect.Effect<LinkState, CloudLinkError>;
     readonly unlink: Effect.Effect<void, CloudLinkError | NotLinked>;
     // Turns the owner's consent to the relay's GitHub access check on or off, for the current link.
     readonly setRelayChecksGitHubAccess: (allowed: boolean) => Effect.Effect<LinkState, CloudLinkError | NotLinked>;
-    // Asks the relay to send an alert wherever the linked user connected, such as Slack. Signed with
-    // the environment's key, so it needs no sign-in. False when the relay didn't send it.
+    // The owner's bounds on Connect sessions for the current link; none when not linked.
+    readonly policy: Effect.Effect<ConnectPolicyView, CloudLinkError>;
+    readonly setPolicy: (policy: ConnectPolicy) => Effect.Effect<ConnectPolicyView, CloudLinkError | NotLinked>;
+    // Asks the relay to send an alert wherever the linked owner connected, such as Slack. Signed
+    // with the environment's key, so it needs no sign-in. False when the relay didn't send it.
     readonly notify: (alert: { readonly kind: string; readonly title: string }) => Effect.Effect<boolean, CloudLinkError | NotLinked>;
     // Tells the relay this host can replace its tunnel, and whether the relay reclaimed it.
     readonly registerRecovery: Effect.Effect<{ readonly tunnelReleased: boolean }, CloudLinkError | NotLinked>;
@@ -91,6 +141,9 @@ export class CloudLink extends Context.Service<
     readonly replaceTunnel: Effect.Effect<LinkState, CloudLinkError | NotLinked>;
     readonly mint: (proof: string) => Effect.Effect<{ credential: string; expiresAt: string; proof: string }, CloudLinkError | NotLinked | ConnectProofRejected | ConnectProofReplayed>;
     readonly health: (proof: string) => Effect.Effect<{ checkedAt: string; descriptor: EnvironmentIdentity.EnvironmentIdentity["Service"]["descriptor"]; proof: string }, CloudLinkError | NotLinked | ConnectProofRejected | ConnectProofReplayed>;
+    // Ends a member's sessions through this link, as the relay asks when they leave the
+    // organization or change role.
+    readonly revoke: (proof: string) => Effect.Effect<{ revoked: number }, CloudLinkError | NotLinked | ConnectProofRejected | ConnectProofReplayed>;
   }
 >()("runnerbox/server/CloudLink") {}
 
@@ -100,10 +153,12 @@ const make = Effect.gen(function* () {
   const { descriptor, key } = yield* EnvironmentIdentity.EnvironmentIdentity;
   const auth = yield* AuthStore.AuthStore;
   const statePath = join(serverDir, "connect.json");
+  const policyPath = join(serverDir, "connect-policy.json");
   const audience = environmentAudience(descriptor.environmentId);
   const promise = <A>(operation: CloudLinkError["operation"], run: () => Promise<A>) =>
     Effect.tryPromise({ try: run, catch: (cause) => new CloudLinkError({ operation, cause }) });
   const seconds = Clock.currentTimeMillis.pipe(Effect.map((ms) => Math.floor(ms / 1000)));
+  const writeError = Effect.mapError((cause: unknown) => new CloudLinkError({ operation: "write", cause }));
 
   // A missing file reads as empty: not linked yet.
   const readOrEmpty = (path: string) =>
@@ -116,6 +171,16 @@ const make = Effect.gen(function* () {
 
   const linked = state.pipe(Effect.flatMap((current) => (current === null ? Effect.fail(new NotLinked()) : Effect.succeed(current))));
 
+  // A file that can't be read fails the read, so nothing is granted past bounds it can't see.
+  const policyOf = (current: LinkState) =>
+    readOrEmpty(policyPath).pipe(
+      Effect.flatMap((text) => (text === "" ? Effect.succeed(null) : decodePolicy(text))),
+      Effect.map((file): ConnectPolicy => (file === null || file.linkedAt !== current.linkedAt ? NO_POLICY : { membersOnly: file.membersOnly, githubAccounts: file.githubAccounts })),
+      Effect.mapError((cause) => new CloudLinkError({ operation: "read", cause })),
+    );
+  const viewOf = (current: LinkState, policy: ConnectPolicy): ConnectPolicyView => ({ relayUrl: current.relayUrl, owner: ownerOf(current), ...policy });
+  const writePolicy = (current: LinkState, policy: ConnectPolicy) => writeFileAtomic(fs, policyPath, JSON.stringify({ v: 1, linkedAt: current.linkedAt, ...policy }, null, 2)).pipe(writeError);
+
   // Changes the stored link from what's on disk now, one change at a time, so a tunnel replaced
   // while the owner changes a setting keeps both.
   const writing = yield* Semaphore.make(1);
@@ -123,18 +188,31 @@ const make = Effect.gen(function* () {
     writing.withPermits(1)(
       Effect.gen(function* () {
         const next = change(yield* linked);
-        yield* writeFileAtomic(fs, statePath, JSON.stringify(next, null, 2)).pipe(Effect.mapError((cause) => new CloudLinkError({ operation: "write", cause })));
+        yield* writeFileAtomic(fs, statePath, JSON.stringify(next, null, 2)).pipe(writeError);
         return next;
       }),
     );
+
+  // Signed with the environment's key, so it needs no sign-in.
+  const signUnlink = Effect.fnUntraced(function* (relayIssuer: string) {
+    const now = yield* seconds;
+    return yield* promise("key", () =>
+      signJwt({
+        privateKey: key.privateKey,
+        typ: CONNECT_TYP.unlinkProof,
+        payload: { iss: audience, aud: relayIssuer, sub: descriptor.environmentId, jti: crypto.randomUUID(), iat: now, exp: now + LINK_PROOF_SECONDS, environmentId: descriptor.environmentId },
+      }),
+    );
+  });
 
   const link = Effect.fn("CloudLink.link")(function* (input: LinkInput) {
     const relay = relayClient(input.relayUrl);
     const { publicKey, privateKey } = key;
     const { relayIssuer } = yield* promise("relay", () => relay.config());
-    const { challenge } = yield* promise("relay", () => relay.linkChallenge(input.accessToken));
+    const { challenge } = yield* promise("relay", () => relay.linkChallenge(input.accessToken, input.owner));
     const now = yield* seconds;
-    // The tunnel points only at the loopback listener that serves Connect alone.
+    // The tunnel points only at the loopback listener that serves Connect alone. The machine signs
+    // the owner it means to join, so the relay can't link it to another.
     const proof = yield* promise("key", () =>
       signJwt({
         privateKey,
@@ -151,6 +229,7 @@ const make = Effect.gen(function* () {
           environmentPublicKey: publicKey,
           descriptor,
           origin: { localHttpHost: "127.0.0.1", localHttpPort: input.tunnelPort },
+          ...(input.owner === undefined ? {} : { owner: input.owner }),
         },
       }),
     );
@@ -158,31 +237,31 @@ const make = Effect.gen(function* () {
     if (response.environmentId !== descriptor.environmentId || response.relayIssuer !== relayIssuer) {
       return yield* new CloudLinkError({ operation: "relay", cause: new Error("The relay answered for another environment.") });
     }
+    // A link for another owner than the one asked for is undone and never kept: a relay older than
+    // owners links an organization's request to the person instead.
+    const linkedFor = ownerOrPersonal(response.owner, response.cloudUserId);
+    if (input.owner === undefined ? linkedFor.kind !== "user" : !sameOwner(linkedFor, input.owner)) {
+      const undo = yield* signUnlink(relayIssuer);
+      yield* promise("relay", () => relay.unlink(undo)).pipe(Effect.ignore);
+      return yield* new CloudLinkError({ operation: "relay", cause: new Error("it linked this machine to another owner than the one asked for, so the link was undone.") });
+    }
     // A new link never carries over the consent given for an earlier one.
     const next = { ...response, relayUrl: input.relayUrl, tunnelPort: input.tunnelPort, linkedAt: new Date(now * 1000).toISOString(), ...(input.relayChecksGitHubAccess === true ? { relayChecksGitHubAccess: true } : {}) };
     const { environmentId: _id, ...stored } = next;
     yield* fs.makeDirectory(serverDir, { recursive: true, mode: 0o700 }).pipe(
       Effect.andThen(writeFileAtomic(fs, statePath, JSON.stringify(stored, null, 2))),
-      Effect.mapError((cause) => new CloudLinkError({ operation: "write", cause })),
+      Effect.andThen(writePolicy(stored, input.policy ?? NO_POLICY)),
+      writeError,
     );
     return stored;
   });
 
-  // Signed with the environment's key, so it needs no sign-in. Local state goes only once the
-  // relay has agreed, so a failed attempt can be retried.
+  // Local state goes only once the relay has agreed, so a failed attempt can be retried.
   const unlink = Effect.gen(function* () {
     const current = yield* linked;
-    const { privateKey } = key;
-    const now = yield* seconds;
-    const proof = yield* promise("key", () =>
-      signJwt({
-        privateKey,
-        typ: CONNECT_TYP.unlinkProof,
-        payload: { iss: audience, aud: current.relayIssuer, sub: descriptor.environmentId, jti: crypto.randomUUID(), iat: now, exp: now + LINK_PROOF_SECONDS, environmentId: descriptor.environmentId },
-      }),
-    );
+    const proof = yield* signUnlink(current.relayIssuer);
     yield* promise("relay", () => relayClient(current.relayUrl).unlink(proof));
-    yield* fs.remove(statePath).pipe(Effect.mapError((cause) => new CloudLinkError({ operation: "write", cause })));
+    yield* fs.remove(statePath).pipe(Effect.andThen(fs.remove(policyPath, { force: true })), writeError);
   }).pipe(Effect.withSpan("CloudLink.unlink"));
 
   const notify = Effect.fn("CloudLink.notify")(function* (alert: { readonly kind: string; readonly title: string }) {
@@ -192,7 +271,7 @@ const make = Effect.gen(function* () {
       signJwt({
         privateKey: key.privateKey,
         typ: CONNECT_TYP.notify,
-        payload: { iss: audience, aud: current.relayIssuer, sub: descriptor.environmentId, jti: crypto.randomUUID(), iat: now, exp: now + LINK_PROOF_SECONDS, environmentId: descriptor.environmentId, cloudUserId: current.cloudUserId, alert: { kind: alert.kind, title: alert.title.slice(0, 300) } },
+        payload: { iss: audience, aud: current.relayIssuer, sub: descriptor.environmentId, jti: crypto.randomUUID(), iat: now, exp: now + LINK_PROOF_SECONDS, environmentId: descriptor.environmentId, cloudUserId: current.cloudUserId, owner: ownerOf(current), alert: { kind: alert.kind, title: alert.title.slice(0, 300) } },
       }),
     );
     return (yield* promise("relay", () => relayClient(current.relayUrl).notify(proof))).sent;
@@ -214,6 +293,7 @@ const make = Effect.gen(function* () {
           exp: now + LINK_PROOF_SECONDS,
           environmentId: descriptor.environmentId,
           cloudUserId: current.cloudUserId,
+          owner: ownerOf(current),
           tunnelId: current.tunnelId ?? null,
           origin: { localHttpHost: "127.0.0.1", localHttpPort: current.tunnelPort },
         },
@@ -238,13 +318,30 @@ const make = Effect.gen(function* () {
     return yield* rewrite(({ relayChecksGitHubAccess: _was, ...rest }) => (allowed ? { ...rest, relayChecksGitHubAccess: true } : rest));
   });
 
+  const policy = Effect.gen(function* () {
+    const current = yield* state;
+    if (current === null) return { relayUrl: null, owner: null, ...NO_POLICY };
+    return viewOf(current, yield* policyOf(current));
+  });
+
+  const setPolicy = Effect.fn("CloudLink.setPolicy")(function* (next: ConnectPolicy) {
+    return yield* writing.withPermits(1)(
+      Effect.gen(function* () {
+        const current = yield* linked;
+        yield* writePolicy(current, next);
+        return viewOf(current, next);
+      }),
+    );
+  });
+
   // Checks a relay request: signed by the relay this environment linked to, for this environment
-  // and its linked user, current, short-lived, and never seen before.
-  const verifyRelayRequest = Effect.fnUntraced(function* <A extends { sub: string; jti: string; iat: number; exp: number; environmentId: string; nonce: string }>(
-    request: "mint" | "health",
+  // and an owner `authorized` accepts, current, short-lived, and never seen before.
+  const verifyRelayRequest = Effect.fnUntraced(function* <A extends { sub: string; jti: string; iat: number; exp: number; environmentId: string; nonce?: string }>(
+    request: typeof RelayRequest.Type,
     proof: string,
     typ: string,
     decode: (payload: unknown) => Effect.Effect<A, unknown>,
+    authorized: (payload: A, owner: Owner) => boolean,
   ) {
     const current = yield* linked;
     const now = yield* Clock.currentTimeMillis;
@@ -254,56 +351,67 @@ const make = Effect.gen(function* () {
       Effect.flatMap(decode),
       Effect.mapError(() => new ConnectProofRejected({ request })),
     );
-    if (payload.environmentId !== descriptor.environmentId || payload.sub !== current.cloudUserId || !boundedLifetime(payload, now)) {
+    if (payload.environmentId !== descriptor.environmentId || !authorized(payload, ownerOf(current)) || !boundedLifetime(payload, now)) {
       return yield* new ConnectProofRejected({ request });
     }
     const expiresAt = payload.exp * 1000;
     const fresh =
       (yield* auth.consumeOnce(`relay-jti:${payload.jti}`, expiresAt).pipe(Effect.orElseSucceed(() => false))) &&
-      (yield* auth.consumeOnce(`relay-nonce:${payload.nonce}`, expiresAt).pipe(Effect.orElseSucceed(() => false)));
+      (payload.nonce === undefined || (yield* auth.consumeOnce(`relay-nonce:${payload.nonce}`, expiresAt).pipe(Effect.orElseSucceed(() => false))));
     if (!fresh) return yield* new ConnectProofReplayed({ request });
     return { current, payload, now };
   });
 
+  // The relay vouches that `sub` is a member of an organization owner, which the machine can't
+  // check itself. For a person's own link, `sub` is that person and the owner is left out.
   const mint = Effect.fn("CloudLink.mint")(function* (proof: string) {
-    const { current, payload, now } = yield* verifyRelayRequest("mint", proof, CONNECT_TYP.mintRequest, decodeMintRequest);
+    const { current, payload, now } = yield* verifyRelayRequest("mint", proof, CONNECT_TYP.mintRequest, decodeMintRequest, (request, owner) => sameOwner(ownerOrPersonal(request.owner, request.sub), owner) && (owner.kind === "user" || isUserId(request.sub)));
     if (payload.cnf.jkt !== payload.clientProofKeyThumbprint || payload.scope.length !== 1 || payload.scope[0] !== "environment:connect") {
       return yield* new ConnectProofRejected({ request: "mint" });
     }
+    // The role decides only which row of this machine's table applies, and members-only caps it.
+    const { membersOnly } = yield* policyOf(current);
+    const role = membersOnly ? "member" : payload.role;
+    const owner = ownerOf(current);
+    const iat = Math.floor(now / 1000);
     const code = yield* auth
-      .createPairingCode(MCP_SCOPES, { proofKeyThumbprint: payload.clientProofKeyThumbprint, ttlMs: CREDENTIAL_TTL_MS })
-      .pipe(Effect.mapError((cause) => new CloudLinkError({ operation: "write", cause })));
+      .createPairingCode(CONNECT_ROLE_SCOPES[role], { proofKeyThumbprint: payload.clientProofKeyThumbprint, ttlMs: CREDENTIAL_TTL_MS, connect: { ownerId: owner.id, memberId: payload.sub, role, grantedAt: iat } })
+      .pipe(writeError);
     const exp = Math.floor(Date.parse(code.expiresAt) / 1000);
-    const { privateKey } = key;
     const signed = yield* promise("key", () =>
       signJwt({
-        privateKey,
+        privateKey: key.privateKey,
         typ: CONNECT_TYP.mintResponse,
         payload: {
           iss: audience,
           aud: current.relayIssuer,
           sub: descriptor.environmentId,
           jti: crypto.randomUUID(),
-          iat: Math.floor(now / 1000),
+          iat,
           exp,
           environmentId: descriptor.environmentId,
           clientProofKeyThumbprint: payload.clientProofKeyThumbprint,
           requestNonce: payload.nonce,
           credential: code.code,
+          // What was granted, so the relay sees when the machine granted less than it asked.
+          memberId: payload.sub,
+          ...(owner.kind === "org" ? { owner } : {}),
+          role,
+          scopes: code.scopes,
         },
       }),
     );
     return { credential: code.code, expiresAt: new Date(exp * 1000).toISOString(), proof: signed };
   });
 
+  // The relay checks status for the owner, so `sub` is the owner's ID.
   const health = Effect.fn("CloudLink.health")(function* (proof: string) {
-    const { current, payload, now } = yield* verifyRelayRequest("health", proof, CONNECT_TYP.healthRequest, decodeHealthRequest);
+    const { current, payload, now } = yield* verifyRelayRequest("health", proof, CONNECT_TYP.healthRequest, decodeHealthRequest, (request, owner) => request.sub === owner.id);
     if (payload.scope.length !== 1 || payload.scope[0] !== "environment:status") return yield* new ConnectProofRejected({ request: "health" });
     const checkedAt = new Date(now).toISOString();
-    const { privateKey } = key;
     const signed = yield* promise("key", () =>
       signJwt({
-        privateKey,
+        privateKey: key.privateKey,
         typ: CONNECT_TYP.healthResponse,
         payload: { iss: audience, aud: current.relayIssuer, sub: descriptor.environmentId, jti: crypto.randomUUID(), iat: Math.floor(now / 1000), exp: Math.floor(now / 1000) + 60, environmentId: descriptor.environmentId, requestNonce: payload.nonce, checkedAt },
       }),
@@ -311,7 +419,15 @@ const make = Effect.gen(function* () {
     return { checkedAt, descriptor, proof: signed };
   });
 
-  return CloudLink.of({ state, link, unlink, setRelayChecksGitHubAccess, notify, registerRecovery, replaceTunnel, mint, health });
+  // Only removes: it ends sessions granted at or before `changedAt`, so a late or repeated revoke
+  // can't end one minted after the change, at the role it left.
+  const revoke = Effect.fn("CloudLink.revoke")(function* (proof: string) {
+    const { payload } = yield* verifyRelayRequest("revoke", proof, CONNECT_TYP.revoke, decodeRevokeRequest, (request, owner) => sameOwner(request.owner, owner) && isUserId(request.sub));
+    const revoked = yield* auth.revokeMember({ ownerId: payload.owner.id, memberId: payload.sub, changedAt: payload.changedAt }).pipe(writeError);
+    return { revoked };
+  });
+
+  return CloudLink.of({ state, link, unlink, setRelayChecksGitHubAccess, policy, setPolicy, notify, registerRecovery, replaceTunnel, mint, health, revoke });
 });
 
 export const layer = Layer.effect(CloudLink, make);
