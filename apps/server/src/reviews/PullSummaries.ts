@@ -18,28 +18,36 @@ import { repoDirectory } from "./repoDirectory.ts";
 // is kept, so one whose answer was lost, to a restart or a dropped connection, is looked for before
 // another is made. Like the reviews, a record stays after its pull request closes: nothing removes
 // either yet.
+// The version is read first, alone. A record from a newer server is left as it is and read as
+// `newer`: this one can't tell who holds that pull request's summary. One that can't be read at all
+// is read as missing and rebuilt from the kept reviews, which may have been pruned past the summary,
+// so it can cost one extra summary.
 
 // Findings remembered per pull request; past this the oldest are forgotten, which costs a repeat.
 export const INLINE_KEPT = 500;
 
+const VERSION = 1;
 const Holder = Schema.Struct({ by: Schema.Literals(["bot", "owner"]), id: Schema.Int, url: Schema.String });
 const SummaryFile = Schema.Struct({
-  v: Schema.Literal(1),
+  v: Schema.Literal(VERSION),
   holder: Schema.NullOr(Holder),
   // When the request for the App's new summary was sent, and the review it was for.
   making: Schema.NullOr(Schema.Struct({ since: Schema.String, review: Schema.String })),
   inline: Schema.Array(Schema.String),
 });
 const decodeFile = Schema.decodeUnknownEffect(Schema.fromJsonString(SummaryFile));
+const decodeVersion = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ v: Schema.Number })));
 export type Summary = Omit<typeof SummaryFile.Type, "v">;
 export type SummaryHolder = typeof Holder.Type;
+export type Read = { readonly kind: "summary"; readonly summary: Summary } | { readonly kind: "missing" } | { readonly kind: "newer" };
 
 export class PullSummaries extends Context.Service<
   PullSummaries,
   {
-    // The pull request's record, or null when none was written or the one written can't be read
-    // as a record, which the next `set` replaces.
-    readonly get: (repo: string, number: number) => Effect.Effect<Summary | null, ReviewError>;
+    // The pull request's record; `missing` when none was written or the one written can't be read
+    // as a record, which the next `set` replaces; `newer` when a newer server wrote it, which is
+    // never to be replaced by this one.
+    readonly get: (repo: string, number: number) => Effect.Effect<Read, ReviewError>;
     readonly set: (repo: string, number: number, summary: Summary) => Effect.Effect<void, ReviewError>;
   }
 >()("runnerbox/server/reviews/PullSummaries") {}
@@ -58,17 +66,20 @@ const make = Effect.gen(function* () {
         Effect.catchTag("PlatformError", (error) => (error.reason._tag === "NotFound" ? Effect.succeed(Option.none<string>()) : Effect.fail(error))),
         Effect.mapError(unreadable),
       );
-      if (Option.isNone(text)) return null;
+      const missing: Read = { kind: "missing" };
+      if (Option.isNone(text)) return missing;
+      const version = decodeVersion(text.value);
+      if (Option.isSome(version) && version.value.v > VERSION) return { kind: "newer" } satisfies Read;
       return yield* decodeFile(text.value).pipe(
-        Effect.map(({ holder, making, inline }): Summary | null => ({ holder, making, inline })),
-        Effect.orElseSucceed(() => null),
+        Effect.map(({ holder, making, inline }): Read => ({ kind: "summary", summary: { holder, making, inline } })),
+        Effect.orElseSucceed(() => missing),
       );
     });
 
   const set = (repo: string, number: number, summary: Summary) =>
     Effect.gen(function* () {
       const dir = yield* dirOf(repo);
-      const record = { v: 1, ...summary, inline: summary.inline.slice(-INLINE_KEPT) };
+      const record = { v: VERSION, ...summary, inline: summary.inline.slice(-INLINE_KEPT) };
       yield* fs.makeDirectory(dir, { recursive: true, mode: 0o700 }).pipe(
         Effect.andThen(writeFileAtomic(fs, join(dir, `${number}.json`), `${JSON.stringify(record)}\n`)),
         Effect.mapError(unreadable),

@@ -67,6 +67,12 @@ const EXCERPT_LINES = 40;
 // looked for among comments made from this long before its request was sent to this long after the
 // request's own timeout.
 const CLOCK_SLACK_MS = 60_000;
+// A summary whose answer was lost is looked for at the next review within a week of its request,
+// through at most this many pages of 100 comments. Past either it's given up for good and a new
+// summary is made, leaving the lost one, if it was made, as a second.
+const LOOK_FOR_LOST_MS = 7 * 24 * 60 * 60_000;
+const LOST_PAGES = 5;
+const PAGE_SIZE = 100;
 
 class ReviewFailed extends Schema.TaggedError<ReviewFailed>()("ReviewFailed", { why: Schema.String }) {}
 export type ToolRefused = { readonly message: string };
@@ -169,6 +175,7 @@ const make = Effect.gen(function* () {
 
   const COULD_NOT_POST_INLINE = "This review's comments on the changed lines couldn't be posted. The next review tries again.";
   const WAITS_FOR_RELAY = "Not posted yet: the summary on this pull request is the App's, and the linked relay gave no bot pass. It's posted as the App once one comes, or under the owner's name if the relay's GitHub access is turned off.";
+  const NEWER_RECORD = "Not posted: this machine's record of the pull request's summary was written by a newer RunnerBox, so this one can't tell which comment is the summary and posts no comments. Update RunnerBox.";
   const POSTING_OFF = "Not posted: posting on GitHub was turned off for this repository while this review waited for a bot pass.";
   const oldRemains = (holder: "bot" | "owner") => `The earlier summary, ${holder === "bot" ? "posted as the App" : "under the owner's name"}, couldn't be deleted, so it's still on the pull request.`;
 
@@ -179,32 +186,42 @@ const make = Effect.gen(function* () {
   // The summary a lost request made, if it made one: a comment that GitHub says the App's bot user
   // wrote, made while that request could have been done, and that carries this machine's and that
   // review's marker. All three, since every machine on the App, and anyone with push access who asks
-  // the relay for a pass, writes as the same bot user, and anyone can write a marker. Fails when
-  // GitHub can't be asked.
+  // the relay for a pass, writes as the same bot user, and anyone can write a marker. Of several,
+  // the oldest: the request's own comment exists before anyone can have copied its marker.
+  // GitHub's `since` goes by when a comment last changed, so the window is checked here against when
+  // each was made. Its list is in the order comments were made, so the pages stop at the first
+  // comment made after the window. Fails when GitHub can't be asked.
   const lostSummary = (repo: string, number: number, ownerToken: string, making: NonNullable<PullSummaries.Summary["making"]>, held: PullSummaries.SummaryHolder | null) =>
     Effect.gen(function* () {
-      if (appLogin === null) return null;
       const sent = Date.parse(making.since);
+      if (appLogin === null || !((yield* Clock.currentTimeMillis) - sent <= LOOK_FOR_LOST_MS)) return null;
       const [from, to] = [sent - CLOCK_SLACK_MS, sent + GITHUB_REQUEST_TIMEOUT_MS + CLOCK_SLACK_MS];
-      const reply = yield* Effect.promise(() => githubRequest(config.apiBase, "GET", `repos/${repo}/issues/${number}/comments?since=${new Date(from).toISOString()}&per_page=100`, ownerToken));
-      const listed = reply.kind === "ok" ? decodeComments(reply.body) : Option.none();
-      if (Option.isNone(listed)) return yield* new ReviewFailed({ why: "Couldn't look for a summary GitHub may have made." });
       const marker = markerOf(making.review);
-      const made = listed.value.filter((each) => {
-        const at = Date.parse(each.created_at);
-        return each.user?.login === appLogin && each.user.type === "Bot" && at >= from && at <= to && (each.body ?? "").includes(marker) && each.id !== held?.id;
-      });
-      const newest = made.toSorted((a, b) => b.id - a.id)[0];
-      return newest === undefined ? null : ({ by: "bot", id: newest.id, url: newest.html_url } satisfies PullSummaries.SummaryHolder);
+      const made: Array<{ readonly id: number; readonly html_url: string }> = [];
+      for (let page = 1; page <= LOST_PAGES; page += 1) {
+        const reply = yield* Effect.promise(() => githubRequest(config.apiBase, "GET", `repos/${repo}/issues/${number}/comments?since=${new Date(from).toISOString()}&per_page=${PAGE_SIZE}&page=${page}`, ownerToken));
+        const listed = reply.kind === "ok" ? decodeComments(reply.body) : Option.none();
+        if (Option.isNone(listed)) return yield* new ReviewFailed({ why: "Couldn't look for a summary GitHub may have made." });
+        for (const each of listed.value) {
+          const at = Date.parse(each.created_at);
+          if (each.user?.login === appLogin && each.user.type === "Bot" && at >= from && at <= to && (each.body ?? "").includes(marker) && each.id !== held?.id) made.push(each);
+        }
+        if (listed.value.length < PAGE_SIZE || listed.value.some((each) => Date.parse(each.created_at) > to)) break;
+      }
+      const oldest = made.toSorted((a, b) => a.id - b.id)[0];
+      return oldest === undefined ? null : ({ by: "bot", id: oldest.id, url: oldest.html_url } satisfies PullSummaries.SummaryHolder);
     });
 
   // The pull request's summary record. Without one, as before it was kept or when it can't be read,
   // it's taken from the kept reviews: the newest one's comment, and the findings they left on lines.
   // A summary the App was making when its answer was lost is found first, and when that was a move
-  // from the owner's, the owner's is deleted once, as the move would have.
+  // from the owner's, the owner's is deleted once, as the move would have. `newer` when a newer
+  // server wrote the record, which this one can't read.
   const summaryOf = (repo: string, number: number, ownerToken: string) =>
     Effect.gen(function* () {
-      const known = yield* summaries.get(repo, number);
+      const read = yield* summaries.get(repo, number);
+      if (read.kind === "newer") return "newer" as const;
+      const known = read.kind === "summary" ? read.summary : null;
       if (known === null) {
         const kept = yield* store.list(repo, number);
         const last = kept.find((each) => each.comment !== undefined);
@@ -260,7 +277,10 @@ const make = Effect.gen(function* () {
     // anything it throws is a comment that couldn't be posted, not a review that failed.
     const text = yield* Effect.try(() => reviewComment(run.review));
     const bodyOf = (poster: Poster) => ({ body: poster.by === "bot" ? `${text}\n\n${markerOf(run.review.id)}` : text });
-    let record = yield* summaryOf(repo, number, ownerToken);
+    const found = yield* summaryOf(repo, number, ownerToken);
+    // The App may hold a summary this server can't see, so nothing is posted over or beside it.
+    if (found === "newer") return { commentProblem: NEWER_RECORD } satisfies Partial<Review>;
+    let record = found;
     const save = (change: Partial<PullSummaries.Summary>) =>
       Effect.suspend(() => {
         record = { ...record, ...change };
