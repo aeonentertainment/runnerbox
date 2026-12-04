@@ -43,10 +43,11 @@ export class CloudLinkError extends Schema.TaggedError<CloudLinkError>()("CloudL
   operation: Schema.Literals(["read", "write", "key", "relay"]),
   cause: Schema.Defect(),
 }) {
+  // A relay's refusal already says it's the relay's; anything else gets that said for it.
   override get message() {
-    return this.operation === "relay"
-      ? `The relay refused: ${this.cause instanceof Error ? this.cause.message : "unknown error"}`
-      : `Couldn't ${this.operation === "key" ? "load this environment's key" : `${this.operation} the Connect link`}.`;
+    if (this.operation !== "relay") return `Couldn't ${this.operation === "key" ? "load this environment's key" : `${this.operation} the Connect link`}.`;
+    if (this.cause instanceof RelayError) return this.cause.message;
+    return `The relay refused: ${this.cause instanceof Error ? this.cause.message : "unknown error"}`;
   }
 }
 

@@ -6,16 +6,20 @@ export const fakeIdentity = (users: Record<string, string>, browserUsers: Record
   verify: async (token) => (users[token] ? { userId: users[token], via: "oauth" } : browserUsers[token] ? { userId: browserUsers[token], via: "browser" } : null),
 });
 
-// Cloudflare, as a table of tunnels and a record of what was asked. Every hostname routes to
-// `target`, the local server. Tests set a tunnel's status and age, can make the next list
-// rate-limited, can make the next `failProvisions` provisions or `failReleases` releases fail, and
-// can run something just before a release or the sweep's final status check. Releasing what's
-// already gone succeeds, as Cloudflare's 404 does.
+// Cloudflare, as tables of tunnels and DNS records and a record of what was asked. Every hostname
+// routes to `target`, the local server. Tests set a tunnel's status and age, can make the next
+// list rate-limited, can make the next `failProvisions` provisions or `failReleases` releases fail,
+// and can run something as provisioning starts, just after it made a tunnel, just before a release,
+// or before the sweep's final status check. Releasing what's already gone succeeds, as Cloudflare's
+// 404 does.
 export function fakeTunnels(target: () => string) {
   const calls: string[] = [];
   const tunnels = new Map<string, TunnelStatus>();
+  const records = new Set<string>();
   let next = 0;
   const hooks: {
+    beforeProvision?: (() => Promise<void>) | undefined;
+    afterTunnel?: ((tunnelId: string) => Promise<void>) | undefined;
     beforeGet?: ((tunnelId: string) => Promise<void>) | undefined;
     beforeRelease?: ((tunnelId: string | null) => Promise<void>) | undefined;
     rateLimitLists?: boolean;
@@ -25,6 +29,7 @@ export function fakeTunnels(target: () => string) {
   const provider: TunnelProvider = {
     baseUrlFor: () => target(),
     async provision({ name, hostname, origin, existing, onTunnel }) {
+      await hooks.beforeProvision?.();
       if ((hooks.failProvisions ?? 0) > 0) {
         hooks.failProvisions = (hooks.failProvisions ?? 0) - 1;
         calls.push(`provision ${hostname} failed`);
@@ -35,9 +40,12 @@ export function fakeTunnels(target: () => string) {
         tunnelId = `tunnel-${++next}`;
         tunnels.set(tunnelId, { id: tunnelId, name, status: "healthy", createdAt: new Date().toISOString(), connsInactiveAt: null });
         await onTunnel(tunnelId);
+        await hooks.afterTunnel?.(tunnelId);
       }
       calls.push(`provision ${tunnelId} ${hostname} -> ${origin.host}:${origin.port}${existing.dnsRecordId && !existing.tunnelId ? " (dns repointed)" : ""}`);
-      return { tunnelId, dnsRecordId: existing.dnsRecordId ?? `dns-${tunnelId}`, connectorToken: `connector-token-for-${tunnelId}` };
+      const dnsRecordId = existing.dnsRecordId ?? `dns-${tunnelId}`;
+      if (!existing.dnsRecordId) records.add(dnsRecordId);
+      return { tunnelId, dnsRecordId, connectorToken: `connector-token-for-${tunnelId}` };
     },
     async release({ tunnelId, dnsRecordId }) {
       await hooks.beforeRelease?.(tunnelId);
@@ -48,6 +56,7 @@ export function fakeTunnels(target: () => string) {
       }
       calls.push(`release ${tunnelId}${dnsRecordId ? ` and ${dnsRecordId}` : ""}`);
       if (tunnelId) tunnels.delete(tunnelId);
+      if (dnsRecordId) records.delete(dnsRecordId);
     },
     async list({ status, namePrefix }) {
       if (hooks.rateLimitLists) throw new RateLimited("fake rate limit");
@@ -65,5 +74,5 @@ export function fakeTunnels(target: () => string) {
     const tunnel = tunnels.get(tunnelId);
     if (tunnel) tunnels.set(tunnelId, { ...tunnel, status: "down", connsInactiveAt: new Date(Date.now() - minutesAgo * 60_000).toISOString() });
   };
-  return { provider, calls, tunnels, hooks, goDown };
+  return { provider, calls, tunnels, records, hooks, goDown };
 }

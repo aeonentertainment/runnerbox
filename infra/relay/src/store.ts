@@ -54,6 +54,17 @@ export type Allocation = {
   teardown_key: string | null;
 };
 
+export type OrphanedTunnel = {
+  id: number;
+  owner_id: string;
+  environment_id: string;
+  hostname: string;
+  tunnel_id: string | null;
+  dns_record_id: string | null;
+  attempts: number;
+  retry_at: number;
+};
+
 // A teardown just claimed is left to the request that claimed it for this long before the sweep
 // may retry it; after each failure the wait doubles, up to TEARDOWN_BACKOFF_MAX_MS.
 const TEARDOWN_GRACE_MS = 5 * 60_000;
@@ -120,13 +131,22 @@ export function createStore(db: D1Like, now: () => number) {
     // within `limit`. Ended windows go on the way. Windows are fixed, so a burst across a boundary
     // can get up to twice `limit` in a span of `windowMs`.
     countWithin: async (key: string, windowMs: number, limit: number) => (await count(key, windowMs)) <= limit,
-    count,
-    // The count under `key` in the current window, without adding to it: for a limit on what
-    // succeeded, checked before the work and counted after it.
-    async counted(key: string, windowMs: number) {
+    // Takes one of `limit` under `key` in the current window, in one statement so concurrent
+    // requests can't pass it, and returns how to give it back; null, taking nothing, when none is
+    // left. For a limit on work that may not happen: take before it, give back if it doesn't.
+    async take(key: string, windowMs: number, limit: number) {
       const window = Math.floor(now() / windowMs);
-      const row = await db.prepare("SELECT count FROM rate_counts WHERE key = ? AND expires_at > ?").bind(`${key}:${windowMs}:${window}`, now()).first<{ count: number }>();
-      return row?.count ?? 0;
+      const rowKey = `${key}:${windowMs}:${window}`;
+      await db.prepare("DELETE FROM rate_counts WHERE expires_at <= ?").bind(now()).run();
+      const { meta } = await db
+        .prepare(
+          `INSERT INTO rate_counts (key, count, expires_at) SELECT ?1, 1, ?2 WHERE ?3 > 0
+           ON CONFLICT (key) DO UPDATE SET count = count + 1 WHERE rate_counts.count < ?3`,
+        )
+        .bind(rowKey, (window + 1) * windowMs, limit)
+        .run();
+      if (meta.changes !== 1) return null;
+      return async () => void (await db.prepare("UPDATE rate_counts SET count = count - 1 WHERE key = ? AND count > 0").bind(rowKey).run());
     },
 
     // Adds or renews a subscription, unless the environment already holds `max` others of this kind.
@@ -241,9 +261,10 @@ export function createStore(db: D1Like, now: () => number) {
       if (meta.changes !== 1) return null;
       return db.prepare("SELECT * FROM allocations WHERE owner_id = ? AND environment_id = ?").bind(key.ownerId, key.environmentId).first<Allocation>();
     },
-    // Records each external resource as soon as it exists, so a retry reuses it.
-    checkpoint: (key: Key, generation: number, fields: { tunnelId?: string; dnsRecordId?: string; ready?: boolean }) =>
-      db
+    // Records each external resource as soon as it exists, so a retry reuses it. False when the
+    // allocation is no longer at `generation`: something took it, and nothing recorded the resource.
+    checkpoint: async (key: Key, generation: number, fields: { tunnelId?: string; dnsRecordId?: string; ready?: boolean }) => {
+      const { meta } = await db
         .prepare(
           `UPDATE allocations SET tunnel_id = COALESCE(?, tunnel_id), dns_record_id = COALESCE(?, dns_record_id),
              state = CASE WHEN ? THEN 'ready' ELSE state END,
@@ -251,7 +272,9 @@ export function createStore(db: D1Like, now: () => number) {
            WHERE owner_id = ? AND environment_id = ? AND generation = ?`,
         )
         .bind(fields.tunnelId ?? null, fields.dnsRecordId ?? null, fields.ready ? 1 : 0, fields.ready ? 1 : 0, iso(), key.ownerId, key.environmentId, generation)
-        .run(),
+        .run();
+      return meta.changes === 1;
+    },
     allocationByTunnel: (tunnelId: string) => db.prepare("SELECT * FROM allocations WHERE tunnel_id = ?").bind(tunnelId).first<Allocation>(),
     allocationByHostname: (hostname: string) => db.prepare("SELECT * FROM allocations WHERE hostname = ?").bind(hostname).first<Allocation>(),
     // The host can replace its tunnel. Bumps the generation, so a reclaim that read the allocation
@@ -320,6 +343,23 @@ export function createStore(db: D1Like, now: () => number) {
       (await db.prepare("SELECT * FROM allocations WHERE environment_id = ? AND state = 'deleting' AND teardown_key IS NOT NULL").bind(environmentId).all<Allocation>()).results,
     deleteClaimed: (key: Key, claimedGeneration: number) =>
       db.prepare("DELETE FROM allocations WHERE owner_id = ? AND environment_id = ? AND generation = ? AND state = 'deleting'").bind(key.ownerId, key.environmentId, claimedGeneration).run(),
+
+    // A tunnel and DNS record provisioning made for an allocation taken from under it, whose release
+    // failed; see migrations/0008_orphaned_tunnels.sql. The sweep retries it like a teardown.
+    recordOrphan: (orphan: { ownerId: string; environmentId: string; hostname: string; tunnelId: string | null; dnsRecordId: string | null }) =>
+      db
+        .prepare("INSERT INTO orphaned_tunnels (owner_id, environment_id, hostname, tunnel_id, dns_record_id, attempts, retry_at) VALUES (?, ?, ?, ?, ?, 1, ?)")
+        .bind(orphan.ownerId, orphan.environmentId, orphan.hostname, orphan.tunnelId, orphan.dnsRecordId, now() + TEARDOWN_GRACE_MS)
+        .run(),
+    dueOrphans: async (limit: number) =>
+      (await db.prepare("SELECT * FROM orphaned_tunnels WHERE retry_at <= ? ORDER BY retry_at LIMIT ?").bind(now(), limit).all<OrphanedTunnel>()).results,
+    // After another failed release, on the same backoff as a teardown's.
+    deferOrphan: (id: number) =>
+      db
+        .prepare("UPDATE orphaned_tunnels SET attempts = attempts + 1, retry_at = ?1 + MIN(?2, ?3 * (1 << MIN(attempts, 10))) WHERE id = ?4")
+        .bind(now(), TEARDOWN_BACKOFF_MAX_MS, TEARDOWN_GRACE_MS, id)
+        .run(),
+    deleteOrphan: (id: number) => db.prepare("DELETE FROM orphaned_tunnels WHERE id = ?").bind(id).run(),
   };
 }
 

@@ -34,10 +34,11 @@ import type { Memberships } from "./membership.ts";
 import { grantFits } from "./mintGrant.ts";
 import { ownerAccess } from "./ownerAccess.ts";
 import { type CleanupMode, sweepIdleTunnels } from "./reaper.ts";
+import { provisionAllocation } from "./provisioning.ts";
 import { refuseIfRemoved } from "./removedLink.ts";
 import { releaseAllocation, retryTeardowns, unlinkAndRelease } from "./teardown.ts";
 import type { Allocation, Link, RelayStore } from "./store.ts";
-import type { TunnelProvider } from "./tunnels.ts";
+import type { Provisioned, TunnelProvider } from "./tunnels.ts";
 import type { WebAppConfig } from "./webApp.ts";
 
 // The Runnerbox Connect relay. It knows who a user is (Clerk), which organizations they belong to
@@ -92,12 +93,12 @@ export const MAX_LINKS_PER_OWNER = 4;
 // Links an owner may make in a day, counting re-links. A person sets up a machine a few times at
 // most, even while fixing one; 20 is five times the link cap, and still bounds a loop of linking
 // and removing. The day is a fixed window, so a burst across midnight UTC can reach 40. Only links
-// that got their tunnel count.
+// that got their tunnel stay counted.
 export const LINKS_PER_OWNER_PER_DAY = 20;
 const DAY_MS = 24 * 60 * 60_000;
-// Links that reached Cloudflare and failed have their own limit, so a link failing in a loop can't
-// spend API calls either. Someone retrying by hand tries a few times in a few minutes; 10 in 10
-// minutes never stops that, and holds a loop to about one attempt a minute per owner.
+// Links that reached Cloudflare and didn't get a tunnel have their own limit, so a link failing in
+// a loop can't spend API calls either. Someone retrying by hand tries a few times in a few minutes;
+// 10 in 10 minutes never stops that, and holds a loop to about one attempt a minute per owner.
 export const LINK_FAILURES_PER_WINDOW = 10;
 const LINK_FAILURE_WINDOW_MS = 10 * 60_000;
 
@@ -288,15 +289,6 @@ export function createRelay(deps: RelayDeps) {
       ) {
         throw new Refusal(400, "replayed");
       }
-      // Each link makes or repoints a tunnel and a DNS record, so linking and removing in a loop
-      // would spend the operator's Cloudflare API calls. Both limits are checked here, and a link
-      // counts against one only once Cloudflare made its tunnel or failed to, so a refused link
-      // spends neither.
-      const linksToday = `links:${owner.id}`;
-      const recentFailures = `link-failures:${owner.id}`;
-      if ((await store.counted(linksToday, DAY_MS)) >= LINKS_PER_OWNER_PER_DAY) throw new Refusal(429, "link_rate_limited");
-      if ((await store.counted(recentFailures, LINK_FAILURE_WINDOW_MS)) >= LINK_FAILURES_PER_WINDOW) throw new Refusal(429, "link_failures_limited");
-
       const key = { ownerId: owner.id, environmentId: candidate.environmentId };
       // The same machine linked again before its last unlink's tunnel and DNS record were deleted:
       // they go first, under the teardown's own backoff, or the link waits.
@@ -308,41 +300,50 @@ export function createRelay(deps: RelayDeps) {
       const hostname = `${name}.${config.tunnelBaseDomain}`;
       const httpBaseUrl = tunnels.baseUrlFor(hostname);
       if (config.requireHttps && !httpBaseUrl.startsWith("https://")) throw new Refusal(500, "endpoint_not_secure");
-      // A link stays pinned to the key it was made with. Someone holding an owner's sign-in could
-      // otherwise link a key of their own and take over the tunnel; only an unlink signed by the
-      // pinned key frees the link for another. The claim comes before anything touches the
-      // allocation, so a request that loses, even to a concurrent one, gets no tunnel or token.
-      const claim = await store.claimLink(
-        {
-          owner_id: owner.id,
-          owner_kind: owner.kind,
-          linked_by: userId,
-          environment_id: candidate.environmentId,
-          label: candidate.descriptor.label,
-          environment_public_key: candidate.environmentPublicKey,
-          http_base_url: httpBaseUrl,
-        },
-        MAX_LINKS_PER_OWNER,
-      );
-      if (claim === "key_mismatch") throw new Refusal(409, "environment_key_mismatch");
-      if (claim === "limit_reached") throw new Refusal(403, "link_limit_reached");
-      // Null only if an unlink claimed the allocation since the check above.
-      const allocation = await store.beginAllocation(key, { hostname, httpBaseUrl, originHost: localHttpHost, originPort: localHttpPort });
-      if (!allocation) throw new Refusal(409, "teardown_pending");
-      const provisioned = await tunnels
-        .provision({
-          name,
-          hostname,
-          origin: { host: localHttpHost, port: localHttpPort },
-          existing: { tunnelId: allocation.tunnel_id, dnsRecordId: allocation.dns_record_id },
-          onTunnel: async (tunnelId) => void (await store.checkpoint(key, allocation.generation, { tunnelId })),
-        })
-        .catch(async () => {
-          await store.count(recentFailures, LINK_FAILURE_WINDOW_MS);
-          throw new Refusal(502, "tunnel_provisioning_failed");
-        });
-      await store.checkpoint(key, allocation.generation, { tunnelId: provisioned.tunnelId, dnsRecordId: provisioned.dnsRecordId, ready: true });
-      await store.count(linksToday, DAY_MS);
+      // Each link makes or repoints a tunnel and a DNS record, so linking and removing in a loop
+      // would spend the operator's Cloudflare API calls. A link takes a slot of each limit first, in
+      // one statement each so concurrent links can't pass them; one refused before Cloudflare gives
+      // both back, one that gets its tunnel gives the failure slot back, and any other gives the
+      // day's back.
+      const today = await store.take(`links:${owner.id}`, DAY_MS, LINKS_PER_OWNER_PER_DAY);
+      if (!today) throw new Refusal(429, "link_rate_limited");
+      const failure = await store.take(`link-failures:${owner.id}`, LINK_FAILURE_WINDOW_MS, LINK_FAILURES_PER_WINDOW);
+      if (!failure) {
+        await today();
+        throw new Refusal(429, "link_failures_limited");
+      }
+      let reachedCloudflare = false;
+      let provisioned: Provisioned;
+      try {
+        // A link stays pinned to the key it was made with. Someone holding an owner's sign-in could
+        // otherwise link a key of their own and take over the tunnel; only an unlink signed by the
+        // pinned key frees the link for another. The claim comes before anything touches the
+        // allocation, so a request that loses, even to a concurrent one, gets no tunnel or token.
+        const claim = await store.claimLink(
+          {
+            owner_id: owner.id,
+            owner_kind: owner.kind,
+            linked_by: userId,
+            environment_id: candidate.environmentId,
+            label: candidate.descriptor.label,
+            environment_public_key: candidate.environmentPublicKey,
+            http_base_url: httpBaseUrl,
+          },
+          MAX_LINKS_PER_OWNER,
+        );
+        if (claim === "key_mismatch") throw new Refusal(409, "environment_key_mismatch");
+        if (claim === "limit_reached") throw new Refusal(403, "link_limit_reached");
+        // Null only if an unlink claimed the allocation since the check above.
+        const allocation = await store.beginAllocation(key, { hostname, httpBaseUrl, originHost: localHttpHost, originPort: localHttpPort });
+        if (!allocation) throw new Refusal(409, "teardown_pending");
+        reachedCloudflare = true;
+        provisioned = await provisionAllocation(teardown, allocation, { name, origin: { host: localHttpHost, port: localHttpPort }, existing: { tunnelId: allocation.tunnel_id, dnsRecordId: allocation.dns_record_id } });
+      } catch (error) {
+        await today();
+        if (!reachedCloudflare) await failure();
+        throw error;
+      }
+      await failure();
       return json({
         environmentId: candidate.environmentId,
         // The owner's ID, which a machine a release older reads as its owner.
@@ -570,19 +571,7 @@ export function createRelay(deps: RelayDeps) {
     const allocation = await store.beginAllocation(key, { hostname: current.hostname, httpBaseUrl: link.http_base_url, originHost: origin.localHttpHost, originPort: origin.localHttpPort });
     // An unlink claimed it since the caller read it.
     if (!allocation) throw new Refusal(409, "managed_endpoint_not_ready");
-    const provisioned = await tunnels
-      .provision({
-        name: current.hostname.split(".")[0]!,
-        hostname: current.hostname,
-        origin: { host: origin.localHttpHost, port: origin.localHttpPort },
-        existing,
-        onTunnel: async (tunnelId) => void (await store.checkpoint(key, allocation.generation, { tunnelId })),
-      })
-      .catch(() => {
-        throw new Refusal(502, "tunnel_provisioning_failed");
-      });
-    await store.checkpoint(key, allocation.generation, { tunnelId: provisioned.tunnelId, dnsRecordId: provisioned.dnsRecordId, ready: true });
-    return provisioned;
+    return provisionAllocation(teardown, allocation, { name: current.hostname.split(".")[0]!, origin: { host: origin.localHttpHost, port: origin.localHttpPort }, existing });
   }
 
   // Unlinks a machine without it asking: the link, its subscriptions and its slot go, and its tunnel

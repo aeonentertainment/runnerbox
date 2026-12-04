@@ -537,6 +537,60 @@ test("a teardown pending from before retries is finished by the sweep, and with 
   assert.equal(await store.allocation({ ownerId: "user_dave", environmentId: "env-old" }), null);
 });
 
+test("40 concurrent relinks of one machine can't pass the day's limit, and Cloudflare is asked at most once per slot", async () => {
+  let clock = Date.now();
+  const { link, call, linkProof, tunnels } = await setUp({ now: () => clock });
+  const first = await link("token-dave", "env-own");
+  const relink = async () => {
+    const challenge = await call("token-dave", "POST", "/v1/link/challenge");
+    return call("token-dave", "POST", "/v1/link", { proof: await linkProof(first.key, "env-own", challenge.body.challenge) });
+  };
+  const provisions = () => tunnels.calls.filter((each) => each.startsWith("provision")).length;
+
+  const answers = await Promise.all(Array.from({ length: 40 }, relink));
+  const linked = answers.filter((each) => each.status === 200).length;
+  // Each relink restarts the allocation, so a relink still provisioning when another starts gets
+  // 409 rather than a tunnel; those give the day's slot back and keep a failure slot.
+  assert.ok(linked >= 1 && linked <= LINKS_PER_OWNER_PER_DAY - 1, `${linked} linked`);
+  assert.ok(provisions() - 1 <= LINKS_PER_OWNER_PER_DAY - 1 + LINK_FAILURES_PER_WINDOW, `${provisions()} provisions`);
+  for (const { status, body } of answers) if (status !== 200) assert.ok(["link_rate_limited", "link_failures_limited", "provisioning_interrupted"].includes(body.error ?? ""), String(body.error));
+
+  // Once the failure window ends, one at a time, the day's limit holds exactly.
+  clock += 10 * 60_000;
+  let total = 1 + linked;
+  while ((await relink()).status === 200) total++;
+  assert.equal(total, LINKS_PER_OWNER_PER_DAY);
+  assert.equal((await relink()).body.error, "link_rate_limited");
+});
+
+test("a teardown Cloudflare always refuses is logged by machine and hostname, and is finished once an operator deletes it by hand and makes it due", async (t) => {
+  let clock = Date.now();
+  const db = sqliteD1();
+  const { link, call, relay, tunnels } = await setUp({ now: () => clock, db });
+  const logged = t.mock.method(console, "error", () => {});
+  await link("token-dave", "env-own");
+  tunnels.hooks.failReleases = Number.POSITIVE_INFINITY;
+  assert.deepEqual((await call("token-dave", "POST", "/v1/environments/env-own/unlink")).body, { ok: true });
+  for (let hour = 0; hour < 72; hour++) {
+    clock += 60 * 60_000;
+    await relay.sweep();
+  }
+  assert.equal((await link("token-dave", "env-own")).body.error, "teardown_pending", "still, three days on");
+
+  const lines = logged.mock.calls.map((each) => JSON.parse(String(each.arguments[0])).teardownDeferred);
+  const hostname = hostnameFor("user_dave", "env-own");
+  assert.ok(lines.length > 10);
+  for (const line of lines) assert.deepEqual([line.ownerId, line.environmentId, line.hostname, line.tunnelName, line.tunnelId], ["user_dave", "env-own", hostname, hostname.split(".")[0], "tunnel-1"]);
+
+  // The operator deletes the tunnel and its DNS record in Cloudflare's dashboard, after which
+  // Cloudflare answers 404, and makes the teardown due with the command connect-setup.md gives.
+  tunnels.tunnels.clear();
+  tunnels.records.clear();
+  tunnels.hooks.failReleases = 0;
+  await db.prepare("UPDATE allocations SET teardown_retry_at = 0 WHERE environment_id = ? AND state = 'deleting'").bind("env-own").run();
+  assert.equal((await link("token-dave", "env-own")).status, 200);
+});
+
 test("linking and removing in a loop keeps 16 removed links per owner, and stops at 20 links a day", async () => {
   let clock = Date.now();
   const { link, call, store } = await setUp({ now: () => clock });

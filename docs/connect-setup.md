@@ -181,7 +181,7 @@ On each machine running `runnerbox serve`:
 
 A link stays pinned to the key the machine linked with (`.server/environment-key.json` under its state directory). If that key is lost, the machine can't unlink or relink until you delete its row: `wrangler d1 execute runnerbox-relay --remote --command "DELETE FROM links WHERE environment_id = '<id>'"`.
 
-An account can link at most 4 machines. A fifth is refused with `link_limit_reached` until one of the others is unlinked. An account, or an organization, can also link at most 20 times a day, linking the same machine again included; past that, `link` gets `link_rate_limited` until the next day (UTC). Only links that got their tunnel count. Links that failed at Cloudflare have their own limit, 10 in 10 minutes, past which `link` gets `link_failures_limited`.
+An account can link at most 4 machines. A fifth is refused with `link_limit_reached` until one of the others is unlinked. An account, or an organization, can also link at most 20 times a day, linking the same machine again included; past that, `link` gets `link_rate_limited` until the next day (UTC). Only links that got their tunnel count. Links that failed at Cloudflare have their own limit, 10 in 10 minutes, past which `link` gets `link_failures_limited`. A link the machine unlinked while the relay was still setting up its tunnel gets `provisioning_interrupted`, and the relay deletes the tunnel it made; link again.
 
 `node runnerbox.js link-status` shows the link, and `node runnerbox.js unlink` removes it and its tunnel. Unlinking needs no sign-in. A running `serve` notices a link made, removed or replaced from another shell within a few seconds and ends the Connect sessions it no longer admits; restart it to start the tunnel for a new link.
 
@@ -280,7 +280,7 @@ A sweep deletes a tunnel only when Cloudflare has reported it down for five minu
 
 What it saves is one tunnel's charge for every machine that's off, for as long as it's off. On a plan where tunnels are free, it saves nothing but clutter, and you can leave it `off`.
 
-Whatever the mode, the same scheduled run finishes unlinks whose tunnel or DNS record Cloudflare failed to delete: at most 20 a run, each first after 5 minutes and then backing off to at most every 6 hours while Cloudflare keeps failing. The Worker's logs show them under `teardowns`.
+Whatever the mode, the same scheduled run finishes unlinks whose tunnel or DNS record Cloudflare failed to delete: at most 20 a run, each first after 5 minutes and then backing off to at most every 6 hours while Cloudflare keeps failing. The Worker's logs show them under `teardowns`, and each failure as a `teardownDeferred` line naming the owner's and environment's IDs, the hostname, the tunnel's name and Cloudflare's answer. A tunnel and DNS record the relay made for a link removed while it was making them, and couldn't delete at once, are retried the same way.
 
 ## Verify after deploying
 
@@ -308,7 +308,8 @@ The local tests fake Clerk and Cloudflare, so these only show once deployed:
 | `link` fails with `link_limit_reached` | The account, or the organization, already has 4 links. Unlink one first. |
 | `link` fails with `link_rate_limited` | The account, or the organization, linked 20 times today. Try again after midnight UTC. |
 | `link` fails with `link_failures_limited` | 10 links failed at Cloudflare in the last 10 minutes. Check the Worker's logs and Cloudflare's status, then try again. |
-| `link` fails with `teardown_pending` | The machine was unlinked and Cloudflare hasn't deleted its old tunnel yet. The relay tries again after 5 minutes, then backs off; link again after that. |
+| `link` fails with `teardown_pending` | The machine was unlinked and Cloudflare hasn't deleted its old tunnel yet. The relay tries again after 5 minutes, then backs off; link again after that. If it still fails after an hour, Cloudflare is refusing the delete: see the next row. |
+| `link` keeps failing with `teardown_pending`, and the Worker's logs repeat `teardownDeferred` for that machine | Cloudflare refuses to delete its tunnel or DNS record for good, most often because the API token lost a permission. Find the line with `wrangler tail` (or the Worker's logs in the dashboard), filtered on the machine's `environmentId`: it names the `tunnelName` and `hostname`, and the `error` gives Cloudflare's status. Either give the token back the two permissions in [step 2](#2-cloudflare-api-token), or delete the tunnel (Zero Trust, Networks, Tunnels, by `tunnelName`) and the CNAME record for `hostname` by hand; once they're gone Cloudflare answers 404, which counts as done. The next retry comes within 6 hours; to have it now, run `wrangler d1 execute runnerbox-relay --remote --command "UPDATE allocations SET teardown_retry_at = 0 WHERE environment_id = '<id>' AND state = 'deleting'"`, then link again, which retries it first. |
 | A request fails with `organizations_not_configured` | It named an organization, and the relay has no `CLERK_SECRET_KEY`. See [Organizations](#organizations-optional). |
 | Clerk shows the webhook's deliveries failing with 401 | `CLERK_WEBHOOK_SECRET` isn't this endpoint's signing secret. Put it again from the endpoint's page. |
 | Clerk shows the webhook's deliveries failing with 503 | The relay couldn't ask Clerk's Backend API whether the organization or person is gone. Svix retries; check `CLERK_SECRET_KEY` if it keeps failing. |
