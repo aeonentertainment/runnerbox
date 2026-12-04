@@ -8,8 +8,6 @@ export type ListedPull = PullRequest & { readonly bot: boolean; readonly fork: b
 
 // A push is reviewed once it has been quiet this long, so a run of pushes gets one review.
 export const QUIET_MS = 60_000;
-// Reviews started unasked in any 24 hours. Pressing Review isn't counted or held back.
-export const MAX_AUTO_PER_DAY = 40;
 const DAY_MS = 24 * 3_600_000;
 
 // Why a pull request is never reviewed unasked, whatever is pushed to it. Drafts are, when the owner says so.
@@ -44,8 +42,9 @@ export function wantsReview(pull: ListedPull, known: { readonly since: string | 
   return known.reviews.length > 0 || (known.since !== undefined && Date.parse(pull.openedAt) > Date.parse(known.since));
 }
 
-// The starts still inside the last 24 hours, and whether one more fits.
-export function autoBudget(started: ReadonlyArray<string>, now: number) {
+// The starts still inside the last 24 hours, and whether one more fits under the owner's limit,
+// `perDay`. Pressing Review isn't counted or held back.
+export function autoBudget(started: ReadonlyArray<string>, now: number, perDay: number) {
   const recent = started.filter((at) => now - Date.parse(at) < DAY_MS);
-  return { recent, room: recent.length < MAX_AUTO_PER_DAY };
+  return { recent, room: recent.length < perDay };
 }

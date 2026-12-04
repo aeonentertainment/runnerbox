@@ -55,7 +55,8 @@ const make = Effect.gen(function* () {
     Effect.orElseSucceed((): ReadonlyArray<string> => []),
   );
   const budget = Effect.gen(function* () {
-    return autoBudget(yield* started, yield* Clock.currentTimeMillis);
+    const { limits } = yield* reviews.settings;
+    return autoBudget(yield* started, yield* Clock.currentTimeMillis, limits.autoPerDay);
   });
 
   const pass = Effect.gen(function* () {

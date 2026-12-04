@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { DEFAULT_REVIEW_RULES, type GitHubError, type PullRequest, type Review, ReviewError, type ReviewInsights, ReviewRules, type ReviewSummary, type ReviewsView } from "@runnerbox/contracts";
+import { DEFAULT_REVIEW_LIMITS, DEFAULT_REVIEW_RULES, type GitHubError, type PullRequest, type Review, ReviewError, type ReviewInsights, ReviewLimits, ReviewRules, type ReviewSummary, type ReviewsView } from "@runnerbox/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -22,8 +22,8 @@ import { reviewInsights } from "./reviewInsights.ts";
 import { DEFAULT_REVIEW_MODEL, offersReviewModel, REVIEW_MODELS } from "./reviewModels.ts";
 import * as ReviewStore from "./ReviewStore.ts";
 
-// Which repositories the owner turned reviews on for and the model that reviews, in
-// `.server/reviews.json`, and the open pull requests on them, each with its newest review. GitHub
+// Which repositories the owner turned reviews on for, the model that reviews, and the owner's rules
+// and limits, in `.server/reviews.json`, and the open pull requests on them, each with its newest review. GitHub
 // is asked when a client asks or the inbox lists, at most every 20 seconds, with the last ETag for each repository, so
 // a list that hasn't changed costs nothing against the owner's budget. Each pull request carries its
 // head commit's checks (PullChecks.ts).
@@ -31,7 +31,9 @@ import * as ReviewStore from "./ReviewStore.ts";
 // `since` is when each repository's reviews were turned on, which decides the pull requests reviewed unasked.
 // `post` is the repositories whose reviews are posted on their pull requests. Turning reviews on
 // never adds one: a comment under the owner's name is their own choice, made with its own switch.
-const SettingsFile = Schema.Struct({ v: Schema.Literal(1), repos: Schema.Array(Schema.String), model: Schema.optionalKey(Schema.String), since: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)), post: Schema.optionalKey(Schema.Array(Schema.String)), rules: Schema.optionalKey(ReviewRules) });
+// `limits` is left out until the owner changes one, so a file from before limits reads as the
+// defaults, and stays version 1 so a server from before them still reads the file, ignoring the key.
+const SettingsFile = Schema.Struct({ v: Schema.Literal(1), repos: Schema.Array(Schema.String), model: Schema.optionalKey(Schema.String), since: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)), post: Schema.optionalKey(Schema.Array(Schema.String)), rules: Schema.optionalKey(ReviewRules), limits: Schema.optionalKey(ReviewLimits) });
 type SettingsFile = typeof SettingsFile.Type;
 const decodeFile = Schema.decodeUnknownEffect(Schema.fromJsonString(SettingsFile));
 const NONE: SettingsFile = { v: 1, repos: [] };
@@ -56,8 +58,9 @@ export class Reviews extends Context.Service<
     readonly setPost: (repo: string, post: boolean, may: May) => Effect.Effect<ReviewsView, ReviewError>;
     readonly setModel: (model: string, may: May) => Effect.Effect<ReviewsView, ReviewError>;
     readonly setRules: (rules: ReviewRules, may: May) => Effect.Effect<ReviewsView, ReviewError>;
-    // What a review starts from: the repositories with reviews on, the ones that post, the model and the owner's rules.
-    readonly settings: Effect.Effect<{ readonly repos: ReadonlyArray<string>; readonly post: ReadonlyArray<string>; readonly model: string; readonly rules: ReviewRules }, ReviewError>;
+    readonly setLimits: (limits: ReviewLimits, may: May) => Effect.Effect<ReviewsView, ReviewError>;
+    // What a review starts from: the repositories with reviews on, the ones that post, the model, the owner's rules and limits.
+    readonly settings: Effect.Effect<{ readonly repos: ReadonlyArray<string>; readonly post: ReadonlyArray<string>; readonly model: string; readonly rules: ReviewRules; readonly limits: ReviewLimits }, ReviewError>;
     // The open pull requests on the repositories with reviews on, asked of GitHub now, and when each
     // repository was turned on. Empty when the server isn't signed in. For the pass that reviews unasked.
     readonly open: Effect.Effect<{ readonly pulls: ReadonlyArray<ListedPull>; readonly since: Readonly<Record<string, string>>; readonly rules: ReviewRules }, ReviewError>;
@@ -102,7 +105,8 @@ const make = Effect.gen(function* () {
   // A repository posts only while its reviews are on.
   const postOf = (file: SettingsFile) => (file.post ?? []).filter((repo) => file.repos.includes(repo));
   const rulesOf = (file: SettingsFile) => file.rules ?? DEFAULT_REVIEW_RULES;
-  const settings = read.pipe(Effect.map((file) => ({ repos: file.repos, post: postOf(file), model: modelOf(file), rules: rulesOf(file) })));
+  const limitsOf = (file: SettingsFile) => file.limits ?? DEFAULT_REVIEW_LIMITS;
+  const settings = read.pipe(Effect.map((file) => ({ repos: file.repos, post: postOf(file), model: modelOf(file), rules: rulesOf(file), limits: limitsOf(file) })));
 
   const summary = (review: Review): ReviewSummary => ({
     id: review.id,
@@ -154,7 +158,7 @@ const make = Effect.gen(function* () {
   const status = Effect.fn("Reviews.status")(function* (may: May) {
     const reached = yield* reach;
     const file = yield* read;
-    const shared = { canConfigure: may.configure, canReview: may.review, model: modelOf(file), models: REVIEW_MODELS, rules: rulesOf(file) };
+    const shared = { canConfigure: may.configure, canReview: may.review, model: modelOf(file), models: REVIEW_MODELS, rules: rulesOf(file), limits: limitsOf(file) };
     if (reached === null) return { app: null, repos: [], pulls: [], problem: null, checkedAt: null, ...shared };
     const on = new Set(file.repos);
     const posts = new Set(postOf(file));
@@ -219,6 +223,12 @@ const make = Effect.gen(function* () {
     return yield* status(may);
   });
 
+  const setLimits = Effect.fn("Reviews.setLimits")(function* (limits: ReviewLimits, may: May) {
+    yield* lock.withPermits(1)(read.pipe(Effect.flatMap((file) => write({ ...file, limits }))));
+    yield* bump;
+    return yield* status(may);
+  });
+
   const open = Effect.gen(function* () {
     const reached = yield* reach;
     if (reached === null) return { pulls: [], since: {}, rules: DEFAULT_REVIEW_RULES };
@@ -256,7 +266,7 @@ const make = Effect.gen(function* () {
     return reviewInsights(yield* store.all, yield* Clock.currentTimeMillis, days);
   });
 
-  return Reviews.of({ status, setRepo, setPost, setModel, setRules, settings, insights, open, heads, changed: SubscriptionRef.changes(changed) });
+  return Reviews.of({ status, setRepo, setPost, setModel, setRules, setLimits, settings, insights, open, heads, changed: SubscriptionRef.changes(changed) });
 });
 
 export const layer = Layer.effect(Reviews, make);
