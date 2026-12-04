@@ -1,109 +1,16 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { generateSigningKeyPair, signJwt } from "@runnerbox/connect/jwt";
-import { CONNECT_TYP, environmentAudience, ORGANIZATIONS_HEADER } from "@runnerbox/contracts";
+import { signJwt } from "@runnerbox/connect/jwt";
+import { CONNECT_TYP, environmentAudience } from "@runnerbox/contracts";
 import { decodeJwt } from "jose";
-import { clerkIdentity, type IdentityVerifier } from "./identity.ts";
+import { clerkIdentity } from "./identity.ts";
 import { MEMBERSHIP_LOOKUPS_PER_10_SECONDS, MEMBERSHIP_LOOKUPS_PER_MEMBER_PER_MINUTE } from "./ownerAccess.ts";
-import { createRelay, MAX_LINKS_PER_OWNER } from "./relay.ts";
+import { MAX_LINKS_PER_OWNER } from "./relay.ts";
 import { seal } from "./sealed.ts";
-import { createStore } from "./store.ts";
 import { stubClerk } from "./testing/clerkJwks.ts";
-import { fakeClerk } from "./testing/fakeClerk.ts";
-import { fakeMachines } from "./testing/fakeMachine.ts";
-import { fakeIdentity, fakeTunnels } from "./testing/fakes.ts";
-import { sqliteD1 } from "./testing/sqliteD1.ts";
+import { hostnameFor, ISSUER, ORG, org, sealingKey, setUp, TUNNEL } from "./testing/organizationRelay.ts";
 
-// Organizations on the relay, against a fake of Clerk's Backend API that the relay's real client
-// reads, and machines that answer as a server that knows owners. Alice is an admin of the
-// organization, Bob a member, Carol an outsider, and Dave belongs to none.
-
-const ISSUER = "https://relay.example.com";
-const ORG = "org_example";
-const org = { kind: "org", id: ORG } as const;
-const TUNNEL = "https://tunnel.example.net";
-const sealingKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
-const hostnameFor = (ownerId: string, environmentId: string) => `rbx-${createHash("sha256").update(`${ownerId}\0${environmentId}`).digest("hex").slice(0, 16)}.example.net`;
-
-type Body = Record<string, unknown> & { error?: string };
-
-// Everyone signs in with `token-<name>` as `user_<name>`.
-const people = fakeIdentity(new Proxy<Record<string, string>>({}, { get: (_, token) => (typeof token === "string" && token.startsWith("token-") ? `user_${token.slice(6)}` : undefined) }));
-
-async function setUp(options: { clerk?: boolean; identity?: IdentityVerifier; now?: () => number } = {}) {
-  const now = options.now ?? Date.now;
-  const keys = await generateSigningKeyPair();
-  const store = createStore(sqliteD1(), now);
-  const clerk = fakeClerk();
-  clerk.set("user_alice", ORG, "admin");
-  clerk.set("user_bob", ORG, "member");
-  const machines = fakeMachines({ issuer: ISSUER, publicKey: keys.publicKey });
-  const tunnels = fakeTunnels(() => TUNNEL);
-  const slackPosts: string[] = [];
-  const relay = createRelay({
-    config: { issuer: ISSUER, signingPrivateKey: keys.privateKey, signingPublicKey: keys.publicKey, clerkFrontendApi: "clerk.example.com", cliClientId: "cli", desktopClientId: "desktop", tunnelBaseDomain: "example.net", requireHttps: false, cleanupMode: "off" },
-    memberships: options.clerk === false ? undefined : clerk.memberships,
-    slack: { clientId: "client", clientSecret: "secret", signingSecret: "signing", sealingKey },
-    store,
-    identity: options.identity ?? people,
-    tunnels: tunnels.provider,
-    now,
-    fetch: async (input, init) => {
-      if (String(input).endsWith("/oauth.v2.access")) {
-        return Response.json({ ok: true, access_token: "xoxb-token", team: { id: "T1", name: "Elsewhere" }, incoming_webhook: { url: "https://hooks.slack.com/services/T1/B1/x", channel: "#theirs" } });
-      }
-      if (String(input).startsWith("https://slack.com/")) return Response.json({ ok: true });
-      if (String(input).startsWith("https://hooks.slack.com/")) {
-        slackPosts.push(String(init?.body));
-        return new Response("ok");
-      }
-      return machines.fetch(input, init);
-    },
-  });
-  const call = async (token: string | null, method: string, path: string, body?: object) => {
-    const response = await relay.fetch(
-      new Request(`${ISSUER}${path}`, { method, headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) }),
-    );
-    return { status: response.status, body: (await response.json()) as Body };
-  };
-  const linkProof = (key: { publicKey: string; privateKey: string }, environmentId: string, challenge: unknown, owner?: object) => {
-    const iat = Math.floor(Date.now() / 1000);
-    return signJwt({
-      privateKey: key.privateKey,
-      typ: CONNECT_TYP.linkProof,
-      payload: {
-        iss: environmentAudience(environmentId), aud: ISSUER, sub: environmentId, jti: crypto.randomUUID(), iat, exp: iat + 120,
-        challenge, environmentId, environmentPublicKey: key.publicKey,
-        descriptor: { environmentId, label: "example", serverVersion: "0.0.0", protocolVersion: 1 },
-        origin: { localHttpHost: "127.0.0.1", localHttpPort: 4518 },
-        ...(owner ? { owner } : {}),
-      },
-    });
-  };
-  // A new machine linked by `token`'s holder for `owner`, its proof naming `proofOwner`, or none for null.
-  const link = async (token: string, environmentId: string, owner?: object, proofOwner: object | null = owner ?? null) => {
-    const key = await machines.add(environmentId);
-    const challenge = await call(token, "POST", "/v1/link/challenge", owner ? { owner } : undefined);
-    if (challenge.status !== 200) return { ...challenge, key };
-    return { ...(await call(token, "POST", "/v1/link", { proof: await linkProof(key, environmentId, challenge.body.challenge, proofOwner ?? undefined) })), key };
-  };
-  const environments = async (token: string) => (await call(token, "GET", "/v1/environments")).body as unknown as Array<Body>;
-  // The environments listed, and whether the relay said organizations were left out.
-  const listed = async (token: string) => {
-    const response = await relay.fetch(new Request(`${ISSUER}/v1/environments`, { headers: { authorization: `Bearer ${token}` } }));
-    const body = (await response.json()) as Array<Body>;
-    return { ids: body.map((each) => each.environmentId), organizations: response.headers.get(ORGANIZATIONS_HEADER) };
-  };
-  const connect = (token: string, environmentId: string, owner?: object) => call(token, "POST", `/v1/environments/${environmentId}/connect`, { clientProofKeyThumbprint: "thumbprint", ...(owner ? { owner } : {}) });
-  const status = (token: string, environmentId: string, orgId?: string) => call(token, "GET", `/v1/environments/${environmentId}/status${orgId ? `?org=${orgId}` : ""}`);
-  // Where Slack sends the browser back after an install started with `state`.
-  const slackCallback = async (state: string) => {
-    const response = await relay.fetch(new Request(`${ISSUER}/v1/alerts/slack/callback?code=c1&state=${encodeURIComponent(state)}`));
-    return { status: response.status, text: await response.text() };
-  };
-  return { relay, store, clerk, machines, tunnels, call, link, linkProof, environments, listed, connect, status, slackPosts, slackCallback };
-}
+// Organizations on the relay: see testing/organizationRelay.ts for who's who.
 
 test("a member lists an organization's machines and connects at their role, and an outsider gets nothing", async () => {
   const { link, environments, connect, status, call, machines } = await setUp();
@@ -419,4 +326,34 @@ test("a relay without Clerk's secret key knows no organizations and refuses any 
   ]) {
     assert.deepEqual([answer.status, answer.body.error], [403, "organizations_not_configured"]);
   }
+});
+
+test("an organization's admin removes a machine without it, and everything the link held is released", async () => {
+  const { link, call, clerk, store, tunnels, machines, environments } = await setUp();
+  const unlink = (token: string, environmentId: string, owner?: object) => call(token, "POST", `/v1/environments/${environmentId}/unlink`, owner ? { owner } : undefined);
+  for (let index = 0; index < MAX_LINKS_PER_OWNER; index++) assert.equal((await link("token-alice", `env-${index}`, org)).status, 200);
+  assert.deepEqual((await link("token-alice", "env-next", org)).body.error, "link_limit_reached");
+
+  assert.deepEqual((await unlink("token-bob", "env-0", org)).body, { error: "admin_required" });
+  assert.deepEqual((await unlink("token-carol", "env-0", org)).body, { error: "not_a_member" });
+  assert.deepEqual((await unlink("token-alice", "env-0")).body, { error: "environment_link_not_found" }, "it's not her own link");
+
+  machines.offline.add("env-1");
+  assert.deepEqual((await unlink("token-alice", "env-0", org)).body, { ok: true });
+  assert.deepEqual((await unlink("token-alice", "env-1", org)).body, { ok: true }, "a machine that's off is removed all the same");
+  assert.deepEqual(machines.pushes.map((each) => [each.path, each.claims.sub, each.claims.owner]), [["/api/connect/unlinked", "env-0", org]]);
+  assert.equal(await store.allocation({ ownerId: ORG, environmentId: "env-0" }), null);
+  assert.equal(tunnels.calls.filter((each) => each.startsWith("release")).length, 2);
+  assert.ok(!(await environments("token-bob")).some((each) => each.environmentId === "env-0"));
+  assert.equal((await link("token-alice", "env-next", org)).status, 200, "its slot is free");
+  assert.deepEqual((await unlink("token-alice", "env-0", org)).body, { error: "environment_link_not_found" });
+
+  // An admin who has left can't.
+  clerk.remove("user_alice", ORG);
+  assert.deepEqual((await unlink("token-alice", "env-2", org)).body, { error: "not_a_member" });
+
+  // A person removes their own machine the same way.
+  await link("token-dave", "env-own");
+  assert.deepEqual((await unlink("token-dave", "env-own")).body, { ok: true });
+  assert.equal(await store.link({ ownerId: "user_dave", environmentId: "env-own" }), null);
 });

@@ -30,6 +30,10 @@ test("a call given an owner names it to the relay, and one given none sends what
     "POST /v1/link/challenge": { challenge: "ch", expiresAt: "2026-12-01T00:02:00Z" },
     "POST /v1/environments/env1/connect": connected,
     "GET /v1/environments/env1/status": { environmentId: "env1", status: "online", checkedAt: "2026-12-01T00:00:00Z" },
+    "POST /v1/environments/env1/unlink": { ok: true },
+    "GET /v1/alerts/destinations": { slack: null },
+    "POST /v1/alerts/slack/connect": { url: "https://slack.com/oauth/v2/authorize" },
+    "DELETE /v1/alerts/slack": { ok: true },
   });
   try {
     await relay.linkChallenge("token");
@@ -38,6 +42,12 @@ test("a call given an owner names it to the relay, and one given none sends what
     await relay.connect("token", "env1", "thumb", org);
     await relay.status("token", "env1");
     await relay.status("token", "env1", org);
+    await relay.removeLink("token", "env1");
+    await relay.removeLink("token", "env1", org);
+    await relay.alertDestinations("token", org);
+    await relay.connectSlack("token", org);
+    await relay.disconnectSlack("token", org);
+    await relay.disconnectSlack("token");
     assert.deepEqual(seen, [
       { method: "POST", url: "/v1/link/challenge", body: undefined },
       { method: "POST", url: "/v1/link/challenge", body: { owner: org } },
@@ -45,6 +55,12 @@ test("a call given an owner names it to the relay, and one given none sends what
       { method: "POST", url: "/v1/environments/env1/connect", body: { clientProofKeyThumbprint: "thumb", owner: org } },
       { method: "GET", url: "/v1/environments/env1/status", body: undefined },
       { method: "GET", url: "/v1/environments/env1/status?org=org_1", body: undefined },
+      { method: "POST", url: "/v1/environments/env1/unlink", body: {} },
+      { method: "POST", url: "/v1/environments/env1/unlink", body: { owner: org } },
+      { method: "GET", url: "/v1/alerts/destinations?org=org_1", body: undefined },
+      { method: "POST", url: "/v1/alerts/slack/connect?org=org_1", body: undefined },
+      { method: "DELETE", url: "/v1/alerts/slack?org=org_1", body: undefined },
+      { method: "DELETE", url: "/v1/alerts/slack", body: undefined },
     ]);
   } finally {
     close();

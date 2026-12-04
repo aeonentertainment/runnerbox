@@ -70,6 +70,8 @@ export function createStore(db: D1Like, now: () => number) {
       const { meta } = await db.prepare("INSERT OR IGNORE INTO used_nonces (key, expires_at) VALUES (?, ?)").bind(key, expiresAt).run();
       return meta.changes === 1;
     },
+    // Gives a key back, for work that failed before it did anything and will be retried.
+    releaseOnce: (key: string) => db.prepare("DELETE FROM used_nonces WHERE key = ?").bind(key).run(),
 
     slackDestination: (ownerId: string) => db.prepare("SELECT * FROM slack_destinations WHERE owner_id = ?").bind(ownerId).first<SlackDestination>(),
     slackDestinationsForTeam: async (teamId: string) => (await db.prepare("SELECT * FROM slack_destinations WHERE team_id = ?").bind(teamId).all<SlackDestination>()).results,

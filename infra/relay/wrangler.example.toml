@@ -52,3 +52,5 @@ RELAY_TUNNEL_CLEANUP_MODE = "off"
 #   For bot passes: GITHUB_APP_PRIVATE_KEY, in PKCS#8
 #   For organizations, optional: CLERK_SECRET_KEY, the Clerk instance's secret key. It has full
 #   control of the instance; see docs/connect-setup.md.
+#   For Clerk's webhook, optional, with CLERK_SECRET_KEY: CLERK_WEBHOOK_SECRET, the endpoint's
+#   whsec_ signing secret.

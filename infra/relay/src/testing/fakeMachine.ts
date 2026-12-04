@@ -5,7 +5,8 @@ import { decodeJwt } from "jose";
 // Linked machines behind their tunnels, answering the relay's mint and health requests as a server
 // that knows owners does: it checks the relay's signature and signs back whom it minted for, the
 // role and that role's scopes. `seen` holds each request's claims; `grant` lets a test change what a
-// machine says it granted, as a machine with another table or a forged answer would.
+// machine says it granted, as a machine with another table or a forged answer would. `pushes` holds
+// the revokes and unlink notices it accepted, and a machine in `offline` answers nothing.
 
 type Grant = { memberId?: string; owner?: unknown; role?: ConnectRole; scopes?: string[] };
 const SCOPES: Record<ConnectRole, string[]> = { member: ["history:read", "runners:read"], admin: ["history:read", "runners:read", "reviews:configure"] };
@@ -15,8 +16,23 @@ export function fakeMachines(relay: { issuer: string; publicKey: string }) {
   const seen: Array<Record<string, unknown>> = [];
   const hooks: { grant: (asked: Grant) => Grant } = { grant: (asked) => asked };
 
+  const pushes: Array<{ path: string; claims: Record<string, unknown> }> = [];
+  const offline = new Set<string>();
+
+  // A revoke or an unlink notice the relay sends on its own: checked like a mint request, then
+  // recorded. A revoke ends one session here, as if the member held one.
+  const pushed = async (path: string, proof: string, environmentId: string) => {
+    const typ = path.endsWith("/revoke") ? CONNECT_TYP.revoke : CONNECT_TYP.unlinked;
+    const claims = await verifyJwt({ publicKey: relay.publicKey, token: proof, typ, issuer: relay.issuer, audience: environmentAudience(environmentId), now: Date.now() }).catch(() => null);
+    if (!claims) return new Response(null, { status: 401 });
+    pushes.push({ path, claims });
+    return Response.json(typ === CONNECT_TYP.revoke ? { revoked: 1 } : { ok: true });
+  };
+
   const answer = async (path: string, proof: string) => {
     const environmentId = String(decodeJwt(proof).environmentId);
+    if (offline.has(environmentId)) throw new TypeError("fetch failed");
+    if (path === "/api/connect/revoke" || path === "/api/connect/unlinked") return keys.has(environmentId) ? pushed(path, proof, environmentId) : new Response(null, { status: 401 });
     const key = keys.get(environmentId);
     const mint = path.endsWith("/mint");
     const claims = key
@@ -41,6 +57,8 @@ export function fakeMachines(relay: { issuer: string; publicKey: string }) {
   return {
     seen,
     hooks,
+    pushes,
+    offline,
     async add(environmentId: string) {
       const pair = await generateSigningKeyPair();
       keys.set(environmentId, pair);

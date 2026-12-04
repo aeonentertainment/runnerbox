@@ -26,6 +26,7 @@ It doesn't proxy app traffic, read job history, or hold any credential for an en
 - [`src/tunnels.ts`](src/tunnels.ts): the Cloudflare API calls for tunnels and DNS records.
 - [`src/reaper.ts`](src/reaper.ts): the idle-tunnel sweep.
 - [`src/alerts.ts`](src/alerts.ts) and [`src/sealed.ts`](src/sealed.ts): the Slack routes, and the AES-GCM sealing of what they store.
+- [`src/clerkWebhook.ts`](src/clerkWebhook.ts), [`src/svixSignature.ts`](src/svixSignature.ts) and [`src/clerkObjects.ts`](src/clerkObjects.ts): Clerk's webhook, its Svix signature, and asking Clerk whether an organization or person is gone.
 - [`src/store.ts`](src/store.ts): every D1 query. [`migrations/`](migrations) holds the schema; keep a schema change and its migration together.
 - [`src/testing/`](src/testing): fakes for Clerk (sign-ins and the Backend API), Cloudflare and linked machines, and D1 on `node:sqlite` with the real migrations.
 
@@ -96,6 +97,7 @@ Fill it in:
 | `CLERK_WEB_JWT_TEMPLATE` | `[vars]` | Optional. The name of the Clerk JWT template the page gets its token from. |
 | `WEB_APP_ORIGINS` | `[vars]` | Optional. The web app's exact origins, such as `https://app.example.com`, separated by commas. |
 | `CLERK_SECRET_KEY` | `wrangler secret put` | Optional, for [organizations](#organizations-optional). Secret, with full control of the Clerk instance. |
+| `CLERK_WEBHOOK_SECRET` | `wrangler secret put` | Optional, with `CLERK_SECRET_KEY`. Secret. The signing secret (`whsec_…`) of the Clerk webhook endpoint at `/v1/clerk/webhook`. |
 
 ### 2. D1 database
 
@@ -237,5 +239,12 @@ wrangler secret put CLERK_SECRET_KEY    # the production instance's sk_live_ key
 - Clerk's `org:admin` role is an admin here; every other role is a member, including a custom role meant for less. Only admins link a machine to an organization or change its Slack destination.
 - Each person gets 120 lookups a minute, and the relay 300 every 10 seconds, under the 1,000 Clerk allows a production instance in that time. Past either, the same 503.
 - Connecting asks the machine for the member, the organization and the role, and the relay refuses an answer that grants more than that role allows. Health checks name the organization, which the machine is linked to.
-- Clients name an organization in the body of a link challenge or connect, and as `?org=<id>` on status and the Slack routes.
-- A member removed in Clerk is refused from their next request. Sessions they already hold last until they expire; ending them sooner needs Clerk's webhook, which the relay doesn't take yet.
+- Clients name an organization in the body of a link challenge, connect or removing a link, and as `?org=<id>` on status and the Slack routes.
+- An admin removes an organization's machine without the machine with `POST /v1/environments/{id}/unlink`. The relay sends the machine a signed `rbx-relay-unlinked+jwt` notice at `/api/connect/unlinked`, best effort, then frees the link, its subscriptions, tunnel, DNS record and slot.
+- A member removed in Clerk is refused from their next request. Sessions they already hold last until they expire, up to an hour, unless Clerk's webhook is set up.
+
+With `CLERK_WEBHOOK_SECRET` too, Clerk's webhook at `/v1/clerk/webhook` sends each of an organization's machines a signed revoke when a member is removed or their role changes, and unlinks an organization's or person's machines and drops their Slack destination once Clerk's Backend API says they're deleted. [connect-setup.md](../../docs/connect-setup.md#clerks-webhook) has the endpoint and events.
+
+```bash
+wrangler secret put CLERK_WEBHOOK_SECRET    # the endpoint's whsec_ signing secret
+```

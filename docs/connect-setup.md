@@ -197,7 +197,9 @@ To reach your machines from a browser as well, host the web app: [web-setup.md](
 
 A machine can belong to a Clerk organization instead of one person. An admin of the organization links it, and every member reaches it: members read, and admins also change review settings. Each organization holds its own 4 links, apart from each member's own. A relay without the step below keeps every link a person's own.
 
-The relay reads membership from Clerk's Backend API on every request that needs it, never from a token's claims, and keeps no copy. Removing someone from the organization in Clerk refuses their next request. Sessions they opened before that last until they expire.
+The relay reads membership from Clerk's Backend API on every request that needs it, never from a token's claims, and keeps no copy. Removing someone from the organization in Clerk refuses their next request. Sessions they opened before that last until they expire, up to an hour, unless the relay takes [Clerk's webhook](#clerks-webhook), which tells the organization's machines to end them.
+
+An admin can remove one of the organization's machines without the machine, for one whose admin left or that's gone: `POST /v1/environments/{id}/unlink` with `{"owner": {"kind": "org", "id": "<org id>"}}`. The relay tells the machine, if it answers, then frees the link, its tunnel, its DNS record and its slot. A person removes their own machine the same way, without `owner`.
 
 ### Turn on Organizations, keeping personal accounts
 
@@ -219,6 +221,27 @@ wrangler deploy
 Clerk has no narrower key, so this one has full control of the instance. Whoever holds it can read and change every user and organization, add themselves as an admin of any organization, and so reach every organization's machines as an admin. Keep it only in the Worker's secrets. If it leaks, roll it in the Clerk dashboard (API keys) and put the new one. If Clerk can't be reached, or refuses the key, every request that names an organization gets 503 `membership_unavailable`. Personal links keep working: connect and status for them never ask Clerk, and the list of machines falls back to the person's own, with a `runnerbox-organizations: unavailable` header saying organizations are missing.
 
 The relay asks Clerk at most 300 times every 10 seconds in all, well under the 1,000 Clerk allows a production instance, and 120 times a minute for one person. Past either, organization requests get the same 503 until the window passes. A development instance allows only 100 every 10 seconds, so it hits Clerk's own limit first.
+
+### Clerk's webhook
+
+Optional, and only with the secret key. With it, the relay hears from Clerk when something changes, instead of only on the next request:
+
+- **A member removed, or their role changed** (`organizationMembership.deleted`, `organizationMembership.updated`): the relay tells each of the organization's linked machines to end that member's sessions. A machine that's off misses it, and those sessions last until they expire, up to an hour.
+- **An organization deleted** (`organization.deleted`): once Clerk's Backend API confirms it's gone, the relay unlinks its machines, releases their tunnels and DNS records, and drops its Slack destination.
+- **A person deleted** (`user.deleted`): the same for their own machines. Machines they linked to an organization stay the organization's.
+
+In the Clerk dashboard, under Webhooks, add an endpoint:
+
+- URL: `https://relay.example.com/v1/clerk/webhook`
+- Events: `organizationMembership.deleted`, `organizationMembership.updated`, `organization.deleted`, `user.deleted`. The relay answers others and does nothing.
+
+Then copy the endpoint's signing secret (`whsec_…`) and, from `infra/relay`:
+
+```bash
+wrangler secret put CLERK_WEBHOOK_SECRET
+```
+
+The relay takes a message only with a valid Svix signature from the last 5 minutes, and each message once. If Clerk's Backend API can't answer, it fails the delivery with 503 and Svix retries. Whoever holds the secret can end members' sessions on your organizations' machines, but can't unlink one: that waits for Clerk to say the organization or person is gone. Rolling it in the dashboard and putting the new one is enough. Without it, or without `CLERK_SECRET_KEY`, the route answers 404.
 
 ### Limit who creates organizations
 
@@ -282,6 +305,8 @@ The local tests fake Clerk and Cloudflare, so these only show once deployed:
 | `link` fails with `tunnel_provisioning_failed` | Cloudflare refused a call. Check the token's two policies and run the checks in step 2. Check that `CLOUDFLARE_ZONE_ID` is the tunnel zone's and that it's in `CLOUDFLARE_ACCOUNT_ID`'s account. |
 | `link` fails with `link_limit_reached` | The account, or the organization, already has 4 links. Unlink one first. |
 | A request fails with `organizations_not_configured` | It named an organization, and the relay has no `CLERK_SECRET_KEY`. See [Organizations](#organizations-optional). |
+| Clerk shows the webhook's deliveries failing with 401 | `CLERK_WEBHOOK_SECRET` isn't this endpoint's signing secret. Put it again from the endpoint's page. |
+| Clerk shows the webhook's deliveries failing with 503 | The relay couldn't ask Clerk's Backend API whether the organization or person is gone. Svix retries; check `CLERK_SECRET_KEY` if it keeps failing. |
 | A request fails with `membership_unavailable` | The relay couldn't read memberships from Clerk: Clerk is down, `CLERK_SECRET_KEY` is wrong or rolled, the relay's lookup cap is spent for the next few seconds, or the person is in more than 1,000 organizations. Personal links still work. |
 | `link` fails with `admin_required` or `not_a_member` | Only an organization's admins link machines to it. Check the person's role in Clerk. |
 | `link` fails with `environment_key_mismatch` | The link is pinned to a key this machine no longer has. Delete its row, as step 6 shows. |

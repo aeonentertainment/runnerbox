@@ -46,7 +46,7 @@ async function call<S extends Schema.Top & { readonly DecodingServices: never }>
 }
 
 const withOwner = (owner: OrgOwner | undefined) => (owner === undefined ? {} : { owner });
-const environmentPath = (environmentId: string, action: "connect" | "status") => `/v1/environments/${encodeURIComponent(environmentId)}/${action}`;
+const environmentPath = (environmentId: string, action: "connect" | "status" | "unlink") => `/v1/environments/${encodeURIComponent(environmentId)}/${action}`;
 const orgQuery = (owner: OrgOwner | undefined) => (owner === undefined ? "" : `?org=${encodeURIComponent(owner.id)}`);
 
 export const relayClient = (relayUrl: string) => ({
@@ -60,9 +60,11 @@ export const relayClient = (relayUrl: string) => ({
   replaceTunnel: (proof: string) => call(relayUrl, "/v1/recovery/replace", ReplaceResponse, { method: "POST", body: { proof } }),
   unlink: (proof: string) => call(relayUrl, "/v1/unlink", Schema.Struct({ ok: Schema.Boolean }), { method: "POST", body: { proof } }),
   environments: (token: string) => call(relayUrl, "/v1/environments", LinkedEnvironments, { token }),
-  alertDestinations: (token: string) => call(relayUrl, "/v1/alerts/destinations", AlertDestinations, { token }),
-  connectSlack: (token: string) => call(relayUrl, "/v1/alerts/slack/connect", Schema.Struct({ url: Schema.String }), { method: "POST", token }),
-  disconnectSlack: (token: string) => call(relayUrl, "/v1/alerts/slack", Schema.Struct({ ok: Schema.Boolean }), { method: "DELETE", token }),
+  // Any member reads an organization's destinations; connecting or removing its Slack takes an admin.
+  alertDestinations: (token: string, owner?: OrgOwner) => call(relayUrl, `/v1/alerts/destinations${orgQuery(owner)}`, AlertDestinations, { token }),
+  connectSlack: (token: string, owner?: OrgOwner) =>
+    call(relayUrl, `/v1/alerts/slack/connect${orgQuery(owner)}`, Schema.Struct({ url: Schema.String }), { method: "POST", token }),
+  disconnectSlack: (token: string, owner?: OrgOwner) => call(relayUrl, `/v1/alerts/slack${orgQuery(owner)}`, Schema.Struct({ ok: Schema.Boolean }), { method: "DELETE", token }),
   // Signed by the environment's key, like unlinking, so a headless machine sends its own alerts.
   notify: (proof: string) => call(relayUrl, "/v1/alerts/notify", Schema.Struct({ sent: Schema.Boolean, reason: Schema.optionalKey(Schema.String) }), { method: "POST", body: { proof } }),
   // Which GitHub App the relay serves, if any, from the same config clients read.
@@ -73,6 +75,10 @@ export const relayClient = (relayUrl: string) => ({
     call(relayUrl, "/v1/github/subscriptions", GitHubSubscribeResponse, { method: "POST", body: { proof, githubToken }, signal }),
   connect: (token: string, environmentId: string, clientProofKeyThumbprint: string, owner?: OrgOwner) =>
     call(relayUrl, environmentPath(environmentId, "connect"), ConnectResponse, { method: "POST", token, body: { clientProofKeyThumbprint, ...withOwner(owner) } }),
+  // Unlinks a machine without its key, for an organization's admin or the person whose own link it
+  // is. A relay older than this answers 404.
+  removeLink: (token: string, environmentId: string, owner?: OrgOwner) =>
+    call(relayUrl, environmentPath(environmentId, "unlink"), Schema.Struct({ ok: Schema.Boolean }), { method: "POST", token, body: withOwner(owner) }),
   status: (token: string, environmentId: string, owner?: OrgOwner) => call(relayUrl, `${environmentPath(environmentId, "status")}${orgQuery(owner)}`, StatusResponse, { token }),
 });
 

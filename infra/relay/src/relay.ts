@@ -15,11 +15,13 @@ import {
   ORGANIZATIONS_HEADER,
   SignedRequest,
   StatusQuery,
+  RemoveLinkRequest,
   UnlinkProofPayload,
 } from "@runnerbox/contracts";
 import * as Schema from "effect/Schema";
 import { decodeJwt } from "jose";
-import { alertRoutes, type SlackConfig } from "./alerts.ts";
+import { alertRoutes, dropSlackDestination, type SlackConfig } from "./alerts.ts";
+import { type ClerkWebhookConfig, clerkWebhookRoutes } from "./clerkWebhook.ts";
 import type { GitHubAppConfig } from "./githubConfig.ts";
 import { githubEventRoutes } from "./githubEvents.ts";
 import type { DeliveryCounts } from "./githubForward.ts";
@@ -67,6 +69,9 @@ export type RelayDeps = {
   // Unset unless the relay holds Clerk's secret key; every link is then a person's own, and a
   // request naming an organization is refused.
   memberships?: Memberships | undefined;
+  // Unset unless the relay holds Clerk's secret key and the webhook's signing secret; the webhook
+  // route then answers 404.
+  clerkWebhook?: ClerkWebhookConfig | undefined;
   // Work that outlives the response, such as forwarding an event. The Worker hands it to waitUntil.
   background?: (task: Promise<DeliveryCounts>) => void;
   store: RelayStore;
@@ -89,6 +94,9 @@ const decodeUnlinkProof = Schema.decodeUnknownSync(UnlinkProofPayload);
 const decodeRecoveryProof = Schema.decodeUnknownSync(RecoveryProofPayload);
 const decodeSigned = Schema.decodeUnknownSync(SignedRequest);
 const decodeConnect = Schema.decodeUnknownSync(ConnectRequest);
+const decodeRemoveLink = Schema.decodeUnknownSync(RemoveLinkRequest);
+// A push the relay makes on its own, a revoke or an unlink notice, waits less than a client's request.
+const PUSH_TIMEOUT_MS = 5_000;
 const decodeChallengeRequest = Schema.decodeUnknownSync(LinkChallengeRequest);
 const decodeOrgOwner = Schema.decodeUnknownSync(OrgOwner);
 // `?org=<id>`, as a status check and the Slack routes name an organization.
@@ -152,14 +160,14 @@ export function createRelay(deps: RelayDeps) {
 
   // Asks the environment, at the address the relay itself allocated, and refuses a redirect: a
   // health or mint request must never be bounced to some other host.
-  async function askEnvironment(link: Link, path: string, proof: string) {
+  async function askEnvironment(link: Link, path: string, proof: string, timeoutMs = ENVIRONMENT_TIMEOUT_MS) {
     const response = await deps
       .fetch(new URL(path, link.http_base_url), {
         method: "POST",
         redirect: "manual",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ proof }),
-        signal: AbortSignal.timeout(ENVIRONMENT_TIMEOUT_MS),
+        signal: AbortSignal.timeout(timeoutMs),
       })
       .catch(() => {
         throw new Refusal(504, "environment_unreachable");
@@ -186,6 +194,16 @@ export function createRelay(deps: RelayDeps) {
     ...alertRoutes({ slack: deps.slack, store, issuer, signingPrivateKey: config.signingPrivateKey, signingPublicKey: config.signingPublicKey, ownerOf, confirmAdmin: access.confirmAdmin, now, fetch: deps.fetch }),
     ...githubEventRoutes({ github: deps.github, store, issuer, sign, now, fetch: deps.fetch, background: deps.background ?? ((task) => void task.catch(() => undefined)) }),
     ...githubPassRoutes({ github: deps.github, store, issuer, now, fetch: deps.fetch }),
+    ...clerkWebhookRoutes({
+      webhook: deps.clerkWebhook,
+      store,
+      issuer,
+      now,
+      sign,
+      deliver: (link, path, proof) => askEnvironment(link, path, proof, PUSH_TIMEOUT_MS),
+      removeLink,
+      dropSlackDestination: (ownerId) => dropSlackDestination({ slack: deps.slack, store, fetch: deps.fetch }, ownerId),
+    }),
     "GET /v1/config": async () =>
       json({
         relayIssuer: issuer,
@@ -381,6 +399,20 @@ export function createRelay(deps: RelayDeps) {
       return response;
     },
 
+    // Removes an owner's link without its machine, for an admin of the organization, or for the
+    // person whose own link it is: a machine whose admin left, or that's gone or lost its key,
+    // otherwise holds one of the owner's links for good.
+    "POST /v1/environments/([^/]+)/unlink": async (request, match) => {
+      const userId = await userOf(request);
+      const environmentId = decodeURIComponent(match[1]!);
+      const { owner } = decodeRemoveLink(await optionalBody(request));
+      const asked = await access.resolve(userId, owner, "admin");
+      const link = await store.link({ ownerId: asked.owner.id, environmentId });
+      if (!link) throw new Refusal(403, "environment_link_not_found");
+      await removeLink(link);
+      return json({ ok: true });
+    },
+
     "POST /v1/environments/([^/]+)/connect": async (request, match) => {
       const userId = await userOf(request);
       const environmentId = decodeURIComponent(match[1]!);
@@ -505,6 +537,27 @@ export function createRelay(deps: RelayDeps) {
   }
 
   // Tears down an allocation's tunnel only after claiming its current generation.
+  // Unlinks a machine without it asking. It's told first, while its tunnel is still up, so it can
+  // stop its connector and end its Connect sessions; a machine that's off finds out from its next
+  // call to the relay. Then the link, its subscriptions and its slot go, and its tunnel and DNS
+  // record are released.
+  async function removeLink(link: Link) {
+    const key = { ownerId: link.owner_id, environmentId: link.environment_id };
+    const notice = await sign(CONNECT_TYP.unlinked, {
+      iss: issuer,
+      aud: environmentAudience(link.environment_id),
+      sub: link.environment_id,
+      jti: crypto.randomUUID(),
+      iat: seconds(),
+      exp: seconds() + 60,
+      environmentId: link.environment_id,
+      owner: { kind: link.owner_kind, id: link.owner_id },
+    });
+    await askEnvironment(link, "/api/connect/unlinked", notice, PUSH_TIMEOUT_MS).catch(() => undefined);
+    await store.deleteLink(key);
+    await releaseAllocation(key);
+  }
+
   async function releaseAllocation(key: { ownerId: string; environmentId: string }) {
     const allocation = await store.allocation(key);
     if (!allocation || !(await store.claimForTeardown(key, allocation.generation))) return false;

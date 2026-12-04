@@ -19,6 +19,7 @@ export const CONNECT_TYP = {
   replace: "rbx-env-replace+jwt",
   notify: "rbx-env-notify+jwt",
   revoke: "rbx-relay-revoke+jwt",
+  unlinked: "rbx-relay-unlinked+jwt",
 } as const;
 
 // A DPoP proof of the client's key, sent when redeeming a Connect credential and with every
@@ -241,6 +242,21 @@ export const RevokeProofPayload = Schema.Struct({
 export type RevokeProofPayload = typeof RevokeProofPayload.Type;
 // How many sessions the machine ended.
 export const RevokeResponse = Schema.Struct({ revoked: Schema.Int });
+
+// POST /v1/environments/:id/unlink, with a Clerk token: the relay removes a link without the
+// machine, for an admin of the organization `owner`, or for the person's own link when it's absent.
+export const RemoveLinkRequest = Schema.Struct({ owner: Schema.optionalKey(OrgOwner) });
+
+// Signed by the relay, POSTed to `/api/connect/unlinked` as a SignedRequest just before it tears a
+// link down without the machine asking: "your link to `owner` is gone". `sub` is the environment.
+// Sent once and best effort, while the tunnel is still up; a machine that's off misses it, and finds
+// out from its next call to the relay. Short-lived, and its `jti` is used once.
+export const UnlinkedNoticePayload = Schema.Struct({
+  ...Registered,
+  environmentId: Schema.String,
+  owner: Owner,
+});
+export type UnlinkedNoticePayload = typeof UnlinkedNoticePayload.Type;
 
 // Where a user's alerts go beyond the app, as the relay tells them. Never the destination's secret.
 export const AlertDestinations = Schema.Struct({
