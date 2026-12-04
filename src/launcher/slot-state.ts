@@ -118,15 +118,17 @@ export function createSlotState(path: string, install: string, kinds: readonly K
 
   return {
     path,
-    // Moves a slot to `phase`. `since` changes only when the phase or runner does.
+    // Moves a slot to `phase`. `since` changes only when the phase or runner does. A report that
+    // changes nothing isn't written, since a spare slot repeats its own every second; the heartbeat
+    // keeps `updatedAt` fresh. Resolves once the file holds the report.
     slot(kindName: string, slot: number, phase: SlotPhase, { runner = null, detail = null }: { runner?: string | null; detail?: string | null } = {}) {
       const entry = kindNamed(kindName)?.slots.find((candidate) => candidate.slot === slot);
-      if (!entry) return;
-      if (entry.phase !== phase || entry.runner !== runner) entry.since = iso();
       // A job belongs to one runner, and only while it's busy.
-      const job = phase === "busy" && entry.runner === runner ? (entry.job ?? null) : null;
+      const job = phase === "busy" && entry?.runner === runner ? (entry.job ?? null) : null;
+      if (!entry || (entry.phase === phase && entry.runner === runner && entry.detail === detail && (entry.job ?? null) === job)) return writing ?? Promise.resolve();
+      if (entry.phase !== phase || entry.runner !== runner) entry.since = iso();
       Object.assign(entry, { phase, runner, detail, job });
-      void flush();
+      return flush();
     },
     // The slot's runner said it took `job`, so it's busy from now, whatever `up` had guessed.
     job(kindName: string, slot: number, job: string) {

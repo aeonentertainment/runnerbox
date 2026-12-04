@@ -7,11 +7,16 @@ const kinds = [
   { name: "light", label: "example-light", slots: 3 },
 ];
 
-// A pool whose demand is whatever `waiting` holds when it's read, and a clock tests move on.
+// A pool whose demand is whatever `waiting` holds when it's read, or a failed read while `failing`,
+// and a clock tests move on.
 function pool({ slots = 5, warm = 1, waiting = new Map<string, number>() as Map<string, number> | null } = {}) {
   const clock = { now: 0 };
-  const state = { waiting };
-  const made = createPool({ slots: () => slots, warm, kinds, demand: async () => state.waiting, now: () => clock.now });
+  const state = { waiting, failing: false };
+  const demand = async () => {
+    if (state.failing) throw new Error("serve is restarting");
+    return state.waiting;
+  };
+  const made = createPool({ slots: () => slots, warm, kinds, demand, now: () => clock.now });
   return { pool: made, state, later: (ms = 60_000) => void (clock.now += ms) };
 }
 
@@ -74,6 +79,22 @@ test("a runner admitted less than 30 seconds ago isn't given up to another kind,
   assert.equal(p.surplus("light", 3), true);
 });
 
+test("a read that fails keeps the last good answer for 30 seconds, then every kind may fill its own slots", async () => {
+  const { pool: p, state, later } = pool();
+  assert.equal(await p.admit("linux", 1), null);
+  state.failing = true;
+  later(2_000);
+  assert.match((await p.admit("linux", 2)) ?? "", /no job is waiting/, "one failed read admits nothing extra");
+  state.failing = false;
+  later(2_000);
+  assert.match((await p.admit("linux", 2)) ?? "", /no job is waiting/);
+  state.failing = true;
+  later(28_000);
+  assert.match((await p.admit("linux", 2)) ?? "", /no job is waiting/, "29 seconds after the last good read");
+  later(2_000);
+  assert.equal(await p.admit("linux", 2), null, "serve gone for longer is unknown, as before");
+});
+
 test("without demand, every kind may fill its own slots, so CI never drops to the warm runners", async () => {
   const { pool: p } = pool({ slots: 10, waiting: null });
   for (const slot of [1, 2, 3, 4]) assert.equal(await p.admit("linux", slot), null);
@@ -100,4 +121,14 @@ test("when quiet hours shrink the pool, idle runners beyond it give their places
   assert.match((await p.admit("light", 3)) ?? "", /pool's 2 slots/);
   slots.now = 0;
   assert.match((await p.admit("light", 3)) ?? "", /quiet hours/);
+});
+
+test("quiet hours that start within a runner's grace still take it back", async () => {
+  const slots = { now: 2 };
+  const clock = { now: 0 };
+  const p = createPool({ slots: () => slots.now, warm: 2, kinds, now: () => clock.now, demand: async () => new Map() });
+  for (const slot of [1, 2]) assert.equal(await p.admit("linux", slot), null);
+  clock.now = 5_000;
+  slots.now = 1;
+  assert.deepEqual([p.surplus("linux", 1), p.surplus("linux", 2)], [true, false]);
 });

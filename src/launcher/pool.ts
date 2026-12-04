@@ -1,8 +1,9 @@
 // Shares one install's slots across its kinds by demand. Each kind keeps `warm` runners waiting,
 // plus one for each job queued for its label in its org, up to its own `slots`, and every kind together stays
 // within the pool's `slots`. When the pool is full and another kind needs a slot, an idle runner
-// beyond its kind's need gives its slot up. Without demand, as when `runnerbox serve` can't say,
-// every kind may fill its own slots, so CI never drops to the warm runners alone.
+// beyond its kind's need gives its slot up. Without demand, as when `runnerbox serve` can't say and
+// hasn't for LAST_GOOD_MS, every kind may fill its own slots, so CI never drops to the warm runners
+// alone.
 
 type Kind = { name: string; label: string; slots: number };
 // Jobs GitHub has queued for each kind, by name, or null when that isn't known.
@@ -11,10 +12,14 @@ export type Demand = () => Promise<ReadonlyMap<string, number> | null>;
 // Short, so a job queued for a label reaches a slot within seconds of `serve` seeing it.
 const DEMAND_FRESH_MS = 2_000;
 // A runner admitted this recently isn't given up to another kind. Registering, starting its
-// container and GitHub handing it a job take seconds, and the queue sees the job leave only at its
-// next look, every 20 seconds, so demand read this often can briefly miss the job a runner was
-// admitted for. Quiet hours don't wait for it.
+// container and GitHub handing it a job take seconds, and `serve`'s runner queue sees the job leave
+// only at its next look, every 20 seconds (QueueConfig.ts in apps/server), so demand read this
+// often can briefly miss the job a runner was admitted for. It's that poll plus a runner's start,
+// so it grows if the poll slows. Quiet hours don't wait for it.
 const ADMITTED_GRACE_MS = 30_000;
+// After a read that fails, as while `serve` restarts or updates, the last good answer stands this
+// long before demand counts as unknown, so a hiccup doesn't let every kind fill its own slots.
+const LAST_GOOD_MS = 30_000;
 
 // How many slots the pool has at a moment, so quiet hours can lower it.
 export type PoolSlots = (now: number) => number;
@@ -22,6 +27,7 @@ export type PoolSlots = (now: number) => number;
 export function createPool({ slots: slotsAt, warm, kinds, demand, now }: { slots: PoolSlots; warm: number; kinds: ReadonlyArray<Kind>; demand: Demand; now: () => number }) {
   const byName = new Map(kinds.map((kind) => [kind.name, { kind, registered: new Map<number, number>(), busy: new Set<number>(), leaving: new Set<number>(), asking: 0 }]));
   let known: { at: number; waiting: ReadonlyMap<string, number> | null } = { at: Number.NEGATIVE_INFINITY, waiting: null };
+  let lastGood: { at: number; waiting: ReadonlyMap<string, number> } | null = null;
   let reading: Promise<void> | null = null;
 
   const state = (name: string) => {
@@ -35,13 +41,16 @@ export function createPool({ slots: slotsAt, warm, kinds, demand, now }: { slots
   // slots when demand isn't known.
   const need = (each: ReturnType<typeof state>) => (known.waiting === null ? each.kind.slots : warm + (known.waiting.get(each.kind.name) ?? 0));
 
-  // Reads demand at most every DEMAND_FRESH_MS, shared by every slot. A failed read is unknown.
+  // Reads demand at most every DEMAND_FRESH_MS, shared by every slot. A failed read keeps the last
+  // good answer for LAST_GOOD_MS, then is unknown.
   const refresh = async () => {
     if (now() - known.at < DEMAND_FRESH_MS) return;
     reading ??= demand()
       .catch(() => null)
       .then((waiting) => {
-        known = { at: now(), waiting };
+        if (waiting !== null) lastGood = { at: now(), waiting };
+        const held = lastGood !== null && now() - lastGood.at < LAST_GOOD_MS ? lastGood.waiting : null;
+        known = { at: now(), waiting: waiting ?? held };
       })
       .finally(() => {
         reading = null;

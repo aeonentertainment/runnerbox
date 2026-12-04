@@ -80,6 +80,24 @@ test("a slot's job shows while its runner is busy, and goes with the runner", as
   }
 });
 
+test("a report that changes nothing isn't written, and one that changes the detail is", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "slot-state-"));
+  try {
+    const path = join(dir, "example", "state.json");
+    const state = createSlotState(path, "example", [{ name: "linux", label: "example-linux", slots: 1 }]);
+    const exists = () => stat(path).then(() => true, () => false);
+    await state.slot("linux", 1, "stopped", { detail: "Spare: no job is waiting for example-linux." });
+    await rm(path);
+    // A spare slot repeats this every second.
+    await state.slot("linux", 1, "stopped", { detail: "Spare: no job is waiting for example-linux." });
+    assert.equal(await exists(), false);
+    await state.slot("linux", 1, "stopped", { detail: "Spare: the pool's 3 slots are in use." });
+    assert.equal(await exists(), true);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("the file holds the install's memory floor, and a kind's own only where it sets one", async () => {
   const dir = await mkdtemp(join(tmpdir(), "slot-state-"));
   try {
