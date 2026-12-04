@@ -149,6 +149,41 @@ test("a person no longer in the organization ends in a state that says so, witho
   });
 });
 
+test("a route that fails for good is set aside while the person's own, down for now, keeps being tried and connects once it's back", async () => {
+  const { environmentId, publicKey } = await Effect.runPromise(fetchProvenDescriptor(server.baseUrl));
+  // Linked to the person; they've left the organization that also lists it.
+  const relay = fakeRelay(environmentId, { [TEST_GRANT.ownerId]: "admin" });
+  relay.down.add(TEST_GRANT.ownerId);
+  const runtime = createClientRuntime(createHostedPlatform({ relayUrl, session: signedIn }));
+  const until = async (done: () => boolean) => {
+    const deadline = Date.now() + 10_000;
+    while (!done() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+  };
+  const connection = () => runtime.store.getState().connections[environmentId];
+  try {
+    await runtime.load();
+    // The same machine as both lists it: an organization's link, added first, and the person's own.
+    await runtime.addConnectRoute({ environmentId, label: "example", environmentPublicKey: publicKey, owner: ORG, role: "member" }, relayUrl);
+    await runtime.addConnectRoute({ environmentId, label: "example", environmentPublicKey: publicKey }, relayUrl);
+    assert.deepEqual(runtime.store.getState().environments.map((saved) => saved.routes.length), [2]);
+    // The relay can't reach the machine for the person's own link, and refuses the organization's.
+    const asksOfOrg = () => relay.asked.filter((asked) => asked === ORG.id).length;
+    await until(() => asksOfOrg() > 0 && connection()?.status === "disconnected");
+    const waiting = connection();
+    assert.deepEqual(waiting?.status === "disconnected" ? [waiting.reason, waiting.retryAt !== null] : waiting?.status, ["relay_refused", true]);
+    const refusals = asksOfOrg();
+    relay.down.delete(TEST_GRANT.ownerId);
+    await until(() => connection()?.status === "connected");
+    const connected = connection();
+    assert.deepEqual(connected?.status === "connected" ? [connected.route, connected.scopes.includes("reviews:configure")] : connected?.status, [{ kind: "connect", relayUrl }, true]);
+    // The organization's route wasn't asked again.
+    assert.equal(asksOfOrg(), refusals);
+  } finally {
+    await runtime.remove(environmentId);
+    relay.restore();
+  }
+});
+
 test("signing out closes every connection and forgets its machines, keys and app stores, even when Clerk's sign-out fails", async () => {
   const relay = fakeRelay((await Effect.runPromise(fetchProvenDescriptor(server.baseUrl))).environmentId);
   const signedOut: string[] = [];

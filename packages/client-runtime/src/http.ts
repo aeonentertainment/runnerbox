@@ -32,7 +32,7 @@ export class ConnectionError extends Schema.TaggedError<ConnectionError>()("Conn
       case "relay_refused":
         return "Runnerbox Connect couldn't reach this environment. Check you're signed in and it's online.";
       case "membership_ended":
-        return "You're no longer in the organization this environment belongs to. Ask one of its admins to add you back, or forget the environment.";
+        return "You're no longer in the organization this environment belongs to. Once one of its admins adds you back, Retry now reconnects.";
     }
   }
 }
