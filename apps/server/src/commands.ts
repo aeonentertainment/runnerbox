@@ -24,7 +24,7 @@ const USAGE = `Usage:
   runnerbox serve [--host <address>] [--port <n>] [--label <name>]
   runnerbox pair [--scopes <list>] [--json]
   runnerbox mcp-token [--label <name>]
-  runnerbox link --relay <url> [--device] [--tunnel-port <n>]
+  runnerbox link --relay <url> [--device] [--tunnel-port <n>] [--relay-checks-github]
   runnerbox unlink
   runnerbox link-status
   runnerbox codex-login [--device] [--sign-out]
@@ -37,6 +37,9 @@ link: signs in to a Runnerbox Connect relay and links this environment, so your 
   it through a managed tunnel. Opens a browser, or with --device shows a code to approve from
   any browser, for a machine you reach over SSH. --tunnel-port is the loopback port serve opens
   for the tunnel alone (default: --port plus one); it serves Connect and nothing else.
+  --relay-checks-github lets the relay check this machine's GitHub access, which sends it the
+  GitHub token serve signs in with, so it can deliver GitHub events and bot passes. Whoever runs
+  the relay could read that token. Off by default; an app paired with access:write can change it.
 unlink: removes the link and its tunnel. link-status: shows the link.
 codex-login: signs in Runnerbox's own Codex home, under the state directory, for Codex accounts
   that use a login. It never touches ~/.codex. Opens a browser, or with --device shows a code to
@@ -63,6 +66,7 @@ export function runServerCommand(args: string[]) {
       relay: { type: "string" },
       device: { type: "boolean", default: false },
       "tunnel-port": { type: "string" },
+      "relay-checks-github": { type: "boolean", default: false },
       "sign-out": { type: "boolean", default: false },
       help: { type: "boolean", default: false },
     },
@@ -86,7 +90,9 @@ export function runServerCommand(args: string[]) {
       const link = yield* CloudLink.CloudLink;
       if (command === "link-status") {
         const state = yield* link.state;
-        return console.log(state ? `Linked to ${state.relayUrl} as ${state.httpBaseUrl}, since ${state.linkedAt}.` : "Not linked.");
+        if (!state) return console.log("Not linked.");
+        console.log(`Linked to ${state.relayUrl} as ${state.httpBaseUrl}, since ${state.linkedAt}.`);
+        return console.log(state.relayChecksGitHubAccess === true ? "The relay may check this machine's GitHub access, with its GitHub token." : "The relay never gets this machine's GitHub token.");
       }
       if (command === "unlink") {
         yield* link.unlink;
@@ -97,7 +103,7 @@ export function runServerCommand(args: string[]) {
       const tunnelPort = Number(values["tunnel-port"] ?? Number(values.port) + 1);
       if (!Number.isInteger(tunnelPort) || tunnelPort < 1 || tunnelPort > 65535) return yield* Effect.fail(new Error("--tunnel-port must be a port number"));
       const accessToken = yield* Effect.tryPromise(() => signIn(relayUrl, values.device));
-      const state = yield* link.link({ relayUrl, accessToken, tunnelPort });
+      const state = yield* link.link({ relayUrl, accessToken, tunnelPort, relayChecksGitHubAccess: values["relay-checks-github"] });
       console.log(`Linked. Apps signed in to the same account can reach this environment at ${state.httpBaseUrl}.`);
       console.log("Restart serve to start the tunnel connector.");
     });

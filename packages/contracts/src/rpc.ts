@@ -10,6 +10,7 @@ import * as RpcMiddleware from "effect/rpc/RpcMiddleware";
 import { AuthorizationError, type AuthScope, AuthScope as AuthScopeSchema, PairingCode, SessionSummary } from "./auth.ts";
 import { DayTotals, Days, GroupBy, JobRun, JobSummary, Overview, RepoName, RepoRuns, StepComparison, WeeklySummary } from "./history.ts";
 import { GitHubError, GitHubStatus } from "./github.ts";
+import { RelayGitHubAccess, RelayGitHubAccessError } from "./relayGitHub.ts";
 import { ReviewBotError, ReviewBotSetup, ReviewBotSetupRequest, ReviewBotStatus } from "./reviewBot.ts";
 import { Inbox, InboxItemId, InboxStateError, Instant } from "./inbox.ts";
 import { MachineHealth } from "./health.ts";
@@ -152,6 +153,8 @@ export const RPC_METHODS = {
   githubBotStatus: "github.botStatus",
   githubBotSetup: "github.botSetup",
   githubBotRemove: "github.botRemove",
+  connectGitHubAccess: "connect.githubAccess",
+  connectSetGitHubAccess: "connect.setGitHubAccess",
   moveCiStatus: "moveCi.status",
   moveCiSetRunner: "moveCi.setRunner",
   moveCiSubscribe: "moveCi.subscribe",
@@ -350,6 +353,10 @@ export const RunnerboxRpcGroup = RpcGroup.make(
   Rpc.make(RPC_METHODS.githubBotSetup, { payload: ReviewBotSetupRequest, success: ReviewBotSetup, error: Schema.Union([AuthorizationError, ReviewBotError]) }),
   // Forgets the bot's key on this server. The App stays on GitHub until deleted there.
   Rpc.make(RPC_METHODS.githubBotRemove, { success: ReviewBotStatus, error: Schema.Union([AuthorizationError, ReviewBotError]) }),
+  // Whether the linked relay may check this machine's GitHub access with the owner's GitHub token,
+  // for event delivery and bot passes. Off unless the owner turned it on for this link.
+  Rpc.make(RPC_METHODS.connectGitHubAccess, { success: RelayGitHubAccess, error: Schema.Union([AuthorizationError, RelayGitHubAccessError]) }),
+  Rpc.make(RPC_METHODS.connectSetGitHubAccess, { payload: { allowed: Schema.Boolean }, success: RelayGitHubAccess, error: Schema.Union([AuthorizationError, RelayGitHubAccessError]) }),
   // Where each job on the repositories the App is installed on picks its runner, and the patch
   // that moves the ones that don't read a runner variable yet. Nothing is written to GitHub.
   Rpc.make(RPC_METHODS.moveCiStatus, { success: MoveCiView, error: GitHubFailure }),
@@ -515,6 +522,10 @@ export const RPC_SCOPES = {
   // Creating or dropping a key that writes to pull requests: the same bar as signing the server in.
   [RPC_METHODS.githubBotSetup]: ACCESS,
   [RPC_METHODS.githubBotRemove]: ACCESS,
+  // Sending the owner's GitHub token to the relay: only a device the owner paired by address or
+  // SSH holds this, never a Connect session, whose route runs through that relay.
+  [RPC_METHODS.connectGitHubAccess]: ACCESS,
+  [RPC_METHODS.connectSetGitHubAccess]: ACCESS,
   // Job names and their runners are history like a job's runs are.
   [RPC_METHODS.moveCiStatus]: HISTORY,
   [RPC_METHODS.moveCiSubscribe]: HISTORY,

@@ -11,6 +11,8 @@ import type { AuthScope, RpcMethod } from "@runnerbox/contracts";
 import * as AuthStore from "../auth/AuthStore.ts";
 import * as CloudLink from "../cloud/CloudLink.ts";
 import * as ListeningPorts from "../config/ListeningPorts.ts";
+import * as GitHubEvents from "../github/GitHubEvents.ts";
+import * as GitHubEventSubscriptions from "../github/GitHubEventSubscriptions.ts";
 import * as Monitors from "../monitors/Monitors.ts";
 import * as ReviewWatch from "../reviews/ReviewWatch.ts";
 import * as QueueConfig from "../runners/QueueConfig.ts";
@@ -55,6 +57,8 @@ export async function startTestServer(
   const [port, tunnelPort] = await Effect.runPromise(Effect.all([Deferred.await(listening.local), Deferred.await(listening.tunnel)]));
   const auth = Context.get(context, AuthStore.AuthStore);
   const cloudLink = Context.get(context, CloudLink.CloudLink);
+  const githubEvents = Context.get(context, GitHubEvents.GitHubEvents);
+  const githubSubscriptions = Context.get(context, GitHubEventSubscriptions.GitHubEventSubscriptions);
   const monitors = Context.get(context, Monitors.Monitors);
   const reviewWatch = Context.get(context, ReviewWatch.ReviewWatch);
   return {
@@ -64,6 +68,9 @@ export async function startTestServer(
     tunnelBaseUrl: `http://127.0.0.1:${tunnelPort}`,
     tunnelPort,
     cloudLink,
+    githubEvents,
+    // Subscribes to GitHub events now, if anything calls for it, instead of waiting for the minute.
+    checkGitHubSubscriptions: () => Effect.runPromise(githubSubscriptions.check),
     // Runs a monitor pass now, instead of waiting for the next 15 minutes.
     checkMonitors: () => Effect.runPromise(monitors.check),
     // Runs the pass that reviews unasked now, instead of waiting for the next minute.

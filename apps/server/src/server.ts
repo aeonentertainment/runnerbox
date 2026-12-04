@@ -21,6 +21,8 @@ import * as LocalEndpoint from "./config/LocalEndpoint.ts";
 import * as ServerPaths from "./config/ServerPaths.ts";
 import * as EnvironmentIdentity from "./environment/EnvironmentIdentity.ts";
 import * as GitHub from "./github/GitHub.ts";
+import * as GitHubEvents from "./github/GitHubEvents.ts";
+import * as GitHubEventSubscriptions from "./github/GitHubEventSubscriptions.ts";
 import * as GitHubSignIn from "./github/GitHubSignIn.ts";
 import * as ReviewBot from "./github/ReviewBot.ts";
 import * as DailyTotals from "./history/DailyTotals.ts";
@@ -30,6 +32,7 @@ import * as JobLogs from "./jobLogs/JobLogs.ts";
 import * as JobHistory from "./history/JobHistory.ts";
 import * as StateLogs from "./history/StateLogs.ts";
 import * as ConnectRoutes from "./http/connectRoutes.ts";
+import * as GitHubEventRoute from "./http/githubEventRoute.ts";
 import * as Routes from "./http/routes.ts";
 import * as Mcp from "./mcp/route.ts";
 import * as Inbox from "./inbox/Inbox.ts";
@@ -98,9 +101,10 @@ type ServicesInput = {
 
 // Every service, shared by the RPC socket and MCP. Built outside `HttpRouter.serve` so all routes
 // see the same instances.
-export const layerServices = (input: ServicesInput) => Layer.mergeAll(Monitors.layer, ReviewWatch.layer, RuleFixes.layer, FlakyTests.layer, AlertDelivery.layer.pipe(Layer.provideMerge(Alerts.layer))).pipe(Layer.provideMerge(layerCore(input)));
+export const layerServices = (input: ServicesInput) => Layer.mergeAll(Monitors.layer, ReviewWatch.layer, RuleFixes.layer, FlakyTests.layer, GitHubEvents.layer.pipe(Layer.provideMerge(GitHubEventSubscriptions.layer)), AlertDelivery.layer.pipe(Layer.provideMerge(Alerts.layer))).pipe(Layer.provideMerge(layerCore(input)));
 
-// Everything but the monitor, which sits on top so a test can run it on a fake clock.
+// Everything but the monitor and the GitHub event subscriptions, which sit on top so a test can
+// run them on a fake clock.
 export const layerCore = (input: ServicesInput) =>
   ServerUpdate.layer((input.updates ?? releaseUpdates).source, (input.updates ?? releaseUpdates).keys).pipe(
     Layer.provideMerge(Layer.mergeAll(Threads.layer, Providers.layer, ReviewRuns.layer, (input.updates ?? releaseUpdates).supervision)),
@@ -126,10 +130,10 @@ export const layerCore = (input: ServicesInput) =>
   );
 
 // What each listener serves. The loopback one serves everything. The tunnel one, which only
-// `cloudflared` points at, serves the relay's Connect requests and what a Connect session needs,
-// and nothing that takes a CLI pairing code, an app session or an MCP token.
+// `cloudflared` points at, serves the relay's Connect requests and forwarded GitHub events, what a
+// Connect session needs, and nothing that takes a CLI pairing code, an app session or an MCP token.
 const layerLocalRoutes = (without: ReadonlyArray<RpcMethod>) => Layer.mergeAll(Routes.layer("local"), Ws.layer("local", without), Mcp.layer);
-const layerTunnelRoutes = (without: ReadonlyArray<RpcMethod>) => Layer.mergeAll(Routes.layer("tunnel"), ConnectRoutes.layer, Ws.layer("tunnel", without));
+const layerTunnelRoutes = (without: ReadonlyArray<RpcMethod>) => Layer.mergeAll(Routes.layer("tunnel"), ConnectRoutes.layer, GitHubEventRoute.layer, Ws.layer("tunnel", without));
 const serveOptions = { disableLogger: true, disableListenLog: true } as const;
 
 // No client message is anywhere near this: attachments arrive in chunks of 512 KB. `ws` would
