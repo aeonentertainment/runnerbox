@@ -266,6 +266,57 @@ test("routes are tried by what they are, and the environment stops only once eve
   }
 });
 
+test("a host a relay names that proves nothing costs only its own route, even claiming another protocol version", async () => {
+  const listen = async (server: ReturnType<typeof createServer>) => {
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  };
+  // The direct route's server, down for now: it drops every connection.
+  let directTries = 0;
+  const direct = createServer((request) => {
+    directTries += 1;
+    request.socket.destroy();
+  });
+  // The host the relay names: another machine, speaking another protocol.
+  const other = stubIdentity("env-1");
+  const host = createServer((request, response) => {
+    const descriptor = other.describe(request);
+    response.end(descriptor === null ? "{}" : JSON.stringify({ ...JSON.parse(descriptor), protocolVersion: PROTOCOL_VERSION + 1 }));
+  });
+  const [directUrl, hostUrl] = [await listen(direct), await listen(host)];
+  try {
+    // Pinned, the host can't prove the pin; unpinned, as the desktop keeps one from an older relay, it says it's incompatible.
+    for (const pin of [{ serverPublicKey: stubIdentity("env-1").publicKey }, {}]) {
+      directTries = 0;
+      let relayAsks = 0;
+      const connect = {
+        ...quietConnect(false),
+        requestCredential: async (environmentId: string) => {
+          relayAsks += 1;
+          return { environmentId, httpBaseUrl: hostUrl, credential: "AAAAA-BBBBB-CCCCC-DDDDD", expiresAt: new Date(Date.now() + 60_000).toISOString() };
+        },
+      };
+      const routes: SavedEnvironment["routes"] = [
+        { kind: "direct", url: directUrl },
+        { kind: "connect", relayUrl: "https://relay.example.com", owner: { kind: "org", id: "org_example" }, role: "member" },
+      ];
+      const saved: SavedEnvironment = { environmentId: "env-1", label: "example", routes, token: "rbx_secret", scopes: ["history:read"], pairedAt: new Date(0).toISOString(), ...pin };
+      const runtime = createClientRuntime({ catalog: { list: async () => [saved], save: async () => {}, remove: async () => {} }, connect });
+      await runtime.load();
+      const deadline = Date.now() + 8_000;
+      const settled = () => directTries >= 3 && runtime.store.getState().connections["env-1"]?.status === "disconnected";
+      while (!settled() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+      const state = runtime.store.getState().connections["env-1"];
+      await runtime.remove("env-1");
+      // The direct route keeps being tried, and the relay's host was asked for once.
+      assert.deepEqual([directTries >= 3, relayAsks, state?.status === "disconnected" ? state.retryAt !== null : state?.status], [true, 1, true]);
+    }
+  } finally {
+    direct.close();
+    host.close();
+  }
+});
+
 test("a platform that keeps no pins refuses a linked environment the relay sent without one, and the relay's other links still add", async () => {
   const key = stubIdentity("env-1").publicKey;
   const listed = { label: "example", httpBaseUrl: "https://rbx-1.example.com", linkedAt: "2026-12-01T00:00:00Z" };

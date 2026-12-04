@@ -58,6 +58,9 @@ const request = (url: string, init: RequestInit, failure: { status: number; reas
     ),
   );
 
+// The part of a descriptor that proves the server holds a key, read before the rest.
+const ProofClaim = Schema.Struct({ environmentId: Schema.String, publicKey: Schema.String, proof: Schema.String });
+
 const decode = <S extends Schema.Top & { readonly DecodingServices: never }>(schema: S) =>
   Effect.flatMap((body: unknown) =>
     Schema.decodeUnknownEffect(schema)(body).pipe(Effect.mapError((cause) => new ConnectionError({ reason: "incompatible", cause }))),
@@ -65,13 +68,21 @@ const decode = <S extends Schema.Top & { readonly DecodingServices: never }>(sch
 
 // The descriptor, once the server has signed a fresh nonce with the key it names. With an
 // `expected` environment, that must be its ID and, once pinned, its key. Nothing that carries a
-// credential goes to a server before this passes.
+// credential goes to a server before this passes. With a pin, the server proves it before anything
+// else it says is believed, so a host that proves nothing can't claim to speak another protocol.
 export const fetchProvenDescriptor = (baseUrl: string, expected?: { readonly environmentId: string; readonly serverPublicKey?: string | undefined }) =>
   Effect.gen(function* () {
     const nonce = newServerNonce();
     const url = new URL(DESCRIPTOR_PATH, baseUrl);
     url.searchParams.set("nonce", nonce);
-    const descriptor = yield* request(url.href, {}).pipe(decode(EnvironmentDescriptor));
+    const body = yield* request(url.href, {});
+    if (expected?.serverPublicKey !== undefined) {
+      const unproven = new ConnectionError({ reason: "server_unproven" });
+      const claim = yield* Schema.decodeUnknownEffect(ProofClaim)(body).pipe(Effect.mapError(() => unproven));
+      if (claim.environmentId !== expected.environmentId) return yield* new ConnectionError({ reason: "wrong_environment" });
+      if (claim.publicKey !== expected.serverPublicKey || !verifyServerProof({ ...claim, nonce })) return yield* unproven;
+    }
+    const descriptor = yield* Effect.succeed(body).pipe(decode(EnvironmentDescriptor));
     const { publicKey, proof } = descriptor;
     // A server from before keys were pinned has neither, and is too old for this client.
     if (descriptor.protocolVersion !== PROTOCOL_VERSION || publicKey === undefined || proof === undefined) return yield* new ConnectionError({ reason: "incompatible" });
