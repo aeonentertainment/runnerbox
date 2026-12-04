@@ -37,7 +37,10 @@ const SettingsFile = Schema.Struct({ v: Schema.Literal(1), repos: Schema.Array(S
 type SettingsFile = typeof SettingsFile.Type;
 const decodeFile = Schema.decodeUnknownEffect(Schema.fromJsonString(SettingsFile));
 const NONE: SettingsFile = { v: 1, repos: [] };
-const PULLS_PER_REPO = 50;
+// A repository's open pull requests are read 100 to a page, at most 3 pages: past 300 the oldest
+// updated are left out of the view and the pass, and the inbox doesn't count the repository.
+const PULLS_PAGE = 100;
+const PULL_PAGES = 3;
 // GitHub is asked for the lists at most this often, however often clients ask: an app polls faster
 // while a review runs, and nothing stops a client asking in a loop.
 export const PULLS_FRESH_MS = 20_000;
@@ -144,10 +147,13 @@ const make = Effect.gen(function* () {
     const pulls: ListedPull[] = [];
     let problem: string | null = null;
     for (const repo of reviewed) {
-      const reply = yield* Effect.promise(() => reader.get(`repos/${repo}/pulls?state=open&sort=updated&direction=desc&per_page=${PULLS_PER_REPO}`, token));
-      const found = reply.kind === "ok" ? pullsOf(repo, reply.body) : null;
-      if (found === null) problem ??= `Couldn't read the pull requests on ${repo}.`;
-      else pulls.push(...found);
+      for (let page = 1; page <= PULL_PAGES; page += 1) {
+        const reply = yield* Effect.promise(() => reader.get(`repos/${repo}/pulls?state=open&sort=updated&direction=desc&per_page=${PULLS_PAGE}&page=${page}`, token));
+        const found = reply.kind === "ok" ? pullsOf(repo, reply.body) : null;
+        if (found === null) problem ??= `Couldn't read the pull requests on ${repo}.`;
+        else pulls.push(...found);
+        if (found === null || found.length < PULLS_PAGE) break;
+      }
     }
     reader.prune();
     looked = { at: now, repos, pulls: pulls.toSorted((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)), problem };
@@ -257,9 +263,9 @@ const make = Effect.gen(function* () {
     const reviewed = reached.repos.filter((repo) => on.has(repo));
     const { pulls, problem } = yield* look(reviewed, reached.token);
     if (problem !== null) return null;
-    // A repository with a full page may have more open than were listed, so it isn't counted.
+    // A repository with every page full may have more open than were listed, so it isn't counted.
     const listedOn = reviewed.map((repo) => [repo, pulls.filter((pull) => pull.repo === repo).map((pull) => pull.headSha)] as const);
-    return new Map(listedOn.filter(([, heads]) => heads.length < PULLS_PER_REPO));
+    return new Map(listedOn.filter(([, heads]) => heads.length < PULLS_PAGE * PULL_PAGES));
   });
 
   const insights = Effect.fn("Reviews.insights")(function* (days: number) {

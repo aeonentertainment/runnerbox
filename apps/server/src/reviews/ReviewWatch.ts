@@ -13,7 +13,7 @@ import * as Stream from "effect/Stream";
 import { writeFileAtomic } from "../config/atomicWrite.ts";
 import * as ServerPaths from "../config/ServerPaths.ts";
 import * as GitHub from "../github/GitHub.ts";
-import { autoBudget, type ListedPull, whyNotReviewed } from "./autoReview.ts";
+import { autoBudget, type ListedPull, reviewOf, whyNotReviewed } from "./autoReview.ts";
 import { type CommitStatus, DAY_LIMIT, refusedStatus, settledStatus, skippedStatus } from "./pullStatus.ts";
 import * as ReviewRuns from "./ReviewRuns.ts";
 import * as Reviews from "./Reviews.ts";
@@ -70,41 +70,36 @@ const make = Effect.gen(function* () {
     const { pulls, since, rules } = yield* reviews.open;
     const settings = yield* reviews.settings;
     const token = (yield* github.reach.pipe(Effect.orElseSucceed(() => null)))?.token ?? null;
-    const mark = (pull: ListedPull, status: CommitStatus | null) =>
-      token !== null && status !== null && pull.headSha !== "" && settings.post.includes(pull.repo) && settings.rules.status ? statuses.set(pull.repo, pull.headSha, token, status).pipe(Effect.asVoid) : Effect.void;
-    for (const pull of pulls) {
-      const now = yield* Clock.currentTimeMillis;
-      const kept = yield* store.list(pull.repo, pull.number);
-      const why = whyNotReviewed(pull, { since: since[pull.repo], reviews: kept, now, rules });
-      // A commit's review sets its own status while it runs. Once it has ended, its status is set
-      // again here only when this server's last word on the commit was something else, such as
-      // after a restart cut the review short or posting was turned on since.
-      if (why === "reviewed") {
-        const review = kept.find((each) => each.headSha === pull.headSha);
-        if (review !== undefined && !(yield* runs.running(pull.repo, pull.number))) yield* mark(pull, settledStatus(review));
-        continue;
-      }
-      if (why !== null) {
-        yield* mark(pull, skippedStatus(why));
-        continue;
-      }
-      const { recent, room } = yield* budget;
-      if (!room) {
-        yield* mark(pull, DAY_LIMIT);
-        continue;
-      }
-      // Counted only once it has started. One that couldn't, such as while an earlier commit's review
-      // still runs or with Claude signed out, is tried again next pass and doesn't hold up the rest.
-      const refused = yield* runs.start(pull.repo, pull.number).pipe(
-        Effect.as(null),
-        Effect.catch((error) => Effect.succeed(refusedStatus(error.reason))),
-      );
-      if (refused !== null) {
-        yield* mark(pull, refused);
-        continue;
-      }
-      yield* fs.makeDirectory(serverDir, { recursive: true, mode: 0o700 }).pipe(Effect.andThen(writeFileAtomic(fs, path, `${JSON.stringify({ v: 1, started: [...recent, new Date(now).toISOString()] })}\n`)));
-    }
+    const on = (repo: string) => settings.repos.includes(repo) && settings.post.includes(repo) && settings.rules.status;
+    const headOf = (pull: ListedPull) => ({ repo: pull.repo, number: pull.number, sha: pull.headSha });
+    const mark = (pull: ListedPull, status: CommitStatus | null) => (status !== null && pull.headSha !== "" && on(pull.repo) ? statuses.claim(headOf(pull), status) : Effect.void);
+    const consider = (pull: ListedPull) =>
+      Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis;
+        const kept = yield* store.list(pull.repo, pull.number);
+        const why = whyNotReviewed(pull, { since: since[pull.repo], reviews: kept, now, rules });
+        // A review sets its own status while it runs. Once it has ended, the pass says it too, so
+        // one that a restart cut short, or that GitHub refused, is still settled.
+        if (why === "reviewed") {
+          const review = reviewOf(pull, kept);
+          if (review !== undefined && !(yield* runs.running(pull.repo, pull.number))) yield* mark(pull, settledStatus(review));
+          return;
+        }
+        if (why !== null) return yield* mark(pull, skippedStatus(why));
+        const { recent, room } = yield* budget;
+        if (!room) return yield* mark(pull, DAY_LIMIT);
+        // Counted only once it has started. One that couldn't, such as while an earlier commit's review
+        // still runs or with Claude signed out, is tried again next pass and doesn't hold up the rest.
+        const refused = yield* runs.start(pull.repo, pull.number).pipe(
+          Effect.as(null),
+          Effect.catch((error) => Effect.succeed(refusedStatus(error.reason))),
+        );
+        if (refused !== null) return yield* mark(pull, refused);
+        yield* fs.makeDirectory(serverDir, { recursive: true, mode: 0o700 }).pipe(Effect.andThen(writeFileAtomic(fs, path, `${JSON.stringify({ v: 1, started: [...recent, new Date(now).toISOString()] })}\n`)));
+      });
+    // One pull request whose reviews can't be read is left for the next pass, not the rest with it.
+    yield* Effect.forEach(pulls, (pull) => consider(pull).pipe(Effect.ignore), { discard: true });
+    if (token !== null) yield* statuses.settle(token, pulls.filter((pull) => pull.headSha !== "").map(headOf), on);
   });
   // A pass that fails, with GitHub down or a file unreadable, is tried again in a minute.
   const check = checking.withPermits(1)(pass.pipe(Effect.ignore));
