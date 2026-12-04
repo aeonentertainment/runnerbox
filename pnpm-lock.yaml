@@ -103,6 +103,9 @@ importers:
       '@runnerbox/client-runtime':
         specifier: workspace:*
         version: link:../../packages/client-runtime
+      '@runnerbox/connect':
+        specifier: workspace:*
+        version: link:../../packages/connect
       '@runnerbox/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
@@ -185,6 +188,9 @@ importers:
         specifier: 5.0.16
         version: 5.0.16(@types/react@19.3.0)(react@19.3.1)(use-sync-external-store@1.7.0(react@19.3.1))
     devDependencies:
+      '@runnerbox/server':
+        specifier: workspace:*
+        version: link:../server
       '@tailwindcss/vite':
         specifier: 4.3.3
         version: 4.3.3(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
