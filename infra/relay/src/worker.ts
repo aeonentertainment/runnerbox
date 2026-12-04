@@ -1,5 +1,6 @@
 import { clerkIdentity } from "./identity.ts";
 import { clerkMemberships } from "./membership.ts";
+import { clerkObjects } from "./clerkObjects.ts";
 import type { CleanupMode } from "./reaper.ts";
 import { createRelay } from "./relay.ts";
 import { createStore, type D1Like } from "./store.ts";
@@ -40,6 +41,9 @@ export type Env = {
   // Clerk's secret key, which turns on organizations: the relay asks Clerk's Backend API which ones
   // a person belongs to. It has full control of the Clerk instance. See docs/connect-setup.md.
   CLERK_SECRET_KEY?: string;
+  // The signing secret (`whsec_…`) of the Clerk webhook endpoint pointed at /v1/clerk/webhook. With
+  // CLERK_SECRET_KEY, it turns the webhook on. See docs/connect-setup.md.
+  CLERK_WEBHOOK_SECRET?: string;
 };
 
 // The part of the Worker's ExecutionContext the relay uses.
@@ -92,6 +96,10 @@ function relayFor(env: Env, context?: Context) {
       github: githubOf(env),
       webApp,
       memberships: env.CLERK_SECRET_KEY ? clerkMemberships({ secretKey: env.CLERK_SECRET_KEY, fetch: (input, init) => fetch(input, init) }) : undefined,
+      clerkWebhook:
+        env.CLERK_SECRET_KEY && env.CLERK_WEBHOOK_SECRET
+          ? { secret: env.CLERK_WEBHOOK_SECRET, clerk: clerkObjects({ secretKey: env.CLERK_SECRET_KEY, fetch: (input, init) => fetch(input, init) }) }
+          : undefined,
       // Counts only: nothing from the event, and not who it went to.
       background: (task) => context?.waitUntil(task.then((counts) => console.log(JSON.stringify({ githubEvent: counts })))),
       store: createStore(env.DB, now),

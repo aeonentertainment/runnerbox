@@ -67,7 +67,7 @@ async function setup(options: { webhookSecret?: string | undefined; world?: Fake
     const httpBaseUrl = `https://${environmentId}.example.com`;
     await store.claimLink({ owner_id: userId, owner_kind: "user", linked_by: userId, environment_id: environmentId, label: environmentId, environment_public_key: environment.publicKey, http_base_url: httpBaseUrl }, MAX_LINKS_PER_OWNER);
     const allocation = await store.beginAllocation(key, { hostname: `${environmentId}.example.com`, httpBaseUrl, originHost: "127.0.0.1", originPort: 4518 });
-    await store.checkpoint(key, allocation.generation, { tunnelId: `tunnel-${environmentId}`, dnsRecordId: `dns-${environmentId}`, ready: true });
+    await store.checkpoint(key, allocation!.generation, { tunnelId: `tunnel-${environmentId}`, dnsRecordId: `dns-${environmentId}`, ready: true });
     return { userId, environmentId, keys: environment };
   };
 

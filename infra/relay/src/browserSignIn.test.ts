@@ -37,9 +37,9 @@ async function relayWith(webApp?: WebAppConfig) {
   };
 }
 
-test("a browser sign-in is refused on linking and link challenges, and taken on the routes the web app calls", async () => {
+test("a browser sign-in is refused on linking, link challenges and removing a link, and taken on the routes the web app calls", async () => {
   const call = await relayWith(WEB_APP);
-  for (const path of ["/v1/link/challenge", "/v1/link"]) {
+  for (const path of ["/v1/link/challenge", "/v1/link", "/v1/environments/env-a/unlink"]) {
     assert.deepEqual(await call("POST", path, "token-browser"), { status: 403, body: { error: "browser_sign_in_not_allowed" } }, path);
   }
   // The desktop's sign-in still gets a challenge.

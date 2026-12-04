@@ -1,109 +1,18 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { generateSigningKeyPair, signJwt } from "@runnerbox/connect/jwt";
-import { CONNECT_TYP, environmentAudience, ORGANIZATIONS_HEADER } from "@runnerbox/contracts";
+import { CONNECT_TYP, environmentAudience } from "@runnerbox/contracts";
 import { decodeJwt } from "jose";
-import { clerkIdentity, type IdentityVerifier } from "./identity.ts";
+import { clerkIdentity } from "./identity.ts";
 import { MEMBERSHIP_LOOKUPS_PER_10_SECONDS, MEMBERSHIP_LOOKUPS_PER_MEMBER_PER_MINUTE } from "./ownerAccess.ts";
-import { createRelay, MAX_LINKS_PER_OWNER } from "./relay.ts";
+import { LINK_FAILURES_PER_WINDOW, LINKS_PER_OWNER_PER_DAY, MAX_LINKS_PER_OWNER } from "./relay.ts";
 import { seal } from "./sealed.ts";
-import { createStore } from "./store.ts";
+import { REMOVED_LINKS_PER_OWNER } from "./store.ts";
 import { stubClerk } from "./testing/clerkJwks.ts";
-import { fakeClerk } from "./testing/fakeClerk.ts";
-import { fakeMachines } from "./testing/fakeMachine.ts";
-import { fakeIdentity, fakeTunnels } from "./testing/fakes.ts";
+import { hostnameFor, ISSUER, ORG, org, sealingKey, setUp, TUNNEL } from "./testing/organizationRelay.ts";
 import { sqliteD1 } from "./testing/sqliteD1.ts";
 
-// Organizations on the relay, against a fake of Clerk's Backend API that the relay's real client
-// reads, and machines that answer as a server that knows owners. Alice is an admin of the
-// organization, Bob a member, Carol an outsider, and Dave belongs to none.
-
-const ISSUER = "https://relay.example.com";
-const ORG = "org_example";
-const org = { kind: "org", id: ORG } as const;
-const TUNNEL = "https://tunnel.example.net";
-const sealingKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
-const hostnameFor = (ownerId: string, environmentId: string) => `rbx-${createHash("sha256").update(`${ownerId}\0${environmentId}`).digest("hex").slice(0, 16)}.example.net`;
-
-type Body = Record<string, unknown> & { error?: string };
-
-// Everyone signs in with `token-<name>` as `user_<name>`.
-const people = fakeIdentity(new Proxy<Record<string, string>>({}, { get: (_, token) => (typeof token === "string" && token.startsWith("token-") ? `user_${token.slice(6)}` : undefined) }));
-
-async function setUp(options: { clerk?: boolean; identity?: IdentityVerifier; now?: () => number } = {}) {
-  const now = options.now ?? Date.now;
-  const keys = await generateSigningKeyPair();
-  const store = createStore(sqliteD1(), now);
-  const clerk = fakeClerk();
-  clerk.set("user_alice", ORG, "admin");
-  clerk.set("user_bob", ORG, "member");
-  const machines = fakeMachines({ issuer: ISSUER, publicKey: keys.publicKey });
-  const tunnels = fakeTunnels(() => TUNNEL);
-  const slackPosts: string[] = [];
-  const relay = createRelay({
-    config: { issuer: ISSUER, signingPrivateKey: keys.privateKey, signingPublicKey: keys.publicKey, clerkFrontendApi: "clerk.example.com", cliClientId: "cli", desktopClientId: "desktop", tunnelBaseDomain: "example.net", requireHttps: false, cleanupMode: "off" },
-    memberships: options.clerk === false ? undefined : clerk.memberships,
-    slack: { clientId: "client", clientSecret: "secret", signingSecret: "signing", sealingKey },
-    store,
-    identity: options.identity ?? people,
-    tunnels: tunnels.provider,
-    now,
-    fetch: async (input, init) => {
-      if (String(input).endsWith("/oauth.v2.access")) {
-        return Response.json({ ok: true, access_token: "xoxb-token", team: { id: "T1", name: "Elsewhere" }, incoming_webhook: { url: "https://hooks.slack.com/services/T1/B1/x", channel: "#theirs" } });
-      }
-      if (String(input).startsWith("https://slack.com/")) return Response.json({ ok: true });
-      if (String(input).startsWith("https://hooks.slack.com/")) {
-        slackPosts.push(String(init?.body));
-        return new Response("ok");
-      }
-      return machines.fetch(input, init);
-    },
-  });
-  const call = async (token: string | null, method: string, path: string, body?: object) => {
-    const response = await relay.fetch(
-      new Request(`${ISSUER}${path}`, { method, headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) }),
-    );
-    return { status: response.status, body: (await response.json()) as Body };
-  };
-  const linkProof = (key: { publicKey: string; privateKey: string }, environmentId: string, challenge: unknown, owner?: object) => {
-    const iat = Math.floor(Date.now() / 1000);
-    return signJwt({
-      privateKey: key.privateKey,
-      typ: CONNECT_TYP.linkProof,
-      payload: {
-        iss: environmentAudience(environmentId), aud: ISSUER, sub: environmentId, jti: crypto.randomUUID(), iat, exp: iat + 120,
-        challenge, environmentId, environmentPublicKey: key.publicKey,
-        descriptor: { environmentId, label: "example", serverVersion: "0.0.0", protocolVersion: 1 },
-        origin: { localHttpHost: "127.0.0.1", localHttpPort: 4518 },
-        ...(owner ? { owner } : {}),
-      },
-    });
-  };
-  // A new machine linked by `token`'s holder for `owner`, its proof naming `proofOwner`, or none for null.
-  const link = async (token: string, environmentId: string, owner?: object, proofOwner: object | null = owner ?? null) => {
-    const key = await machines.add(environmentId);
-    const challenge = await call(token, "POST", "/v1/link/challenge", owner ? { owner } : undefined);
-    if (challenge.status !== 200) return { ...challenge, key };
-    return { ...(await call(token, "POST", "/v1/link", { proof: await linkProof(key, environmentId, challenge.body.challenge, proofOwner ?? undefined) })), key };
-  };
-  const environments = async (token: string) => (await call(token, "GET", "/v1/environments")).body as unknown as Array<Body>;
-  // The environments listed, and whether the relay said organizations were left out.
-  const listed = async (token: string) => {
-    const response = await relay.fetch(new Request(`${ISSUER}/v1/environments`, { headers: { authorization: `Bearer ${token}` } }));
-    const body = (await response.json()) as Array<Body>;
-    return { ids: body.map((each) => each.environmentId), organizations: response.headers.get(ORGANIZATIONS_HEADER) };
-  };
-  const connect = (token: string, environmentId: string, owner?: object) => call(token, "POST", `/v1/environments/${environmentId}/connect`, { clientProofKeyThumbprint: "thumbprint", ...(owner ? { owner } : {}) });
-  const status = (token: string, environmentId: string, orgId?: string) => call(token, "GET", `/v1/environments/${environmentId}/status${orgId ? `?org=${orgId}` : ""}`);
-  // Where Slack sends the browser back after an install started with `state`.
-  const slackCallback = async (state: string) => {
-    const response = await relay.fetch(new Request(`${ISSUER}/v1/alerts/slack/callback?code=c1&state=${encodeURIComponent(state)}`));
-    return { status: response.status, text: await response.text() };
-  };
-  return { relay, store, clerk, machines, tunnels, call, link, linkProof, environments, listed, connect, status, slackPosts, slackCallback };
-}
+// Organizations on the relay: see testing/organizationRelay.ts for who's who.
 
 test("a member lists an organization's machines and connects at their role, and an outsider gets nothing", async () => {
   const { link, environments, connect, status, call, machines } = await setUp();
@@ -419,4 +328,230 @@ test("a relay without Clerk's secret key knows no organizations and refuses any 
   ]) {
     assert.deepEqual([answer.status, answer.body.error], [403, "organizations_not_configured"]);
   }
+});
+
+test("an organization's admin removes a machine without it, and everything the link held is released", async () => {
+  const { link, call, clerk, store, tunnels, environments } = await setUp();
+  const unlink = (token: string, environmentId: string, owner?: object) => call(token, "POST", `/v1/environments/${environmentId}/unlink`, owner ? { owner } : undefined);
+  for (let index = 0; index < MAX_LINKS_PER_OWNER; index++) assert.equal((await link("token-alice", `env-${index}`, org)).status, 200);
+  assert.deepEqual((await link("token-alice", "env-next", org)).body.error, "link_limit_reached");
+
+  assert.deepEqual((await unlink("token-bob", "env-0", org)).body, { error: "admin_required" });
+  assert.deepEqual((await unlink("token-carol", "env-0", org)).body, { error: "not_a_member" });
+  assert.deepEqual((await unlink("token-alice", "env-0")).body, { error: "environment_link_not_found" }, "it's not her own link");
+
+  assert.deepEqual((await unlink("token-alice", "env-0", org)).body, { ok: true });
+  assert.deepEqual((await unlink("token-alice", "env-1", org)).body, { ok: true });
+  assert.equal(await store.allocation({ ownerId: ORG, environmentId: "env-0" }), null);
+  assert.equal(tunnels.calls.filter((each) => each.startsWith("release")).length, 2);
+  assert.ok(!(await environments("token-bob")).some((each) => each.environmentId === "env-0"));
+  assert.equal((await link("token-alice", "env-next", org)).status, 200, "its slot is free");
+  assert.deepEqual((await unlink("token-alice", "env-0", org)).body, { error: "environment_link_not_found" });
+
+  // An admin who has left can't.
+  clerk.remove("user_alice", ORG);
+  assert.deepEqual((await unlink("token-alice", "env-2", org)).body, { error: "not_a_member" });
+
+  // A person removes their own machine the same way.
+  await link("token-dave", "env-own");
+  assert.deepEqual((await unlink("token-dave", "env-own")).body, { ok: true });
+  assert.equal(await store.link({ ownerId: "user_dave", environmentId: "env-own" }), null);
+});
+
+test("a machine removed without it is told so on each signed call, only with its own key, and a new link isn't shadowed", async () => {
+  let clock = Date.now();
+  const { link, call } = await setUp({ now: () => clock });
+  const first = await link("token-alice", "env-org", org);
+  const stranger = await generateSigningKeyPair();
+  const origin = { localHttpHost: "127.0.0.1", localHttpPort: 4518 };
+  const signedBy = (key: { privateKey: string }, typ: string, claims: object) => {
+    const iat = Math.floor(Date.now() / 1000);
+    return signJwt({ privateKey: key.privateKey, typ, payload: { iss: environmentAudience("env-org"), aud: ISSUER, sub: "env-org", jti: crypto.randomUUID(), iat, exp: iat + 60, environmentId: "env-org", ...claims } });
+  };
+  // Each machine-signed route, as a machine holding `key` calls it.
+  const routes = (key: { privateKey: string }, tunnelId: unknown) => ({
+    register: async () => call(null, "POST", "/v1/recovery/register", { proof: await signedBy(key, CONNECT_TYP.recovery, { cloudUserId: ORG, owner: org, tunnelId, origin }) }),
+    replace: async () => call(null, "POST", "/v1/recovery/replace", { proof: await signedBy(key, CONNECT_TYP.replace, { cloudUserId: ORG, owner: org, tunnelId: null, origin }) }),
+    notify: async () => call(null, "POST", "/v1/alerts/notify", { proof: await signedBy(key, CONNECT_TYP.notify, { cloudUserId: ORG, owner: org, alert: { kind: "job_failed", title: "build failed" } }) }),
+    unlink: async () => call(null, "POST", "/v1/unlink", { proof: await signedBy(key, CONNECT_TYP.unlinkProof, {}) }),
+  });
+  const answers = async (key: { privateKey: string }, tunnelId: unknown) => {
+    const all: Record<string, unknown> = {};
+    for (const [name, route] of Object.entries(routes(key, tunnelId))) all[name] = await route();
+    return all;
+  };
+  const today = { register: { status: 403, body: { error: "recovery_proof_invalid" } }, replace: { status: 403, body: { error: "recovery_proof_invalid" } }, notify: { status: 403, body: { error: "notify_proof_invalid" } }, unlink: { status: 403, body: { error: "unlink_proof_invalid" } } };
+  assert.deepEqual(await answers(stranger, "tunnel-1"), today, "before: another key is refused");
+
+  const removedAt = clock;
+  assert.deepEqual((await call("token-alice", "POST", "/v1/environments/env-org/unlink", { owner: org })).body, { ok: true });
+  // Later than the removal, still inside the proofs' minute.
+  clock += 1_000;
+  const gone = { status: 410, body: { error: "link_removed", unlinkedAt: new Date(removedAt).toISOString() } };
+  assert.deepEqual(await answers(first.key, first.body.tunnelId), { register: gone, replace: gone, notify: gone, unlink: gone }, "the machine's own key, after its unlink too");
+  assert.deepEqual(await answers(stranger, first.body.tunnelId), today, "after: another key learns nothing");
+
+  // Linked again, with the key a new install makes: it works, and the old key gets today's answers.
+  const again = await link("token-alice", "env-org", org);
+  assert.equal(again.status, 200);
+  assert.deepEqual((await routes(again.key, again.body.tunnelId).register()).body, { tunnelReleased: false });
+  assert.deepEqual(await answers(first.key, again.body.tunnelId), today);
+});
+
+// The machine's signed unlink, at the relay's time `at`.
+const unlinkProof = (key: { privateKey: string }, environmentId: string, at: number) => {
+  const iat = Math.floor(at / 1000);
+  return signJwt({ privateKey: key.privateKey, typ: CONNECT_TYP.unlinkProof, payload: { iss: environmentAudience(environmentId), aud: ISSUER, sub: environmentId, jti: crypto.randomUUID(), iat, exp: iat + 60, environmentId } });
+};
+const releases = (tunnels: { calls: string[] }) => tunnels.calls.filter((each) => each.startsWith("release")).length;
+
+test("a teardown Cloudflare fails is retried only when due, however often an admin asks", async () => {
+  let clock = Date.now();
+  const { link, call, store, tunnels } = await setUp({ now: () => clock });
+  await link("token-alice", "env-a", org);
+  const removed = { ownerId: ORG, environmentId: "env-a" };
+  const unlink = (token: string) => call(token, "POST", "/v1/environments/env-a/unlink", { owner: org });
+  tunnels.hooks.failReleases = 2;
+  assert.deepEqual((await unlink("token-alice")).body, { ok: true });
+  assert.deepEqual([await store.link(removed), (await store.allocation(removed))?.state, tunnels.tunnels.size], [null, "deleting", 1]);
+  assert.deepEqual((await unlink("token-bob")).body, { error: "admin_required" }, "a member learns nothing");
+
+  const asked = releases(tunnels);
+  for (let index = 0; index < 50; index++) assert.deepEqual((await unlink("token-alice")).body, { ok: true });
+  assert.equal(releases(tunnels), asked, "not before the backoff");
+  clock += 5 * 60_000;
+  for (let index = 0; index < 50; index++) assert.deepEqual((await unlink("token-alice")).body, { ok: true });
+  assert.equal(releases(tunnels), asked + 1, "once when due, and it fails again");
+  clock += 10 * 60_000;
+  assert.deepEqual((await unlink("token-alice")).body, { ok: true });
+  assert.deepEqual([await store.allocation(removed), tunnels.tunnels.size], [null, 0]);
+});
+
+test("the machine asking again while its teardown is pending is answered only for its own key, once per proof, and the sweep finishes it", async () => {
+  let clock = Date.now();
+  const { link, call, store, tunnels, relay } = await setUp({ now: () => clock });
+  const own = await link("token-dave", "env-own");
+  const mine = { ownerId: "user_dave", environmentId: "env-own" };
+  const unlink = async (proof?: string) => call(null, "POST", "/v1/unlink", { proof: proof ?? (await unlinkProof(own.key, "env-own", clock)) });
+  tunnels.hooks.failReleases = 2;
+  assert.deepEqual((await unlink()).body, { ok: true });
+  const asked = releases(tunnels);
+  assert.deepEqual((await unlink(await unlinkProof(await generateSigningKeyPair(), "env-own", clock))).body, { error: "unlink_proof_invalid" }, "another key learns nothing");
+  const proof = await unlinkProof(own.key, "env-own", clock);
+  assert.deepEqual((await unlink(proof)).body, { ok: true });
+  assert.deepEqual((await unlink(proof)).body, { error: "replayed" });
+  for (let index = 0; index < 10; index++) assert.deepEqual((await unlink()).body, { ok: true });
+  assert.equal(releases(tunnels), asked, "not before the backoff");
+
+  clock += 5 * 60_000;
+  assert.deepEqual((await unlink()).body, { ok: true }, "due, and Cloudflare fails again");
+  assert.equal((await store.allocation(mine))?.teardown_attempts, 2);
+  clock += 5 * 60_000;
+  assert.equal((await relay.sweep()).teardowns.due, 0, "the backoff doubled");
+  clock += 5 * 60_000;
+  assert.deepEqual((await relay.sweep()).teardowns, { due: 1, released: 1, deferred: 0, truncated: false });
+  assert.deepEqual([await store.allocation(mine), tunnels.tunnels.size], [null, 0]);
+});
+
+test("the sweep never deletes a tunnel the machine got by linking again while it ran", async () => {
+  let clock = Date.now();
+  const { link, call, store, tunnels, relay } = await setUp({ now: () => clock });
+  await link("token-alice", "env-a", org);
+  await link("token-alice", "env-b", org);
+  tunnels.hooks.failReleases = 2;
+  for (const environmentId of ["env-a", "env-b"]) assert.deepEqual((await call("token-alice", "POST", `/v1/environments/${environmentId}/unlink`, { owner: org })).body, { ok: true });
+  clock += 5 * 60_000;
+
+  // While the sweep releases the first, the admin links env-b again, which finishes its teardown.
+  let relinked: Awaited<ReturnType<typeof link>> | undefined;
+  tunnels.hooks.beforeRelease = async () => {
+    tunnels.hooks.beforeRelease = undefined;
+    relinked = await link("token-alice", "env-b", org);
+  };
+  assert.deepEqual((await relay.sweep()).teardowns, { due: 2, released: 1, deferred: 0, truncated: false });
+  assert.equal(relinked?.status, 200);
+  const key = { ownerId: ORG, environmentId: "env-b" };
+  const allocation = await store.allocation(key);
+  assert.ok(await store.link(key));
+  assert.deepEqual([allocation?.state, allocation?.tunnel_id], ["ready", relinked?.body.tunnelId]);
+  assert.deepEqual([...tunnels.tunnels.keys()], [relinked?.body.tunnelId], "only the new tunnel is left");
+});
+
+test("linking a machine again while its teardown is pending finishes the teardown first, or waits for it", async () => {
+  let clock = Date.now();
+  const { link, call, store, tunnels } = await setUp({ now: () => clock });
+  const key = { ownerId: "user_dave", environmentId: "env-own" };
+  await link("token-dave", "env-own");
+  tunnels.hooks.failReleases = 1;
+  assert.deepEqual((await call("token-dave", "POST", "/v1/environments/env-own/unlink")).body, { ok: true });
+  const pending = await store.allocation(key);
+
+  assert.deepEqual((await link("token-dave", "env-own")).body.error, "teardown_pending", "not due yet");
+  assert.deepEqual([await store.link(key), await store.allocation(key)], [null, pending], "nothing changed");
+  clock += 5 * 60_000;
+  tunnels.hooks.failReleases = 1;
+  assert.deepEqual((await link("token-dave", "env-own")).body.error, "teardown_pending", "Cloudflare is down");
+  assert.equal((await store.allocation(key))?.state, "deleting");
+
+  clock += 10 * 60_000;
+  const linked = await link("token-dave", "env-own");
+  assert.equal(linked.status, 200);
+  assert.ok(tunnels.calls.includes("release tunnel-1 and dns-tunnel-1"), "the old tunnel and DNS record went first");
+  assert.deepEqual([...tunnels.tunnels.keys()], [linked.body.tunnelId]);
+  assert.equal((await store.allocation(key))?.state, "ready");
+});
+
+test("only links that got their tunnel count against the day's limit, and failed ones have a limit of their own", async () => {
+  let clock = Date.now();
+  const { link, call, linkProof, tunnels } = await setUp({ now: () => clock });
+  const keys = new Map<string, Awaited<ReturnType<typeof link>>["key"]>();
+  const relink = async (environmentId: string) => {
+    const challenge = await call("token-dave", "POST", "/v1/link/challenge");
+    return call("token-dave", "POST", "/v1/link", { proof: await linkProof(keys.get(environmentId)!, environmentId, challenge.body.challenge) });
+  };
+  tunnels.hooks.failProvisions = 4;
+  for (let index = 0; index < 4; index++) {
+    const linked = await link("token-dave", `env-${index}`);
+    keys.set(`env-${index}`, linked.key);
+    assert.equal(linked.body.error, "tunnel_provisioning_failed");
+  }
+  for (let index = 0; index < LINKS_PER_OWNER_PER_DAY - 4; index++) assert.equal((await link("token-dave", `env-more-${index}`)).body.error, "link_limit_reached");
+  assert.equal((await relink("env-0")).status, 200, "Cloudflare is back, and nothing refused or failed counted");
+
+  tunnels.hooks.failProvisions = 99;
+  for (let index = 4; index < LINK_FAILURES_PER_WINDOW; index++) assert.equal((await relink("env-1")).body.error, "tunnel_provisioning_failed");
+  assert.equal((await relink("env-1")).body.error, "link_failures_limited");
+  tunnels.hooks.failProvisions = 0;
+  clock += 10 * 60_000;
+  assert.equal((await relink("env-1")).status, 200);
+});
+
+test("a teardown pending from before retries is finished by the sweep, and with no key kept, a machine's unlink gets the ordinary 403", async () => {
+  const seeded = `INSERT INTO allocations (owner_id, environment_id, hostname, http_base_url, tunnel_id, dns_record_id, origin_host, origin_port, state, generation, updated_at)
+    VALUES ('user_dave', 'env-old', 'rbx-old.example.net', 'https://tunnel.example.net', 'tunnel-old', 'dns-old', '127.0.0.1', 4518, 'deleting', 3, '2026-01-01T00:00:00.000Z');`;
+  const { call, relay, store, tunnels } = await setUp({ db: sqliteD1({ before: "0007_teardown_retries.sql", sql: seeded }) });
+  const proof = await unlinkProof(await generateSigningKeyPair(), "env-old", Date.now());
+  assert.deepEqual((await call(null, "POST", "/v1/unlink", { proof })).body, { error: "unlink_proof_invalid" });
+  assert.deepEqual((await relay.sweep()).teardowns, { due: 1, released: 1, deferred: 0, truncated: false });
+  assert.ok(tunnels.calls.includes("release tunnel-old and dns-old"));
+  assert.equal(await store.allocation({ ownerId: "user_dave", environmentId: "env-old" }), null);
+});
+
+test("linking and removing in a loop keeps 16 removed links per owner, and stops at 20 links a day", async () => {
+  let clock = Date.now();
+  const { link, call, store } = await setUp({ now: () => clock });
+  for (let index = 0; index < 17; index++) {
+    assert.equal((await link("token-dave", `env-${index}`)).status, 200);
+    assert.deepEqual((await call("token-dave", "POST", `/v1/environments/env-${index}/unlink`)).body, { ok: true });
+    clock += 1_000;
+  }
+  const kept = async (index: number) => (await store.removedLinks(`env-${index}`, "user_dave")).length;
+  assert.deepEqual([await kept(0), await kept(1), await kept(16)], [0, 1, 1], "the oldest went");
+  let count = 0;
+  for (let index = 0; index < 17; index++) count += await kept(index);
+  assert.equal(count, REMOVED_LINKS_PER_OWNER);
+
+  for (let index = 17; index < LINKS_PER_OWNER_PER_DAY; index++) assert.equal((await link("token-dave", `env-${index}`)).status, 200);
+  assert.deepEqual((await link("token-dave", "env-more")).body.error, "link_rate_limited");
+  assert.equal((await link("token-alice", "env-hers")).status, 200, "per owner");
 });

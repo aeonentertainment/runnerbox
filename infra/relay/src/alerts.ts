@@ -3,6 +3,7 @@ import { CONNECT_TYP, type ConnectRole, environmentAudience, NotifyProofPayload,
 import * as Schema from "effect/Schema";
 import { decodeJwt } from "jose";
 import { json, Refusal } from "./http.ts";
+import { refuseIfRemoved } from "./removedLink.ts";
 import { seal, unseal } from "./sealed.ts";
 import type { createStore } from "./store.ts";
 
@@ -72,6 +73,20 @@ const page = (title: string, body: string, status = 200) =>
     headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'" },
   });
 
+async function revokeToken(fetch: typeof globalThis.fetch, config: SlackConfig, sealedToken: string) {
+  const token = await unseal(config.sealingKey, sealedToken).catch(() => null);
+  if (token) await fetch(`${SLACK_API}/auth.revoke`, { method: "POST", headers: { authorization: `Bearer ${token}` } }).catch(() => undefined);
+}
+
+// Deletes an owner's Slack destination and revokes its token at Slack, as disconnecting does; also
+// when the owner itself is deleted in Clerk.
+export async function dropSlackDestination(deps: Pick<Deps, "slack" | "store" | "fetch">, ownerId: string) {
+  const row = await deps.store.slackDestination(ownerId);
+  if (!row) return;
+  await deps.store.deleteSlackDestination(ownerId);
+  if (deps.slack) await revokeToken(deps.fetch, deps.slack, row.token_encrypted);
+}
+
 export function alertRoutes(deps: Deps): Record<string, (request: Request) => Promise<Response>> {
   const { store, issuer, now } = deps;
   const seconds = () => Math.floor(now() / 1000);
@@ -80,10 +95,7 @@ export function alertRoutes(deps: Deps): Record<string, (request: Request) => Pr
     if (!deps.slack) throw new Refusal(404, "slack_not_configured");
     return deps.slack;
   };
-  const revoke = async (config: SlackConfig, sealedToken: string) => {
-    const token = await unseal(config.sealingKey, sealedToken).catch(() => null);
-    if (token) await deps.fetch(`${SLACK_API}/auth.revoke`, { method: "POST", headers: { authorization: `Bearer ${token}` } }).catch(() => undefined);
-  };
+  const revoke = (config: SlackConfig, sealedToken: string) => revokeToken(deps.fetch, config, sealedToken);
 
   return {
     "GET /v1/alerts/destinations": async (request) => {
@@ -146,13 +158,9 @@ export function alertRoutes(deps: Deps): Record<string, (request: Request) => Pr
     },
 
     "DELETE /v1/alerts/slack": async (request) => {
-      const config = slack();
+      slack();
       const { ownerId } = await deps.ownerOf(request, "admin");
-      const row = await store.slackDestination(ownerId);
-      if (row) {
-        await store.deleteSlackDestination(ownerId);
-        await revoke(config, row.token_encrypted);
-      }
+      await dropSlackDestination(deps, ownerId);
       return json({ ok: true });
     },
 
@@ -188,6 +196,7 @@ export function alertRoutes(deps: Deps): Record<string, (request: Request) => Pr
       const verified = link
         ? await verifyJwt({ publicKey: link.environment_public_key, token: proof, typ: CONNECT_TYP.notify, issuer: environmentAudience(claimed.environmentId), audience: issuer, now: now() }).catch(() => null)
         : null;
+      if (!verified) await refuseIfRemoved({ store, issuer, now }, { proof, typ: CONNECT_TYP.notify, claimed, ownerId: claimed.cloudUserId });
       if (!link || !verified || claimed.sub !== claimed.environmentId || !boundedLifetime(claimed, now())) throw new Refusal(403, "notify_proof_invalid");
       if (!(await store.consumeOnce(`notify:${claimed.environmentId}:${claimed.jti}`, claimed.exp * 1000))) throw new Refusal(400, "replayed");
       // The link's owner, a person or an organization; see NotifyProofPayload.

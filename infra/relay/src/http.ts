@@ -1,9 +1,12 @@
-// What every route answers with: JSON, never cached, and a refusal as a status with a short code.
+// What every route answers with: JSON, never cached, and a refusal as a status with a short code,
+// or a body of its own when a contract gives the refusal more fields.
 export class Refusal extends Error {
   readonly status: number;
-  constructor(status: number, code: string) {
+  readonly body: { readonly error: string };
+  constructor(status: number, code: string, body?: { readonly error: string }) {
     super(code);
     this.status = status;
+    this.body = body ?? { error: code };
   }
 }
 

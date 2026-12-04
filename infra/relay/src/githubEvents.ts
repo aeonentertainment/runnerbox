@@ -4,7 +4,8 @@ import { installationAdmin, pushAccess } from "./githubAccess.ts";
 import { githubApi } from "./githubApi.ts";
 import type { GitHubAppConfig } from "./githubConfig.ts";
 import { type DeliveryCounts, forwardEvent } from "./githubForward.ts";
-import { readCapped, routedEvent, signedByGitHub } from "./githubWebhook.ts";
+import { MAX_BODY_BYTES, routedEvent, signedByGitHub } from "./githubWebhook.ts";
+import { readCapped } from "./readCapped.ts";
 import { json, Refusal } from "./http.ts";
 import { linkedProof } from "./linkedProof.ts";
 import type { RelayStore } from "./store.ts";
@@ -52,7 +53,7 @@ export function githubEventRoutes(deps: Deps): Record<string, (request: Request)
     // The App's webhook URL. Anything but the events below is answered and dropped unread.
     "POST /v1/github/events": async (request) => {
       const secret = webhookSecret();
-      const raw = await readCapped(request);
+      const raw = await readCapped(request, MAX_BODY_BYTES);
       if (!raw) throw new Refusal(413, "payload_too_large");
       if (!(await signedByGitHub(secret, raw, request.headers.get("x-hub-signature-256")))) throw new Refusal(401, "signature_invalid");
       const routed = routedEvent(request.headers.get("x-github-event"), new TextDecoder().decode(raw));

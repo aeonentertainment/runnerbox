@@ -7,32 +7,6 @@ import type { GitHubSubscriptionKind } from "./store.ts";
 
 export const MAX_BODY_BYTES = 1_048_576;
 
-// The body, or null past the cap. Read in chunks, so a sender that lies about its length can't make
-// the relay hold more.
-export async function readCapped(request: Request) {
-  const declared = Number(request.headers.get("content-length") ?? "0");
-  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) return null;
-  if (!request.body) return new Uint8Array(0);
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  const reader = request.body.getReader();
-  for (let read = await reader.read(); !read.done; read = await reader.read()) {
-    total += read.value.byteLength;
-    if (total > MAX_BODY_BYTES) {
-      await reader.cancel();
-      return null;
-    }
-    chunks.push(read.value);
-  }
-  const body = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    body.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return body;
-}
-
 // `X-Hub-Signature-256` is HMAC-SHA256 of the body under the webhook secret. Web Crypto's verify
 // compares in constant time.
 export async function signedByGitHub(secret: string, body: Uint8Array<ArrayBuffer>, header: string | null) {

@@ -7,15 +7,16 @@ import { RelayError, relayClient } from "./relayClient.ts";
 
 type Seen = { method: string; url: string; body: unknown };
 
-// A stand-in relay: it records each request and answers from `replies`, by method and path.
-async function fakeRelay(replies: Record<string, unknown>) {
+// A stand-in relay: it records each request and answers from `replies`, by method and path, with
+// `status`.
+async function fakeRelay(replies: Record<string, unknown>, status = 200) {
   const seen: Seen[] = [];
   const server = createServer(async (request, response) => {
     let text = "";
     for await (const chunk of request) text += chunk;
     seen.push({ method: request.method ?? "", url: request.url ?? "", body: text === "" ? undefined : JSON.parse(text) });
     const reply = replies[`${request.method} ${new URL(request.url ?? "", "http://relay").pathname}`];
-    response.writeHead(reply === undefined ? 404 : 200, { "content-type": "application/json" }).end(JSON.stringify(reply ?? { error: "not_found" }));
+    response.writeHead(reply === undefined ? 404 : status, { "content-type": "application/json" }).end(JSON.stringify(reply ?? { error: "not_found" }));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   return { relay: relayClient(`http://127.0.0.1:${(server.address() as AddressInfo).port}`), seen, close: () => server.close() };
@@ -30,6 +31,10 @@ test("a call given an owner names it to the relay, and one given none sends what
     "POST /v1/link/challenge": { challenge: "ch", expiresAt: "2026-12-01T00:02:00Z" },
     "POST /v1/environments/env1/connect": connected,
     "GET /v1/environments/env1/status": { environmentId: "env1", status: "online", checkedAt: "2026-12-01T00:00:00Z" },
+    "POST /v1/environments/env1/unlink": { ok: true },
+    "GET /v1/alerts/destinations": { slack: null },
+    "POST /v1/alerts/slack/connect": { url: "https://slack.com/oauth/v2/authorize" },
+    "DELETE /v1/alerts/slack": { ok: true },
   });
   try {
     await relay.linkChallenge("token");
@@ -38,6 +43,12 @@ test("a call given an owner names it to the relay, and one given none sends what
     await relay.connect("token", "env1", "thumb", org);
     await relay.status("token", "env1");
     await relay.status("token", "env1", org);
+    await relay.removeLink("token", "env1");
+    await relay.removeLink("token", "env1", org);
+    await relay.alertDestinations("token", org);
+    await relay.connectSlack("token", org);
+    await relay.disconnectSlack("token", org);
+    await relay.disconnectSlack("token");
     assert.deepEqual(seen, [
       { method: "POST", url: "/v1/link/challenge", body: undefined },
       { method: "POST", url: "/v1/link/challenge", body: { owner: org } },
@@ -45,6 +56,12 @@ test("a call given an owner names it to the relay, and one given none sends what
       { method: "POST", url: "/v1/environments/env1/connect", body: { clientProofKeyThumbprint: "thumb", owner: org } },
       { method: "GET", url: "/v1/environments/env1/status", body: undefined },
       { method: "GET", url: "/v1/environments/env1/status?org=org_1", body: undefined },
+      { method: "POST", url: "/v1/environments/env1/unlink", body: {} },
+      { method: "POST", url: "/v1/environments/env1/unlink", body: { owner: org } },
+      { method: "GET", url: "/v1/alerts/destinations?org=org_1", body: undefined },
+      { method: "POST", url: "/v1/alerts/slack/connect?org=org_1", body: undefined },
+      { method: "DELETE", url: "/v1/alerts/slack?org=org_1", body: undefined },
+      { method: "DELETE", url: "/v1/alerts/slack", body: undefined },
     ]);
   } finally {
     close();
@@ -77,6 +94,19 @@ test("a relay's owners and organization links are read, leaving out any whose ow
   try {
     assert.deepEqual(await relay.owners("token"), { userId: "user_1", owners: [personal, member] });
     assert.deepEqual(await relay.environments("token"), [{ ...listed, owner: org, role: "member" }]);
+  } finally {
+    close();
+  }
+});
+
+test("a link refused until the relay is ready again says what to do, and any other refusal keeps its code alone", async () => {
+  const { relay, close } = await fakeRelay({ "POST /v1/link": { error: "teardown_pending" }, "POST /v1/link/challenge": { error: "link_limit_reached" } }, 409);
+  try {
+    const pending = await relay.link("token", "proof").catch((error: unknown) => error);
+    assert.ok(pending instanceof RelayError);
+    assert.equal(pending.message, "The relay refused the request: teardown_pending (409). This machine's last link is still being removed from Cloudflare. Try again in a few minutes.");
+    const other = await relay.linkChallenge("token").catch((error: unknown) => error);
+    assert.equal(other instanceof Error && other.message, "The relay refused the request: link_limit_reached (409).");
   } finally {
     close();
   }

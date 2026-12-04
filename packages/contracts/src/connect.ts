@@ -242,6 +242,11 @@ export type RevokeProofPayload = typeof RevokeProofPayload.Type;
 // How many sessions the machine ended.
 export const RevokeResponse = Schema.Struct({ revoked: Schema.Int });
 
+// POST /v1/environments/:id/unlink, with a Clerk token: the relay removes a link without the
+// machine, for an admin of the organization `owner`, or for the person's own link when it's absent.
+// The machine learns from LINK_REMOVED on its next signed call.
+export const RemoveLinkRequest = Schema.Struct({ owner: Schema.optionalKey(OrgOwner) });
+
 // Where a user's alerts go beyond the app, as the relay tells them. Never the destination's secret.
 export const AlertDestinations = Schema.Struct({
   slack: Schema.NullOr(Schema.Struct({ team: Schema.String, channel: Schema.String, connectedAt: Schema.String })),
