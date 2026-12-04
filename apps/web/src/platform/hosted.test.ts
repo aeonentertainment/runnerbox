@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, mock, test } from "node:test";
 import { createClientRuntime, fetchProvenDescriptor } from "@runnerbox/client-runtime";
 import { verifyProof } from "@runnerbox/connect/dpop";
+import { CONNECT_ROLE_SCOPES, type ConnectRole } from "@runnerbox/contracts";
 import { TEST_GRANT, writeTestLink } from "@runnerbox/server/src/testing/connectGrant.ts";
 import { startTestServer } from "@runnerbox/server/src/testing/testServer.ts";
 import * as Effect from "effect/Effect";
@@ -25,7 +26,7 @@ after(() => server.close());
 
 // The relay's connect call, as the real relay answers it: a one-time credential the environment
 // minted for the client key named in the request.
-function fakeRelay(environmentId: string) {
+function fakeRelay(environmentId: string, role: ConnectRole = "member") {
   const realFetch = globalThis.fetch;
   const tokens: Array<string | null> = [];
   const fetchMock = mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -33,7 +34,7 @@ function fakeRelay(environmentId: string) {
     if (url.origin !== relayUrl) return realFetch(input, init);
     tokens.push(new Headers(init?.headers).get("authorization"));
     const { clientProofKeyThumbprint } = JSON.parse(String(init?.body));
-    const { code } = await Effect.runPromise(server.auth.createPairingCode(["history:read", "runners:read"], { proofKeyThumbprint: clientProofKeyThumbprint, connect: TEST_GRANT }));
+    const { code } = await Effect.runPromise(server.auth.createPairingCode(CONNECT_ROLE_SCOPES[role], { proofKeyThumbprint: clientProofKeyThumbprint, connect: { ...TEST_GRANT, role } }));
     return Response.json({ environmentId, httpBaseUrl: server.tunnelBaseUrl, credential: code, expiresAt: new Date(Date.now() + 60_000).toISOString() });
   });
   return { tokens, restore: () => fetchMock.mock.restore() };
@@ -99,15 +100,18 @@ async function connectedRuntime(session: HostedSession) {
   return { environmentId, platform, runtime };
 }
 
-test("a Connect session knows it only reads, whatever the machine was paired with", async () => {
-  const relay = fakeRelay((await Effect.runPromise(fetchProvenDescriptor(server.baseUrl))).environmentId);
-  try {
-    const { environmentId, runtime } = await connectedRuntime(signedIn);
-    const connection = runtime.store.getState().connections[environmentId];
-    assert.equal(connection?.status === "connected" ? connection.scopes.join(" ") : connection?.status, "history:read runners:read");
-    await runtime.remove(environmentId);
-  } finally {
-    relay.restore();
+test("a Connect session holds what the server granted its role: a member reads, an admin also configures reviews", async () => {
+  const { environmentId: id } = await Effect.runPromise(fetchProvenDescriptor(server.baseUrl));
+  for (const [role, expected] of [["member", "history:read runners:read"], ["admin", "history:read runners:read reviews:configure"]] as const) {
+    const relay = fakeRelay(id, role);
+    try {
+      const { environmentId, runtime } = await connectedRuntime(signedIn);
+      const connection = runtime.store.getState().connections[environmentId];
+      assert.equal(connection?.status === "connected" ? connection.scopes.join(" ") : connection?.status, expected, role);
+      await runtime.remove(environmentId);
+    } finally {
+      relay.restore();
+    }
   }
 });
 
