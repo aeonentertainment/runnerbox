@@ -3,7 +3,8 @@ import { generateKeyPairSync, sign } from "node:crypto";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test } from "node:test";
-import { DESCRIPTOR_PATH, PROTOCOL_VERSION, serverProofMessage } from "@runnerbox/contracts";
+import { DESCRIPTOR_PATH, LinkedEnvironments, PROTOCOL_VERSION, serverProofMessage } from "@runnerbox/contracts";
+import * as Schema from "effect/Schema";
 import type { SavedEnvironment } from "./environments.ts";
 import { createClientRuntime } from "./runtime.ts";
 
@@ -208,12 +209,20 @@ test("a key pinned at pairing beats the relay's, and an unpinned Connect environ
   }
 });
 
-test("a platform that keeps no pins refuses a linked environment the relay sent without one", async () => {
-  const runtime = createClientRuntime({ catalog: { list: async () => [], save: async () => {}, remove: async () => {} }, connect: quietConnect(true) });
-  await assert.rejects(runtime.addConnectRoute({ environmentId: "env-1", label: "example" }, "https://relay.example.com"), { reason: "relay_unpinned" });
-  assert.deepEqual(runtime.store.getState().environments, []);
+test("a platform that keeps no pins refuses a linked environment the relay sent without one, and the relay's other links still add", async () => {
   const key = stubIdentity("env-1").publicKey;
-  assert.equal((await runtime.addConnectRoute({ environmentId: "env-1", label: "example", environmentPublicKey: key }, "https://relay.example.com")).serverPublicKey, key);
+  const listed = { label: "example", httpBaseUrl: "https://rbx-1.example.com", linkedAt: "2026-12-01T00:00:00Z" };
+  // As the relay lists them: one this build can't read is left out before the pin is ever checked.
+  const [unpinned, pinned, ...rest] = Schema.decodeUnknownSync(LinkedEnvironments)([
+    { ...listed, environmentId: "env-0", owner: { kind: "team", id: "team_1" }, environmentPublicKey: key },
+    { ...listed, environmentId: "env-2" },
+    { ...listed, environmentId: "env-1", environmentPublicKey: key },
+  ]);
+  assert.deepEqual([unpinned?.environmentId, pinned?.environmentId, rest], ["env-2", "env-1", []]);
+  const runtime = createClientRuntime({ catalog: { list: async () => [], save: async () => {}, remove: async () => {} }, connect: quietConnect(true) });
+  await assert.rejects(runtime.addConnectRoute(unpinned!, "https://relay.example.com"), { reason: "relay_unpinned" });
+  assert.deepEqual(runtime.store.getState().environments, []);
+  assert.equal((await runtime.addConnectRoute(pinned!, "https://relay.example.com")).serverPublicKey, key);
   await runtime.remove("env-1");
 });
 

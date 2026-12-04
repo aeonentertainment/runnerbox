@@ -1,9 +1,10 @@
-import { AlertDestinations, ConnectResponse, GitHubSubscribeResponse, LinkChallengeResponse, LinkedEnvironment, LinkResponse, RecoveryResponse, RelayConfig, RelayGitHubDiscovery, ReplaceResponse, StatusResponse } from "@runnerbox/contracts";
+import { AlertDestinations, ConnectResponse, GitHubSubscribeResponse, LinkChallengeResponse, LinkedEnvironments, LinkResponse, type OrgOwner, OwnersResponse, RecoveryResponse, RelayConfig, RelayGitHubDiscovery, ReplaceResponse, StatusResponse } from "@runnerbox/contracts";
 import * as Schema from "effect/Schema";
 
 // Calls a Runnerbox Connect relay. Every call that acts for a user carries their Clerk token;
 // unlinking is signed by the environment's own key instead, so a headless machine can leave
-// without signing in again.
+// without signing in again. A call given no organization sends exactly what it did before owners,
+// which every relay reads as the signed-in user's own link; a relay older than owners ignores one.
 
 export class RelayError extends Error {
   readonly status: number;
@@ -40,14 +41,21 @@ async function call<S extends Schema.Top & { readonly DecodingServices: never }>
   return Schema.decodeUnknownSync(schema)(body);
 }
 
+const withOwner = (owner: OrgOwner | undefined) => (owner === undefined ? {} : { owner });
+const environmentPath = (environmentId: string, action: "connect" | "status") => `/v1/environments/${encodeURIComponent(environmentId)}/${action}`;
+const orgQuery = (owner: OrgOwner | undefined) => (owner === undefined ? "" : `?org=${encodeURIComponent(owner.id)}`);
+
 export const relayClient = (relayUrl: string) => ({
   config: () => call(relayUrl, "/v1/config", RelayConfig),
-  linkChallenge: (token: string) => call(relayUrl, "/v1/link/challenge", LinkChallengeResponse, { method: "POST", token }),
+  // Everyone the user can link a machine to or reach one of. A relay older than owners answers 404.
+  owners: (token: string) => call(relayUrl, "/v1/owners", OwnersResponse, { token }),
+  linkChallenge: (token: string, owner?: OrgOwner) =>
+    call(relayUrl, "/v1/link/challenge", LinkChallengeResponse, { method: "POST", token, ...(owner === undefined ? {} : { body: withOwner(owner) }) }),
   link: (token: string, proof: string) => call(relayUrl, "/v1/link", LinkResponse, { method: "POST", token, body: { proof } }),
   registerRecovery: (proof: string) => call(relayUrl, "/v1/recovery/register", RecoveryResponse, { method: "POST", body: { proof } }),
   replaceTunnel: (proof: string) => call(relayUrl, "/v1/recovery/replace", ReplaceResponse, { method: "POST", body: { proof } }),
   unlink: (proof: string) => call(relayUrl, "/v1/unlink", Schema.Struct({ ok: Schema.Boolean }), { method: "POST", body: { proof } }),
-  environments: (token: string) => call(relayUrl, "/v1/environments", Schema.Array(LinkedEnvironment), { token }),
+  environments: (token: string) => call(relayUrl, "/v1/environments", LinkedEnvironments, { token }),
   alertDestinations: (token: string) => call(relayUrl, "/v1/alerts/destinations", AlertDestinations, { token }),
   connectSlack: (token: string) => call(relayUrl, "/v1/alerts/slack/connect", Schema.Struct({ url: Schema.String }), { method: "POST", token }),
   disconnectSlack: (token: string) => call(relayUrl, "/v1/alerts/slack", Schema.Struct({ ok: Schema.Boolean }), { method: "DELETE", token }),
@@ -59,9 +67,9 @@ export const relayClient = (relayUrl: string) => ({
   // at GitHub in this one request and drops.
   githubSubscribe: (proof: string, githubToken: string, signal: AbortSignal) =>
     call(relayUrl, "/v1/github/subscriptions", GitHubSubscribeResponse, { method: "POST", body: { proof, githubToken }, signal }),
-  connect: (token: string, environmentId: string, clientProofKeyThumbprint: string) =>
-    call(relayUrl, `/v1/environments/${encodeURIComponent(environmentId)}/connect`, ConnectResponse, { method: "POST", token, body: { clientProofKeyThumbprint } }),
-  status: (token: string, environmentId: string) => call(relayUrl, `/v1/environments/${encodeURIComponent(environmentId)}/status`, StatusResponse, { token }),
+  connect: (token: string, environmentId: string, clientProofKeyThumbprint: string, owner?: OrgOwner) =>
+    call(relayUrl, environmentPath(environmentId, "connect"), ConnectResponse, { method: "POST", token, body: { clientProofKeyThumbprint, ...withOwner(owner) } }),
+  status: (token: string, environmentId: string, owner?: OrgOwner) => call(relayUrl, `${environmentPath(environmentId, "status")}${orgQuery(owner)}`, StatusResponse, { token }),
 });
 
 export type RelayClient = ReturnType<typeof relayClient>;

@@ -1,0 +1,83 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { test } from "node:test";
+import { ownerOrPersonal } from "@runnerbox/contracts";
+import { RelayError, relayClient } from "./relayClient.ts";
+
+type Seen = { method: string; url: string; body: unknown };
+
+// A stand-in relay: it records each request and answers from `replies`, by method and path.
+async function fakeRelay(replies: Record<string, unknown>) {
+  const seen: Seen[] = [];
+  const server = createServer(async (request, response) => {
+    let text = "";
+    for await (const chunk of request) text += chunk;
+    seen.push({ method: request.method ?? "", url: request.url ?? "", body: text === "" ? undefined : JSON.parse(text) });
+    const reply = replies[`${request.method} ${new URL(request.url ?? "", "http://relay").pathname}`];
+    response.writeHead(reply === undefined ? 404 : 200, { "content-type": "application/json" }).end(JSON.stringify(reply ?? { error: "not_found" }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return { relay: relayClient(`http://127.0.0.1:${(server.address() as AddressInfo).port}`), seen, close: () => server.close() };
+}
+
+const org = { kind: "org", id: "org_1" } as const;
+const listed = { environmentId: "env1", label: "example", httpBaseUrl: "https://rbx-1.example.com", linkedAt: "2026-12-01T00:00:00Z" };
+const connected = { environmentId: "env1", httpBaseUrl: "https://rbx-1.example.com", credential: "c", expiresAt: "2026-12-01T00:02:00Z" };
+
+test("a call given an owner names it to the relay, and one given none sends what it did before owners", async () => {
+  const { relay, seen, close } = await fakeRelay({
+    "POST /v1/link/challenge": { challenge: "ch", expiresAt: "2026-12-01T00:02:00Z" },
+    "POST /v1/environments/env1/connect": connected,
+    "GET /v1/environments/env1/status": { environmentId: "env1", status: "online", checkedAt: "2026-12-01T00:00:00Z" },
+  });
+  try {
+    await relay.linkChallenge("token");
+    await relay.linkChallenge("token", org);
+    await relay.connect("token", "env1", "thumb");
+    await relay.connect("token", "env1", "thumb", org);
+    await relay.status("token", "env1");
+    await relay.status("token", "env1", org);
+    assert.deepEqual(seen, [
+      { method: "POST", url: "/v1/link/challenge", body: undefined },
+      { method: "POST", url: "/v1/link/challenge", body: { owner: org } },
+      { method: "POST", url: "/v1/environments/env1/connect", body: { clientProofKeyThumbprint: "thumb" } },
+      { method: "POST", url: "/v1/environments/env1/connect", body: { clientProofKeyThumbprint: "thumb", owner: org } },
+      { method: "GET", url: "/v1/environments/env1/status", body: undefined },
+      { method: "GET", url: "/v1/environments/env1/status?org=org_1", body: undefined },
+    ]);
+  } finally {
+    close();
+  }
+});
+
+test("a relay older than owners still reads: its links are the user's own, and it has no owners to list", async () => {
+  const { relay, close } = await fakeRelay({
+    "GET /v1/environments": [listed],
+    "POST /v1/link": { environmentId: "env1", cloudUserId: "user_1", httpBaseUrl: "https://rbx-1.example.com", tunnelId: "t1", connectorToken: "c", relayIssuer: "https://relay.example.com", relayPublicKey: "k" },
+  });
+  try {
+    assert.deepEqual(await relay.environments("token"), [listed]);
+    const link = await relay.link("token", "proof");
+    assert.deepEqual(ownerOrPersonal(link.owner, link.cloudUserId), { kind: "user", id: "user_1" });
+    const refused = await relay.owners("token").catch((error: unknown) => error);
+    assert.ok(refused instanceof RelayError && refused.status === 404);
+  } finally {
+    close();
+  }
+});
+
+test("a relay's owners and organization links are read, leaving out any whose owner or role this client doesn't know", async () => {
+  const personal = { owner: { kind: "user", id: "user_1" }, name: "Personal", role: "admin" };
+  const member = { owner: org, name: "example", role: "member" };
+  const { relay, close } = await fakeRelay({
+    "GET /v1/owners": { userId: "user_1", owners: [personal, { ...member, role: "owner" }, member] },
+    "GET /v1/environments": [{ ...listed, environmentId: "env0", owner: { kind: "team", id: "team_1" }, role: "member" }, { ...listed, owner: org, role: "member" }],
+  });
+  try {
+    assert.deepEqual(await relay.owners("token"), { userId: "user_1", owners: [personal, member] });
+    assert.deepEqual(await relay.environments("token"), [{ ...listed, owner: org, role: "member" }]);
+  } finally {
+    close();
+  }
+});

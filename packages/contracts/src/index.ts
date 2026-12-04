@@ -8,6 +8,7 @@ export * from "./rpc.ts";
 export * from "./runners.ts";
 export * from "./runnersExplained.ts";
 export * from "./connect.ts";
+export * from "./connectOwner.ts";
 export * from "./relayGitHub.ts";
 export * from "./relayGitHubEvents.ts";
 export * from "./relayGitHubPass.ts";
