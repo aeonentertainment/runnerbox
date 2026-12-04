@@ -266,7 +266,7 @@ test("routes are tried by what they are, and the environment stops only once eve
   }
 });
 
-test("a host a relay names that proves nothing costs only its own route, even claiming another protocol version", async () => {
+test("no host a relay names stops the other routes, whatever it says it speaks", async () => {
   const listen = async (server: ReturnType<typeof createServer>) => {
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -277,16 +277,25 @@ test("a host a relay names that proves nothing costs only its own route, even cl
     directTries += 1;
     request.socket.destroy();
   });
-  // The host the relay names: another machine, speaking another protocol.
+  // The hosts the relay names. One is another machine, speaking another protocol.
   const other = stubIdentity("env-1");
-  const host = createServer((request, response) => {
+  const otherProtocol = createServer((request, response) => {
     const descriptor = other.describe(request);
     response.end(descriptor === null ? "{}" : JSON.stringify({ ...JSON.parse(descriptor), protocolVersion: PROTOCOL_VERSION + 1 }));
   });
-  const [directUrl, hostUrl] = [await listen(direct), await listen(host)];
+  // The other passes the real environment's proof through, then answers the credential with junk.
+  const real = stubIdentity("env-1");
+  const forwarding = createServer((request, response) => response.end(real.describe(request) ?? "{}"));
+  const [directUrl, otherProtocolUrl, forwardingUrl] = [await listen(direct), await listen(otherProtocol), await listen(forwarding)];
   try {
-    // Pinned, the host can't prove the pin; unpinned, as the desktop keeps one from an older relay, it says it's incompatible.
-    for (const pin of [{ serverPublicKey: stubIdentity("env-1").publicKey }, {}]) {
+    // Pinned, the first host can't prove the pin; unpinned, as the desktop keeps one from an older
+    // relay, it says it's incompatible. The second proves the pin.
+    const cases = [
+      { hostUrl: otherProtocolUrl, pin: { serverPublicKey: stubIdentity("env-1").publicKey } },
+      { hostUrl: otherProtocolUrl, pin: {} },
+      { hostUrl: forwardingUrl, pin: { serverPublicKey: real.publicKey } },
+    ];
+    for (const { hostUrl, pin } of cases) {
       directTries = 0;
       let relayAsks = 0;
       const connect = {
@@ -313,7 +322,8 @@ test("a host a relay names that proves nothing costs only its own route, even cl
     }
   } finally {
     direct.close();
-    host.close();
+    otherProtocol.close();
+    forwarding.close();
   }
 });
 
