@@ -189,6 +189,8 @@ An account can link at most 4 machines. A fifth is refused with `link_limit_reac
 
 In Settings, Environments, under Runnerbox Connect, enter the relay URL and sign in. (An app with no environment saved yet opens on the same section.) Linked environments are listed; Add saves one. A session made through Connect reads history and runner state only, and can't create pairing codes. To manage access, pair over loopback or SSH.
 
+To reach your machines from a browser as well, host the web app: [web-setup.md](web-setup.md) has the steps.
+
 ## What it costs
 
 Per linked environment the relay makes one Cloudflare Tunnel, one proxied DNS record and a few D1 rows; each app connection is a few Worker requests and D1 queries. Check current prices before you rely on these:

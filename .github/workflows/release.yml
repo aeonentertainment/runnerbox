@@ -6,7 +6,7 @@ name: release
 #                       and only once the repository variable NIGHTLY_ENABLED is true
 #   workflow_dispatch   from main: a nightly by hand, or a stable release of the commit a
 #                       nightly already shipped
-# Nightly and stable also carry the desktop app and its update feed. Tags this workflow creates
+# Nightly and stable also carry the desktop app, its update feed and the web client's archive. Tags this workflow creates
 # use GITHUB_TOKEN, so they never start it again.
 
 on:
@@ -106,6 +106,41 @@ jobs:
           path: |
             dist/runnerbox.js
             dist/runnerbox.js.sha256
+          if-no-files-found: error
+
+  # The web client as its own archive, for hosting it (docs/web-setup.md). Nothing deploys it from
+  # here. The desktop app still builds its own copy.
+  web:
+    needs: plan
+    if: needs.plan.outputs.mode == 'nightly' || needs.plan.outputs.mode == 'stable'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: node scripts/set-version.ts "$VERSION"
+      - env:
+          RUNNERBOX_UPDATE_REPO: ${{ github.repository }}
+        run: pnpm --filter @runnerbox/web build
+      - run: |
+          mkdir -p dist
+          tar --sort=name --owner=0 --group=0 --numeric-owner -czf dist/runnerbox-web.tar.gz -C apps/web/dist .
+          cd dist && sha256sum runnerbox-web.tar.gz > runnerbox-web.tar.gz.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web
+          path: |
+            dist/runnerbox-web.tar.gz
+            dist/runnerbox-web.tar.gz.sha256
           if-no-files-found: error
 
   linux:
@@ -245,11 +280,11 @@ jobs:
           if-no-files-found: ignore
 
   publish:
-    needs: [plan, cli, linux, mac, sign]
-    # A pushed tag skips the desktop jobs and signing; nightly and stable need all of them.
+    needs: [plan, cli, web, linux, mac, sign]
+    # A pushed tag skips the web, desktop and signing jobs; nightly and stable need all of them.
     if: >-
       always() && needs.cli.result == 'success' &&
-      (needs.plan.outputs.mode == 'cli' || (needs.linux.result == 'success' && needs.mac.result == 'success' && needs.sign.result == 'success'))
+      (needs.plan.outputs.mode == 'cli' || (needs.web.result == 'success' && needs.linux.result == 'success' && needs.mac.result == 'success' && needs.sign.result == 'success'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
