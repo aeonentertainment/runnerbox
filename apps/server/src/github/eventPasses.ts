@@ -4,14 +4,17 @@ import * as Fiber from "effect/Fiber";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
-// When pull request events run the review pass early (ReviewWatch.ts). A burst of events runs one
-// pass once it has been quiet for EVENT_QUIET. A push is reviewed only once it has been quiet for a
-// minute, so that pass usually finds a head still settling: `pass` returns the soonest moment one
-// will be quiet, and one timer runs the pass again just after it. The pass the timer runs sets the
-// next timer from what's still settling, so passes follow settle moments, however many repositories
-// they're on. Passes run here are at least EVENT_GAP_MS apart, so events can't make the server read
-// GitHub faster than that. Events never cancel the timer: only a pass that finds a new soonest
-// moment replaces it, so a steady stream of events can't hold the settle pass off.
+// When the relay's GitHub events run a pass early that otherwise waits for its poll: the review
+// pass on pull request events (ReviewWatch.ts), the runner queue's look on runner events
+// (runners/RunnerQueueEvents.ts). A burst of events runs one pass once it has been quiet for
+// EVENT_QUIET. Passes run here are at least EVENT_GAP_MS apart, so events can't make the server
+// read GitHub faster than that. A pass may also return a moment to run again, or null for none: a
+// push is reviewed only once it has been quiet for a minute, so that pass usually finds a head still
+// settling, returns the soonest moment one will be quiet, and one timer runs the pass again just
+// after it. The pass the timer runs sets the next timer from what's still settling, so passes follow
+// settle moments, however many repositories they're on. Events never cancel the timer: only a pass
+// that finds a new soonest moment replaces it, so a steady stream of events can't hold the settle
+// pass off.
 
 const EVENT_QUIET = "1 second";
 export const EVENT_GAP_MS = 5_000;

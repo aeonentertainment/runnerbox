@@ -4,6 +4,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { createGitHubReader } from "../github/githubReader.ts";
@@ -30,6 +31,10 @@ export class RunnerQueue extends Context.Service<
     // The jobs waiting for this machine's labels, for an install with a pool, or null when the last
     // good look is too old or there's none. Asking counts as watching, so the poll keeps going.
     readonly demand: Effect.Effect<ReadonlyArray<{ readonly repo: string; readonly label: string }> | null>;
+    // Looks at GitHub now, as the next poll would, so a pool hears of a queued job sooner
+    // (RunnerQueueEvents.ts). Only while the poll runs at its usual pace: not while nobody watches,
+    // nor while GitHub asked it to wait, its budget is short or it's backing off after errors.
+    readonly look: Effect.Effect<void>;
   }
 >()("runnerbox/server/RunnerQueue") {}
 
@@ -48,6 +53,9 @@ const make = Effect.gen(function* () {
   const lastLeft = yield* Ref.make(Number.NEGATIVE_INFINITY);
   const failures = yield* Ref.make(0);
   const lastRefusal = yield* Ref.make<string | null>(null);
+  // One look at a time, whether the poll's or an early one.
+  const looking = yield* Semaphore.make(1);
+  let usualPace = true;
   const { timing } = config;
 
   // The repos with job history, the most recently active first, and each job's and step's usual time.
@@ -129,6 +137,7 @@ const make = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
     const next = afterPoll(outcome, yield* Ref.get(failures), timing, now);
     yield* Ref.set(failures, next.failures);
+    usualPace = next.status === "watching" && next.failures === 0;
     const previous = yield* SubscriptionRef.get(view);
     yield* SubscriptionRef.set(view, {
       status: next.status,
@@ -152,7 +161,7 @@ const make = Effect.gen(function* () {
   yield* Effect.forkScoped(
     Effect.forever(Effect.gen(function* () {
       if (!(yield* watched)) return yield* Effect.sleep(timing.checkMs);
-      yield* Effect.sleep(yield* poll);
+      yield* Effect.sleep(yield* looking.withPermits(1)(poll));
     })),
   );
 
@@ -176,7 +185,11 @@ const make = Effect.gen(function* () {
     return waiting;
   });
 
-  return RunnerQueue.of({ changes, demand });
+  const look = Effect.gen(function* () {
+    if ((yield* watched) && usualPace) yield* looking.withPermits(1)(poll);
+  });
+
+  return RunnerQueue.of({ changes, demand, look });
 });
 
 export const layer = Layer.effect(RunnerQueue, make);

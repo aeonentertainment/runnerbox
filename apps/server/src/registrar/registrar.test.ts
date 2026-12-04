@@ -11,6 +11,7 @@ import { serveDemand } from "runnerbox/src/registrar/serve-demand.ts";
 import { serveRegistrar } from "runnerbox/src/registrar/serve-registrar.ts";
 import * as ServerPaths from "../config/ServerPaths.ts";
 import { GitHubSignIn } from "../github/GitHubSignIn.ts";
+import * as PoolScopes from "../runners/PoolScopes.ts";
 import { RunnerQueue } from "../runners/RunnerQueue.ts";
 import * as RegistrarSocket from "./RegistrarSocket.ts";
 import { make, RunnerRegistrar, type RunnerCalls } from "./RunnerRegistrar.ts";
@@ -53,7 +54,7 @@ function fakeCalls({ publicOrg = false } = {}) {
 
 type Waiting = ReadonlyArray<{ repo: string; label: string }> | null;
 // A queue whose last look found these jobs waiting, or none yet.
-const queue = (waiting: Waiting) => Layer.succeed(RunnerQueue, RunnerQueue.of({ changes: Stream.empty, demand: Effect.succeed(waiting) }));
+const queue = (waiting: Waiting) => Layer.succeed(RunnerQueue, RunnerQueue.of({ changes: Stream.empty, demand: Effect.succeed(waiting), look: Effect.void }));
 
 // Runs serve's socket for one test, in its own state directory, and hands `up`'s client to `use`.
 async function withServe(
@@ -64,7 +65,7 @@ async function withServe(
   waiting: Waiting = null,
 ) {
   const stateDir = join(dir, name);
-  const registrar = Layer.effect(RunnerRegistrar, make(calls)).pipe(Layer.provide(Layer.mergeAll(signedIn(token), queue(waiting))));
+  const registrar = Layer.effect(RunnerRegistrar, make(calls)).pipe(Layer.provide(Layer.mergeAll(signedIn(token), queue(waiting), PoolScopes.layer)));
   const layer = RegistrarSocket.layer.pipe(Layer.provide(Layer.mergeAll(registrar, ServerPaths.layer(stateDir))));
   await Effect.runPromise(Effect.scoped(Layer.build(layer).pipe(Effect.andThen(Effect.promise(() => use(serveRegistrar({ org: "example-org", allowPublicRepos: false, stateDir }), stateDir))))));
 }

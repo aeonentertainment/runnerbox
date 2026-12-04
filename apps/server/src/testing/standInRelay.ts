@@ -12,7 +12,8 @@ import { TEST_APP } from "./githubSession.ts";
 // take a proof only as the relay's linkedProof.ts does: signed by the linked environment's key for
 // the linked user, at most 120 seconds, used once. Every environment linked to it stays linked, so
 // two machines can share it; events go to the last one linked. A pass is a token of the stand-in's own, good for
-// an hour. `sign` and `deliver` send an event as githubForward.ts does.
+// an hour. `sign` and `deliver` send an event as githubForward.ts does. It also answers GitHub's
+// `/user/installations` with `script.installations`, so a test can point the server's GitHub here.
 // `linkTo` leaves a state directory linked to it, as `runnerbox link` would.
 
 export const RELAY_ISSUER = "https://relay.example.com";
@@ -40,17 +41,23 @@ export async function startStandInRelay() {
     hang: boolean;
     // Repositories whose subscription is refused, as for a user without push access.
     noPush: ReadonlyArray<string>;
+    // The App's installations the user can see, as GitHub lists them.
+    installations: ReadonlyArray<{ readonly id: number; readonly account: string }>;
+    // Installations whose runner subscription is refused, as for a user who isn't their org's admin.
+    notAdmin: ReadonlyArray<number>;
     // Answers passes with this status and error instead.
     refusePass: { readonly status: number; readonly error: string } | null;
     // Added to every pass's answer, such as padding that makes it too large to read.
     passExtra: Record<string, unknown>;
     // The relay's clock, which a test on a fake clock moves along with its own.
     now: () => number;
-  } = { app: { slug: TEST_APP.slug, events: true, pass: false }, refuse: null, redirectTo: null, hang: false, noPush: [], refusePass: null, passExtra: {}, now: () => Date.now() };
+  } = { app: { slug: TEST_APP.slug, events: true, pass: false }, refuse: null, redirectTo: null, hang: false, noPush: [], installations: [], notAdmin: [], refusePass: null, passExtra: {}, now: () => Date.now() };
   // Every request, as "METHOD /path", and every body, to look for a token where it shouldn't be.
   const asked: string[] = [];
   const bodies: string[] = [];
   const subscribed: Array<{ readonly githubToken: string; readonly repositories: ReadonlyArray<string> }> = [];
+  // Every runner subscription taken or refused, by installation.
+  const runnersAsked: Array<{ readonly githubToken: string; readonly installationId: number }> = [];
   // Every pass given, with the GitHub token it was asked with.
   const passes: Array<{ readonly githubToken: string; readonly repository: string; readonly token: string }> = [];
   const used = new Set<string>();
@@ -72,10 +79,17 @@ export async function startStandInRelay() {
     const unverified = decodeProof(claimsOf(proof));
     const invalid = await proven(proof, unverified, RELAY_GITHUB_TYP.subscribe);
     if (invalid !== null) return { status: 400, body: { error: invalid === "replayed" ? invalid : "subscribe_proof_invalid" } };
-    if (unverified.topic._tag !== "pullRequests") return { status: 400, body: { error: "invalid_request" } };
+    const expiresAt = new Date(script.now() + DAY_MS).toISOString();
+    if (unverified.topic._tag === "runners") {
+      const { installationId } = unverified.topic;
+      runnersAsked.push({ githubToken, installationId });
+      const installation = script.installations.find((each) => each.id === installationId);
+      if (installation === undefined) return { status: 404, body: { error: "installation_not_found" } };
+      if (script.notAdmin.includes(installationId)) return { status: 403, body: { error: "not_admin" } };
+      return { status: 200, body: { _tag: "runners", installationId, account: installation.account, accountType: "Organization", expiresAt } };
+    }
     const { repositories } = unverified.topic;
     subscribed.push({ githubToken, repositories });
-    const expiresAt = new Date(script.now() + DAY_MS).toISOString();
     const pushable = repositories.filter((repository) => !script.noPush.includes(repository));
     const refused = repositories.filter((repository) => script.noPush.includes(repository)).map((repository) => ({ repository, reason: "no_push_access" }));
     return { status: 200, body: { _tag: "pullRequests", subscribed: pushable.map((repository) => ({ repository, expiresAt })), refused } };
@@ -113,6 +127,9 @@ export async function startStandInRelay() {
         const result = await subscribe(body).catch(() => ({ status: 400, body: { error: "invalid_request" } }));
         return answer(result.status, result.body);
       }
+      if (request.method === "GET" && request.url?.startsWith("/user/installations?")) {
+        return answer(200, { total_count: script.installations.length, installations: script.installations.map(({ id, account }) => ({ id, account: { login: account } })) });
+      }
       if (request.method === "POST" && request.url === "/v1/github/pass") {
         const result = await pass(body).catch(() => ({ status: 400, body: { error: "invalid_request" } }));
         return answer(result.status, result.body);
@@ -130,6 +147,7 @@ export async function startStandInRelay() {
     asked,
     bodies,
     subscribed,
+    runnersAsked,
     passes,
     hung,
     // Leaves `stateDir` linked to this relay, with an environment key made here, so the relay

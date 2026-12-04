@@ -45,6 +45,7 @@ In the App's settings, **Advanced** lists recent deliveries. A delivery the rela
 - A delivery body is read up to 1 MB, and each delivery ID is taken once, kept 10 minutes. A manual redelivery from GitHub reuses its ID, so it's dropped; servers catch up by polling.
 - Only events someone subscribed to count against a limit: runner events at most 1,200 a minute per installation, pull request events 120 a minute per repository. Each event goes to at most 40 machines, those that subscribed first. The limits count in fixed one-minute windows, so a burst across a window's edge can reach twice the limit.
 - A machine subscribes at most 10 times a minute, to at most 10 installations and 20 repositories. A subscription lasts 24 hours, and servers renew it with 12 hours left. Unlinking deletes them.
+- A server subscribes to pull request events for the repositories it reviews, and to runner events for the installations its runner pools serve, which it finds through its own GitHub sign-in. A runner event is only a trigger: the server's runner queue looks at GitHub as its poll would, so a pool hears of a queued job within seconds instead of at the next poll.
 - Access is checked when a machine subscribes or renews, not per event. A user who loses admin or push access keeps getting that installation's or repository's events until the subscription expires, up to 24 hours later.
 - A user with more than 100 installations of the App can't subscribe to those past the first 100.
 
