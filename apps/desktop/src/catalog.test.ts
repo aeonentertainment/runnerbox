@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -14,6 +14,23 @@ const environment = (token: string | null): SavedEnvironment => ({
   token,
   scopes: ["history:read"],
   pairedAt: new Date(0).toISOString(),
+});
+
+test("an environment a later build saved is kept as it was, and its neighbours keep their own tokens", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "runnerbox-catalog-"));
+  try {
+    const catalog = createCatalog(directory, { available: () => true, encrypt: (text) => `sealed:${text}`, decrypt: (text) => text.replace(/^sealed:/, "") });
+    const later = { ...environment(null), environmentId: "env-later", routes: [{ kind: "future", via: "example" }], encrypted: false };
+    const paired = { ...environment("sealed:rbx_secret"), encrypted: true };
+    await writeFile(join(directory, "environments.json"), JSON.stringify([later, paired]));
+
+    assert.deepEqual((await catalog.list()).map((saved) => [saved.environmentId, saved.token]), [["env-paired", "rbx_secret"]]);
+    await catalog.save(environment(null));
+    await catalog.remove("env-connect");
+    assert.deepEqual(JSON.parse(await readFile(join(directory, "environments.json"), "utf8")), [later, paired]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test("a token is never written in the clear: without a keychain it isn't saved at all", async () => {
