@@ -12,8 +12,13 @@ export interface D1Like {
   batch(statements: D1Statement[]): Promise<unknown>;
 }
 
+export type OwnerKind = "user" | "org";
+
 export type Link = {
-  user_id: string;
+  owner_id: string;
+  owner_kind: OwnerKind;
+  // Who linked it; for a personal link, the owner.
+  linked_by: string;
   environment_id: string;
   label: string;
   environment_public_key: string;
@@ -22,7 +27,7 @@ export type Link = {
 };
 
 export type Allocation = {
-  user_id: string;
+  owner_id: string;
   environment_id: string;
   hostname: string;
   http_base_url: string;
@@ -37,10 +42,12 @@ export type Allocation = {
   tunnel_released_at: string | null;
 };
 
-type Key = { userId: string; environmentId: string };
+// A link and its allocation are keyed by the owner's ID alone: Clerk's person and organization IDs
+// can't collide.
+type Key = { ownerId: string; environmentId: string };
 
 export type SlackDestination = {
-  user_id: string;
+  owner_id: string;
   team_id: string;
   team_name: string;
   channel: string;
@@ -52,7 +59,7 @@ export type SlackDestination = {
 export type GitHubSubscriptionKind = "runners" | "pull_requests";
 
 // A linked environment subscribed to an event, at the address of its ready tunnel.
-export type Subscriber = { user_id: string; environment_id: string; http_base_url: string };
+export type Subscriber = { owner_id: string; environment_id: string; http_base_url: string };
 
 export function createStore(db: D1Like, now: () => number) {
   const iso = () => new Date(now()).toISOString();
@@ -64,20 +71,20 @@ export function createStore(db: D1Like, now: () => number) {
       return meta.changes === 1;
     },
 
-    slackDestination: (userId: string) => db.prepare("SELECT * FROM slack_destinations WHERE user_id = ?").bind(userId).first<SlackDestination>(),
+    slackDestination: (ownerId: string) => db.prepare("SELECT * FROM slack_destinations WHERE owner_id = ?").bind(ownerId).first<SlackDestination>(),
     slackDestinationsForTeam: async (teamId: string) => (await db.prepare("SELECT * FROM slack_destinations WHERE team_id = ?").bind(teamId).all<SlackDestination>()).results,
     putSlackDestination: (row: SlackDestination) =>
       db
-        .prepare("INSERT OR REPLACE INTO slack_destinations (user_id, team_id, team_name, channel, webhook_encrypted, token_encrypted, connected_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-        .bind(row.user_id, row.team_id, row.team_name, row.channel, row.webhook_encrypted, row.token_encrypted, row.connected_at)
+        .prepare("INSERT OR REPLACE INTO slack_destinations (owner_id, team_id, team_name, channel, webhook_encrypted, token_encrypted, connected_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+        .bind(row.owner_id, row.team_id, row.team_name, row.channel, row.webhook_encrypted, row.token_encrypted, row.connected_at)
         .run(),
-    deleteSlackDestination: (userId: string) => db.prepare("DELETE FROM slack_destinations WHERE user_id = ?").bind(userId).run(),
+    deleteSlackDestination: (ownerId: string) => db.prepare("DELETE FROM slack_destinations WHERE owner_id = ?").bind(ownerId).run(),
     // Counts one more alert this hour, and says whether it's within `limit`. Older hours go on the way.
-    async countAlert(userId: string, limit: number) {
+    async countAlert(ownerId: string, limit: number) {
       const hour = Math.floor(now() / 3_600_000);
       await db.prepare("DELETE FROM alert_counts WHERE hour < ?").bind(hour).run();
-      await db.prepare("INSERT INTO alert_counts (user_id, hour, sent) VALUES (?, ?, 1) ON CONFLICT (user_id, hour) DO UPDATE SET sent = sent + 1").bind(userId, hour).run();
-      const row = await db.prepare("SELECT sent FROM alert_counts WHERE user_id = ? AND hour = ?").bind(userId, hour).first<{ sent: number }>();
+      await db.prepare("INSERT INTO alert_counts (owner_id, hour, sent) VALUES (?, ?, 1) ON CONFLICT (owner_id, hour) DO UPDATE SET sent = sent + 1").bind(ownerId, hour).run();
+      const row = await db.prepare("SELECT sent FROM alert_counts WHERE owner_id = ? AND hour = ?").bind(ownerId, hour).first<{ sent: number }>();
       return (row?.sent ?? 0) <= limit;
     },
     // Counts one more call under `key` in the current window of `windowMs`, and says whether it's
@@ -95,16 +102,16 @@ export function createStore(db: D1Like, now: () => number) {
 
     // Adds or renews a subscription, unless the environment already holds `max` others of this kind.
     // One statement, so concurrent calls can't pass the limit; renewing is never counted against itself.
-    async subscribe(row: { userId: string; environmentId: string; kind: GitHubSubscriptionKind; target: number; expiresAt: number }, max: number) {
+    async subscribe(row: { ownerId: string; environmentId: string; kind: GitHubSubscriptionKind; target: number; expiresAt: number }, max: number) {
       await db.prepare("DELETE FROM github_subscriptions WHERE expires_at <= ?").bind(now()).run();
       const { meta } = await db
         .prepare(
-          `INSERT INTO github_subscriptions (environment_id, user_id, kind, target, subscribed_at, expires_at)
+          `INSERT INTO github_subscriptions (environment_id, owner_id, kind, target, subscribed_at, expires_at)
            SELECT ?1, ?2, ?3, ?4, ?7, ?5
            WHERE (SELECT COUNT(*) FROM github_subscriptions WHERE environment_id = ?1 AND kind = ?3 AND target <> ?4) < ?6
-           ON CONFLICT (environment_id, user_id, kind, target) DO UPDATE SET expires_at = excluded.expires_at`,
+           ON CONFLICT (environment_id, owner_id, kind, target) DO UPDATE SET expires_at = excluded.expires_at`,
         )
-        .bind(row.environmentId, row.userId, row.kind, row.target, row.expiresAt, max, now())
+        .bind(row.environmentId, row.ownerId, row.kind, row.target, row.expiresAt, max, now())
         .run();
       return meta.changes === 1;
     },
@@ -114,9 +121,9 @@ export function createStore(db: D1Like, now: () => number) {
       (
         await db
           .prepare(
-            `SELECT s.user_id, s.environment_id, l.http_base_url FROM github_subscriptions s
-             JOIN links l ON l.user_id = s.user_id AND l.environment_id = s.environment_id
-             JOIN allocations a ON a.user_id = s.user_id AND a.environment_id = s.environment_id
+            `SELECT s.owner_id, s.environment_id, l.http_base_url FROM github_subscriptions s
+             JOIN links l ON l.owner_id = s.owner_id AND l.environment_id = s.environment_id
+             JOIN allocations a ON a.owner_id = s.owner_id AND a.environment_id = s.environment_id
              WHERE s.kind = ? AND s.target = ? AND s.expires_at > ?
                AND a.state = 'ready' AND a.tunnel_id IS NOT NULL AND a.http_base_url = l.http_base_url
              ORDER BY s.subscribed_at, s.environment_id LIMIT ?`,
@@ -125,53 +132,53 @@ export function createStore(db: D1Like, now: () => number) {
           .all<Subscriber>()
       ).results,
 
-    link: ({ userId, environmentId }: Key) =>
-      db.prepare("SELECT * FROM links WHERE user_id = ? AND environment_id = ?").bind(userId, environmentId).first<Link>(),
-    linksForUser: async (userId: string) =>
-      (await db.prepare("SELECT * FROM links WHERE user_id = ? ORDER BY linked_at").bind(userId).all<Link>()).results,
+    link: ({ ownerId, environmentId }: Key) =>
+      db.prepare("SELECT * FROM links WHERE owner_id = ? AND environment_id = ?").bind(ownerId, environmentId).first<Link>(),
+    linksForOwner: async (ownerId: string) =>
+      (await db.prepare("SELECT * FROM links WHERE owner_id = ? ORDER BY linked_at").bind(ownerId).all<Link>()).results,
     linksForEnvironment: async (environmentId: string) =>
       (await db.prepare("SELECT * FROM links WHERE environment_id = ?").bind(environmentId).all<Link>()).results,
     // Creates the link, or updates one made with the same key, in one statement. A link under
     // another key, including one a concurrent request made a moment ago, is a key mismatch, so only
     // one key can ever win and the loser can stop before touching the allocation. A new link past
-    // the account's limit is refused in the same statement, so concurrent requests can't exceed it;
-    // a link that already exists is never counted against itself.
+    // the owner's limit is refused in the same statement, so concurrent requests can't exceed it;
+    // a link that already exists is never counted against itself, and keeps who first linked it.
     claimLink: async (link: Omit<Link, "linked_at">, maxLinks: number): Promise<"claimed" | "key_mismatch" | "limit_reached"> => {
       const { meta } = await db
         .prepare(
-          `INSERT INTO links (user_id, environment_id, label, environment_public_key, http_base_url, linked_at)
-           SELECT ?1, ?2, ?3, ?4, ?5, ?6
-           WHERE (SELECT COUNT(*) FROM links WHERE user_id = ?1 AND environment_id <> ?2) < ?7
-           ON CONFLICT (user_id, environment_id) DO UPDATE SET label = excluded.label, http_base_url = excluded.http_base_url
+          `INSERT INTO links (owner_id, environment_id, label, environment_public_key, http_base_url, linked_at, owner_kind, linked_by)
+           SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?8, ?9
+           WHERE (SELECT COUNT(*) FROM links WHERE owner_id = ?1 AND environment_id <> ?2) < ?7
+           ON CONFLICT (owner_id, environment_id) DO UPDATE SET label = excluded.label, http_base_url = excluded.http_base_url
            WHERE links.environment_public_key = excluded.environment_public_key`,
         )
-        .bind(link.user_id, link.environment_id, link.label, link.environment_public_key, link.http_base_url, iso(), maxLinks)
+        .bind(link.owner_id, link.environment_id, link.label, link.environment_public_key, link.http_base_url, iso(), maxLinks, link.owner_kind, link.linked_by)
         .run();
       if (meta.changes === 1) return "claimed";
-      const existing = await db.prepare("SELECT 1 FROM links WHERE user_id = ? AND environment_id = ?").bind(link.user_id, link.environment_id).first();
+      const existing = await db.prepare("SELECT 1 FROM links WHERE owner_id = ? AND environment_id = ?").bind(link.owner_id, link.environment_id).first();
       return existing ? "key_mismatch" : "limit_reached";
     },
     // The link and its event subscriptions together, so a failure can't leave subscriptions behind.
-    deleteLink: ({ userId, environmentId }: Key) =>
+    deleteLink: ({ ownerId, environmentId }: Key) =>
       db.batch([
-        db.prepare("DELETE FROM links WHERE user_id = ? AND environment_id = ?").bind(userId, environmentId),
-        db.prepare("DELETE FROM github_subscriptions WHERE user_id = ? AND environment_id = ?").bind(userId, environmentId),
+        db.prepare("DELETE FROM links WHERE owner_id = ? AND environment_id = ?").bind(ownerId, environmentId),
+        db.prepare("DELETE FROM github_subscriptions WHERE owner_id = ? AND environment_id = ?").bind(ownerId, environmentId),
       ]),
 
-    allocation: ({ userId, environmentId }: Key) =>
-      db.prepare("SELECT * FROM allocations WHERE user_id = ? AND environment_id = ?").bind(userId, environmentId).first<Allocation>(),
+    allocation: ({ ownerId, environmentId }: Key) =>
+      db.prepare("SELECT * FROM allocations WHERE owner_id = ? AND environment_id = ?").bind(ownerId, environmentId).first<Allocation>(),
     // Starts or restarts provisioning, bumping the generation so any teardown in flight stands down.
     async beginAllocation(key: Key, fields: { hostname: string; httpBaseUrl: string; originHost: string; originPort: number }) {
       await db
         .prepare(
-          `INSERT INTO allocations (user_id, environment_id, hostname, http_base_url, origin_host, origin_port, state, generation, updated_at)
+          `INSERT INTO allocations (owner_id, environment_id, hostname, http_base_url, origin_host, origin_port, state, generation, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, 'provisioning', 1, ?)
-           ON CONFLICT (user_id, environment_id) DO UPDATE SET origin_host = excluded.origin_host, origin_port = excluded.origin_port,
+           ON CONFLICT (owner_id, environment_id) DO UPDATE SET origin_host = excluded.origin_host, origin_port = excluded.origin_port,
              state = 'provisioning', generation = allocations.generation + 1, updated_at = excluded.updated_at`,
         )
-        .bind(key.userId, key.environmentId, fields.hostname, fields.httpBaseUrl, fields.originHost, fields.originPort, iso())
+        .bind(key.ownerId, key.environmentId, fields.hostname, fields.httpBaseUrl, fields.originHost, fields.originPort, iso())
         .run();
-      return (await db.prepare("SELECT * FROM allocations WHERE user_id = ? AND environment_id = ?").bind(key.userId, key.environmentId).first<Allocation>())!;
+      return (await db.prepare("SELECT * FROM allocations WHERE owner_id = ? AND environment_id = ?").bind(key.ownerId, key.environmentId).first<Allocation>())!;
     },
     // Records each external resource as soon as it exists, so a retry reuses it.
     checkpoint: (key: Key, generation: number, fields: { tunnelId?: string; dnsRecordId?: string; ready?: boolean }) =>
@@ -180,9 +187,9 @@ export function createStore(db: D1Like, now: () => number) {
           `UPDATE allocations SET tunnel_id = COALESCE(?, tunnel_id), dns_record_id = COALESCE(?, dns_record_id),
              state = CASE WHEN ? THEN 'ready' ELSE state END,
              tunnel_released_at = CASE WHEN ? THEN NULL ELSE tunnel_released_at END, updated_at = ?
-           WHERE user_id = ? AND environment_id = ? AND generation = ?`,
+           WHERE owner_id = ? AND environment_id = ? AND generation = ?`,
         )
-        .bind(fields.tunnelId ?? null, fields.dnsRecordId ?? null, fields.ready ? 1 : 0, fields.ready ? 1 : 0, iso(), key.userId, key.environmentId, generation)
+        .bind(fields.tunnelId ?? null, fields.dnsRecordId ?? null, fields.ready ? 1 : 0, fields.ready ? 1 : 0, iso(), key.ownerId, key.environmentId, generation)
         .run(),
     allocationByTunnel: (tunnelId: string) => db.prepare("SELECT * FROM allocations WHERE tunnel_id = ?").bind(tunnelId).first<Allocation>(),
     allocationByHostname: (hostname: string) => db.prepare("SELECT * FROM allocations WHERE hostname = ?").bind(hostname).first<Allocation>(),
@@ -190,8 +197,8 @@ export function createStore(db: D1Like, now: () => number) {
     // before this can't go on to delete the tunnel the host just showed it's using.
     registerRecovery: (key: Key, generation: number) =>
       db
-        .prepare("UPDATE allocations SET recovery_registered_at = ?, generation = generation + 1, updated_at = ? WHERE user_id = ? AND environment_id = ? AND generation = ?")
-        .bind(iso(), iso(), key.userId, key.environmentId, generation)
+        .prepare("UPDATE allocations SET recovery_registered_at = ?, generation = generation + 1, updated_at = ? WHERE owner_id = ? AND environment_id = ? AND generation = ?")
+        .bind(iso(), iso(), key.ownerId, key.environmentId, generation)
         .run()
         .then(({ meta }) => meta.changes === 1),
     // Claims the allocation's tunnel for reclaim at the generation and tunnel the sweep read. The
@@ -200,29 +207,29 @@ export function createStore(db: D1Like, now: () => number) {
       const { meta } = await db
         .prepare(
           `UPDATE allocations SET tunnel_id = NULL, tunnel_released_at = ?, generation = generation + 1, updated_at = ?
-           WHERE user_id = ? AND environment_id = ? AND generation = ? AND tunnel_id = ? AND state = 'ready'`,
+           WHERE owner_id = ? AND environment_id = ? AND generation = ? AND tunnel_id = ? AND state = 'ready'`,
         )
-        .bind(iso(), iso(), key.userId, key.environmentId, generation, tunnelId)
+        .bind(iso(), iso(), key.ownerId, key.environmentId, generation, tunnelId)
         .run();
       return meta.changes === 1;
     },
     // Undoes a claim whose delete failed, unless something changed the allocation since.
     restoreTunnel: (key: Key, claimedGeneration: number, tunnelId: string) =>
       db
-        .prepare("UPDATE allocations SET tunnel_id = ?, tunnel_released_at = NULL, updated_at = ? WHERE user_id = ? AND environment_id = ? AND generation = ? AND tunnel_id IS NULL")
-        .bind(tunnelId, iso(), key.userId, key.environmentId, claimedGeneration)
+        .prepare("UPDATE allocations SET tunnel_id = ?, tunnel_released_at = NULL, updated_at = ? WHERE owner_id = ? AND environment_id = ? AND generation = ? AND tunnel_id IS NULL")
+        .bind(tunnelId, iso(), key.ownerId, key.environmentId, claimedGeneration)
         .run(),
     // Claims the allocation for teardown at the generation the caller read. False when anything
     // changed since, in which case the caller must not touch the tunnel.
     async claimForTeardown(key: Key, generation: number) {
       const { meta } = await db
-        .prepare("UPDATE allocations SET state = 'deleting', generation = generation + 1, updated_at = ? WHERE user_id = ? AND environment_id = ? AND generation = ?")
-        .bind(iso(), key.userId, key.environmentId, generation)
+        .prepare("UPDATE allocations SET state = 'deleting', generation = generation + 1, updated_at = ? WHERE owner_id = ? AND environment_id = ? AND generation = ?")
+        .bind(iso(), key.ownerId, key.environmentId, generation)
         .run();
       return meta.changes === 1;
     },
     deleteClaimed: (key: Key, claimedGeneration: number) =>
-      db.prepare("DELETE FROM allocations WHERE user_id = ? AND environment_id = ? AND generation = ? AND state = 'deleting'").bind(key.userId, key.environmentId, claimedGeneration).run(),
+      db.prepare("DELETE FROM allocations WHERE owner_id = ? AND environment_id = ? AND generation = ? AND state = 'deleting'").bind(key.ownerId, key.environmentId, claimedGeneration).run(),
   };
 }
 

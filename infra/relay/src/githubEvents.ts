@@ -76,7 +76,7 @@ export function githubEventRoutes(deps: Deps): Record<string, (request: Request)
       const claimed = await linkedProof({ store, issuer, now }, { proof, typ: RELAY_GITHUB_TYP.subscribe, schema: GitHubSubscribeProofPayload, name: "subscribe" });
       if (!(await store.countWithin(`github-subscribe:${claimed.environmentId}`, 60_000, SUBSCRIBES_PER_MINUTE))) throw new Refusal(429, "rate_limited");
       const expiresAt = now() + SUBSCRIPTION_MS;
-      const subscription = { userId: claimed.cloudUserId, environmentId: claimed.environmentId, expiresAt };
+      const subscription = { ownerId: claimed.cloudUserId, environmentId: claimed.environmentId, expiresAt };
       const { topic } = claimed;
 
       if (topic._tag === "runners") {

@@ -21,7 +21,8 @@ export async function forwardEvent(
       const event = await deps.sign(RELAY_GITHUB_TYP.event, {
         iss: deps.issuer,
         aud: environmentAudience(subscriber.environment_id),
-        sub: subscriber.user_id,
+        // The owner the machine is linked to, which it checks against its own link.
+        sub: subscriber.owner_id,
         jti: input.deliveryId,
         iat,
         exp: iat + LIFETIME_SECONDS,
