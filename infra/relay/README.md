@@ -1,0 +1,188 @@
+# Runnerbox Connect relay
+
+The relay is the small service behind Runnerbox Connect: a Cloudflare Worker with a D1 database. A desktop app signs in to it once, and it hands that app a way into any environment the same account linked. It isn't in the path of app traffic. Once a client has a credential, it talks to the environment's own tunnel hostname directly.
+
+Nothing in this repo deploys it. You deploy your own, by hand, as below. [docs/connect-setup.md](../../docs/connect-setup.md) is the walkthrough around it: domains, the Cloudflare token, Clerk, linking machines and connecting the app. [docs/threat-model.md](../../docs/threat-model.md#runnerbox-connect) has every control and its status.
+
+## What it owns
+
+- Who a user is. It accepts only Clerk-signed JWT access tokens issued to its own two OAuth clients, the CLI and the desktop app.
+- Links. Each link is one user and one environment, pinned to the environment's Ed25519 key, kept in D1. An account holds at most 4.
+- Tunnels. For each link it creates one Cloudflare Tunnel and one proxied DNS record, `rbx-<16 hex>.<TUNNEL_BASE_DOMAIN>`, routed only to a loopback port on that machine. It hands the connector token to the machine, once.
+- Connecting. When an app connects, the relay signs a mint request, the environment answers with a one-time credential bound to the app's key, and the relay checks the environment's signature before passing it on. It never holds an environment session.
+- Idle tunnels. A cron trigger every five minutes can delete tunnels whose machine has gone away, if you turn it on.
+- Alerts to Slack, if you set them up. It keeps each user's channel webhook sealed and posts the alerts a linked machine sends.
+
+It doesn't proxy app traffic, read job history, or hold any credential for an environment.
+
+## Code map
+
+- [`src/worker.ts`](src/worker.ts): the Worker entry. Reads the bindings and builds the relay. Nothing in it is specific to one deployment.
+- [`src/relay.ts`](src/relay.ts): every HTTP route (`/v1/config`, linking, unlinking, recovery, connect, status) and the checks each one makes.
+- [`src/identity.ts`](src/identity.ts): checks Clerk access tokens against the instance's JWKS.
+- [`src/tunnels.ts`](src/tunnels.ts): the Cloudflare API calls for tunnels and DNS records.
+- [`src/reaper.ts`](src/reaper.ts): the idle-tunnel sweep.
+- [`src/alerts.ts`](src/alerts.ts) and [`src/sealed.ts`](src/sealed.ts): the Slack routes, and the AES-GCM sealing of what they store.
+- [`src/store.ts`](src/store.ts): every D1 query. [`migrations/`](migrations) holds the schema; keep a schema change and its migration together.
+- [`src/testing/`](src/testing): fakes for Clerk and Cloudflare, and D1 on `node:sqlite` with the real migrations.
+
+What crosses the wire between relay, server and clients is in [`packages/contracts/src/connect.ts`](../../packages/contracts/src/connect.ts). Signed proofs, DPoP, the OAuth sign-in and the client the server and app use to call the relay are in [`packages/connect`](../../packages/connect). The server's side of a link is in [`apps/server/src/cloud`](../../apps/server/src/cloud).
+
+## Working locally
+
+There's no local relay to run against. The tests run the relay's real fetch handler and SQL, with Clerk and Cloudflare faked, and [`src/connect.test.ts`](src/connect.test.ts) runs the whole exchange against a real runnerbox server on loopback. From the repository root:
+
+```bash
+pnpm install
+pnpm --filter @runnerbox/relay test
+pnpm --filter @runnerbox/relay typecheck
+```
+
+Before a pull request, run `pnpm typecheck` and `pnpm test` from the root, which cover the whole workspace.
+
+## Deploying by hand
+
+You need the values from [connect-setup.md](../../docs/connect-setup.md) steps 1 to 3 first: your two zones, the Cloudflare API token, and the two Clerk OAuth clients. Run everything here from `infra/relay`.
+
+### Tools
+
+- **wrangler.** It needn't be installed. Run it pinned through the package runner, for example `pnpm dlx wrangler@<version> deploy`. The commands below say `wrangler`; an alias saves typing:
+
+  ```bash
+  alias wrangler='pnpm dlx wrangler@<version>'
+  wrangler login
+  ```
+
+- **OpenSSL 3 or newer.** macOS's built-in `openssl` is LibreSSL, which can't make Ed25519 keys and fails with "Algorithm ed25519 not found". Check with `openssl version`. On a Mac, install Homebrew's and call it by path:
+
+  ```bash
+  brew install openssl@3
+  alias openssl3="$(brew --prefix openssl@3)/bin/openssl"
+  ```
+
+  The commands below say `openssl3`. On Linux, the system `openssl` is usually 3 already.
+
+### 1. wrangler.toml
+
+```bash
+cp wrangler.example.toml wrangler.toml     # gitignored
+```
+
+Fill it in:
+
+- Add `account_id = "<account id>"` at the top. With more than one account on your Cloudflare login, wrangler can't pick one without a prompt, and fails when it can't ask.
+- `routes`: your relay hostname, `relay.example.com`. The zone that holds it must be in the same account as the Worker.
+- `[vars]`: see the table below. `CLOUDFLARE_ZONE_ID` and `TUNNEL_BASE_DOMAIN` are the tunnel zone's, which is `example.net` if you followed connect-setup's two zones, not the relay's.
+
+| Value | Where | What |
+| --- | --- | --- |
+| `account_id` | top of `wrangler.toml` | The account wrangler deploys to. |
+| `RELAY_ISSUER` | `[vars]` | The relay's own URL, `https://relay.example.com`, exactly as clients will type it. |
+| `CLERK_FRONTEND_API` | `[vars]` | The Clerk production instance's Frontend API host, such as `clerk.example.com`. |
+| `CLERK_CLI_CLIENT_ID`, `CLERK_DESKTOP_CLIENT_ID` | `[vars]` | The two OAuth applications' client IDs. Not secret: clients read them from `/v1/config`. |
+| `CLOUDFLARE_ACCOUNT_ID` | `[vars]` | The account tunnels are created in. The tunnel zone must be in it. |
+| `CLOUDFLARE_ZONE_ID` | `[vars]` | The tunnel zone's ID. DNS records for tunnels go here. |
+| `TUNNEL_BASE_DOMAIN` | `[vars]` | The tunnel zone's name, `example.net`. Hostnames are `rbx-<16 hex>.example.net`. |
+| `RELAY_TUNNEL_CLEANUP_MODE` | `[vars]` | `off`, `dry-run` or `enabled`. See [reclaiming idle tunnels](../../docs/connect-setup.md#reclaiming-idle-tunnels). |
+| `RELAY_SIGNING_PRIVATE_KEY` | `wrangler secret put` | Secret. Signs every request the relay sends an environment. |
+| `RELAY_SIGNING_PUBLIC_KEY` | `wrangler secret put` (or `[vars]`) | Not secret, but kept with its pair. |
+| `CLOUDFLARE_API_TOKEN` | `wrangler secret put` | Secret. The token from connect-setup step 2. |
+| `SLACK_CLIENT_ID` | `[vars]` | Optional, with the three Slack secrets below. |
+| `SLACK_CLIENT_SECRET`, `SLACK_SIGNING_SECRET`, `ALERT_SEALING_KEY` | `wrangler secret put` | Optional. Secret. |
+
+### 2. D1 database
+
+```bash
+wrangler d1 create runnerbox-relay           # copy its database_id into wrangler.toml
+wrangler d1 migrations apply runnerbox-relay --remote
+```
+
+### 3. Signing key and secrets
+
+The relay signs every request it sends an environment with an Ed25519 key. Keep the private half as secret as the runner token: with it, anyone can have a linked environment mint read-only sessions.
+
+```bash
+openssl3 genpkey -algorithm ed25519 -out relay-signing.pem
+openssl3 pkey -in relay-signing.pem -pubout -out relay-signing.pub.pem
+wrangler secret put RELAY_SIGNING_PRIVATE_KEY < relay-signing.pem
+wrangler secret put RELAY_SIGNING_PUBLIC_KEY < relay-signing.pub.pem
+wrangler secret put CLOUDFLARE_API_TOKEN      # paste the token from connect-setup step 2
+rm relay-signing.pem                          # or keep it offline; the Worker has it
+```
+
+The first `wrangler secret put` before any deploy creates the Worker with no code in it. That's expected; the deploy fills it in.
+
+### 4. Deploy
+
+```bash
+wrangler deploy
+```
+
+With `custom_domain = true` on the route, the deploy adds the relay hostname's DNS record and certificate itself, since the zone is in the same account. Don't create that record by hand.
+
+On a brand-new Cloudflare account, the deploy can upload the Worker and then fail to set the cron trigger with error 10063. The account has no workers.dev subdomain yet. Open Workers & Pages once in the dashboard, which registers one, then run `wrangler deploy` again.
+
+### 5. Check it
+
+```bash
+curl https://relay.example.com/v1/config
+```
+
+It prints `relayIssuer`, `clerkFrontendApi`, `cliClientId` and `desktopClientId`, with your values.
+
+If `curl` says it can't resolve the host just after the first deploy, your machine may have looked the name up before the record existed. Resolvers can cache that "no such host" for up to half an hour. Ask another resolver, or pin the address:
+
+```bash
+dig +short relay.example.com @1.1.1.1
+curl --resolve relay.example.com:443:<address from dig> https://relay.example.com/v1/config
+```
+
+### Updating
+
+Pull, then from `infra/relay`:
+
+```bash
+wrangler d1 migrations apply runnerbox-relay --remote    # only applies what's new
+wrangler deploy
+```
+
+A `[vars]` change, such as `RELAY_TUNNEL_CLEANUP_MODE`, takes effect only on the next `wrangler deploy`. A new secret takes effect when it's set.
+
+### Alerts to Slack (optional)
+
+Alerts reach Slack only for users signed in to the relay. One Slack app, yours, does every install. The relay keeps each user's channel webhook sealed with `ALERT_SEALING_KEY`, and runnerbox servers ask the relay to post. Without these values the Slack routes answer 404 and alerts stay in the app. Slack alerts are tested locally against a stand-in Slack and haven't been deployed yet.
+
+1. At api.slack.com/apps, create an app from this manifest, with your relay's address:
+
+   ```yaml
+   display_information:
+     name: RunnerBox
+   oauth_config:
+     redirect_urls:
+       - https://relay.example.com/v1/alerts/slack/callback
+     scopes:
+       bot:
+         - incoming-webhook
+   settings:
+     event_subscriptions:
+       request_url: https://relay.example.com/v1/alerts/slack/events
+       bot_events:
+         - app_uninstalled
+         - tokens_revoked
+   ```
+
+2. Set its values, then deploy again:
+
+   ```bash
+   # in wrangler.toml [vars]: SLACK_CLIENT_ID = "<Client ID from Basic Information>"
+   wrangler secret put SLACK_CLIENT_SECRET    # Client Secret
+   wrangler secret put SLACK_SIGNING_SECRET   # Signing Secret
+   openssl3 rand -base64 32 | wrangler secret put ALERT_SEALING_KEY
+   wrangler deploy
+   ```
+
+   Changing `ALERT_SEALING_KEY` later makes every stored webhook unreadable, so users would connect Slack again.
+
+3. Slack checks the events URL with a signed challenge, which the relay can only answer once it has these values. If Slack said the URL didn't verify when you created the app, open Event Subscriptions in the Slack app after this deploy and retry.
+
+4. To let other workspaces install it, turn on public distribution under Manage Distribution.

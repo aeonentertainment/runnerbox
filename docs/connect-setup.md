@@ -2,119 +2,176 @@
 
 Connect lets the desktop app reach a runnerbox environment on another machine through a managed Cloudflare tunnel, after one sign-in, with nothing to open on that machine's network. It has three parts:
 
-- **The relay** (`infra/relay`), a Cloudflare Worker you deploy once. It checks who you are with Clerk, keeps which environments you linked in D1, creates one tunnel and hostname per linked environment, and asks an environment for a one-time credential when your app connects. It never holds a session to an environment and never carries app traffic.
+- **The relay** (`infra/relay`), a Cloudflare Worker you deploy once. It checks who you are with Clerk, keeps which environments you linked in D1, creates one tunnel and hostname per linked environment, and asks an environment for a one-time credential when your app connects. It never holds a session to an environment and never carries app traffic. [infra/relay/README.md](../infra/relay/README.md) has what it owns, its code and how to deploy it.
 - **The server** (`runnerbox serve`, linked with `runnerbox link`) on each machine, which links it and runs `cloudflared`.
 - **The desktop app**, which signs in and connects over the tunnel.
 
-Nothing in this repo deploys anything. These are the steps to do by hand. Every value below that looks like `example.com` is a placeholder for your own.
+Nothing in this repo deploys anything. These are the steps to do by hand, in the order that works. Every value below that looks like `example.com`, `example.net` or `<...>` is a placeholder for your own.
 
 ## What you need
 
-- A domain whose DNS is on Cloudflare (a zone), and its zone ID and account ID from the dashboard.
-- A Clerk application.
-- `wrangler` and `openssl` on the machine you deploy from.
+- A Cloudflare account, and two domains on it (step 1).
+- A Clerk account, with a production instance on one of your domains (step 3).
+- On the machine you deploy from: Node and pnpm (to run `wrangler` through `pnpm dlx`), OpenSSL 3 or newer, and `curl`. The [relay README](../infra/relay/README.md#tools) has the details, including why macOS's own `openssl` won't do.
 
-## 1. Choose hostnames
+## 1. Domains
 
-- The relay: for example `relay.example.com`.
-- Tunnels: each linked environment gets `rbx-<16 hex>.<base domain>`. Use the zone itself as the base domain (`example.com`), so hostnames are one level deep and Cloudflare's free Universal SSL covers them. A base like `connect.example.com` puts them two levels deep, which needs Advanced Certificate Manager.
+Use two zones:
+
+- **The relay zone**, such as `example.com`. The relay lives at `relay.example.com`, beside whatever else the domain holds, such as Clerk's records (`clerk.example.com`) and your site.
+- **The tunnel zone**, such as `example.net`, a domain of its own that holds nothing but tunnel hostnames. Each linked environment gets `rbx-<16 hex>.example.net`.
+
+The relay's Cloudflare token can edit DNS. With two zones, it can edit DNS only in the tunnel zone, so a bug or a leaked token can never touch the relay's own hostname, Clerk's records or anything else on your main domain. This is how T3 Code's relay is set up too.
+
+One zone still works: set the tunnel base domain to the zone itself (`example.com`) and give the token DNS edit on it. What you give up is that separation: the token can then change or delete every record in that zone, including the relay's and Clerk's.
+
+Use a zone, not a subdomain. `tunnels.example.com` isn't its own zone on most Cloudflare plans, so the token would need the whole of `example.com`, and the hostnames would be two levels deep (`rbx-….tunnels.example.com`). Cloudflare's free Universal SSL covers one level only, so those would need Advanced Certificate Manager, which is paid.
+
+Both zones must be in the Cloudflare account the relay deploys to. Tunnels are created in the account named by `CLOUDFLARE_ACCOUNT_ID`, and their DNS records go in the tunnel zone. The relay zone has to be in the same account for `wrangler deploy` to add the relay's hostname itself.
+
+Pick a plain tunnel domain. Clients connect straight to the tunnel hostnames, and corporate DNS filters often block whole generic TLDs with a poor reputation. A `.com` or `.net` you don't mind dedicating is the safe choice.
+
+### Moving an existing domain to Cloudflare
+
+If a domain's DNS is somewhere else today:
+
+1. Check that DNSSEC is off at the registrar before you switch nameservers. A DS record that still points at the old provider's keys makes the whole domain fail to resolve.
+2. Don't use the quick scan when the domain's records are proxied elsewhere. The scan copies the proxy's addresses in as A and AAAA records, and those hostnames then fail with "DNS points to prohibited IP" (error 1000). Export a zone file from the old provider instead, and import it under DNS, Records, Import and Export, with "Proxy imported DNS records" turned off.
+3. Keep records for Clerk and other hosted services DNS only (grey cloud). Clerk expects its records unproxied, and so do most services that issue their own certificates.
+4. Switch the nameservers at the registrar to the two Cloudflare gives you, and wait for the zone to show as active.
 
 ## 2. Cloudflare API token
 
-Create a token (My Profile, API Tokens) with only:
+The relay needs one token that can do exactly two things: manage tunnels in your account, and edit DNS records in the tunnel zone. Create it either under Manage Account, Account API Tokens (owned by the account) or under My Profile, API Tokens (owned by you). Start from a custom token and give it two policies:
 
-- Account, Cloudflare Tunnel, Edit, for your account.
-- Zone, DNS, Edit, for your zone.
+1. **Account scope, your account:** the tunnel permission, set to Edit. The dashboard may list it as "Argo Tunnel (Legacy)", with a description that mentions Cloudflare Tunnels. Once ticked, the summary shows it as "Cloudflare Tunnel Write".
+2. **Zone scope, the tunnel zone only:** "DNS", set to Edit. This zone-level DNS permission appears only once the policy's scope is a specific zone, which is why it needs its own policy. "Account DNS Settings" is a different permission and won't work.
 
-It goes only into the relay's secrets (step 5).
+Nothing else. With one zone (step 1), the second policy names that zone.
 
-## 3. D1 database
-
-```bash
-cd infra/relay
-cp wrangler.example.toml wrangler.toml     # gitignored; fill in your values
-wrangler d1 create runnerbox-relay         # copy its database_id into wrangler.toml
-wrangler d1 migrations apply runnerbox-relay --remote
-```
-
-## 4. Clerk
-
-1. In your Clerk application, note the Frontend API host (such as `clerk.example.com`). It's `CLERK_FRONTEND_API`.
-2. Create two OAuth applications, both **public** clients using PKCE, with no client secret:
-   - **CLI**: redirect URI `http://127.0.0.1/callback`. Turn on the **device authorization grant**, which `link --device` uses on machines you reach over SSH. Its client ID is `CLERK_CLI_CLIENT_ID`.
-   - **Desktop**: redirect URI `http://127.0.0.1/callback`. Its client ID is `CLERK_DESKTOP_CLIENT_ID`.
-   - Scopes: `openid profile email offline_access`.
-   - Have both issue **access tokens as JWTs**. The relay accepts only Clerk-signed JWTs naming one of these two clients in `client_id`, and refuses opaque tokens, since a public client can't ask Clerk which client one belongs to.
-3. **Decide who can sign up.** Every link creates a tunnel and a DNS record in your Cloudflare account. An account can hold at most 4 links, so with open sign-ups anyone can create up to 4 of each, and the relay doesn't rate limit requests yet. To choose who can link at all, restrict sign-ups in Clerk's restrictions settings: an allowlist, or invitations only.
-4. Both sign-ins listen on a random loopback port. Check that Clerk accepts any port on the loopback redirect, as RFC 8252 asks; if it insists on an exact port, the sign-in fails at Clerk's redirect.
-
-## 5. Relay keys and secrets
-
-The relay signs every request it sends an environment with an Ed25519 key. Keep the private half as secret as the runner token: with it, anyone can have a linked environment mint read-only sessions.
+Check the token before you store it. These only read:
 
 ```bash
-openssl genpkey -algorithm ed25519 -out relay-signing.pem
-openssl pkey -in relay-signing.pem -pubout -out relay-signing.pub.pem
-wrangler secret put RELAY_SIGNING_PRIVATE_KEY < relay-signing.pem
-wrangler secret put RELAY_SIGNING_PUBLIC_KEY < relay-signing.pub.pem
-wrangler secret put CLOUDFLARE_API_TOKEN      # paste the token from step 2
-rm relay-signing.pem                          # or keep it offline; the Worker has it
+read -rs CF_TOKEN && export CF_TOKEN     # paste the token, then Enter
+ACCOUNT=<account id>
+TUNNEL_ZONE=<tunnel zone id>
+OTHER_ZONE=<relay zone id>
+cf() { curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $CF_TOKEN" "https://api.cloudflare.com/client/v4$1"; }
+
+# Is it active? An account-owned token verifies here:
+curl -s -H "Authorization: Bearer $CF_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT/tokens/verify"; echo
+# ...and a user token here:
+curl -s -H "Authorization: Bearer $CF_TOKEN" "https://api.cloudflare.com/client/v4/user/tokens/verify"; echo
+
+cf "/accounts/$ACCOUNT/cfd_tunnel?per_page=1"      # 200: can list tunnels
+cf "/zones/$TUNNEL_ZONE/dns_records?per_page=1"    # 200: can list DNS in the tunnel zone
+cf "/zones/$OTHER_ZONE/dns_records?per_page=1"     # anything but 200: refused on other zones
 ```
 
-| Value | Where | Secret |
+The verify call that matches your token's kind prints `"status":"active"`. If the last check answers 200, the token can reach more zones than it should; narrow the zone policy.
+
+The token goes only into the relay's secrets, in step 4. Run `unset CF_TOKEN` when you're done.
+
+## 3. Clerk
+
+There's no "relay" object in Clerk. The relay is a client of an ordinary Clerk application, and signs people in through two OAuth applications you create in it.
+
+### The instance
+
+Use the application's **production** instance. A development instance works for a quick test, but its Frontend API is on a Clerk-owned host rather than yours, its sign-in pages carry a development banner, it caps how many users it holds, and it isn't meant for real accounts. Setting up production means adding Clerk's DNS records to your main domain, the relay zone in step 1, as DNS only. Its Frontend API host, such as `clerk.example.com`, is `CLERK_FRONTEND_API`.
+
+### Instance OAuth settings
+
+Two settings apply to every OAuth application on the instance:
+
+- **Access tokens as JWTs** must be on. The relay accepts only Clerk-signed JWTs naming one of its two clients in `client_id`, and refuses opaque tokens, since a public client can't ask Clerk which client an opaque token belongs to. New instances issue JWTs by default; older ones may still issue opaque tokens.
+- **PKCE required** should be on. Both clients always use PKCE.
+
+They're on the dashboard's OAuth applications page, under Configure. To read them without the dashboard, use Clerk's CLI, targeting production explicitly:
+
+```bash
+pnpm dlx clerk@<version> api /instance/oauth_application_settings --app <app id> --instance prod
+```
+
+`oauth_jwt_access_tokens` and `pkce_required` should both be `true`.
+
+### The two OAuth applications
+
+Create two, a **CLI** app and a **Desktop** app, with these settings:
+
+| Setting | CLI | Desktop |
 | --- | --- | --- |
-| `RELAY_ISSUER` | `wrangler.toml` `[vars]`: the relay's own URL, `https://relay.example.com` | No |
-| `CLERK_FRONTEND_API`, `CLERK_CLI_CLIENT_ID`, `CLERK_DESKTOP_CLIENT_ID` | `[vars]` | No; clients get them from `/v1/config` |
-| `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_ZONE_ID`, `TUNNEL_BASE_DOMAIN` | `[vars]` | No |
-| `RELAY_SIGNING_PRIVATE_KEY` | `wrangler secret put` | Yes |
-| `RELAY_SIGNING_PUBLIC_KEY` | `wrangler secret put` (or `[vars]`) | No, but kept with its pair |
-| `CLOUDFLARE_API_TOKEN` | `wrangler secret put` | Yes |
+| Client type | Public | Public |
+| PKCE required | On | On |
+| Redirect URI | `http://127.0.0.1/callback` | `http://127.0.0.1/callback` |
+| Scopes | `openid profile email offline_access` | `openid profile email offline_access` |
+| Consent screen | On | On |
+| Device authorization grant | On | Off |
 
-### Alerts to Slack (optional)
+The CLI app's client ID is `CLERK_CLI_CLIENT_ID`, the desktop app's is `CLERK_DESKTOP_CLIENT_ID`. `runnerbox link --device` uses the device authorization grant on machines you reach over SSH. If the dashboard doesn't offer it, ask Clerk to turn it on for your account.
 
-Alerts reach Slack only for users signed in to the relay. One Slack app, yours, does every install; the relay keeps each user's channel webhook sealed with `ALERT_SEALING_KEY`, and runnerbox servers ask the relay to post. Without these values the Slack routes answer 404 and alerts stay in the app.
+Both sign-ins listen on a random loopback port, and redirect to `http://127.0.0.1:<port>/callback`. They rely on Clerk accepting any port on a loopback redirect, as RFC 8252 asks. Confirm that on a real sign-in (step 6) before relying on it: if Clerk insists on an exact port, the sign-in fails at Clerk's redirect.
 
-1. At api.slack.com/apps, create an app from this manifest, with your relay's address:
+To create them without the dashboard, use Clerk's CLI. Write each body to a file:
 
-   ```yaml
-   display_information:
-     name: RunnerBox
-   oauth_config:
-     redirect_urls:
-       - https://relay.example.com/v1/alerts/slack/callback
-     scopes:
-       bot:
-         - incoming-webhook
-   settings:
-     event_subscriptions:
-       request_url: https://relay.example.com/v1/alerts/slack/events
-       bot_events:
-         - app_uninstalled
-         - tokens_revoked
-   ```
-
-2. Set its values:
-
-   ```bash
-   # in wrangler.toml [vars]: SLACK_CLIENT_ID = "<Client ID from Basic Information>"
-   wrangler secret put SLACK_CLIENT_SECRET    # Client Secret
-   wrangler secret put SLACK_SIGNING_SECRET   # Signing Secret
-   openssl rand -base64 32 | wrangler secret put ALERT_SEALING_KEY
-   wrangler d1 migrations apply runnerbox-relay --remote
-   ```
-
-   Changing `ALERT_SEALING_KEY` later makes every stored webhook unreadable, so users would connect Slack again.
-
-3. To let other workspaces install it, turn on public distribution under Manage Distribution.
-
-## 6. Deploy
-
-```bash
-wrangler deploy
-curl https://relay.example.com/v1/config     # should print your Clerk values
+```json
+{
+  "name": "Runnerbox CLI",
+  "redirect_uris": ["http://127.0.0.1/callback"],
+  "scopes": "openid profile email offline_access",
+  "public": true,
+  "pkce_required": true,
+  "consent_screen_enabled": true,
+  "device_authorization_grant_enabled": true
+}
 ```
 
-## 7. Link a machine
+For the desktop app, change `name` to `Runnerbox Desktop` and `device_authorization_grant_enabled` to `false`. Preview the request, then send it, against the production instance:
+
+```bash
+pnpm dlx clerk@<version> api /oauth_applications --app <app id> --instance prod --file cli-app.json --dry-run
+pnpm dlx clerk@<version> api /oauth_applications --app <app id> --instance prod --file cli-app.json
+```
+
+The answer holds `client_id`. It also holds a `client_secret`, even for a public client. Nothing uses it, so don't keep it.
+
+### Who can sign up
+
+Every link creates a tunnel and a DNS record in your Cloudflare account. The relay caps an account at 4 links. With open sign-ups, anyone who finds your Clerk sign-in can create an account and up to 4 tunnels and DNS records with it, as many times as they make accounts. The relay doesn't rate limit requests yet.
+
+So decide who can link at all, and restrict sign-ups in Clerk to match: an allowlist of addresses or domains, or invitations only (Restricted mode). For a relay only you and your team use, that's the right default. To check what's set, read the instance's public environment from its Frontend API:
+
+```bash
+curl -s https://clerk.example.com/v1/environment | jq '.user_settings.sign_up.mode, .user_settings.restrictions.allowlist.enabled'
+```
+
+`"public"` means anyone can sign up. `"restricted"` means invitations only. An allowlist that's on limits sign-ups to the addresses on it.
+
+## 4. Deploy the relay
+
+Follow [Deploying by hand](../infra/relay/README.md#deploying-by-hand) in the relay README. With two zones, the values from the steps above go in like this:
+
+| Value | From |
+| --- | --- |
+| `routes` pattern, `RELAY_ISSUER` | `relay.example.com`, `https://relay.example.com` (step 1) |
+| `account_id`, `CLOUDFLARE_ACCOUNT_ID` | the account both zones are in |
+| `CLOUDFLARE_ZONE_ID`, `TUNNEL_BASE_DOMAIN` | the tunnel zone's ID, `example.net` |
+| `CLOUDFLARE_API_TOKEN` | the token (step 2) |
+| `CLERK_FRONTEND_API`, `CLERK_CLI_CLIENT_ID`, `CLERK_DESKTOP_CLIENT_ID` | Clerk (step 3) |
+
+`wrangler.example.toml` uses `example.com` for the tunnel base domain; with two zones, replace it with the tunnel zone.
+
+Alerts to Slack are optional, and set up at the same time; see [the relay README](../infra/relay/README.md#alerts-to-slack-optional).
+
+## 5. Verify the relay
+
+```bash
+curl https://relay.example.com/v1/config
+```
+
+It should print your relay URL, Clerk host and both client IDs. If `curl` can't resolve the host right after the first deploy, your machine may have cached "no such host" from a lookup before the record existed, for up to half an hour. Try another resolver or `curl --resolve`, as [the relay README](../infra/relay/README.md#5-check-it) shows.
+
+## 6. Link a machine
 
 On each machine running `runnerbox serve`:
 
@@ -128,9 +185,9 @@ An account can link at most 4 machines. A fifth is refused with `link_limit_reac
 
 `node runnerbox.js link-status` shows the link, and `node runnerbox.js unlink` removes it and its tunnel. Unlinking needs no sign-in.
 
-## 8. Connect from the desktop app
+## 7. Connect from the desktop app
 
-On the Connect page, under Runnerbox Connect, enter the relay URL and sign in. Linked environments are listed; Add saves one. A session made through Connect reads history and runner state only, and can't create pairing codes. To manage access, pair over loopback or SSH.
+In Settings, Environments, under Runnerbox Connect, enter the relay URL and sign in. (An app with no environment saved yet opens on the same section.) Linked environments are listed; Add saves one. A session made through Connect reads history and runner state only, and can't create pairing codes. To manage access, pair over loopback or SSH.
 
 ## What it costs
 
@@ -141,6 +198,7 @@ Per linked environment the relay makes one Cloudflare Tunnel, one proxied DNS re
 - **Workers**: the free plan has a daily request allowance far above what a few environments use; the paid plan has a monthly base fee.
 - **D1**: the free plan's limits are far above this use.
 - **Clerk**: free up to its monthly active user allowance.
+- **The tunnel domain**: its yearly registration.
 - **Advanced Certificate Manager**: a monthly fee, only if your tunnel hostnames are more than one level deep (step 1).
 
 ## Reclaiming idle tunnels
@@ -159,11 +217,26 @@ What it saves is one tunnel's charge for every machine that's off, for as long a
 
 ## Verify after deploying
 
-- With reclaim at `dry-run`, a machine that's been off for five minutes shows up in the logged counts under `wouldDelete`; at `enabled`, its tunnel goes and comes back when `serve` restarts.
-
 The local tests fake Clerk and Cloudflare, so these only show once deployed:
 
 - `runnerbox link` signs in through Clerk, and `--device` shows a code.
-- The tunnel comes up: `runnerbox link-status`, then `curl https://rbx-….example.com/.well-known/runnerbox/environment`.
+- The tunnel comes up: `runnerbox link-status`, then `curl https://rbx-<16 hex>.example.net/.well-known/runnerbox/environment`.
 - The desktop app signs in, lists the environment, and connects.
-- Clerk's OAuth access tokens verify at the relay (as JWTs, or through `/oauth/userinfo`).
+- Clerk's OAuth access tokens verify at the relay as JWTs.
+- With reclaim at `dry-run`, a machine that's been off for five minutes shows up in the logged counts under `wouldDelete`; at `enabled`, its tunnel goes and comes back when `serve` restarts.
+
+## Troubleshooting
+
+| What you see | Why, and what to do |
+| --- | --- |
+| wrangler asks which account to use, or fails because it can't ask | Your login has more than one account. Add `account_id` to `wrangler.toml`. |
+| `wrangler deploy` uploads the Worker, then fails on the cron trigger with error 10063 | The account has no workers.dev subdomain yet. Open Workers & Pages once in the dashboard, then deploy again. |
+| `openssl` says "Algorithm ed25519 not found" | That's macOS's LibreSSL. Use OpenSSL 3 or newer, such as Homebrew's `openssl@3`. |
+| `curl` can't resolve the relay or a tunnel hostname just after it was made | A cached "no such host" from an earlier lookup, kept up to half an hour. Use another resolver or `curl --resolve`. |
+| A hostname fails with "DNS points to prohibited IP" (error 1000) | The quick scan copied proxy addresses in as A or AAAA records. Replace them with the real records from a zone file export. |
+| `link` fails with `not_signed_in` | The relay refused the Clerk token. Check that the instance issues JWT access tokens (step 3), and that `CLERK_FRONTEND_API` and both client IDs in `wrangler.toml` match the production instance. |
+| The browser sign-in fails at Clerk's redirect | The redirect URI doesn't match. It must be `http://127.0.0.1/callback`, and Clerk must accept any port on it. |
+| `link` fails with `tunnel_provisioning_failed` | Cloudflare refused a call. Check the token's two policies and run the checks in step 2. Check that `CLOUDFLARE_ZONE_ID` is the tunnel zone's and that it's in `CLOUDFLARE_ACCOUNT_ID`'s account. |
+| `link` fails with `link_limit_reached` | The account already has 4 links. Unlink one first. |
+| `link` fails with `environment_key_mismatch` | The link is pinned to a key this machine no longer has. Delete its row, as step 6 shows. |
+| The app can reach the relay but not the environment from one network | That network's DNS filter may block the tunnel domain's TLD. Try another network to confirm; a plain `.com` or `.net` avoids it. |
