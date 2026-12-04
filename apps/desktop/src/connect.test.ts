@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { type ClientRuntime, ConnectionError, createClientRuntime, fetchProvenDescriptor } from "@runnerbox/client-runtime";
-import { type ConnectRole, ReviewError } from "@runnerbox/contracts";
+import type { ConnectRole } from "@runnerbox/contracts";
 import { writeTestLink } from "@runnerbox/server/src/testing/connectGrant.ts";
 import { fakeConnectRelay } from "@runnerbox/server/src/testing/fakeConnectRelay.ts";
 import { connectionSettled, reviewSettingsSeen, reviewUnapprovedRepo } from "@runnerbox/server/src/testing/reviewSettingsSeen.ts";
@@ -89,12 +89,10 @@ test("through an organization's link, the desktop's Connect route holds each rol
     const member = await reach({ [org.id]: "member" }, (runtime) => reviewSettingsSeen(runtime, environmentId));
     assert.deepEqual([member.scopes, member.canConfigure], [["history:read", "runners:read"], false]);
     const admin = await reach({ [org.id]: "admin" }, (runtime) => reviewSettingsSeen(runtime, environmentId));
-    assert.deepEqual(admin, {
-      scopes: ["history:read", "runners:read", "reviews:configure"],
-      canConfigure: true,
-      setRepo: new ReviewError({ reason: "account_not_approved" }).message,
-      setRules: new ReviewError({ reason: "rules_reach_unapproved" }).message,
-    });
+    assert.deepEqual([admin.scopes, admin.canConfigure], [["history:read", "runners:read", "reviews:configure"], true]);
+    // The two refusals an admin can meet, in the server's own words, which name the repository.
+    assert.match(admin.setRepo, /hasn't approved that repository's account for Connect/);
+    assert.match(admin.setRules, /^Rules apply to every repository with reviews on, .*someone\/else/);
     const removed = await reach({}, async (runtime) => runtime.store.getState().connections[environmentId]);
     assert.deepEqual(removed?.status === "disconnected" ? [removed.reason, removed.retryAt] : removed?.status, ["membership_ended", null]);
     assert.equal(removed?.status === "disconnected" ? removed.message : null, new ConnectionError({ reason: "membership_ended" }).message);
