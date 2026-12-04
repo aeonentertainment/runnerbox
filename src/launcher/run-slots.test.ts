@@ -234,7 +234,7 @@ test("in a pool, a slot registers only once admitted, gives its place back after
   };
   await assert.rejects(runSlots("box", 1, { ...actions, pool }), Stop);
 
-  assert.deepEqual(events.slice(0, 4), ["admit 1", "wait 5000", "admit 1", "mint box-1-1700000000"]);
+  assert.deepEqual(events.slice(0, 4), ["admit 1", "wait 1000", "admit 1", "mint box-1-1700000000"]);
   assert.ok(phases.includes("1 stopped Spare: no job is waiting for example-linux."));
   assert.ok(events.includes("log slot 1: removed idle box-1-1700000000: another kind needs its place in the pool"));
   assert.ok(events.indexOf("leave 1") > events.indexOf("release 7"));
