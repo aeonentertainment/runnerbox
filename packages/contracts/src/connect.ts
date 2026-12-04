@@ -1,4 +1,6 @@
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import { cloudUserIsOwner, ConnectRole, Owner } from "./connectOwner.ts";
 import { EnvironmentDescriptor } from "./environment.ts";
 
 // Runnerbox Connect: what the relay, an environment and a client send each other. The relay
@@ -15,6 +17,7 @@ export const CONNECT_TYP = {
   recovery: "rbx-env-recovery+jwt",
   replace: "rbx-env-replace+jwt",
   notify: "rbx-env-notify+jwt",
+  revoke: "rbx-relay-revoke+jwt",
 } as const;
 
 // A DPoP proof of the client's key, sent when redeeming a Connect credential and with every
@@ -37,7 +40,9 @@ const Registered = {
 export const TunnelOrigin = Schema.Struct({ localHttpHost: Schema.String, localHttpPort: Schema.Int });
 export type TunnelOrigin = typeof TunnelOrigin.Type;
 
-// Signed by the environment's key: "link me to the user who holds this challenge".
+// Signed by the environment's key: "link me to the user who holds this challenge". `owner` is the
+// owner the machine means to join, so the relay can't swap it; it must equal the challenge's.
+// Absent from a machine older than owners, which links to the signed-in user.
 export const LinkProofPayload = Schema.Struct({
   ...Registered,
   challenge: Schema.String,
@@ -45,12 +50,15 @@ export const LinkProofPayload = Schema.Struct({
   environmentPublicKey: Schema.String,
   descriptor: EnvironmentDescriptor,
   origin: TunnelOrigin,
+  owner: Schema.optionalKey(Owner),
 });
 export type LinkProofPayload = typeof LinkProofPayload.Type;
 
 export const UnlinkProofPayload = Schema.Struct({ ...Registered, environmentId: Schema.String });
 
-// Signed by the relay: "mint a credential for this user, bound to this client key".
+// Signed by the relay: "mint a credential for this user, bound to this client key". `sub` is the
+// member asking, on behalf of `owner` (absent from a relay older than owners: `sub`'s personal
+// owner). A relay that names no role reads as asking for a member, the reading it always asked for.
 export const MintRequestPayload = Schema.Struct({
   ...Registered,
   environmentId: Schema.String,
@@ -58,16 +66,25 @@ export const MintRequestPayload = Schema.Struct({
   cnf: Schema.Struct({ jkt: Schema.String }),
   nonce: Schema.String,
   scope: Schema.Array(Schema.Literal("environment:connect")),
+  owner: Schema.optionalKey(Owner),
+  role: ConnectRole.pipe(Schema.withDecodingDefaultKey(Effect.succeed("member" as const))),
 });
 export type MintRequestPayload = typeof MintRequestPayload.Type;
 
-// Signed by the environment, binding its answer to the relay's nonce and the client's key.
+// Signed by the environment, binding its answer to the relay's nonce and the client's key, and
+// saying whom it minted for and what it granted. A machine older than owners leaves those four out;
+// it grants only reading, to its linked user. Scopes are strings, so a relay older than a scope
+// still reads the answer.
 export const MintResponsePayload = Schema.Struct({
   ...Registered,
   environmentId: Schema.String,
   clientProofKeyThumbprint: Schema.String,
   requestNonce: Schema.String,
   credential: Schema.String,
+  memberId: Schema.optionalKey(Schema.String),
+  owner: Schema.optionalKey(Owner),
+  role: Schema.optionalKey(ConnectRole),
+  scopes: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMaxLength(64))).check(Schema.isMaxLength(32))),
 });
 export const MintResponse = Schema.Struct({ credential: Schema.String, expiresAt: Schema.String, proof: Schema.String });
 export type MintResponse = typeof MintResponse.Type;
@@ -99,8 +116,13 @@ export const RelayConfig = Schema.Struct({
 });
 export type RelayConfig = typeof RelayConfig.Type;
 
+// POST /v1/link/challenge. Without `owner`, or from a relay older than owners, the challenge is
+// for the signed-in user's own link.
+export const LinkChallengeRequest = Schema.Struct({ owner: Schema.optionalKey(Owner) });
 export const LinkChallengeResponse = Schema.Struct({ challenge: Schema.String, expiresAt: Schema.String });
 
+// `cloudUserId` stays the owner's ID for machines a release older. A relay older than owners
+// sends neither `owner` nor `linkedBy`: the link is then `cloudUserId`'s own, made by them.
 export const LinkResponse = Schema.Struct({
   environmentId: Schema.String,
   cloudUserId: Schema.String,
@@ -110,31 +132,42 @@ export const LinkResponse = Schema.Struct({
   connectorToken: Schema.String,
   relayIssuer: Schema.String,
   relayPublicKey: Schema.String,
-});
+  owner: Schema.optionalKey(Owner),
+  // The member who linked it, for an organization's machine.
+  linkedBy: Schema.optionalKey(Schema.String),
+}).check(cloudUserIsOwner);
 export type LinkResponse = typeof LinkResponse.Type;
 
 // Signed by the environment's key. `recovery` registers that the host can replace its tunnel if
 // the relay reclaims it while idle, and reports what it runs; `replace` asks for that replacement.
+// New machines send `owner` and keep `cloudUserId` as its ID; older ones send only `cloudUserId`.
 export const RecoveryProofPayload = Schema.Struct({
   ...Registered,
   environmentId: Schema.String,
   cloudUserId: Schema.String,
+  owner: Schema.optionalKey(Owner),
   tunnelId: Schema.NullOr(Schema.String),
   origin: TunnelOrigin,
-});
+}).check(cloudUserIsOwner);
 export type RecoveryProofPayload = typeof RecoveryProofPayload.Type;
 export const RecoveryResponse = Schema.Struct({ tunnelReleased: Schema.Boolean });
 export const ReplaceResponse = Schema.Struct({ tunnelId: Schema.String, connectorToken: Schema.String });
 
+// A relay older than owners sends neither `owner` nor `role`: every link it lists is the signed-in
+// user's own.
 export const LinkedEnvironment = Schema.Struct({
   environmentId: Schema.String,
   label: Schema.String,
   httpBaseUrl: Schema.String,
   linkedAt: Schema.String,
+  owner: Schema.optionalKey(Owner),
+  role: Schema.optionalKey(ConnectRole),
 });
 export type LinkedEnvironment = typeof LinkedEnvironment.Type;
 
-export const ConnectRequest = Schema.Struct({ clientProofKeyThumbprint: Schema.String });
+// Without `owner`, the signed-in user's own link. A status check names its owner as `?owner=`, in
+// OwnerParam's form.
+export const ConnectRequest = Schema.Struct({ clientProofKeyThumbprint: Schema.String, owner: Schema.optionalKey(Owner) });
 export const ConnectResponse = Schema.Struct({
   environmentId: Schema.String,
   httpBaseUrl: Schema.String,
@@ -151,16 +184,30 @@ export const StatusResponse = Schema.Struct({
 
 // Signed by the environment's key: "tell my linked user this", for the relay to send wherever the
 // user connected, such as a Slack channel. The text is the environment's, and untrusted there.
+// `owner` and `cloudUserId` as in a recovery proof.
 export const NotifyProofPayload = Schema.Struct({
   ...Registered,
   environmentId: Schema.String,
   cloudUserId: Schema.String,
+  owner: Schema.optionalKey(Owner),
   alert: Schema.Struct({
     kind: Schema.String.check(Schema.isMaxLength(40)),
     title: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300)),
   }),
-});
+}).check(cloudUserIsOwner);
 export type NotifyProofPayload = typeof NotifyProofPayload.Type;
+
+// Signed by the relay, POSTed to `/api/connect/revoke` as a SignedRequest: "end every session
+// `sub` holds through `owner`", after Clerk says they left the organization or changed role. It can
+// only remove sessions. Short-lived, and its `jti` is used once.
+export const RevokeProofPayload = Schema.Struct({
+  ...Registered,
+  environmentId: Schema.String,
+  owner: Owner,
+});
+export type RevokeProofPayload = typeof RevokeProofPayload.Type;
+// How many sessions the machine ended.
+export const RevokeResponse = Schema.Struct({ revoked: Schema.Int });
 
 // Where a user's alerts go beyond the app, as the relay tells them. Never the destination's secret.
 export const AlertDestinations = Schema.Struct({
