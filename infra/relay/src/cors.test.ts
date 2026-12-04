@@ -68,7 +68,7 @@ test("a preflight is answered for the web app's routes only", async () => {
   assert.equal((await call("OPTIONS", "/v1/environments", { origin: APP, "access-control-request-method": "DELETE" })).status, 404);
 });
 
-test("machine routes, Slack's callbacks and the GitHub routes answer the web app's origin with no CORS at all", async () => {
+test("machine routes, starting a Slack install, Slack's callbacks and the GitHub routes answer the web app's origin with no CORS at all", async () => {
   const call = await relayWith(WEB_APP);
   const machineRoutes = [
     ["POST", "/v1/link/challenge"],
@@ -77,6 +77,8 @@ test("machine routes, Slack's callbacks and the GitHub routes answer the web app
     ["POST", "/v1/recovery/register"],
     ["POST", "/v1/recovery/replace"],
     ["POST", "/v1/alerts/notify"],
+    // Started only from the desktop app or CLI; see browserRoutes.ts.
+    ["POST", "/v1/alerts/slack/connect"],
     ["GET", "/v1/alerts/slack/callback"],
     ["POST", "/v1/alerts/slack/events"],
     ["POST", "/v1/github/events"],
