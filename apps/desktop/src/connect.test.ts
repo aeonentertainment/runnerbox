@@ -1,10 +1,17 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { type ClientRuntime, ConnectionError, createClientRuntime, fetchProvenDescriptor } from "@runnerbox/client-runtime";
+import type { ConnectRole } from "@runnerbox/contracts";
+import { writeTestLink } from "@runnerbox/server/src/testing/connectGrant.ts";
+import { fakeConnectRelay } from "@runnerbox/server/src/testing/fakeConnectRelay.ts";
+import { connectionSettled, reviewSettingsSeen, reviewUnapprovedRepo } from "@runnerbox/server/src/testing/reviewSettingsSeen.ts";
+import { startTestServer } from "@runnerbox/server/src/testing/testServer.ts";
+import * as Effect from "effect/Effect";
 import { createConnect } from "./connect.ts";
 import { KeychainUnavailable } from "./sealSecret.ts";
 
@@ -31,6 +38,66 @@ test("a sign-in that can't be saved without a keychain isn't held either", async
     assert.equal(await readFile(join(directory, "connect.json"), "utf8").catch(() => "missing"), "missing");
   } finally {
     stub.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+// The renderer's Connect, as the preload hands it over: main's calls, with a failure reduced to
+// its message, which is all Electron's IPC carries.
+const overIpc =
+  <A extends ReadonlyArray<unknown>, R>(call: (...args: A) => Promise<R>) =>
+  (...args: A) =>
+    call(...args).catch((error: unknown) => Promise.reject(new Error(error instanceof Error ? error.message : String(error))));
+
+test("through an organization's link, the desktop's Connect route holds each role's scopes and meets the server's refusals, and a removed member's stops", async () => {
+  const relayUrl = "https://relay.example.com";
+  const org = { kind: "org", id: "org_example" } as const;
+  const directory = await mkdtemp(join(tmpdir(), "runnerbox-connect-"));
+  const server = await startTestServer({ fixtures: false });
+  try {
+    // Signed in, as main keeps it.
+    await writeFile(join(directory, "connect.json"), JSON.stringify({ relayUrl, tokens: JSON.stringify({ accessToken: "clerk-jwt", refreshToken: null, expiresAt: Date.now() + 3_600_000 }), encrypted: false }));
+    const main = createConnect(directory, { available: () => false, encrypt: (text) => text, decrypt: (text) => text }, () => {});
+    const { environmentId, publicKey } = await Effect.runPromise(fetchProvenDescriptor(server.baseUrl));
+    await writeTestLink(server.stateDir, org);
+    await reviewUnapprovedRepo(server.stateDir);
+    const reach = async <A>(roles: Readonly<Record<string, ConnectRole>>, see: (runtime: ClientRuntime) => Promise<A>) => {
+      const relay = fakeConnectRelay({ relayUrl, server, environmentId, roles });
+      const runtime = createClientRuntime({
+        catalog: { list: async () => [], save: async () => {}, remove: async () => {} },
+        connect: {
+          status: main.status,
+          signOut: main.signOut,
+          environments: overIpc(main.environments),
+          owners: overIpc(main.owners),
+          requestCredential: overIpc(main.requestCredential),
+          createProofKey: overIpc(main.createProofKey),
+          prove: overIpc(async (keyId: string, request: { method: string; url: string }) => main.prove(keyId, request)),
+        },
+      });
+      try {
+        await runtime.addConnectRoute({ environmentId, label: "example", environmentPublicKey: publicKey, owner: org }, relayUrl);
+        await connectionSettled(runtime, environmentId);
+        assert.deepEqual(relay.asked, [org.id]);
+        return await see(runtime);
+      } finally {
+        await runtime.remove(environmentId);
+        relay.restore();
+      }
+    };
+
+    const member = await reach({ [org.id]: "member" }, (runtime) => reviewSettingsSeen(runtime, environmentId));
+    assert.deepEqual([member.scopes, member.canConfigure], [["history:read", "runners:read"], false]);
+    const admin = await reach({ [org.id]: "admin" }, (runtime) => reviewSettingsSeen(runtime, environmentId));
+    assert.deepEqual([admin.scopes, admin.canConfigure], [["history:read", "runners:read", "reviews:configure"], true]);
+    // The two refusals an admin can meet, in the server's own words, which name the repository.
+    assert.match(admin.setRepo, /hasn't approved that repository's account for Connect/);
+    assert.match(admin.setRules, /^Rules apply to every repository with reviews on, .*someone\/else/);
+    const removed = await reach({}, async (runtime) => runtime.store.getState().connections[environmentId]);
+    assert.deepEqual(removed?.status === "disconnected" ? [removed.reason, removed.retryAt] : removed?.status, ["membership_ended", null]);
+    assert.equal(removed?.status === "disconnected" ? removed.message : null, new ConnectionError({ reason: "membership_ended" }).message);
+  } finally {
+    await server.close();
     await rm(directory, { recursive: true, force: true });
   }
 });

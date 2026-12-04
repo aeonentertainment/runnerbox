@@ -2,21 +2,21 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test } from "node:test";
-import { ownerOrPersonal } from "@runnerbox/contracts";
-import { RelayError, relayClient } from "./relayClient.ts";
+import { ORGANIZATIONS_HEADER, ownerOrPersonal } from "@runnerbox/contracts";
+import { RelayError, refusalCode, relayClient } from "./relayClient.ts";
 
 type Seen = { method: string; url: string; body: unknown };
 
 // A stand-in relay: it records each request and answers from `replies`, by method and path, with
-// `status`.
-async function fakeRelay(replies: Record<string, unknown>, status = 200) {
+// `status` and `headers`.
+async function fakeRelay(replies: Record<string, unknown>, status = 200, headers: Record<string, string> = {}) {
   const seen: Seen[] = [];
   const server = createServer(async (request, response) => {
     let text = "";
     for await (const chunk of request) text += chunk;
     seen.push({ method: request.method ?? "", url: request.url ?? "", body: text === "" ? undefined : JSON.parse(text) });
     const reply = replies[`${request.method} ${new URL(request.url ?? "", "http://relay").pathname}`];
-    response.writeHead(reply === undefined ? 404 : status, { "content-type": "application/json" }).end(JSON.stringify(reply ?? { error: "not_found" }));
+    response.writeHead(reply === undefined ? 404 : status, { "content-type": "application/json", ...headers }).end(JSON.stringify(reply ?? { error: "not_found" }));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   return { relay: relayClient(`http://127.0.0.1:${(server.address() as AddressInfo).port}`), seen, close: () => server.close() };
@@ -75,6 +75,7 @@ test("a relay older than owners still reads: its links are the user's own, and i
   });
   try {
     assert.deepEqual(await relay.environments("token"), [listed]);
+    assert.deepEqual(await relay.linked("token"), { environments: [listed], organizationsUnavailable: false });
     const link = await relay.link("token", "proof");
     assert.deepEqual(ownerOrPersonal(link.owner, link.cloudUserId), { kind: "user", id: "user_1" });
     const refused = await relay.owners("token").catch((error: unknown) => error);
@@ -114,4 +115,21 @@ test("a link refused until the relay is ready again says what to do, and any oth
 
 test("a refusal code that names an object's own properties gets no hint", () => {
   for (const code of ["constructor", "__proto__", "toString"]) assert.equal(new RelayError(403, code).message, `The relay refused the request: ${code} (403).`);
+});
+
+test("a list the relay says lacks the user's organizations reads as such", async () => {
+  const { relay, close } = await fakeRelay({ "GET /v1/environments": [listed] }, 200, { [ORGANIZATIONS_HEADER]: "unavailable" });
+  try {
+    assert.deepEqual(await relay.linked("token"), { environments: [listed], organizationsUnavailable: true });
+  } finally {
+    close();
+  }
+});
+
+test("a refusal's code reads from the error, and from its message alone after IPC, hint and all", () => {
+  for (const refused of [new RelayError(403, "not_a_member"), new RelayError(409, "teardown_pending"), new RelayError(409, "provisioning_interrupted")]) {
+    assert.equal(refusalCode(refused), refused.code);
+    assert.equal(refusalCode(new Error(refused.message)), refused.code);
+  }
+  assert.equal(refusalCode(new Error("The server didn't answer.")), null);
 });

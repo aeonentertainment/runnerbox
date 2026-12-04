@@ -3,7 +3,7 @@ import { generateKeyPairSync, sign } from "node:crypto";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test } from "node:test";
-import { DESCRIPTOR_PATH, LinkedEnvironments, PROTOCOL_VERSION, serverProofMessage } from "@runnerbox/contracts";
+import { DESCRIPTOR_PATH, LinkedEnvironments, type OrgOwner, PROTOCOL_VERSION, serverProofMessage } from "@runnerbox/contracts";
 import * as Schema from "effect/Schema";
 import type { SavedEnvironment } from "./environments.ts";
 import { createClientRuntime } from "./runtime.ts";
@@ -20,6 +20,12 @@ const stubIdentity = (environmentId: string) => {
     return JSON.stringify({ environmentId, label: "example", serverVersion: "0", protocolVersion: PROTOCOL_VERSION, publicKey, proof });
   };
   return { publicKey, describe };
+};
+
+// A relay's lists for a platform whose tests don't read them.
+const noLinks = {
+  environments: async () => ({ environments: [], organizationsUnavailable: false }),
+  owners: async () => ({ userId: "user_example", owners: [] }),
 };
 
 const disconnected = (runtime: ReturnType<typeof createClientRuntime>, environmentId: string) =>
@@ -111,7 +117,7 @@ test("a Connect route signs with the platform's proof key, so the renderer needs
       status: async () => ({ relayUrl: "https://relay.example.com", signedIn: true }),
       signIn: async () => {},
       signOut: async () => {},
-      environments: async () => [],
+      ...noLinks,
       createProofKey: async () => ({ keyId: "key-1", thumbprint: "thumbprint-from-platform" }),
       prove: async (keyId, request) => {
         signed.push(`${keyId} ${request.method} ${new URL(request.url).pathname}`);
@@ -151,7 +157,7 @@ test("through Connect, a server that can't prove the key the relay pinned at lin
         status: async () => ({ relayUrl: "https://relay.example.com", signedIn: true }),
         signIn: async () => {},
         signOut: async () => {},
-        environments: async () => [],
+        ...noLinks,
         createProofKey: async () => ({ keyId: "key-1", thumbprint: "thumbprint" }),
         prove: async (_keyId, request) => {
           sent.push(new URL(request.url).pathname);
@@ -182,7 +188,7 @@ const quietConnect = (requiresRelayPin: boolean) => ({
   requiresRelayPin,
   status: async () => ({ relayUrl: "https://relay.example.com", signedIn: true }),
   signOut: async () => {},
-  environments: async () => [],
+  ...noLinks,
   createProofKey: async () => ({ keyId: "key-1", thumbprint: "thumbprint" }),
   prove: async () => "proof",
   requestCredential: async () => Promise.reject(new Error("relay unreachable")),
@@ -206,6 +212,118 @@ test("a key pinned at pairing beats the relay's, and an unpinned Connect environ
   } finally {
     await runtime.remove("paired");
     await runtime.remove("unpinned");
+  }
+});
+
+test("a machine linked personally and through an organization is one environment, with one route through each link", async () => {
+  const relayUrl = "https://relay.example.com";
+  const org = { kind: "org", id: "org_example" } as const;
+  const key = stubIdentity("env-1").publicKey;
+  const runtime = createClientRuntime({ catalog: { list: async () => [], save: async () => {}, remove: async () => {} }, connect: quietConnect(false) });
+  // As the relay lists it under each owner, a personal link both with an owner and, older, without.
+  for (const owner of [undefined, org, { kind: "user", id: "user_example" } as const, org]) {
+    await runtime.addConnectRoute({ environmentId: "env-1", label: "example", environmentPublicKey: key, role: "member", ...(owner === undefined ? {} : { owner }) }, relayUrl);
+  }
+  const [saved, ...others] = runtime.store.getState().environments;
+  await runtime.remove("env-1");
+  assert.deepEqual([saved?.routes, others], [[{ kind: "connect", relayUrl }, { kind: "connect", relayUrl, owner: org, role: "member" }], []]);
+});
+
+test("routes are tried by what they are, and the environment stops only once every route has failed for good, with its own link's reason", async () => {
+  const relayUrl = "https://relay.example.com";
+  const pinned = stubIdentity("env-1");
+  // Another machine answering at the tunnel, which can't prove the pinned key.
+  const other = stubIdentity("env-1");
+  const server = createServer((request, response) => void response.end(other.describe(request) ?? "{}"));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const asked: Array<string | undefined> = [];
+  const connect = {
+    ...quietConnect(false),
+    // The person's own link reaches the other machine; they've left every organization.
+    requestCredential: async (environmentId: string, _thumbprint: string, owner?: OrgOwner) => {
+      asked.push(owner?.id);
+      if (owner !== undefined) throw new Error("The relay refused the request: not_a_member (403).");
+      return { environmentId, httpBaseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, credential: "AAAAA-BBBBB-CCCCC-DDDDD", expiresAt: new Date(Date.now() + 60_000).toISOString() };
+    },
+  };
+  // Saved in the order they were added: a member's link, an admin's, then the person's own.
+  const routes: SavedEnvironment["routes"] = [
+    { kind: "connect", relayUrl, owner: { kind: "org", id: "org_member" }, role: "member" },
+    { kind: "connect", relayUrl, owner: { kind: "org", id: "org_admin" }, role: "admin" },
+    { kind: "connect", relayUrl },
+  ];
+  const saved: SavedEnvironment = { environmentId: "env-1", label: "example", routes, token: null, scopes: ["history:read"], pairedAt: new Date(0).toISOString(), serverPublicKey: pinned.publicKey };
+  const runtime = createClientRuntime({ catalog: { list: async () => [saved], save: async () => {}, remove: async () => {} }, connect });
+  try {
+    const stopped = disconnected(runtime, "env-1");
+    await runtime.load();
+    const state = await stopped;
+    assert.deepEqual(asked, [undefined, "org_admin", "org_member"]);
+    assert.deepEqual(state, { ...state, reason: "server_unproven", retryAt: null });
+  } finally {
+    await runtime.remove("env-1");
+    server.close();
+  }
+});
+
+test("no host a relay names stops the other routes, whatever it says it speaks", async () => {
+  const listen = async (server: ReturnType<typeof createServer>) => {
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  };
+  // The direct route's server, down for now: it drops every connection.
+  let directTries = 0;
+  const direct = createServer((request) => {
+    directTries += 1;
+    request.socket.destroy();
+  });
+  // The hosts the relay names. One is another machine, speaking another protocol.
+  const other = stubIdentity("env-1");
+  const otherProtocol = createServer((request, response) => {
+    const descriptor = other.describe(request);
+    response.end(descriptor === null ? "{}" : JSON.stringify({ ...JSON.parse(descriptor), protocolVersion: PROTOCOL_VERSION + 1 }));
+  });
+  // The other passes the real environment's proof through, then answers the credential with junk.
+  const real = stubIdentity("env-1");
+  const forwarding = createServer((request, response) => response.end(real.describe(request) ?? "{}"));
+  const [directUrl, otherProtocolUrl, forwardingUrl] = [await listen(direct), await listen(otherProtocol), await listen(forwarding)];
+  try {
+    // Pinned, the first host can't prove the pin; unpinned, as the desktop keeps one from an older
+    // relay, it says it's incompatible. The second proves the pin.
+    const cases = [
+      { hostUrl: otherProtocolUrl, pin: { serverPublicKey: stubIdentity("env-1").publicKey } },
+      { hostUrl: otherProtocolUrl, pin: {} },
+      { hostUrl: forwardingUrl, pin: { serverPublicKey: real.publicKey } },
+    ];
+    for (const { hostUrl, pin } of cases) {
+      directTries = 0;
+      let relayAsks = 0;
+      const connect = {
+        ...quietConnect(false),
+        requestCredential: async (environmentId: string) => {
+          relayAsks += 1;
+          return { environmentId, httpBaseUrl: hostUrl, credential: "AAAAA-BBBBB-CCCCC-DDDDD", expiresAt: new Date(Date.now() + 60_000).toISOString() };
+        },
+      };
+      const routes: SavedEnvironment["routes"] = [
+        { kind: "direct", url: directUrl },
+        { kind: "connect", relayUrl: "https://relay.example.com", owner: { kind: "org", id: "org_example" }, role: "member" },
+      ];
+      const saved: SavedEnvironment = { environmentId: "env-1", label: "example", routes, token: "rbx_secret", scopes: ["history:read"], pairedAt: new Date(0).toISOString(), ...pin };
+      const runtime = createClientRuntime({ catalog: { list: async () => [saved], save: async () => {}, remove: async () => {} }, connect });
+      await runtime.load();
+      const deadline = Date.now() + 8_000;
+      const settled = () => directTries >= 3 && runtime.store.getState().connections["env-1"]?.status === "disconnected";
+      while (!settled() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+      const state = runtime.store.getState().connections["env-1"];
+      await runtime.remove("env-1");
+      // The direct route keeps being tried, and the relay's host was asked for once.
+      assert.deepEqual([directTries >= 3, relayAsks, state?.status === "disconnected" ? state.retryAt !== null : state?.status], [true, 1, true]);
+    }
+  } finally {
+    direct.close();
+    otherProtocol.close();
+    forwarding.close();
   }
 });
 

@@ -1,4 +1,4 @@
-import type { ConnectionState, Route, SavedEnvironment } from "@runnerbox/client-runtime";
+import { type ConnectionState, orderedRoutes, type Route, type SavedEnvironment } from "@runnerbox/client-runtime";
 
 const LOOPBACK = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/;
 
@@ -15,4 +15,4 @@ export const routeAddress = (route: Route) =>
 
 // The route a connection is using, or the first it will try.
 export const activeRoute = (environment: SavedEnvironment, connection: ConnectionState | undefined) =>
-  connection?.status === "connected" ? connection.route : environment.routes[0];
+  connection?.status === "connected" ? connection.route : orderedRoutes(environment.routes)[0];

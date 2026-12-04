@@ -1,4 +1,4 @@
-import { AlertDestinations, ConnectResponse, GitHubSubscribeResponse, LinkChallengeResponse, LinkedEnvironments, LinkResponse, type OrgOwner, OwnersResponse, RecoveryResponse, RelayConfig, RelayGitHubDiscovery, ReplaceResponse, StatusResponse } from "@runnerbox/contracts";
+import { AlertDestinations, ConnectResponse, GitHubSubscribeResponse, LinkChallengeResponse, LinkedEnvironments, LinkResponse, ORGANIZATIONS_HEADER, type OrgOwner, OwnersResponse, RecoveryResponse, RelayConfig, RelayGitHubDiscovery, ReplaceResponse, StatusResponse } from "@runnerbox/contracts";
 import * as Schema from "effect/Schema";
 import { REFUSAL_HINTS } from "./refusalHints.ts";
 
@@ -21,12 +21,16 @@ export class RelayError extends Error {
   }
 }
 
-async function call<S extends Schema.Top & { readonly DecodingServices: never }>(
-  relayUrl: string,
-  path: string,
-  schema: S,
-  init: { method?: string; token?: string; body?: unknown; signal?: AbortSignal } = {},
-): Promise<S["Type"]> {
+// The relay's code for a refusal, also from one that crossed the desktop app's IPC, which keeps
+// only an error's message, with any hint after it.
+export function refusalCode(error: unknown) {
+  if (error instanceof RelayError) return error.code;
+  return error instanceof Error ? (/^The relay refused the request: ([\w-]+) \(\d{3}\)\.(?: |$)/.exec(error.message)?.[1] ?? null) : null;
+}
+
+type Init = { method?: string; token?: string; body?: unknown; signal?: AbortSignal };
+
+async function exchange<S extends Schema.Top & { readonly DecodingServices: never }>(relayUrl: string, path: string, schema: S, init: Init = {}) {
   const response = await fetch(new URL(path, relayUrl), {
     method: init.method ?? "GET",
     redirect: "manual",
@@ -44,8 +48,12 @@ async function call<S extends Schema.Top & { readonly DecodingServices: never }>
     const code = typeof body === "object" && body !== null && "error" in body && typeof body.error === "string" && /^[a-z0-9_]{1,64}$/.test(body.error) ? body.error : "request_failed";
     throw new RelayError(response.status, code, body);
   }
-  return Schema.decodeUnknownSync(schema)(body);
+  const value: S["Type"] = Schema.decodeUnknownSync(schema)(body);
+  return { value, headers: response.headers };
 }
+
+const call = async <S extends Schema.Top & { readonly DecodingServices: never }>(relayUrl: string, path: string, schema: S, init: Init = {}) =>
+  (await exchange(relayUrl, path, schema, init)).value;
 
 const withOwner = (owner: OrgOwner | undefined) => (owner === undefined ? {} : { owner });
 const environmentPath = (environmentId: string, action: "connect" | "status" | "unlink") => `/v1/environments/${encodeURIComponent(environmentId)}/${action}`;
@@ -62,6 +70,12 @@ export const relayClient = (relayUrl: string) => ({
   replaceTunnel: (proof: string) => call(relayUrl, "/v1/recovery/replace", ReplaceResponse, { method: "POST", body: { proof } }),
   unlink: (proof: string) => call(relayUrl, "/v1/unlink", Schema.Struct({ ok: Schema.Boolean }), { method: "POST", body: { proof } }),
   environments: (token: string) => call(relayUrl, "/v1/environments", LinkedEnvironments, { token }),
+  // The same list, with whether it lacks the user's organizations' machines: a relay that couldn't
+  // read their organizations just then lists only their own, and says so.
+  linked: async (token: string) => {
+    const { value, headers } = await exchange(relayUrl, "/v1/environments", LinkedEnvironments, { token });
+    return { environments: value, organizationsUnavailable: headers.get(ORGANIZATIONS_HEADER) === "unavailable" };
+  },
   // Any member reads an organization's destinations; connecting or removing its Slack takes an admin.
   alertDestinations: (token: string, owner?: OrgOwner) => call(relayUrl, `/v1/alerts/destinations${orgQuery(owner)}`, AlertDestinations, { token }),
   connectSlack: (token: string, owner?: OrgOwner) =>

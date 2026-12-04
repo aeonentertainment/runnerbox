@@ -1,5 +1,7 @@
-import { type AlertDestinations, AuthScopes, type ConnectResponse, type LinkedEnvironment } from "@runnerbox/contracts";
+import type { RelayClient } from "@runnerbox/connect/relay";
+import { type AlertDestinations, AuthScopes, type ConnectResponse, ConnectRole, OrgOwner, type OwnersResponse } from "@runnerbox/contracts";
 import * as Schema from "effect/Schema";
+import * as SchemaTransformation from "effect/SchemaTransformation";
 import type { UpdateChannel, UpdateState } from "./updates.ts";
 
 // How to reach an environment. A direct route is a URL the client can open. An SSH route asks the
@@ -16,7 +18,26 @@ export const SshRoute = Schema.Struct({
 });
 // Through a Runnerbox Connect relay: the relay asks the environment for a one-time credential
 // bound to a key this client makes, and the client then talks to the environment's tunnel.
-export const ConnectRoute = Schema.Struct({ kind: Schema.Literal("connect"), relayUrl: Schema.String });
+// `owner` is the organization whose link it goes through, which the relay checks the person still
+// belongs to. Absent means the person's own link, as on every route saved before organizations.
+// `role` is the person's role there as the relay listed it when the route was added, which only
+// orders the routes; what a session may do is what its server grants. A role this build doesn't
+// know, saved by a later one, reads as none rather than costing the environment.
+// A release older than organizations reads an organization's route as the person's own: it asks
+// the relay for a personal link the person doesn't have, is refused on every retry, and its next
+// save drops `owner` and `role` from every saved route. A route of a new kind would be worse: that
+// release drops the whole environment, and its next save erases it.
+const connectFields = { kind: Schema.Literal("connect"), relayUrl: Schema.String, owner: Schema.optionalKey(OrgOwner) };
+const isConnectRole = Schema.is(ConnectRole);
+export const ConnectRoute = Schema.Struct({ ...connectFields, role: Schema.optionalKey(Schema.Unknown) }).pipe(
+  Schema.decodeTo(
+    Schema.Struct({ ...connectFields, role: Schema.optionalKey(ConnectRole) }),
+    SchemaTransformation.transform({
+      decode: ({ role, ...route }) => (isConnectRole(role) ? { ...route, role } : route),
+      encode: (route) => route,
+    }),
+  ),
+);
 export const Route = Schema.Union([DirectRoute, SshRoute, ConnectRoute]);
 export type SshRoute = typeof SshRoute.Type;
 export type Route = typeof Route.Type;
@@ -88,7 +109,9 @@ export interface ClientPlatform {
     // Signs in at a relay the user names. Absent in the hosted app, whose relay is fixed at deploy.
     readonly signIn?: (relayUrl: string) => Promise<void>;
     readonly signOut: () => Promise<void>;
-    readonly environments: () => Promise<ReadonlyArray<LinkedEnvironment>>;
+    readonly environments: () => ReturnType<RelayClient["linked"]>;
+    // The person and the organizations they belong to, with each one's name and their role there.
+    readonly owners: () => Promise<OwnersResponse>;
     // True where the platform keeps no pins between loads (the hosted app): a linked environment
     // must then come with the key the relay pinned, or it isn't added. The desktop keeps the key
     // its first session proves, so it can take one from an older relay that sends none.
@@ -98,8 +121,9 @@ export interface ClientPlatform {
     readonly alertDestinations?: () => Promise<AlertDestinations>;
     readonly connectSlack?: () => Promise<void>;
     readonly disconnectSlack?: () => Promise<void>;
-    // Asks the relay for a one-time credential bound to the key with this thumbprint.
-    readonly requestCredential: (environmentId: string, clientProofKeyThumbprint: string) => Promise<ConnectResponse>;
+    // Asks the relay for a one-time credential bound to the key with this thumbprint, through
+    // `owner`'s link, or the person's own when it's absent.
+    readonly requestCredential: (environmentId: string, clientProofKeyThumbprint: string, owner?: OrgOwner) => Promise<ConnectResponse>;
     // A new proof key, kept by the platform, and DPoP proofs signed with it. The desktop app keeps
     // keys in main, where WebCrypto is always there; its renderer, served from a scheme that isn't a
     // secure context, has none.

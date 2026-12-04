@@ -3,7 +3,8 @@ import { Atom } from "effect/reactivity";
 import { runtime } from "../runtime.ts";
 
 // Runnerbox Connect's sign-in on this device and the environments linked to its account, from the
-// desktop app's bridge. Neither exists in a browser, which reads them as never answering.
+// desktop app's bridge or the hosted page's own sign-in. A plain browser has neither, and reads
+// them as never answering.
 
 // Whether this device is signed in to a relay, and which.
 export const connectStatusAtom = Atom.make(() => {
@@ -11,14 +12,21 @@ export const connectStatusAtom = Atom.make(() => {
   return connect === undefined ? Effect.never : Effect.tryPromise(() => connect.status());
 });
 
-// The environments linked to the signed-in account, asked again with every new sign-in status.
-export const linkedEnvironmentsAtom = Atom.make((get) => {
-  const connect = runtime.connect;
-  const status = get(connectStatusAtom);
-  return connect === undefined || status._tag !== "Success" || !status.value.signedIn ? Effect.never : Effect.tryPromise(() => connect.environments());
-});
+// Asks the signed-in account's relay, again with every new sign-in status.
+const whileSignedIn = <A>(ask: (connect: NonNullable<typeof runtime.connect>) => Promise<A>) =>
+  Atom.make((get) => {
+    const connect = runtime.connect;
+    const status = get(connectStatusAtom);
+    return connect === undefined || status._tag !== "Success" || !status.value.signedIn ? Effect.never : Effect.tryPromise(() => ask(connect));
+  });
 
-// Where the signed-in account's alerts go beyond the app, asked again with every new sign-in status.
+// The environments linked to the signed-in account: their own and their organizations'.
+export const linkedEnvironmentsAtom = whileSignedIn((connect) => connect.environments());
+
+// The account and its organizations, for each link's owner's name and the account's role there.
+export const connectOwnersAtom = whileSignedIn((connect) => connect.owners());
+
+// Where the signed-in account's alerts go beyond the app.
 export const alertDestinationsAtom = Atom.make((get) => {
   const connect = runtime.connect;
   const status = get(connectStatusAtom);
