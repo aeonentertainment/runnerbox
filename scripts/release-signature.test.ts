@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -73,4 +73,18 @@ test("with a key committed, publishing fails on a missing or wrong signature", (
 
 test("a release-keys.json that isn't a list of Ed25519 public keys stops the build", () => {
   withRelease(["-----BEGIN PUBLIC KEY-----\nnot a key\n-----END PUBLIC KEY-----"], (run) => assert.notEqual(run("verify").status, 0));
+});
+
+test("a release carrying the web archive signs it too, and neither file's signature passes for the other", () => {
+  const key = throwawayKey();
+  withRelease([key.publicKey], (run, dir) => {
+    writeFileSync(join(dir, "runnerbox-web.tar.gz"), "web");
+    writeFileSync(join(dir, "runnerbox-web.tar.gz.sha256"), `${createHash("sha256").update("web").digest("hex")}  runnerbox-web.tar.gz\n`);
+    assert.equal(run("sign", key.privateKey).status, 0);
+    assert.equal(run("verify").status, 0);
+    writeFileSync(join(dir, "runnerbox-web.tar.gz.sig"), readFileSync(join(dir, "runnerbox.js.sig")));
+    const swapped = run("verify");
+    assert.equal(swapped.status, 1);
+    assert.match(swapped.output, /runnerbox-web\.tar\.gz\.sig doesn't verify/);
+  });
 });

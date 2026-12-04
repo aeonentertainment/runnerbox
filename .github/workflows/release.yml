@@ -131,10 +131,17 @@ jobs:
       - env:
           RUNNERBOX_UPDATE_REPO: ${{ github.repository }}
         run: pnpm --filter @runnerbox/web build
+      # The same bundle always makes the same bytes: names sorted, times, owners and modes fixed,
+      # and no name or time in the gzip header. ustar, which infra/web reads without tar.
       - run: |
           mkdir -p dist
-          tar --sort=name --owner=0 --group=0 --numeric-owner -czf dist/runnerbox-web.tar.gz -C apps/web/dist .
+          tar --format=ustar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode='u=rwX,go=rX' -cf - -C apps/web/dist . | gzip -n -9 > dist/runnerbox-web.tar.gz
           cd dist && sha256sum runnerbox-web.tar.gz > runnerbox-web.tar.gz.sha256
+      # The archive must be one the deploy accepts. Placeholder values; nothing is deployed.
+      - run: |
+          node infra/web/src/prepare.ts --artifact dist/runnerbox-web.tar.gz --unsigned-local-build \
+            --relay https://relay.example.com --clerk-frontend-api clerk.example.com --tunnel-domain example.net \
+            --out "$RUNNER_TEMP/site"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: web
@@ -234,11 +241,11 @@ jobs:
           if-no-files-found: error
 
   # The only job that can read the key releases are signed with: the `release` environment holds
-  # it, and only main may use it, so a pushed tag's release stays unsigned. It gets the cli
-  # artifact alone, writes runnerbox.js.sig, and its token can only read. Until release-keys.json
-  # has a key, it signs nothing and says so.
+  # it, and only main may use it, so a pushed tag's release stays unsigned. It gets the cli and web
+  # artifacts alone, writes runnerbox.js.sig and runnerbox-web.tar.gz.sig, and its token can only
+  # read. Until release-keys.json has a key, it signs nothing and says so.
   sign:
-    needs: [plan, cli]
+    needs: [plan, cli, web]
     if: needs.plan.outputs.mode == 'nightly' || needs.plan.outputs.mode == 'stable'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -257,14 +264,18 @@ jobs:
         with:
           name: cli
           path: assets
-      - name: Sign runnerbox.js
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web
+          path: assets
+      - name: Sign runnerbox.js and the web archive
         env:
           RUNNERBOX_RELEASE_SIGNING_KEY: ${{ secrets.RUNNERBOX_RELEASE_SIGNING_KEY }}
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
           keys="$(node -e 'console.log(JSON.parse(require("node:fs").readFileSync("release-keys.json", "utf8")).keys.length)')"
           if [ "$keys" = "0" ]; then
-            echo "runnerbox.js: unsigned, because release-keys.json has no key yet. Servers built from this release don't ask for a signature." >> "$GITHUB_STEP_SUMMARY"
+            echo "runnerbox.js and runnerbox-web.tar.gz: unsigned, because release-keys.json has no key yet. Servers built from this release don't ask for a signature." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           if [ -z "$RUNNERBOX_RELEASE_SIGNING_KEY" ]; then
@@ -272,11 +283,11 @@ jobs:
             exit 1
           fi
           node scripts/release-signature.ts sign "$VERSION" assets
-          echo "runnerbox.js: signed." >> "$GITHUB_STEP_SUMMARY"
+          echo "runnerbox.js and runnerbox-web.tar.gz: signed." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signature
-          path: assets/runnerbox.js.sig
+          path: assets/*.sig
           if-no-files-found: ignore
 
   publish:

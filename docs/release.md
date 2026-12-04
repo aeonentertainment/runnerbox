@@ -1,6 +1,6 @@
 # Releases
 
-Every release is a GitHub release in this repository, tagged `v<version>`, built by [`.github/workflows/release.yml`](../.github/workflows/release.yml). Each one carries `runnerbox.js` and `runnerbox.js.sha256`. Nightly and stable releases also carry the desktop app, the update feed the app reads, and `runnerbox-web.tar.gz` with its `.sha256`, the web client for [hosting it yourself](web-setup.md). Nothing deploys it.
+Every release is a GitHub release in this repository, tagged `v<version>`, built by [`.github/workflows/release.yml`](../.github/workflows/release.yml). Each one carries `runnerbox.js` and `runnerbox.js.sha256`. Nightly and stable releases also carry the desktop app, the update feed the app reads, and `runnerbox-web.tar.gz` with its `.sha256` and `.sig`, the web client for [hosting it yourself](web-setup.md). Nothing deploys it.
 
 | | How it starts | Version | Desktop app |
 | --- | --- | --- | --- |
@@ -66,7 +66,7 @@ Once the first nightly by hand looks right, set `NIGHTLY_ENABLED` to `true` (abo
 
 A server that updates itself from the app installs only a release signed by a key it trusts. The keys are the public ones in [`release-keys.json`](../release-keys.json), which `scripts/build.ts` writes into `runnerbox.js`. While that list is empty, nothing is signed and no server asks for a signature. The first release built after a key is in the list is the first one signed, and a server updated to it asks for a signature from then on.
 
-The signature is Ed25519, over the release's version and the sha256 of `runnerbox.js`. It ships as `runnerbox.js.sig`. The `sign` job in the release workflow makes it, and it's the only job that can read the key: it runs in the `release` environment, which only `main` may use, gets the `cli` artifact alone, and has a token that can only read. It fails the release if the signature it made doesn't verify against `release-keys.json`, so a secret and a committed key that don't match are caught before anything ships. `publish` checks again and refuses to publish a release that should be signed and isn't.
+The signature is Ed25519, over the release's version and the sha256 of `runnerbox.js`. It ships as `runnerbox.js.sig`. The web archive is signed the same way into `runnerbox-web.tar.gz.sig`, over a message that also names the file, so neither signature passes for the other; `infra/web/src/prepare.ts` checks it before unpacking. The archive is packed reproducibly (sorted names, fixed times, owners and modes, no gzip name or time), so the same bundle always makes the same bytes. The `sign` job in the release workflow makes both, and it's the only job that can read the key: it runs in the `release` environment, which only `main` may use, gets the `cli` and `web` artifacts alone, and has a token that can only read. It fails the release if the signature it made doesn't verify against `release-keys.json`, so a secret and a committed key that don't match are caught before anything ships. `publish` checks again and refuses to publish a release that should be signed and isn't.
 
 A release made by pushing a tag runs from the tag's commit, which the `release` environment refuses, so it stays unsigned. A server that checks won't install it from the app, which gives the command to run on the machine instead.
 

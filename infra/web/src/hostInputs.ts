@@ -9,7 +9,9 @@ export type HostInputs = {
   readonly tunnelDomain: string;
 };
 
-const HOSTNAME = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+// Lowercase labels, ending in a letters-only or punycode (`xn--`) top-level domain. It can't tell
+// a public suffix such as `co.uk` from a domain you own; docs/web-setup.md says to check.
+const HOSTNAME = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,63}|xn--[a-z0-9-]{1,59})$/;
 
 export function readHostInputs(raw: { readonly relayUrl: string; readonly clerkFrontendApi: string; readonly tunnelDomain: string }): HostInputs {
   const relay = URL.canParse(raw.relayUrl) ? new URL(raw.relayUrl) : null;
