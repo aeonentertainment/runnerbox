@@ -25,7 +25,8 @@ type Deps = {
   // POSTs a signed request to a linked machine at the relay's own address for it, with a short
   // timeout and no redirect; throws when the machine doesn't answer.
   deliver: (link: Link, path: string, proof: string) => Promise<unknown>;
-  // Unlinks a machine without it: tells it, then releases everything the link holds.
+  // Unlinks a machine without it, releasing everything the link holds and keeping its key so the
+  // machine's next call is answered link_removed.
   removeLink: (link: Link) => Promise<void>;
   dropSlackDestination: (ownerId: string) => Promise<void>;
 };

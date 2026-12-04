@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { signJwt } from "@runnerbox/connect/jwt";
+import { generateSigningKeyPair, signJwt } from "@runnerbox/connect/jwt";
 import { CONNECT_TYP, environmentAudience } from "@runnerbox/contracts";
 import { decodeJwt } from "jose";
 import { clerkIdentity } from "./identity.ts";
@@ -329,7 +329,7 @@ test("a relay without Clerk's secret key knows no organizations and refuses any 
 });
 
 test("an organization's admin removes a machine without it, and everything the link held is released", async () => {
-  const { link, call, clerk, store, tunnels, machines, environments } = await setUp();
+  const { link, call, clerk, store, tunnels, environments } = await setUp();
   const unlink = (token: string, environmentId: string, owner?: object) => call(token, "POST", `/v1/environments/${environmentId}/unlink`, owner ? { owner } : undefined);
   for (let index = 0; index < MAX_LINKS_PER_OWNER; index++) assert.equal((await link("token-alice", `env-${index}`, org)).status, 200);
   assert.deepEqual((await link("token-alice", "env-next", org)).body.error, "link_limit_reached");
@@ -338,10 +338,8 @@ test("an organization's admin removes a machine without it, and everything the l
   assert.deepEqual((await unlink("token-carol", "env-0", org)).body, { error: "not_a_member" });
   assert.deepEqual((await unlink("token-alice", "env-0")).body, { error: "environment_link_not_found" }, "it's not her own link");
 
-  machines.offline.add("env-1");
   assert.deepEqual((await unlink("token-alice", "env-0", org)).body, { ok: true });
-  assert.deepEqual((await unlink("token-alice", "env-1", org)).body, { ok: true }, "a machine that's off is removed all the same");
-  assert.deepEqual(machines.pushes.map((each) => [each.path, each.claims.sub, each.claims.owner]), [["/api/connect/unlinked", "env-0", org]]);
+  assert.deepEqual((await unlink("token-alice", "env-1", org)).body, { ok: true });
   assert.equal(await store.allocation({ ownerId: ORG, environmentId: "env-0" }), null);
   assert.equal(tunnels.calls.filter((each) => each.startsWith("release")).length, 2);
   assert.ok(!(await environments("token-bob")).some((each) => each.environmentId === "env-0"));
@@ -356,4 +354,44 @@ test("an organization's admin removes a machine without it, and everything the l
   await link("token-dave", "env-own");
   assert.deepEqual((await unlink("token-dave", "env-own")).body, { ok: true });
   assert.equal(await store.link({ ownerId: "user_dave", environmentId: "env-own" }), null);
+});
+
+test("a machine removed without it is told so on each signed call, only with its own key, and a new link isn't shadowed", async () => {
+  let clock = Date.now();
+  const { link, call } = await setUp({ now: () => clock });
+  const first = await link("token-alice", "env-org", org);
+  const stranger = await generateSigningKeyPair();
+  const origin = { localHttpHost: "127.0.0.1", localHttpPort: 4518 };
+  const signedBy = (key: { privateKey: string }, typ: string, claims: object) => {
+    const iat = Math.floor(Date.now() / 1000);
+    return signJwt({ privateKey: key.privateKey, typ, payload: { iss: environmentAudience("env-org"), aud: ISSUER, sub: "env-org", jti: crypto.randomUUID(), iat, exp: iat + 60, environmentId: "env-org", ...claims } });
+  };
+  // Each machine-signed route, as a machine holding `key` calls it.
+  const routes = (key: { privateKey: string }, tunnelId: unknown) => ({
+    register: async () => call(null, "POST", "/v1/recovery/register", { proof: await signedBy(key, CONNECT_TYP.recovery, { cloudUserId: ORG, owner: org, tunnelId, origin }) }),
+    replace: async () => call(null, "POST", "/v1/recovery/replace", { proof: await signedBy(key, CONNECT_TYP.replace, { cloudUserId: ORG, owner: org, tunnelId: null, origin }) }),
+    notify: async () => call(null, "POST", "/v1/alerts/notify", { proof: await signedBy(key, CONNECT_TYP.notify, { cloudUserId: ORG, owner: org, alert: { kind: "job_failed", title: "build failed" } }) }),
+    unlink: async () => call(null, "POST", "/v1/unlink", { proof: await signedBy(key, CONNECT_TYP.unlinkProof, {}) }),
+  });
+  const answers = async (key: { privateKey: string }, tunnelId: unknown) => {
+    const all: Record<string, unknown> = {};
+    for (const [name, route] of Object.entries(routes(key, tunnelId))) all[name] = await route();
+    return all;
+  };
+  const today = { register: { status: 403, body: { error: "recovery_proof_invalid" } }, replace: { status: 403, body: { error: "recovery_proof_invalid" } }, notify: { status: 403, body: { error: "notify_proof_invalid" } }, unlink: { status: 403, body: { error: "unlink_proof_invalid" } } };
+  assert.deepEqual(await answers(stranger, "tunnel-1"), today, "before: another key is refused");
+
+  const removedAt = clock;
+  assert.deepEqual((await call("token-alice", "POST", "/v1/environments/env-org/unlink", { owner: org })).body, { ok: true });
+  // Later than the removal, still inside the proofs' minute.
+  clock += 1_000;
+  const gone = { status: 410, body: { error: "link_removed", unlinkedAt: new Date(removedAt).toISOString() } };
+  assert.deepEqual(await answers(first.key, first.body.tunnelId), { register: gone, replace: gone, notify: gone, unlink: gone }, "the machine's own key, after its unlink too");
+  assert.deepEqual(await answers(stranger, first.body.tunnelId), today, "after: another key learns nothing");
+
+  // Linked again, with the key a new install makes: it works, and the old key gets today's answers.
+  const again = await link("token-alice", "env-org", org);
+  assert.equal(again.status, 200);
+  assert.deepEqual((await routes(again.key, again.body.tunnelId).register()).body, { tunnelReleased: false });
+  assert.deepEqual(await answers(first.key, again.body.tunnelId), today);
 });

@@ -26,6 +26,12 @@ export type Link = {
   linked_at: string;
 };
 
+// A link removed at the relay without its machine; see migrations/0006_removed_links.sql.
+export type RemovedLink = { owner_id: string; environment_id: string; environment_public_key: string; unlinked_at: number };
+
+// How long a removed link's machine can still be told so, for a machine that's off for weeks.
+const REMOVED_LINK_MS = 90 * 24 * 60 * 60_000;
+
 export type Allocation = {
   owner_id: string;
   environment_id: string;
@@ -157,7 +163,11 @@ export function createStore(db: D1Like, now: () => number) {
         )
         .bind(link.owner_id, link.environment_id, link.label, link.environment_public_key, link.http_base_url, iso(), maxLinks, link.owner_kind, link.linked_by)
         .run();
-      if (meta.changes === 1) return "claimed";
+      if (meta.changes === 1) {
+        // A new link replaces any record of an earlier one removed for the same owner and machine.
+        await db.prepare("DELETE FROM removed_links WHERE owner_id = ? AND environment_id = ?").bind(link.owner_id, link.environment_id).run();
+        return "claimed";
+      }
       const existing = await db.prepare("SELECT 1 FROM links WHERE owner_id = ? AND environment_id = ?").bind(link.owner_id, link.environment_id).first();
       return existing ? "key_mismatch" : "limit_reached";
     },
@@ -167,6 +177,25 @@ export function createStore(db: D1Like, now: () => number) {
         db.prepare("DELETE FROM links WHERE owner_id = ? AND environment_id = ?").bind(ownerId, environmentId),
         db.prepare("DELETE FROM github_subscriptions WHERE owner_id = ? AND environment_id = ?").bind(ownerId, environmentId),
       ]),
+    // Deletes a link its machine didn't ask to end, keeping its pinned key and the time, so the
+    // machine can be told; expired records go in the same step.
+    deleteLinkWithoutMachine: (link: Link) =>
+      db.batch([
+        db.prepare("DELETE FROM removed_links WHERE expires_at <= ?").bind(now()),
+        db
+          .prepare("INSERT OR REPLACE INTO removed_links (owner_id, environment_id, environment_public_key, unlinked_at, expires_at) VALUES (?, ?, ?, ?, ?)")
+          .bind(link.owner_id, link.environment_id, link.environment_public_key, now(), now() + REMOVED_LINK_MS),
+        db.prepare("DELETE FROM links WHERE owner_id = ? AND environment_id = ?").bind(link.owner_id, link.environment_id),
+        db.prepare("DELETE FROM github_subscriptions WHERE owner_id = ? AND environment_id = ?").bind(link.owner_id, link.environment_id),
+      ]),
+    // Removed links of this environment that haven't expired: one owner's, or every owner's.
+    removedLinks: async (environmentId: string, ownerId?: string) =>
+      (
+        await db
+          .prepare("SELECT owner_id, environment_id, environment_public_key, unlinked_at FROM removed_links WHERE environment_id = ?1 AND (?2 IS NULL OR owner_id = ?2) AND expires_at > ?3")
+          .bind(environmentId, ownerId ?? null, now())
+          .all<RemovedLink>()
+      ).results,
 
     allocation: ({ ownerId, environmentId }: Key) =>
       db.prepare("SELECT * FROM allocations WHERE owner_id = ? AND environment_id = ?").bind(ownerId, environmentId).first<Allocation>(),

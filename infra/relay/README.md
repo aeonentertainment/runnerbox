@@ -26,7 +26,7 @@ It doesn't proxy app traffic, read job history, or hold any credential for an en
 - [`src/tunnels.ts`](src/tunnels.ts): the Cloudflare API calls for tunnels and DNS records.
 - [`src/reaper.ts`](src/reaper.ts): the idle-tunnel sweep.
 - [`src/alerts.ts`](src/alerts.ts) and [`src/sealed.ts`](src/sealed.ts): the Slack routes, and the AES-GCM sealing of what they store.
-- [`src/clerkWebhook.ts`](src/clerkWebhook.ts), [`src/svixSignature.ts`](src/svixSignature.ts) and [`src/clerkObjects.ts`](src/clerkObjects.ts): Clerk's webhook, its Svix signature, and asking Clerk whether an organization or person is gone.
+- [`src/clerkWebhook.ts`](src/clerkWebhook.ts), [`src/svixSignature.ts`](src/svixSignature.ts) and [`src/clerkObjects.ts`](src/clerkObjects.ts): Clerk's webhook, its Svix signature, and asking Clerk whether an organization or person is gone. [`src/removedLink.ts`](src/removedLink.ts): the 410 a machine gets after its link was removed without it.
 - [`src/store.ts`](src/store.ts): every D1 query. [`migrations/`](migrations) holds the schema; keep a schema change and its migration together.
 - [`src/testing/`](src/testing): fakes for Clerk (sign-ins and the Backend API), Cloudflare and linked machines, and D1 on `node:sqlite` with the real migrations.
 
@@ -240,7 +240,7 @@ wrangler secret put CLERK_SECRET_KEY    # the production instance's sk_live_ key
 - Each person gets 120 lookups a minute, and the relay 300 every 10 seconds, under the 1,000 Clerk allows a production instance in that time. Past either, the same 503.
 - Connecting asks the machine for the member, the organization and the role, and the relay refuses an answer that grants more than that role allows. Health checks name the organization, which the machine is linked to.
 - Clients name an organization in the body of a link challenge, connect or removing a link, and as `?org=<id>` on status and the Slack routes.
-- An admin removes an organization's machine without the machine with `POST /v1/environments/{id}/unlink`. The relay sends the machine a signed `rbx-relay-unlinked+jwt` notice at `/api/connect/unlinked`, best effort, then frees the link, its subscriptions, tunnel, DNS record and slot.
+- An admin removes an organization's machine without the machine with `POST /v1/environments/{id}/unlink`. The relay frees the link, its subscriptions, tunnel, DNS record and slot, and keeps the machine's pinned key and the time for 90 days in `removed_links`. A request the machine signs for that link, to recovery, replace, notify or unlink, then gets 410 `{"error": "link_removed", "unlinkedAt": "…"}`, and the machine stops. A proof under any other key gets the usual 403, so the answer reveals nothing to anyone else. Linking the same owner and environment again deletes the record.
 - A member removed in Clerk is refused from their next request. Sessions they already hold last until they expire, up to an hour, unless Clerk's webhook is set up.
 
 With `CLERK_WEBHOOK_SECRET` too, Clerk's webhook at `/v1/clerk/webhook` sends each of an organization's machines a signed revoke when a member is removed or their role changes, and unlinks an organization's or person's machines and drops their Slack destination once Clerk's Backend API says they're deleted. [connect-setup.md](../../docs/connect-setup.md#clerks-webhook) has the endpoint and events.

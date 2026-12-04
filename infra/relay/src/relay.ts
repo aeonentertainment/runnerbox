@@ -34,6 +34,7 @@ import type { Memberships } from "./membership.ts";
 import { grantFits } from "./mintGrant.ts";
 import { ownerAccess } from "./ownerAccess.ts";
 import { type CleanupMode, sweepIdleTunnels } from "./reaper.ts";
+import { refuseIfRemoved } from "./removedLink.ts";
 import type { Link, RelayStore } from "./store.ts";
 import type { TunnelProvider } from "./tunnels.ts";
 import type { WebAppConfig } from "./webApp.ts";
@@ -95,7 +96,7 @@ const decodeRecoveryProof = Schema.decodeUnknownSync(RecoveryProofPayload);
 const decodeSigned = Schema.decodeUnknownSync(SignedRequest);
 const decodeConnect = Schema.decodeUnknownSync(ConnectRequest);
 const decodeRemoveLink = Schema.decodeUnknownSync(RemoveLinkRequest);
-// A push the relay makes on its own, a revoke or an unlink notice, waits less than a client's request.
+// A revoke the relay pushes on its own waits less than a client's request.
 const PUSH_TIMEOUT_MS = 5_000;
 const decodeChallengeRequest = Schema.decodeUnknownSync(LinkChallengeRequest);
 const decodeOrgOwner = Schema.decodeUnknownSync(OrgOwner);
@@ -350,7 +351,12 @@ export function createRelay(deps: RelayDeps) {
         await releaseAllocation(key);
         removed++;
       }
-      if (removed === 0) throw new Refusal(403, "unlink_proof_invalid");
+      // A machine whose link was removed without it, unlinking after it heard so, is told again:
+      // there's nothing left to remove, and the record stays for its other calls.
+      if (removed === 0) {
+        await refuseIfRemoved({ store, issuer, now }, { proof, typ: CONNECT_TYP.unlinkProof, claimed });
+        throw new Refusal(403, "unlink_proof_invalid");
+      }
       return json({ ok: true });
     },
 
@@ -508,6 +514,7 @@ export function createRelay(deps: RelayDeps) {
     const verified = link
       ? await verifyJwt({ publicKey: link.environment_public_key, token: proof, typ, issuer: environmentAudience(claimed.environmentId), audience: issuer, now: now() }).catch(() => null)
       : null;
+    if (!verified) await refuseIfRemoved({ store, issuer, now }, { proof, typ, claimed, ownerId: key.ownerId });
     if (!link || !verified || claimed.sub !== claimed.environmentId || !boundedLifetime(claimed, now())) throw new Refusal(403, "recovery_proof_invalid");
     if (!(await store.consumeOnce(`recovery:${claimed.environmentId}:${claimed.jti}`, claimed.exp * 1000))) throw new Refusal(400, "replayed");
     const { localHttpHost, localHttpPort } = claimed.origin;
@@ -536,28 +543,16 @@ export function createRelay(deps: RelayDeps) {
     return provisioned;
   }
 
-  // Tears down an allocation's tunnel only after claiming its current generation.
-  // Unlinks a machine without it asking. It's told first, while its tunnel is still up, so it can
-  // stop its connector and end its Connect sessions; a machine that's off finds out from its next
-  // call to the relay. Then the link, its subscriptions and its slot go, and its tunnel and DNS
-  // record are released.
+  // Unlinks a machine without it asking: the link, its subscriptions and its slot go, and its tunnel
+  // and DNS record are released. The removed link's key is kept, so the machine's next signed call
+  // is answered 410 link_removed (see removedLink.ts); its connector loses the deleted tunnel
+  // meanwhile, and asking for a new one is such a call.
   async function removeLink(link: Link) {
-    const key = { ownerId: link.owner_id, environmentId: link.environment_id };
-    const notice = await sign(CONNECT_TYP.unlinked, {
-      iss: issuer,
-      aud: environmentAudience(link.environment_id),
-      sub: link.environment_id,
-      jti: crypto.randomUUID(),
-      iat: seconds(),
-      exp: seconds() + 60,
-      environmentId: link.environment_id,
-      owner: { kind: link.owner_kind, id: link.owner_id },
-    });
-    await askEnvironment(link, "/api/connect/unlinked", notice, PUSH_TIMEOUT_MS).catch(() => undefined);
-    await store.deleteLink(key);
-    await releaseAllocation(key);
+    await store.deleteLinkWithoutMachine(link);
+    await releaseAllocation({ ownerId: link.owner_id, environmentId: link.environment_id });
   }
 
+  // Tears down an allocation's tunnel only after claiming its current generation.
   async function releaseAllocation(key: { ownerId: string; environmentId: string }) {
     const allocation = await store.allocation(key);
     if (!allocation || !(await store.claimForTeardown(key, allocation.generation))) return false;
@@ -575,7 +570,7 @@ export function createRelay(deps: RelayDeps) {
         try {
           return await handle(request, match);
         } catch (error) {
-          if (error instanceof Refusal) return json({ error: error.message }, error.status);
+          if (error instanceof Refusal) return json(error.body, error.status);
           if (error instanceof Error && error.name === "SchemaError") return json({ error: "invalid_request" }, 400);
           console.error("relay error", error instanceof Error ? error.name : "unknown");
           return json({ error: "internal_error" }, 500);

@@ -74,9 +74,9 @@ test("an organization deleted in Clerk loses its machines, their tunnels and its
   for (const environmentId of ["env-a", "env-b"]) {
     assert.equal(await store.link({ ownerId: ORG, environmentId }), null);
     assert.equal(await store.allocation({ ownerId: ORG, environmentId }), null);
+    assert.equal((await store.removedLinks(environmentId, ORG)).length, 1, "kept so the machine can be told");
   }
   assert.equal(tunnels.calls.filter((each) => each.startsWith("release")).length, 2);
-  assert.deepEqual(machines.pushes.map((each) => [each.path, each.claims.sub, each.claims.owner]).toSorted(), [["/api/connect/unlinked", "env-a", org], ["/api/connect/unlinked", "env-b", org]]);
   assert.equal(await store.slackDestination(ORG), null);
   assert.ok(await store.slackDestination("user_alice"), "a member's own destination stays");
   assert.ok(await store.link({ ownerId: "user_alice", environmentId: "env-own" }), "and their own machine");

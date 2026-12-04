@@ -199,7 +199,7 @@ A machine can belong to a Clerk organization instead of one person. An admin of 
 
 The relay reads membership from Clerk's Backend API on every request that needs it, never from a token's claims, and keeps no copy. Removing someone from the organization in Clerk refuses their next request. Sessions they opened before that last until they expire, up to an hour, unless the relay takes [Clerk's webhook](#clerks-webhook), which tells the organization's machines to end them.
 
-An admin can remove one of the organization's machines without the machine, for one whose admin left or that's gone: `POST /v1/environments/{id}/unlink` with `{"owner": {"kind": "org", "id": "<org id>"}}`. The relay tells the machine, if it answers, then frees the link, its tunnel, its DNS record and its slot. A person removes their own machine the same way, without `owner`.
+An admin can remove one of the organization's machines without the machine, for one whose admin left or that's gone: `POST /v1/environments/{id}/unlink` with `{"owner": {"kind": "org", "id": "<org id>"}}`. The relay frees the link, its tunnel, its DNS record and its slot. The machine finds out on its next call to the relay, at the latest when its connector loses the deleted tunnel and it asks for a new one: the relay answers 410 `link_removed`, and a `serve` that knows this answer stops Connect and tells its owner. The relay remembers a removed link for 90 days; a machine off for longer just sees its calls refused. A person removes their own machine the same way, without `owner`. Clerk deleting an organization or a person through the [webhook](#clerks-webhook) removes their machines the same way.
 
 ### Turn on Organizations, keeping personal accounts
 

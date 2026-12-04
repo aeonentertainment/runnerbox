@@ -6,7 +6,7 @@ import { decodeJwt } from "jose";
 // that knows owners does: it checks the relay's signature and signs back whom it minted for, the
 // role and that role's scopes. `seen` holds each request's claims; `grant` lets a test change what a
 // machine says it granted, as a machine with another table or a forged answer would. `pushes` holds
-// the revokes and unlink notices it accepted, and a machine in `offline` answers nothing.
+// the revokes it accepted, and a machine in `offline` answers nothing.
 
 type Grant = { memberId?: string; owner?: unknown; role?: ConnectRole; scopes?: string[] };
 const SCOPES: Record<ConnectRole, string[]> = { member: ["history:read", "runners:read"], admin: ["history:read", "runners:read", "reviews:configure"] };
@@ -19,20 +19,19 @@ export function fakeMachines(relay: { issuer: string; publicKey: string }) {
   const pushes: Array<{ path: string; claims: Record<string, unknown> }> = [];
   const offline = new Set<string>();
 
-  // A revoke or an unlink notice the relay sends on its own: checked like a mint request, then
-  // recorded. A revoke ends one session here, as if the member held one.
-  const pushed = async (path: string, proof: string, environmentId: string) => {
-    const typ = path.endsWith("/revoke") ? CONNECT_TYP.revoke : CONNECT_TYP.unlinked;
-    const claims = await verifyJwt({ publicKey: relay.publicKey, token: proof, typ, issuer: relay.issuer, audience: environmentAudience(environmentId), now: Date.now() }).catch(() => null);
+  // A revoke the relay sends on its own: checked like a mint request, then recorded. It ends one
+  // session here, as if the member held one.
+  const revoke = async (path: string, proof: string, environmentId: string) => {
+    const claims = await verifyJwt({ publicKey: relay.publicKey, token: proof, typ: CONNECT_TYP.revoke, issuer: relay.issuer, audience: environmentAudience(environmentId), now: Date.now() }).catch(() => null);
     if (!claims) return new Response(null, { status: 401 });
     pushes.push({ path, claims });
-    return Response.json(typ === CONNECT_TYP.revoke ? { revoked: 1 } : { ok: true });
+    return Response.json({ revoked: 1 });
   };
 
   const answer = async (path: string, proof: string) => {
     const environmentId = String(decodeJwt(proof).environmentId);
     if (offline.has(environmentId)) throw new TypeError("fetch failed");
-    if (path === "/api/connect/revoke" || path === "/api/connect/unlinked") return keys.has(environmentId) ? pushed(path, proof, environmentId) : new Response(null, { status: 401 });
+    if (path === "/api/connect/revoke") return keys.has(environmentId) ? revoke(path, proof, environmentId) : new Response(null, { status: 401 });
     const key = keys.get(environmentId);
     const mint = path.endsWith("/mint");
     const claims = key

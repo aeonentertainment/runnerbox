@@ -97,7 +97,7 @@ test("Clerk's webhook ends a removed member's sessions on the machine, and leave
   assert.deepEqual([await bob.live(), await alice.live()], [false, true]);
 });
 
-// Last: it removes the link. This server doesn't take the unlink notice yet, which doesn't stop it.
+// Last: it removes the link.
 test("an admin removes the organization's machine from the relay without it", async () => {
   const relay = relayClient(relayHttp.url);
   const id = await environmentId();

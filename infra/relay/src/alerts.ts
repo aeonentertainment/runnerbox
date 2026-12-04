@@ -3,6 +3,7 @@ import { CONNECT_TYP, type ConnectRole, environmentAudience, NotifyProofPayload,
 import * as Schema from "effect/Schema";
 import { decodeJwt } from "jose";
 import { json, Refusal } from "./http.ts";
+import { refuseIfRemoved } from "./removedLink.ts";
 import { seal, unseal } from "./sealed.ts";
 import type { createStore } from "./store.ts";
 
@@ -195,6 +196,7 @@ export function alertRoutes(deps: Deps): Record<string, (request: Request) => Pr
       const verified = link
         ? await verifyJwt({ publicKey: link.environment_public_key, token: proof, typ: CONNECT_TYP.notify, issuer: environmentAudience(claimed.environmentId), audience: issuer, now: now() }).catch(() => null)
         : null;
+      if (!verified) await refuseIfRemoved({ store, issuer, now }, { proof, typ: CONNECT_TYP.notify, claimed, ownerId: claimed.cloudUserId });
       if (!link || !verified || claimed.sub !== claimed.environmentId || !boundedLifetime(claimed, now())) throw new Refusal(403, "notify_proof_invalid");
       if (!(await store.consumeOnce(`notify:${claimed.environmentId}:${claimed.jti}`, claimed.exp * 1000))) throw new Refusal(400, "replayed");
       // The link's owner, a person or an organization; see NotifyProofPayload.
