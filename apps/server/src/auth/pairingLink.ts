@@ -19,8 +19,9 @@ const origin = (flag: string, value: string) => {
   return checked.origin;
 };
 
-// Checks both flags before a code is spent, and gives what builds the link from one. `address` is
-// where the browser reaches this server; `app` is where the hosted web app is served.
+// Checks both flags before a code is spent, and gives the app's checked origin with what builds the
+// link from a code. `address` is where the browser reaches this server; `app` is where the hosted
+// web app is served.
 export function pairingLinkFor(input: { readonly address: string | undefined; readonly app: string | undefined }) {
   const { address, app } = input;
   if (address === undefined && app === undefined) return undefined;
@@ -28,5 +29,5 @@ export function pairingLinkFor(input: { readonly address: string | undefined; re
   if (app === undefined) throw new Error("--address goes into a link to the hosted web app, so it needs --app with the app's URL.");
   const server = origin("--address", address);
   const page = origin("--app", app);
-  return (code: string) => pairingLink(page, { address: server, code });
+  return { app: page, link: (code: string) => pairingLink(page, { address: server, code }) };
 }

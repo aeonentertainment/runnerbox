@@ -21,7 +21,10 @@ test("each flag must be an origin the page accepts, and neither works alone", ()
   for (const [address, app, message] of refused) assert.throws(() => pairingLinkFor({ address, app }), message, `${address} ${app}`);
 });
 
-test("the link the command prints is one the page reads back as the server and the code", () => {
-  const link = pairingLinkFor({ address: "https://example.com/", app: "https://app.example.com/" })?.("ABCDE-FGHJK");
-  assert.deepEqual(readPairingLink(link ?? "", "/"), { address: "https://example.com", code: "ABCDE-FGHJK" });
+test("the link the command prints is one the page reads back as the server and the code, on the app it names", () => {
+  const made = pairingLinkFor({ address: "https://example.com/", app: "https://APP.example.com/" });
+  const link = made?.link("ABCDE-FGHJK") ?? "";
+  assert.deepEqual(readPairingLink(link, "/"), { address: "https://example.com", code: "ABCDE-FGHJK" });
+  assert.equal(made?.app, "https://app.example.com");
+  assert.ok(link.startsWith(`${made?.app}/pair#`));
 });
