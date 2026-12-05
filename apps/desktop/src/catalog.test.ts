@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, rmdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -64,6 +64,31 @@ test("a save replaces an unreadable entry with its ID, and entries that aren't o
     await catalog.save(environment("rbx_secret"));
     assert.deepEqual(JSON.parse(await readFile(join(directory, "environments.json"), "utf8")), [...notObjects, { ...environment("sealed:rbx_secret"), encrypted: true }]);
     assert.deepEqual((await catalog.list()).map((saved) => saved.token), ["rbx_secret"]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("changes land in the order they were made: a save still writing when a forget comes doesn't bring the entry back, and a failed one doesn't stop the next", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "runnerbox-catalog-"));
+  try {
+    const catalog = createCatalog(directory, { available: () => true, encrypt: (text) => `sealed:${text}`, decrypt: (text) => text.replace(/^sealed:/, "") });
+    const later = { ...environment(null), environmentId: "env-later", routes: [{ kind: "future", via: "example" }], encrypted: false };
+    await writeFile(join(directory, "environments.json"), JSON.stringify([later]));
+    // Not awaited one by one, as when the app saves an environment and the person forgets it at once.
+    for (let round = 0; round < 20; round++) {
+      const saving = catalog.save(environment("rbx_secret"));
+      const forgetting = catalog.remove("env-paired");
+      await Promise.all([saving, forgetting]);
+      assert.deepEqual(JSON.parse(await readFile(join(directory, "environments.json"), "utf8")), [later], `round ${round}`);
+    }
+    // A write that fails, here because a directory sits where the temporary file goes.
+    await mkdir(join(directory, "environments.json.tmp"));
+    await assert.rejects(catalog.save(environment("rbx_secret")), { code: "EISDIR" });
+    await rmdir(join(directory, "environments.json.tmp"));
+    await catalog.save(environment(null));
+    assert.deepEqual((await catalog.list()).map((saved) => saved.environmentId), ["env-connect"]);
+    assert.deepEqual(JSON.parse(await readFile(join(directory, "environments.json"), "utf8"))[0], later, "the later build's entry is still carried through");
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
