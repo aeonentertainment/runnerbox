@@ -1,19 +1,28 @@
 # Hosting the web app
 
-The hosted web app is the same UI as the desktop app, served from a hostname of your own, such as `app.example.com`. A person signs in with Clerk in the page, the page asks the relay for their linked machines, and it connects to each one through its tunnel with a Connect session. A member's session reads; an organization admin's, or a person's on their own link, can also change review settings and memory within the bounds the machine's owner set, and nothing else. It keeps no server token, key or machine list in the browser's storage.
+The hosted web app is the same UI as the desktop app, served from a hostname of your own, such as `app.example.com`. A deploy is one of two kinds:
+
+- **Pairing only**, the smaller: no relay and no Clerk. A person pairs each machine by its address and a code from `runnerbox pair`, with no account. The page keeps each pairing in the browser's IndexedDB, its token bound to a key no script can read out.
+- **With a relay**: the page also signs a person in with Clerk, asks the relay for their linked machines, and connects to each one through its tunnel with a Connect session. A member's session reads; an organization admin's, or a person's on their own link, can also change review settings and memory within the bounds the machine's owner set, and nothing else. Connect routes, keys and sessions stay in the page's memory.
 
 Nothing in this repo deploys it. Nightly and stable releases carry the bundle as `runnerbox-web.tar.gz` with its `.sha256` and, once the repository signs releases, its `.sig`; these are the steps to host it on Cloudflare (Workers static assets, no Worker code), in order. Every value that looks like `example.com`, `example.net` or `<...>` is a placeholder for your own.
 
-The page can't sign anyone in yet: the sign-in shell, Clerk in the page, comes in a later release. Until then a deploy shows the app signed out, which is enough to check the hosting and headers.
+With a relay, the page can't sign anyone in yet: the sign-in shell, Clerk in the page, comes in a later release. Until then such a deploy shows the app signed out, which is enough to check the hosting and headers.
 
 ## What you need
 
-- A relay deployed as [connect-setup.md](connect-setup.md) describes, on `relay.example.com`, with tunnels under `example.net`.
-- Its Clerk production instance, with its Frontend API on `clerk.example.com`.
-- A hostname for the app on the same domain as the Clerk instance, such as `app.example.com`, in a zone in the relay's Cloudflare account. Use it for nothing else.
+- A hostname for the app, such as `app.example.com`, in a zone in your Cloudflare account. Use it for nothing else.
 - A checkout of this repository at the release you deploy, Node 22.19 or newer, pnpm and GitHub's `gh`. `wrangler` below means `pnpm dlx wrangler@<version>`, as in [the relay README](../infra/relay/README.md#tools).
 
-## 1. A Clerk JWT template for the relay
+With a relay (`--relay` in step 5), also:
+
+- A relay deployed as [connect-setup.md](connect-setup.md) describes, on `relay.example.com`, with tunnels under `example.net`.
+- Its Clerk production instance, with its Frontend API on `clerk.example.com`.
+- The app's hostname on the same domain as the Clerk instance, in a zone in the relay's Cloudflare account.
+
+Steps 1 to 3 are for a site with a relay. A pairing-only site starts at step 4.
+
+## 1. A Clerk JWT template for the relay (with a relay only)
 
 In the Clerk dashboard, under JWT templates, create a template. Its claims name the relay's issuer as the audience, exactly as `RELAY_ISSUER` has it, with no trailing slash:
 
@@ -23,7 +32,7 @@ In the Clerk dashboard, under JWT templates, create a template. Its claims name 
 
 Keep the default lifetime of 60 seconds. The relay refuses a browser token that lasts more than 5 minutes. Note the template's name for the next step.
 
-## 2. Turn the web app on at the relay
+## 2. Turn the web app on at the relay (with a relay only)
 
 In `infra/relay/wrangler.toml`, set the three values under `[vars]` and deploy the relay again ([the relay README](../infra/relay/README.md#hosted-web-app-optional) explains each):
 
@@ -40,7 +49,7 @@ curl -s https://relay.example.com/v1/config     # now names clerkPublishableKey 
 
 Without all three, the relay accepts no browser sign-in.
 
-## 3. Clerk's allowed origins
+## 3. Clerk's allowed origins (with a relay only)
 
 A production instance accepts requests from pages on its own domain and its subdomains, so `app.example.com` beside `clerk.example.com` needs nothing more. On another domain, the instance must list the app's origin in `allowed_origins`, through Clerk's Backend API (`PATCH /v1/instance` with `{"allowed_origins": ["https://app.example.com"]}`, signed with the instance's secret key). That list replaces any earlier one, so include every origin it already allows. Prefer the same domain: Clerk's session cookie lives on the instance's domain.
 
@@ -59,11 +68,10 @@ The archive, its `.sha256` and its `.sig` land in `infra/web`, which ignores the
 ## 5. Prepare the site
 
 ```bash
-node src/prepare.ts --artifact runnerbox-web.tar.gz --version <version> \
-  --relay https://relay.example.com --out site
+node src/prepare.ts --artifact runnerbox-web.tar.gz --version <version> --out site
 ```
 
-Leave out `--relay` for an app that only pairs by address, with no Connect sign-in.
+That prepares a pairing-only site, and says so. With a relay, add `--relay https://relay.example.com`.
 
 `<version>` is the tag without its `v`. Before unpacking anything, it checks the archive against its sha256, and the signature against `release-keys.json` in this checkout, for that version. So the checkout must be at the release's tag. A release's signature covers this one file, so `runnerbox.js.sig` can't stand in for it. Any signed release passes, an older one included: nothing stops an old release going out again, so check `<version>` is the one you mean. It then reads every entry itself, without `tar`, and refuses the archive if any entry is:
 
@@ -100,9 +108,10 @@ To update, download the next release, prepare it into a new directory (or delete
 
 ```bash
 curl -sI https://app.example.com/ | grep -i -e content-security-policy -e x-content-type-options -e referrer-policy
-curl -si https://app.example.com/config.json    # application/json, {"relayUrl":"https://relay.example.com"}, Cache-Control: no-cache
+curl -si https://app.example.com/config.json    # application/json, Cache-Control: no-cache, and {} (or {"relayUrl":"https://relay.example.com"} with a relay)
 curl -s https://app.example.com/_headers | head -c 60   # the app's index.html, never the headers file
 curl -s https://app.example.com/settings | head -c 60   # the app's index.html
+# With a relay only:
 curl -si -X OPTIONS https://relay.example.com/v1/environments \
   -H 'Origin: https://app.example.com' -H 'Access-Control-Request-Method: GET' \
   -H 'Access-Control-Request-Headers: authorization' | grep -i access-control-allow-origin
@@ -110,7 +119,8 @@ curl -si -X OPTIONS https://relay.example.com/v1/environments \
 
 In a browser, with the developer tools open:
 
-- **Signed out:** the app loads with no environments, Settings, Environments shows Runnerbox Connect signed out, and the console shows no Content Security Policy violation.
+- **Pairing only:** the app loads with no environments, Settings, Environments has no Runnerbox Connect, and the console shows no Content Security Policy violation.
+- **With a relay, signed out:** the app loads with no environments, Settings, Environments shows Runnerbox Connect signed out, and the console shows no Content Security Policy violation.
 - **Signed in, no machines** (once the sign-in shell ships): signing in lists no environments and offers nothing to pair; machines are linked with `runnerbox link` on each machine.
 - **Signed in, with machines:** each linked machine is listed and connects through its tunnel. Its pages show history and runners, with no composer, triage, access or update controls, which Connect never grants. On an admin's session, Settings, Reviews can be changed for repositories in the GitHub accounts the machine's owner approved, unless the machine was linked with `--members-only`; on a member's it's read-only. Signing out empties the list.
 

@@ -21,10 +21,12 @@ const whileSignedIn = <A>(ask: (connect: NonNullable<typeof runtime.connect>, re
   });
 
 // The environments linked to the signed-in account: their own and their organizations'. Where the
-// platform follows this list, a route it no longer holds is forgotten as it's read.
+// platform follows this list, a route it no longer holds is forgotten as it's read. A forget that
+// fails, as when another tab of the hosted app forgot the environment first, doesn't fail the list:
+// the environment is off this tab's list by then.
 export const linkedEnvironmentsAtom = whileSignedIn(async (connect, relayUrl) => {
   const listed = await connect.environments();
-  if (relayUrl !== null) await runtime.forgetUnlisted(listed, relayUrl);
+  if (relayUrl !== null) await runtime.forgetUnlisted(listed, relayUrl).catch(() => undefined);
   return listed;
 });
 
