@@ -55,8 +55,12 @@ export function createClientRuntime(platform: ClientPlatform) {
   const store = createStore<ClientState>(() => ({ loaded: false, environments: [], connections: {} }));
   const loops = new Map<string, Fiber.Fiber<unknown, unknown>>();
 
+  // A loop can outlive its environment by a step, as when another tab forgot it, so a forgotten
+  // one never gets a connection back.
   const setConnection = (environmentId: string, state: ConnectionState) =>
-    store.setState((current) => ({ connections: { ...current.connections, [environmentId]: state } }));
+    store.setState((current) =>
+      current.environments.some((saved) => saved.environmentId === environmentId) ? { connections: { ...current.connections, [environmentId]: state } } : current,
+    );
   const lastScopes = (environmentId: string): HeldScopes => {
     const scopes = store.getState().connections[environmentId]?.scopes;
     return scopes === undefined ? {} : { scopes };
@@ -102,17 +106,18 @@ export function createClientRuntime(platform: ClientPlatform) {
 
   // Pins the key an environment's server proved, on the environment as it is now: proving it took a
   // round trip, during which it may have been changed, forgotten or paired again. A forgotten one
-  // stays so, and a pin is never replaced. Gives the environment's pin as it now stands, which the
-  // caller goes by rather than its own proof. A new pin is kept in memory even if saving fails, as
-  // it is without a keychain, and the next start pins it again.
+  // stays so, and a pin is never replaced. Gives the environment's pin as it now stands, or nothing
+  // once it's gone, which the caller goes by rather than its own proof. A new pin is kept in memory
+  // even if saving fails, as it is without a keychain, and the next start pins it again; a catalog
+  // that refuses it because the environment was forgotten elsewhere has dropped it here already.
   const pin = (environmentId: string, serverPublicKey: string) =>
     Effect.promise(async (): Promise<string | undefined> => {
-      const current = store.getState().environments.find((saved) => saved.environmentId === environmentId);
-      if (current === undefined || current.serverPublicKey !== undefined) return current?.serverPublicKey;
-      const pinned = { ...current, serverPublicKey };
-      await platform.catalog.save(pinned).catch(() => undefined);
-      store.setState((state) => ({ environments: state.environments.map((saved) => (saved.environmentId === environmentId ? { ...saved, serverPublicKey } : saved)) }));
-      return serverPublicKey;
+      const current = () => store.getState().environments.find((saved) => saved.environmentId === environmentId);
+      const before = current();
+      if (before === undefined || before.serverPublicKey !== undefined) return before?.serverPublicKey;
+      await platform.catalog.save({ ...before, serverPublicKey }).catch(() => undefined);
+      store.setState((state) => ({ environments: state.environments.map((saved) => (saved.environmentId === environmentId && saved.serverPublicKey === undefined ? { ...saved, serverPublicKey } : saved)) }));
+      return current()?.serverPublicKey;
     });
 
   // Walks the routes in order and keeps the first that connects. A route that fails for good, such
@@ -139,9 +144,9 @@ export function createClientRuntime(platform: ClientPlatform) {
               const { token, prove, scopes: paired } = yield* authenticate;
               const { client, closed, scopes } = yield* openSession(baseUrl, token, prove);
               // The server accepted the session, so the key it proved is this environment's, unless
-              // the environment was pinned to another meanwhile, as by pairing it again.
+              // the environment was pinned to another meanwhile, as by pairing it again, or forgotten.
               const pinned = environment.serverPublicKey ?? (yield* pin(environment.environmentId, publicKey));
-              if (pinned !== undefined && pinned !== publicKey) return yield* new ConnectionError({ reason: "server_unproven" });
+              if (pinned !== publicKey) return yield* new ConnectionError({ reason: "server_unproven" });
               setConnection(environment.environmentId, { status: "connected", client, since: Date.now(), route, baseUrl, scopes: scopes ?? paired });
               yield* closed;
             }),
@@ -330,13 +335,15 @@ export function createClientRuntime(platform: ClientPlatform) {
         route.relayUrl !== relayUrl ||
         (route.owner !== undefined && listed.organizationsUnavailable) ||
         listed.environments.some((linked) => linked.environmentId === environmentId && isConnectRouteThrough(route, linkOrganization(linked)));
-      const changes = store.getState().environments.flatMap((environment) => {
-        const routes = environment.routes.filter((route) => stillListed(environment.environmentId, route));
-        if (routes.length === environment.routes.length) return [];
-        return [() => (routes.length === 0 ? remove(environment.environmentId) : save({ ...environment, routes }))];
-      });
       const failed: unknown[] = [];
-      for (const change of changes) await change().catch((error: unknown) => void failed.push(error));
+      for (const { environmentId } of store.getState().environments) {
+        // As it is now: an earlier change's save took a while, during which it may have changed.
+        const environment = store.getState().environments.find((saved) => saved.environmentId === environmentId);
+        if (environment === undefined) continue;
+        const routes = environment.routes.filter((route) => stillListed(environmentId, route));
+        if (routes.length === environment.routes.length) continue;
+        await (routes.length === 0 ? remove(environmentId) : save({ ...environment, routes })).catch((error: unknown) => void failed.push(error));
+      }
       if (failed.length > 0) throw failed[0];
     },
 
