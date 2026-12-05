@@ -51,7 +51,7 @@ export const PULLS_FRESH_MS = 20_000;
 type Looked = { readonly at: number; readonly repos: string; readonly pulls: ReadonlyArray<ListedPull>; readonly problem: string | null; readonly partial: ReadonlyArray<string> };
 
 export type May = { readonly configure: boolean; readonly review: boolean };
-type Caller = Pick<Session, "proofKeyThumbprint">;
+type Caller = Pick<Session, "proofKeyThumbprint" | "keyFrom">;
 
 // GitHub account names are case-insensitive.
 const inAccounts = (accounts: ReadonlyArray<string>, repo: string) => {

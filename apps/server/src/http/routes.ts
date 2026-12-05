@@ -10,6 +10,7 @@ import * as CloudLink from "../cloud/CloudLink.ts";
 import * as EnvironmentIdentity from "../environment/EnvironmentIdentity.ts";
 import * as ReviewBot from "../github/ReviewBot.ts";
 import { bearerToken } from "./bearer.ts";
+import { webPageOrigin } from "./webPageOrigin.ts";
 import { dpopThumbprint } from "./dpop.ts";
 
 const noStore = { "cache-control": "no-store" };
@@ -23,27 +24,33 @@ const descriptor = HttpRouter.add(
   Effect.gen(function* () {
     const { descriptor, proveTo } = yield* EnvironmentIdentity.EnvironmentIdentity;
     const nonce = Option.getOrUndefined(HttpServerRequest.toURL(yield* HttpServerRequest.HttpServerRequest))?.searchParams.get("nonce");
-    if (nonce === undefined || nonce === null) return HttpServerResponse.jsonUnsafe(descriptor, { headers: noStore });
+    const answer = { ...descriptor, pairsKeyBound: true };
+    if (nonce === undefined || nonce === null) return HttpServerResponse.jsonUnsafe(answer, { headers: noStore });
     if (!SERVER_PROOF_NONCE.test(nonce)) return fail(400, "invalid_nonce");
-    return HttpServerResponse.jsonUnsafe({ ...descriptor, proof: proveTo(nonce) }, { headers: noStore });
+    return HttpServerResponse.jsonUnsafe({ ...answer, proof: proveTo(nonce) }, { headers: noStore });
   }),
 );
 
 // Trades a one-time pairing code for a client session token. Through the tunnel, only a code
-// bound to the requester's key is accepted.
+// bound to the requester's key is accepted. A request with a DPoP proof gets a session bound to
+// that key. A web page must send one, so none ever holds a bearer token, whatever address reached
+// this listener; the CLI, the desktop app and a page served from this machine pair as before.
 const pair = (entry: AuthStore.Entry) => HttpRouter.add(
   "POST",
   "/api/auth/pair",
   Effect.gen(function* () {
     const store = yield* AuthStore.AuthStore;
     const { descriptor } = yield* EnvironmentIdentity.EnvironmentIdentity;
+    const request = yield* HttpServerRequest.HttpServerRequest;
     const input = yield* HttpServerRequest.schemaBodyJson(PairRequest);
-    // A Connect credential is bound to the client's key; the proof shows the client holds it.
-    const proofKeyThumbprint = yield* dpopThumbprint(yield* HttpServerRequest.HttpServerRequest);
+    const proofKeyThumbprint = yield* dpopThumbprint(request);
     if (proofKeyThumbprint === "invalid") return fail(401, "invalid_proof");
-    const { token, session } = yield* store.pair({ ...input, proofKeyThumbprint, keyBoundOnly: entry === "tunnel" });
+    const origin = webPageOrigin(request.headers.origin);
+    // Before the code is looked at, so a refused request leaves it unspent.
+    if (origin !== undefined && proofKeyThumbprint === undefined) return fail(400, "proof_required");
+    const { token, session } = yield* store.pair({ ...input, proofKeyThumbprint, origin, keyBoundOnly: entry === "tunnel" });
     return HttpServerResponse.jsonUnsafe(
-      { environmentId: descriptor.environmentId, token, scopes: session.scopes },
+      { environmentId: descriptor.environmentId, token, scopes: session.scopes, proofBound: session.proofKeyThumbprint !== undefined },
       { headers: noStore },
     );
   }).pipe(
@@ -70,7 +77,7 @@ const wsTicket = (entry: AuthStore.Entry) => HttpRouter.add(
     const session = token === undefined ? undefined : yield* store.authenticate(token, "client", proofKeyThumbprint);
     if (!session) return fail(401, "invalid_credential");
     // Through the tunnel, only sessions bought with a Connect credential the current link admits work.
-    if (entry === "tunnel" && (session.proofKeyThumbprint === undefined || !(yield* cloud.admits(session)))) return fail(401, "invalid_credential");
+    if (entry === "tunnel" && (!AuthStore.viaConnect(session) || !(yield* cloud.admits(session)))) return fail(401, "invalid_credential");
     // With the scopes it holds, so the client shows only what this session may do.
     return HttpServerResponse.jsonUnsafe({ ...(yield* store.issueTicket(session, entry)), scopes: session.scopes }, { headers: noStore });
   }),

@@ -25,12 +25,12 @@ const isAuthScope = Schema.is(AuthScope);
 // A scope this build doesn't know grants nothing here, so it's dropped rather than failing the
 // whole read: a newer server's answer, or a file it wrote, still reads on an older build.
 export const knownScopes = (scopes: ReadonlyArray<string>): ReadonlyArray<AuthScope> => scopes.filter(isAuthScope);
-// What a client session holds, read from the scopes it was paired with: one paired by address or
-// SSH with `access:write` also holds every scope added since. A key-bound (Connect) session gets
+// What a client session holds, read from the scopes it was paired with: one paired with a code,
+// by address or SSH, with `access:write` also holds every scope added since. A Connect session gets
 // nothing extra. The server grants by this, and a client reads a server too old to say by it.
-export const heldScopes = (paired: ReadonlyArray<string>, keyBound: boolean): ReadonlyArray<AuthScope> => {
+export const heldScopes = (paired: ReadonlyArray<string>, viaConnect: boolean): ReadonlyArray<AuthScope> => {
   const scopes = knownScopes(paired);
-  return !keyBound && scopes.includes("access:write") ? [...scopes, ...WIDENED_BY_ACCESS_WRITE.filter((scope) => !scopes.includes(scope))] : scopes;
+  return !viaConnect && scopes.includes("access:write") ? [...scopes, ...WIDENED_BY_ACCESS_WRITE.filter((scope) => !scopes.includes(scope))] : scopes;
 };
 // Every scope list read from the wire or from a client's file reads through this.
 export const AuthScopes = Schema.Array(ScopeName)
@@ -60,12 +60,19 @@ export const PairResponse = Schema.Struct({
   environmentId: Schema.String,
   token: Schema.String,
   scopes: AuthScopes,
+  // True when the session is bound to the key that signed the request's DPoP proof, so the token
+  // works only with a proof from that key. Older servers never bind a code-paired session.
+  proofBound: Schema.optional(Schema.Boolean),
 });
 export type PairResponse = typeof PairResponse.Type;
 
 // `scopes` is what the session holds now, widening included, so a client shows what the server
 // will allow. Older servers don't send it.
 export const WsTicketResponse = Schema.Struct({ ticket: Schema.String, expiresAt: Schema.String, scopes: Schema.optional(AuthScopes) });
+
+// The longest a real origin can be: `https://`, a 253-character host and `:65535`, with room to
+// spare. A longer one is shown as `unknown`, never cut, since a cut could hide the real host.
+export const ORIGIN_MAX_LENGTH = 270;
 
 // A session as the access list shows it. Never carries the token, which only the pairing
 // response returns.
@@ -77,6 +84,10 @@ export const SessionSummary = Schema.Struct({
   createdAt: Schema.String,
   lastSeenAt: Schema.NullOr(Schema.String),
   current: Schema.Boolean,
+  // The web page a browser paired this session from, as its Origin named it: scheme, host and port,
+  // in full, or `unknown`. Caller-supplied, so shown only as text. Absent for the desktop app, the
+  // CLI and older servers.
+  origin: Schema.optional(Schema.String.check(Schema.isMaxLength(ORIGIN_MAX_LENGTH))),
 });
 export type SessionSummary = typeof SessionSummary.Type;
 

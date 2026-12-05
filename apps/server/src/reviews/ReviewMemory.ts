@@ -21,7 +21,7 @@ const decodeFile = Schema.decodeUnknownEffect(Schema.fromJsonString(MemoryFile))
 const NONE: MemoryFile = { v: 1, repos: {} };
 // GitHub's longest owner (39) and repository (100) names, with the slash.
 const MAX_REPO_NAME = 140;
-type Caller = Pick<Session, "proofKeyThumbprint">;
+type Caller = Pick<Session, "proofKeyThumbprint" | "keyFrom">;
 
 export class ReviewMemory extends Context.Service<
   ReviewMemory,
