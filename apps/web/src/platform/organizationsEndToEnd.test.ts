@@ -6,6 +6,7 @@ import { startRelayOverHttp } from "@runnerbox/relay/src/testing/relayOverHttp.t
 import { connectionSettled } from "@runnerbox/server/src/testing/reviewSettingsSeen.ts";
 import { startTestServer } from "@runnerbox/server/src/testing/testServer.ts";
 import * as Effect from "effect/Effect";
+import { IDBFactory } from "fake-indexeddb";
 import { createHostedPlatform } from "./hosted.ts";
 
 // The path a person takes to an organization's machine, with nothing faked between the client and
@@ -57,7 +58,7 @@ async function until(done: () => boolean) {
 // The hosted app signed in as `token`'s holder, with a route to the organization's machine as the
 // relay lists it to them.
 async function signedIn(token: string) {
-  const platform = createHostedPlatform({ relayUrl: relay.url, session: { getToken: async () => token, signOut: async () => {} } });
+  const platform = createHostedPlatform({ relayUrl: relay.url, session: { getToken: async () => token, signOut: async () => {} }, indexedDb: new IDBFactory() });
   const runtime = createClientRuntime(platform);
   await runtime.load();
   const { environments } = await platform.connect!.environments();
@@ -126,7 +127,7 @@ test("members and admins reach an organization's machine through the relay, at t
 });
 
 test("while Clerk can't be read, the list holds the person's own machines and says organizations are missing", async () => {
-  const platform = createHostedPlatform({ relayUrl: relay.url, session: { getToken: async () => "browser-alice", signOut: async () => {} } });
+  const platform = createHostedPlatform({ relayUrl: relay.url, session: { getToken: async () => "browser-alice", signOut: async () => {} }, indexedDb: new IDBFactory() });
   relay.clerk.state.down = true;
   try {
     const listed = await platform.connect!.environments();

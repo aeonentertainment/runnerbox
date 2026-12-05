@@ -258,6 +258,47 @@ test("a saved environment with its own route and no pin proves its key there bef
   }
 });
 
+test("a change the catalog refuses because the environment was forgotten elsewhere leaves it forgotten here, with no pin or link held that was never saved", async () => {
+  const relayUrl = "https://relay.example.com";
+  const identity = stubIdentity("env-1");
+  const server = createServer((request, response) => void response.end(identity.describe(request) ?? "{}"));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const reachable = { kind: "direct", url: `http://127.0.0.1:${(server.address() as AddressInfo).port}` } as const;
+  // As the hosted catalog does when another tab forgot the pairing: it drops it, then refuses.
+  const forgottenElsewhere = async (environment: SavedEnvironment) => {
+    let forgotten = (_environmentId: string) => {};
+    const runtime = createClientRuntime({
+      catalog: {
+        list: async () => [environment],
+        save: async (saved) => {
+          forgotten(saved.environmentId);
+          throw new Error("Another tab of this app forgot or paired this environment again.");
+        },
+        remove: async () => {},
+        onForgotten: (listener) => void (forgotten = listener),
+      },
+      connect: quietConnect(false),
+    });
+    await runtime.load();
+    return runtime;
+  };
+  const base = { environmentId: "env-1", label: "example", routes: [reachable], token: null, scopes: ["history:read" as const], pairedAt: new Date(0).toISOString() };
+  const linked = { environmentId: "env-1", label: "example", environmentPublicKey: identity.publicKey };
+  try {
+    // Pinning its key on the way to the link.
+    const unpinned = await forgottenElsewhere(base);
+    assert.equal(await unpinned.addConnectRoute(linked, relayUrl), undefined);
+    assert.deepEqual([unpinned.store.getState().environments, unpinned.store.getState().connections], [[], {}]);
+
+    // Adding the link itself.
+    const pinned = await forgottenElsewhere({ ...base, serverPublicKey: identity.publicKey });
+    await assert.rejects(pinned.addConnectRoute(linked, relayUrl), /Another tab/);
+    assert.deepEqual([pinned.store.getState().environments, pinned.store.getState().connections], [[], {}]);
+  } finally {
+    server.close();
+  }
+});
+
 test("confirming a saved environment's key takes a round trip: one forgotten meanwhile stays forgotten, an edit made meanwhile is kept, and a pin set meanwhile is never replaced", async () => {
   const relayUrl = "https://relay.example.com";
   const identity = stubIdentity("env-1");
@@ -390,6 +431,56 @@ test("where the platform follows the relay's list, a Connect route it no longer 
   assert.deepEqual(await kept(true, false), { "env-both": 1, "env-elsewhere": 1 });
   assert.deepEqual(await kept(true, true), { "env-both": 2, "env-elsewhere": 1 });
   assert.deepEqual(await kept(false, false), { "env-own": 1, "env-both": 2, "env-elsewhere": 1 });
+});
+
+test("a change the catalog fails to save doesn't stop the relay's list from taking out the rest, and the failure is reported after", async () => {
+  const relayUrl = "https://relay.example.com";
+  const environment = (environmentId: string, routes: SavedEnvironment["routes"]): SavedEnvironment => ({ environmentId, label: "example", routes, token: null, scopes: ["history:read"], pairedAt: new Date(0).toISOString() });
+  const saved = [
+    environment("env-paired", [{ kind: "direct", url: "http://127.0.0.1:9" }, { kind: "connect", relayUrl }]),
+    environment("env-connect", [{ kind: "connect", relayUrl }]),
+  ];
+  const full = new Error("storage full");
+  const runtime = createClientRuntime({
+    catalog: { list: async () => saved, save: async () => Promise.reject(full), remove: async () => {} },
+    connect: { ...quietConnect(false), followsRelayList: true },
+  });
+  await runtime.load();
+  await assert.rejects(runtime.forgetUnlisted({ environments: [], organizationsUnavailable: false }, relayUrl), full);
+  assert.deepEqual(runtime.store.getState().environments.map((each) => each.environmentId), ["env-paired"]);
+  await runtime.remove("env-paired");
+});
+
+test("the relay's list changes each environment as it is when its turn comes: one forgotten meanwhile stays forgotten, and an edit made meanwhile is kept", async () => {
+  const relayUrl = "https://relay.example.com";
+  const environment = (environmentId: string): SavedEnvironment => ({ environmentId, label: "example", routes: [{ kind: "direct", url: "http://127.0.0.1:9" }, { kind: "connect", relayUrl }], token: null, scopes: ["history:read"], pairedAt: new Date(0).toISOString() });
+  const saves: SavedEnvironment[] = [];
+  let release = () => {};
+  let firstSave = () => {};
+  const held = new Promise<void>((resolve) => (firstSave = resolve));
+  const runtime = createClientRuntime({
+    catalog: {
+      list: async () => ["env-a", "env-b", "env-c"].map(environment),
+      save: (saved) => {
+        saves.push(saved);
+        if (saves.length > 1) return Promise.resolve();
+        firstSave();
+        return new Promise<void>((resolve) => (release = resolve));
+      },
+      remove: async () => {},
+    },
+    connect: { ...quietConnect(false), followsRelayList: true },
+  });
+  await runtime.load();
+  const forgetting = runtime.forgetUnlisted({ environments: [], organizationsUnavailable: false }, relayUrl);
+  await held;
+  runtime.store.setState((state) => ({ environments: state.environments.map((each) => (each.environmentId === "env-b" ? { ...each, label: "renamed" } : each)) }));
+  await runtime.remove("env-c");
+  release();
+  await forgetting;
+  assert.deepEqual(saves.map((each) => [each.environmentId, each.label, each.routes.length]), [["env-a", "example", 1], ["env-b", "renamed", 1]]);
+  assert.deepEqual(runtime.store.getState().environments.map((each) => each.environmentId), ["env-a", "env-b"]);
+  await Promise.all(["env-a", "env-b"].map((each) => runtime.remove(each)));
 });
 
 test("no host a relay names stops the other routes, whatever it says it speaks", async () => {

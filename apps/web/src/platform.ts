@@ -16,7 +16,3 @@ export const { kind: platformKind, platform } = await choosePlatform(
   () => fetch(`${import.meta.env.BASE_URL}config.json`, { headers: { accept: "application/json" }, cache: "no-store", redirect: "error" }),
   import.meta.env?.DEV === true,
 );
-
-// Pairing by address or code keeps a server token, which the hosted app never does; its machines
-// come from the relay instead.
-export const offersPairing = platformKind !== "hosted";

@@ -21,6 +21,6 @@ export async function choosePlatform(bridge: ClientPlatform | undefined, fetchCo
   const config = decodeHostedConfig(await response.json().catch(() => null));
   return Option.match(config, {
     onNone: () => refused,
-    onSome: ({ relayUrl }) => ({ kind: "hosted", platform: createHostedPlatform({ relayUrl, session: hostedSession }) }),
+    onSome: ({ relayUrl }) => ({ kind: "hosted", platform: createHostedPlatform({ relayUrl, session: hostedSession, indexedDb: globalThis.indexedDB, openTabs: () => new BroadcastChannel("runnerbox-pairings") }) }),
   });
 }

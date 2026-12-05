@@ -14,8 +14,11 @@ const rules = new Map(headersFile(inputs).trimEnd().split(/\n(?=\/)/).map((rule)
   return [path, new Map(lines.map((line) => [line.slice(2, line.indexOf(":")), line.slice(line.indexOf(":") + 2)]))];
 }));
 
-test("the page reaches only itself, the relay, Clerk and the tunnel hostnames, runs only its own scripts and Clerk's bot check, starts no worker, and can't be framed", () => {
-  assert.deepEqual(directives.get("connect-src"), ["'self'", "https://relay.example.com", "https://clerk.example.com", "https://*.example.net", "wss://*.example.net"]);
+test("the page reaches the relay, Clerk, the tunnel hostnames, any HTTPS or WSS host and this machine's loopback, runs only its own scripts and Clerk's bot check, starts no worker, and can't be framed", () => {
+  assert.deepEqual(directives.get("connect-src"), [
+    "'self'", "https://relay.example.com", "https://clerk.example.com", "https://*.example.net", "wss://*.example.net",
+    "https:", "wss:", "http://127.0.0.1:*", "ws://127.0.0.1:*", "http://localhost:*", "ws://localhost:*",
+  ]);
   assert.deepEqual(directives.get("script-src"), ["'self'", "https://challenges.cloudflare.com"]);
   assert.deepEqual(directives.get("frame-src"), ["https://challenges.cloudflare.com"]);
   assert.deepEqual(directives.get("worker-src"), ["'none'"]);

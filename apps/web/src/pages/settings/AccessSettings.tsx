@@ -53,6 +53,8 @@ export function AccessSettings() {
             title={
               <>
                 {session.label}
+                {/* The page a browser paired from, as the server cleaned its Origin. */}
+                {session.origin === undefined ? null : <span className="font-normal text-muted-foreground"> {session.origin}</span>}
                 <span className="font-normal text-muted-foreground">{session.current ? " this app" : session.audience === "mcp" ? " an agent" : ""}</span>
               </>
             }

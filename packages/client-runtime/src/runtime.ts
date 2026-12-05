@@ -33,7 +33,7 @@ export type ClientState = {
 // Seconds before each retry: quick at first, then every 15 seconds while the server stays away.
 const BACKOFF_SECONDS = [1, 2, 5, 10, 15];
 // These won't fix themselves by retrying the same route, so it waits for the user.
-const FINAL: ReadonlySet<ConnectionError["reason"]> = new Set(["unauthorized", "incompatible", "wrong_environment", "server_unproven", "membership_ended", "link_gone"]);
+const FINAL: ReadonlySet<ConnectionError["reason"]> = new Set(["unauthorized", "pairing_ended", "pairing_lost", "incompatible", "wrong_environment", "server_unproven", "membership_ended", "link_gone"]);
 
 // Relay refusals no retry changes: an organization's link to someone no longer in it, and a link
 // the relay doesn't hold for this person, such as one an admin removed.
@@ -55,8 +55,12 @@ export function createClientRuntime(platform: ClientPlatform) {
   const store = createStore<ClientState>(() => ({ loaded: false, environments: [], connections: {} }));
   const loops = new Map<string, Fiber.Fiber<unknown, unknown>>();
 
+  // A loop can outlive its environment by a step, as when another tab forgot it, so a forgotten
+  // one never gets a connection back.
   const setConnection = (environmentId: string, state: ConnectionState) =>
-    store.setState((current) => ({ connections: { ...current.connections, [environmentId]: state } }));
+    store.setState((current) =>
+      current.environments.some((saved) => saved.environmentId === environmentId) ? { connections: { ...current.connections, [environmentId]: state } } : current,
+    );
   const lastScopes = (environmentId: string): HeldScopes => {
     const scopes = store.getState().connections[environmentId]?.scopes;
     return scopes === undefined ? {} : { scopes };
@@ -76,10 +80,16 @@ export function createClientRuntime(platform: ClientPlatform) {
   const reach = (environment: SavedEnvironment, route: Route) =>
     Effect.gen(function* () {
       if (route.kind !== "connect") {
-        const token = environment.token;
-        if (token === null) return yield* new ConnectionError({ reason: "unauthorized" });
+        const { token, proofKeyId } = environment;
+        const keys = platform.pairingKeys;
+        if (token === null || (proofKeyId !== undefined && keys === undefined)) return yield* new ConnectionError({ reason: "unauthorized" });
+        // A key the platform can't sign with, such as one its storage lost, won't come back by retrying.
+        const prove: ProveRequest | undefined =
+          proofKeyId === undefined || keys === undefined
+            ? undefined
+            : (request) => keys.prove(proofKeyId, request).catch((cause: unknown) => Promise.reject(new ConnectionError({ reason: "pairing_lost", cause })));
         // Read as the server reads it, for a server too old to say what the session holds.
-        const session: { token: string; prove: ProveRequest | undefined; scopes: ReadonlyArray<AuthScope> } = { token, prove: undefined, scopes: heldScopes(environment.scopes, false) };
+        const session: { token: string; prove: ProveRequest | undefined; scopes: ReadonlyArray<AuthScope> } = { token, prove, scopes: heldScopes(environment.scopes, false) };
         return { baseUrl: yield* baseUrlFor(route), authenticate: Effect.succeed(session) };
       }
       const connect = platform.connect;
@@ -96,17 +106,18 @@ export function createClientRuntime(platform: ClientPlatform) {
 
   // Pins the key an environment's server proved, on the environment as it is now: proving it took a
   // round trip, during which it may have been changed, forgotten or paired again. A forgotten one
-  // stays so, and a pin is never replaced. Gives the environment's pin as it now stands, which the
-  // caller goes by rather than its own proof. A new pin is kept in memory even if saving fails, as
-  // it is without a keychain, and the next start pins it again.
+  // stays so, and a pin is never replaced. Gives the environment's pin as it now stands, or nothing
+  // once it's gone, which the caller goes by rather than its own proof. A new pin is kept in memory
+  // even if saving fails, as it is without a keychain, and the next start pins it again; a catalog
+  // that refuses it because the environment was forgotten elsewhere has dropped it here already.
   const pin = (environmentId: string, serverPublicKey: string) =>
     Effect.promise(async (): Promise<string | undefined> => {
-      const current = store.getState().environments.find((saved) => saved.environmentId === environmentId);
-      if (current === undefined || current.serverPublicKey !== undefined) return current?.serverPublicKey;
-      const pinned = { ...current, serverPublicKey };
-      await platform.catalog.save(pinned).catch(() => undefined);
-      store.setState((state) => ({ environments: state.environments.map((saved) => (saved.environmentId === environmentId ? { ...saved, serverPublicKey } : saved)) }));
-      return serverPublicKey;
+      const current = () => store.getState().environments.find((saved) => saved.environmentId === environmentId);
+      const before = current();
+      if (before === undefined || before.serverPublicKey !== undefined) return before?.serverPublicKey;
+      await platform.catalog.save({ ...before, serverPublicKey }).catch(() => undefined);
+      store.setState((state) => ({ environments: state.environments.map((saved) => (saved.environmentId === environmentId && saved.serverPublicKey === undefined ? { ...saved, serverPublicKey } : saved)) }));
+      return current()?.serverPublicKey;
     });
 
   // Walks the routes in order and keeps the first that connects. A route that fails for good, such
@@ -133,9 +144,9 @@ export function createClientRuntime(platform: ClientPlatform) {
               const { token, prove, scopes: paired } = yield* authenticate;
               const { client, closed, scopes } = yield* openSession(baseUrl, token, prove);
               // The server accepted the session, so the key it proved is this environment's, unless
-              // the environment was pinned to another meanwhile, as by pairing it again.
+              // the environment was pinned to another meanwhile, as by pairing it again, or forgotten.
               const pinned = environment.serverPublicKey ?? (yield* pin(environment.environmentId, publicKey));
-              if (pinned !== undefined && pinned !== publicKey) return yield* new ConnectionError({ reason: "server_unproven" });
+              if (pinned !== publicKey) return yield* new ConnectionError({ reason: "server_unproven" });
               setConnection(environment.environmentId, { status: "connected", client, since: Date.now(), route, baseUrl, scopes: scopes ?? paired });
               yield* closed;
             }),
@@ -143,7 +154,9 @@ export function createClientRuntime(platform: ClientPlatform) {
         );
         // A session that ran and then closed ends the walk; the loop starts it again from the top.
         if (Exit.isSuccess(attempt)) return yield* new ConnectionError({ reason: "unreachable" });
-        const failed = asConnectionError(Cause.squash(attempt.cause));
+        const refusedHere = asConnectionError(Cause.squash(attempt.cause));
+        // A key-bound pairing the server stops accepting was revoked or went 30 days unused.
+        const failed = refusedHere.reason === "unauthorized" && route.kind !== "connect" && environment.proofKeyId !== undefined ? new ConnectionError({ reason: "pairing_ended" }) : refusedHere;
         if (failed.reason === "incompatible" && route.kind !== "connect") return yield* failed;
         if (FINAL.has(failed.reason)) retired.set(key, failed);
         else retrying = failed;
@@ -200,15 +213,21 @@ export function createClientRuntime(platform: ClientPlatform) {
     return environment;
   };
 
+  // Stops using an environment and takes it off the list, leaving the catalog to the caller.
+  const drop = (environmentId: string) => {
+    stop(environmentId);
+    store.setState((current) => {
+      const { [environmentId]: _removed, ...connections } = current.connections;
+      return { environments: current.environments.filter((saved) => saved.environmentId !== environmentId), connections };
+    });
+  };
+
   const remove = async (environmentId: string) => {
     const environment = store.getState().environments.find((saved) => saved.environmentId === environmentId);
     stop(environmentId);
     await platform.catalog.remove(environmentId);
     for (const route of environment?.routes ?? []) if (route.kind === "ssh") await platform.ssh?.closeTunnel(route);
-    store.setState((current) => {
-      const { [environmentId]: _removed, ...connections } = current.connections;
-      return { environments: current.environments.filter((saved) => saved.environmentId !== environmentId), connections };
-    });
+    drop(environmentId);
   };
 
   // A saved environment with an address or SSH route and no pin, as one paired before keys were
@@ -240,8 +259,15 @@ export function createClientRuntime(platform: ClientPlatform) {
         if (saved !== undefined) return yield* new ConnectionError({ reason: pinConflict(saved, { environmentPublicKey: descriptor.publicKey }) ? "pin_conflict" : "already_paired" });
         // Checked before the code is spent, so a pairing that can't be saved leaves no session behind.
         const canSave = yield* Effect.promise(() => platform.catalog.canSaveTokens?.() ?? Promise.resolve(true));
-        if (!canSave) return yield* new ConnectionError({ reason: "no_keychain" });
-        const paired = yield* pairWithCode(baseUrl, code, label);
+        if (!canSave) return yield* new ConnectionError({ reason: platform.pairingKeys === undefined ? "no_keychain" : "no_storage" });
+        // Where the session must be bound to a key, a server that can't bind one is refused before
+        // the code is spent, and a session that comes back unbound isn't kept.
+        const keys = platform.pairingKeys;
+        if (keys !== undefined && descriptor.pairsKeyBound !== true) return yield* new ConnectionError({ reason: "pairing_unbound" });
+        const key = keys === undefined ? undefined : yield* Effect.tryPromise({ try: () => keys.create(), catch: (cause) => new ConnectionError({ reason: "key_failed", cause }) });
+        const prove: ProveRequest | undefined = key === undefined || keys === undefined ? undefined : (request) => keys.prove(key.keyId, request);
+        const paired = yield* pairWithCode(baseUrl, code, label, prove);
+        if (key !== undefined && paired.proofBound !== true) return yield* new ConnectionError({ reason: "pairing_unbound" });
         // The session must be for the environment that answered, not another it names.
         if (paired.environmentId !== descriptor.environmentId) return yield* new ConnectionError({ reason: "wrong_environment" });
         return {
@@ -252,6 +278,7 @@ export function createClientRuntime(platform: ClientPlatform) {
           scopes: paired.scopes,
           pairedAt: new Date().toISOString(),
           serverPublicKey: descriptor.publicKey,
+          ...(key === undefined ? {} : { proofKeyId: key.keyId }),
         } satisfies SavedEnvironment;
       }),
     ).then(save);
@@ -300,7 +327,7 @@ export function createClientRuntime(platform: ClientPlatform) {
     // On a platform that follows the relay's list, takes out the Connect routes through `relayUrl`
     // that `listed` no longer holds, as after an admin removed the machine, and any environment
     // left with no route. An organization's route stays while the list says organizations couldn't
-    // be read.
+    // be read. A change that fails to save doesn't stop the rest; the first failure is thrown after.
     async forgetUnlisted(listed: { readonly environments: ReadonlyArray<LinkedEnvironment>; readonly organizationsUnavailable: boolean }, relayUrl: string) {
       if (!platform.connect?.followsRelayList) return;
       const stillListed = (environmentId: string, route: Route) =>
@@ -308,18 +335,23 @@ export function createClientRuntime(platform: ClientPlatform) {
         route.relayUrl !== relayUrl ||
         (route.owner !== undefined && listed.organizationsUnavailable) ||
         listed.environments.some((linked) => linked.environmentId === environmentId && isConnectRouteThrough(route, linkOrganization(linked)));
-      for (const environment of store.getState().environments) {
-        const routes = environment.routes.filter((route) => stillListed(environment.environmentId, route));
+      const failed: unknown[] = [];
+      for (const { environmentId } of store.getState().environments) {
+        // As it is now: an earlier change's save took a while, during which it may have changed.
+        const environment = store.getState().environments.find((saved) => saved.environmentId === environmentId);
+        if (environment === undefined) continue;
+        const routes = environment.routes.filter((route) => stillListed(environmentId, route));
         if (routes.length === environment.routes.length) continue;
-        if (routes.length === 0) await remove(environment.environmentId);
-        else await save({ ...environment, routes });
+        await (routes.length === 0 ? remove(environmentId) : save({ ...environment, routes })).catch((error: unknown) => void failed.push(error));
       }
+      if (failed.length > 0) throw failed[0];
     },
 
     async load() {
       const environments = await platform.catalog.list();
       store.setState({ loaded: true, environments });
       environments.forEach(start);
+      platform.catalog.onForgotten?.(drop);
     },
 
     pairDirect: (url: string, code: string, label: string) => pair({ kind: "direct", url }, code, label),

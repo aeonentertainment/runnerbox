@@ -10,6 +10,7 @@ import { fakeConnectRelay } from "@runnerbox/server/src/testing/fakeConnectRelay
 import { connectionSettled, reviewSettingsSeen, reviewUnapprovedRepo } from "@runnerbox/server/src/testing/reviewSettingsSeen.ts";
 import { startTestServer } from "@runnerbox/server/src/testing/testServer.ts";
 import * as Effect from "effect/Effect";
+import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
 import { sessionMay } from "../lib/sessionMay.ts";
 import { endHostedSession } from "./endHostedSession.ts";
 import { createHostedPlatform } from "./hosted.ts";
@@ -33,19 +34,30 @@ after(() => server.close());
 // The relay, which grants the person `roles` by owner: by default, a member on their own link.
 const fakeRelay = (environmentId: string, roles: Readonly<Record<string, ConnectRole>> = { [TEST_GRANT.ownerId]: "member" }) => fakeConnectRelay({ relayUrl, server, environmentId, roles });
 
-// Any read of a browser storage API counts, so a write can't slip past.
+// Any read of a global browser storage API counts, so a write can't slip past, and so does any
+// write to the IndexedDB the platform is given, whose stores all share one prototype.
 function watchStorage() {
   const touched: string[] = [];
   const names = ["localStorage", "sessionStorage", "indexedDB", "document"] as const;
   for (const name of names) {
     Object.defineProperty(globalThis, name, { configurable: true, get: () => (touched.push(name), undefined) });
   }
-  return { touched, restore: () => names.forEach((name) => Reflect.deleteProperty(globalThis, name)) };
+  const writes = (["put", "add", "delete", "clear"] as const).map((name) => mock.method(IDBObjectStore.prototype, name, function (this: unknown) {
+    touched.push(`IndexedDB ${name}`);
+    throw new Error("written");
+  }));
+  return {
+    touched,
+    restore: () => {
+      names.forEach((name) => Reflect.deleteProperty(globalThis, name));
+      writes.forEach((write) => write.mock.restore());
+    },
+  };
 }
 
 test("a proof key made in the page signs proofs the server's own check accepts, and its private half can't be exported", async () => {
   const generated = mock.method(crypto.subtle, "generateKey");
-  const connect = createHostedPlatform({ relayUrl, session: signedIn }).connect;
+  const connect = createHostedPlatform({ relayUrl, session: signedIn, indexedDb: new IDBFactory() }).connect;
   assert.ok(connect);
   const key = await connect.createProofKey();
   const proof = await connect.prove(key.keyId, { method: "POST", url: "https://env.example.com/api/auth/ws-ticket" });
@@ -60,12 +72,12 @@ test("a proof key made in the page signs proofs the server's own check accepts, 
   await assert.rejects(crypto.subtle.exportKey("jwk", pair.privateKey));
 });
 
-test("a Connect session opens with the page's Clerk token and key, and neither the platform nor the runtime touches browser storage", async () => {
+test("a Connect session opens with the page's Clerk token and key, and neither the platform nor the runtime touches browser storage or writes to the IndexedDB it was given", async () => {
   const { environmentId, publicKey } = await Effect.runPromise(fetchProvenDescriptor(server.baseUrl));
   const relay = fakeRelay(environmentId);
   const storage = watchStorage();
   try {
-    const runtime = createClientRuntime(createHostedPlatform({ relayUrl, session: signedIn }));
+    const runtime = createClientRuntime(createHostedPlatform({ relayUrl, session: signedIn, indexedDb: new IDBFactory() }));
     await runtime.load();
     // As the relay lists it, with the key it pinned at link.
     await runtime.addConnectRoute({ environmentId, label: "example", environmentPublicKey: publicKey }, relayUrl);
@@ -84,7 +96,7 @@ test("a Connect session opens with the page's Clerk token and key, and neither t
 // A runtime on the hosted platform, connected to the test server through the fake relay.
 async function connectedRuntime(session: HostedSession) {
   const { environmentId, publicKey } = await Effect.runPromise(fetchProvenDescriptor(server.baseUrl));
-  const platform = createHostedPlatform({ relayUrl, session });
+  const platform = createHostedPlatform({ relayUrl, session, indexedDb: new IDBFactory() });
   const runtime = createClientRuntime(platform);
   await runtime.load();
   await runtime.addConnectRoute({ environmentId, label: "example", environmentPublicKey: publicKey }, relayUrl);
@@ -111,7 +123,7 @@ test("through an organization's link, a member reads, and an admin also configur
     for (const role of ["member", "admin"] as const) {
       const relay = fakeRelay(environmentId, { [ORG.id]: role });
       try {
-        const runtime = createClientRuntime(createHostedPlatform({ relayUrl, session: signedIn }));
+        const runtime = createClientRuntime(createHostedPlatform({ relayUrl, session: signedIn, indexedDb: new IDBFactory() }));
         await runtime.load();
         await runtime.addConnectRoute({ environmentId, label: "example", environmentPublicKey: publicKey, owner: ORG }, relayUrl);
         assert.equal((await connectionSettled(runtime, environmentId))?.status, "connected", role);
@@ -137,7 +149,7 @@ test("a person no longer in the organization ends in a state that says so, witho
   await linkedToOrg(async ({ environmentId, publicKey }) => {
     const relay = fakeRelay(environmentId, {});
     try {
-      const runtime = createClientRuntime(createHostedPlatform({ relayUrl, session: signedIn }));
+      const runtime = createClientRuntime(createHostedPlatform({ relayUrl, session: signedIn, indexedDb: new IDBFactory() }));
       await runtime.load();
       await runtime.addConnectRoute({ environmentId, label: "example", environmentPublicKey: publicKey, owner: ORG }, relayUrl);
       const connection = await connectionSettled(runtime, environmentId);
@@ -154,7 +166,7 @@ test("a route that fails for good is set aside while the person's own, down for 
   // Linked to the person; they've left the organization that also lists it.
   const relay = fakeRelay(environmentId, { [TEST_GRANT.ownerId]: "admin" });
   relay.down.add(TEST_GRANT.ownerId);
-  const runtime = createClientRuntime(createHostedPlatform({ relayUrl, session: signedIn }));
+  const runtime = createClientRuntime(createHostedPlatform({ relayUrl, session: signedIn, indexedDb: new IDBFactory() }));
   const until = async (done: () => boolean) => {
     const deadline = Date.now() + 10_000;
     while (!done() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
@@ -184,7 +196,7 @@ test("a route that fails for good is set aside while the person's own, down for 
   }
 });
 
-test("signing out closes every connection and forgets its machines, keys and app stores, even when Clerk's sign-out fails", async () => {
+test("signing out closes every Connect connection and forgets the machines reached only that way, its keys and app stores, even when Clerk's sign-out fails", async () => {
   const relay = fakeRelay((await Effect.runPromise(fetchProvenDescriptor(server.baseUrl))).environmentId);
   const signedOut: string[] = [];
   const clerkDown = new Error("Clerk is unreachable");
@@ -211,7 +223,7 @@ test("signing out closes every connection and forgets its machines, keys and app
 test("signed out, it asks the relay for nothing", async () => {
   const relay = fakeRelay("unused");
   try {
-    const connect = createHostedPlatform({ relayUrl, session: { getToken: async () => null, signOut: async () => {} } }).connect;
+    const connect = createHostedPlatform({ relayUrl, session: { getToken: async () => null, signOut: async () => {} }, indexedDb: new IDBFactory() }).connect;
     assert.ok(connect);
     assert.deepEqual(await connect.status(), { relayUrl, signedIn: false });
     await assert.rejects(connect.requestCredential("env", "thumbprint"));
@@ -222,9 +234,20 @@ test("signed out, it asks the relay for nothing", async () => {
   }
 });
 
-test("it keeps no server tokens, so pairing by address is refused before its code is spent", async () => {
-  const { catalog } = createHostedPlatform({ relayUrl, session: signedIn });
+test("it keeps a server token only bound to a key it made", async () => {
+  const { catalog } = createHostedPlatform({ relayUrl, session: signedIn, indexedDb: new IDBFactory() });
+  const direct = { environmentId: "env", label: "example", routes: [{ kind: "direct", url: "http://127.0.0.1:9" }], token: "secret", scopes: [], pairedAt: "" } as const;
+  await assert.rejects(catalog.save(direct));
+  await assert.rejects(catalog.save({ ...direct, proofKeyId: "not-made-here" }));
+  assert.deepEqual(await catalog.list(), []);
+});
+
+test("a browser that won't keep anything for the page is refused before a code is spent", async () => {
+  const blocked = new IDBFactory();
+  blocked.open = () => {
+    throw new DOMException("The user denied permission to access the database.", "SecurityError");
+  };
+  const { catalog } = createHostedPlatform({ relayUrl, session: signedIn, indexedDb: blocked });
   assert.equal(await catalog.canSaveTokens?.(), false);
-  await assert.rejects(catalog.save({ environmentId: "env", label: "example", routes: [{ kind: "direct", url: "http://127.0.0.1:9" }], token: "secret", scopes: [], pairedAt: "" }));
   assert.deepEqual(await catalog.list(), []);
 });

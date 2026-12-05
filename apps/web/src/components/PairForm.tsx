@@ -1,25 +1,41 @@
 import { useState } from "react";
+import { parseUrl } from "../lib/parseUrl.ts";
+import { clearPendingPairing, pairableAddress, pendingPairing } from "../pairingLink.ts";
+import { platformKind } from "../platform.ts";
 import { runtime } from "../runtime.ts";
 import { Button } from "./ui/button.tsx";
 import { Input } from "./ui/input.tsx";
 
+// The hosted app's page is served over HTTPS, so it reaches a server at an HTTPS address. A server
+// on this machine's loopback may work too, as the browser allows.
+const HOSTED = platformKind === "hosted";
+
 // Pairs this app with a server by address, or over SSH where the desktop app can run ssh.
 export function PairForm({ onPaired }: { onPaired: (environmentId: string) => void }) {
   const [mode, setMode] = useState<"direct" | "ssh">("direct");
-  const [url, setUrl] = useState("http://127.0.0.1:4517");
+  const [url, setUrl] = useState(() => pendingPairing()?.address ?? (HOSTED ? "" : "http://127.0.0.1:4517"));
   const [host, setHost] = useState("");
   const [sshPort, setSshPort] = useState("");
   const [remotePort, setRemotePort] = useState("4517");
   const [serverCommand, setServerCommand] = useState("node ~/runnerbox/runnerbox.js");
-  const [code, setCode] = useState("");
+  const [code, setCode] = useState(() => pendingPairing()?.code ?? "");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Filled in from a link, the server it pairs with is spelled out in full, wrapping rather than
+  // cut, so a long lookalike name can't hide its end.
+  const fromLink = pendingPairing() !== null;
+  const linkedHost = parseUrl(url.trim())?.host ?? url;
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    setBusy(true);
     setError(null);
-    const label = "desktop";
+    // The hosted page can reach only what its CSP lets it, so say so rather than fail to connect.
+    if (HOSTED && mode === "direct" && pairableAddress(url) === null) {
+      setError("Use an https:// address, or http:// to 127.0.0.1 or localhost on this machine.");
+      return;
+    }
+    setBusy(true);
+    const label = HOSTED ? "web app" : "desktop";
     const paired =
       mode === "direct"
         ? runtime.pairDirect(url.trim(), code.trim(), label)
@@ -30,6 +46,7 @@ export function PairForm({ onPaired }: { onPaired: (environmentId: string) => vo
           );
     await paired.then(
       (saved) => {
+        clearPendingPairing();
         setCode("");
         onPaired(saved.environmentId);
       },
@@ -50,7 +67,19 @@ export function PairForm({ onPaired }: { onPaired: (environmentId: string) => vo
         {mode === "direct" ? (
           <>
             <label htmlFor="url" className="text-muted-foreground">Server address</label>
-            <Input id="url" value={url} onChange={(event) => setUrl(event.target.value)} />
+            <Input id="url" value={url} placeholder={HOSTED ? "https://example.com" : undefined} onChange={(event) => setUrl(event.target.value)} />
+            {fromLink ? (
+              <>
+                <span className="text-muted-foreground">Pairs with</span>
+                <span className="break-all font-mono text-foreground">{linkedHost}</span>
+              </>
+            ) : null}
+            {HOSTED ? (
+              <>
+                <span />
+                <span className="text-muted-foreground">An HTTPS address, such as from tailscale serve. On this machine, the desktop app works best.</span>
+              </>
+            ) : null}
           </>
         ) : (
           <>
