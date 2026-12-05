@@ -188,6 +188,6 @@ Either way, the address is where pairing codes are redeemed. Anyone who can reac
 | `prepare.ts` says `release-keys.json` has no keys | Releases from this repository aren't signed yet. Only a bundle you built and checked yourself should go out with `--unsigned-local-build`. |
 | The relay answers the page with no `access-control-allow-origin` | `WEB_APP_ORIGINS` doesn't name the page's origin exactly, or the relay wasn't deployed again after it was set. |
 | `wrangler deploy` fails on the route | The hostname already has a DNS record, or its zone isn't in the account. |
-| Add environment says to use an https:// address | The page pairs only with HTTPS addresses, or plain HTTP to `127.0.0.1` or `localhost`. Put `serve` behind HTTPS, as above. |
+| Add environment refuses the address | The page pairs only with a server's address alone, such as `https://runner.example.com`, with nothing after the host: HTTPS, or plain HTTP to `127.0.0.1` or `localhost`. Put `serve` behind HTTPS, as above. |
 | Add environment can't reach the server | The address doesn't answer from this browser, or its certificate isn't trusted. Open `<address>/.well-known/runnerbox/environment` in the same browser: it should show the server's descriptor. |
 | A pairing is gone after a while | The browser cleared the site's storage, as Safari does after seven days without a visit, or the pairing went 30 days unused. Pair again. |
