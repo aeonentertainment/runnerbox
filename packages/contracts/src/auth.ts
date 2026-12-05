@@ -70,6 +70,10 @@ export type PairResponse = typeof PairResponse.Type;
 // will allow. Older servers don't send it.
 export const WsTicketResponse = Schema.Struct({ ticket: Schema.String, expiresAt: Schema.String, scopes: Schema.optional(AuthScopes) });
 
+// The longest a real origin can be: `https://`, a 253-character host and `:65535`, with room to
+// spare. A longer one is shown as `unknown`, never cut, since a cut could hide the real host.
+export const ORIGIN_MAX_LENGTH = 270;
+
 // A session as the access list shows it. Never carries the token, which only the pairing
 // response returns.
 export const SessionSummary = Schema.Struct({
@@ -80,9 +84,10 @@ export const SessionSummary = Schema.Struct({
   createdAt: Schema.String,
   lastSeenAt: Schema.NullOr(Schema.String),
   current: Schema.Boolean,
-  // The web page a browser paired this session from, as its Origin named it: scheme, host and port.
-  // Caller-supplied, so shown only as text. Absent for the desktop app, the CLI and older servers.
-  origin: Schema.optional(Schema.String),
+  // The web page a browser paired this session from, as its Origin named it: scheme, host and port,
+  // in full, or `unknown`. Caller-supplied, so shown only as text. Absent for the desktop app, the
+  // CLI and older servers.
+  origin: Schema.optional(Schema.String.check(Schema.isMaxLength(ORIGIN_MAX_LENGTH))),
 });
 export type SessionSummary = typeof SessionSummary.Type;
 

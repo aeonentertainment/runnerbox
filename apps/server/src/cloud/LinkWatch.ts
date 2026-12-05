@@ -11,7 +11,8 @@ import * as CloudLink from "./CloudLink.ts";
 // remove the link, so `serve` reads the link and its bounds again every few seconds. Each look ends
 // the Connect sessions and credentials the link no longer admits and closes their sockets,
 // including ones another process already took out of the file. Every look acts, since another
-// process may link and unlink between two of them and leave the files as they were.
+// process may link and unlink between two of them and leave the files as they were. Each look also
+// keeps a web page's paired session from expiring while it has a socket open.
 
 const CHECK_EVERY = "3 seconds";
 
@@ -39,6 +40,8 @@ const make = Effect.gen(function* () {
     yield* auth.endConnect(yield* cloud.admitter).pipe(
       Effect.catch((error) => Effect.logWarning(`Runnerbox Connect: couldn't end sessions the link no longer admits: ${error.message}`)),
     );
+    // The same look over open sockets keeps a web page's session alive while it stays connected.
+    yield* auth.keepOpenSessions.pipe(Effect.catch((error) => Effect.logWarning(`Couldn't keep open web sessions from expiring: ${error.message}`)));
   }).pipe(Effect.withSpan("LinkWatch.check"));
 
   // The first look happens before anything reads `linkedAt`.

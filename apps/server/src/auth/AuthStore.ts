@@ -66,8 +66,9 @@ const StoredSession = Schema.Struct({
   proofKeyThumbprint: Schema.optionalKey(Schema.String),
   // `pairing` for a key-bound session paired with a code, which is no Connect session. A server a
   // release older drops it on its next write and reads the session as Connect, which its link
-  // watch then ends within seconds: a rollback ends these sessions, never widens them.
-  keyFrom: Schema.optionalKey(Schema.Literal("pairing")),
+  // watch then ends within seconds: a rollback ends these sessions, never widens them. Any other
+  // value, from a later release, is kept as written and read as Connect here, the narrow side.
+  keyFrom: Schema.optionalKey(Schema.String),
   // The web page that paired it, as its Origin named it, for the access list.
   origin: Schema.optionalKey(Schema.String),
   // Key-bound sessions and a thread turn's MCP token expire; others last until revoked.
@@ -113,9 +114,10 @@ const SEEN_RESOLUTION_MS = 60_000;
 // A Connect session lasts long enough to open its socket and reconnect for a while. Each new
 // connection mints another, so a failing reconnect loop can't pile up sessions that last forever.
 const KEY_BOUND_SESSION_TTL_MS = 60 * 60_000;
-// A web page's session ends after 30 days unused, each use pushing that back. The desktop app's
-// sessions last until revoked.
+// A web page's session ends after 30 days unused, each use pushing that back: a socket ticket, or
+// a day with a socket open. The desktop app's sessions last until revoked.
 const PAGE_SESSION_IDLE_MS = 30 * 24 * 60 * 60_000;
+const OPEN_SOCKET_REFRESH_MS = 24 * 60 * 60_000;
 const unexpired = (now: number) => (session: { expiresAt?: string }) => session.expiresAt === undefined || Date.parse(session.expiresAt) > now;
 
 // Pairing codes, sessions and WebSocket tickets. The file is shared with `pair` and `mcp-token`
@@ -167,6 +169,9 @@ export class AuthStore extends Context.Service<
     readonly endConnect: (keeps?: (held: KeyBound) => boolean) => Effect.Effect<number, AuthStoreError>;
     // Completes when this server revokes the session, so whatever it opened can be closed.
     readonly revoked: (sessionId: string) => Effect.Effect<void>;
+    // Pushes back the idle expiry of each web page's session with a socket open on this server, at
+    // most once a day each, since an open socket is use. The link watch runs it on every look.
+    readonly keepOpenSessions: Effect.Effect<void, AuthStoreError>;
   }
 >()("runnerbox/server/AuthStore") {}
 
@@ -449,7 +454,20 @@ const make = Effect.gen(function* () {
       (watcher) => Effect.sync(() => void watchers.get(sessionId)?.delete(watcher)),
     );
 
-  return AuthStore.of({ createPairingCode, delegatePairingCode, pair, mintMcpToken, authenticate, consumeOnce, issueTicket, redeemTicket, list, revoke, revokeMember, endConnect, revoked });
+  // Reads the file only while a socket is open, and writes only when a page's session is a day
+  // past its last push.
+  const keepOpenSessions = Effect.gen(function* () {
+    const open = new Set([...watchers].filter(([, sockets]) => sockets.size > 0).map(([id]) => id));
+    if (open.size === 0) return;
+    const due = (now: number) => (session: typeof StoredSession.Type) =>
+      session.keyFrom === "pairing" && open.has(session.id) && session.expiresAt !== undefined && Date.parse(session.expiresAt) < now + PAGE_SESSION_IDLE_MS - OPEN_SOCKET_REFRESH_MS;
+    if (!(yield* readLive).sessions.some(due(yield* Clock.currentTimeMillis))) return;
+    yield* update((file, now) =>
+      Effect.succeed([{ ...file, sessions: file.sessions.map((session) => (due(now)(session) ? { ...session, expiresAt: new Date(now + PAGE_SESSION_IDLE_MS).toISOString() } : session)) }, undefined] as const),
+    );
+  }).pipe(Effect.withSpan("AuthStore.keepOpenSessions"));
+
+  return AuthStore.of({ createPairingCode, delegatePairingCode, pair, mintMcpToken, authenticate, consumeOnce, issueTicket, redeemTicket, list, revoke, revokeMember, endConnect, revoked, keepOpenSessions });
 });
 
 export const layer = Layer.effect(AuthStore, make);

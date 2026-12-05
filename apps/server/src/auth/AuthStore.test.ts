@@ -6,6 +6,7 @@ import { test } from "node:test";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { ALL_SCOPES } from "@runnerbox/contracts";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as ServerPaths from "../config/ServerPaths.ts";
 import * as AuthStore from "./AuthStore.ts";
@@ -190,6 +191,70 @@ test("a code paired with a proof key buys a session bound to that key that isn't
     const stored = JSON.parse(await readFile(authPath, "utf8")) as { sessions: { label: string; expiresAt?: string }[] };
     const expiresIn = (label: string) => Date.parse(stored.sessions.find((entry) => entry.label === label)!.expiresAt!) - Date.now();
     for (const label of ["idle", "browser"]) assert.ok(expiresIn(label) > 30 * day - 60_000 && expiresIn(label) <= 30 * day, `${label} expires in ${expiresIn(label)} ms`);
+  } finally {
+    await rm(stateDir, { recursive: true, force: true });
+  }
+});
+
+test("a keyFrom a later release writes is kept as written and read as Connect, and every other session still works", async () => {
+  const stateDir = await mkdtemp(join(tmpdir(), "runnerbox-auth-"));
+  try {
+    const authPath = join(stateDir, ".server", "auth.json");
+    const session = (id: string, extra: object) => ({
+      id, tokenHash: sha256(`rbx_${id}`), label: id, audience: "client", scopes: ["history:read", "runners:read", "access:write"], createdAt: "2026-01-01T00:00:00.000Z", lastSeenAt: null, ...extra,
+    });
+    await mkdir(join(stateDir, ".server"), { recursive: true });
+    await writeFile(authPath, JSON.stringify({ v: 1, codes: [], sessions: [session("app", {}), session("future", { proofKeyThumbprint: "key-future", keyFrom: "future", expiresAt: "2999-01-01T00:00:00.000Z" })] }));
+    const outcome = await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* AuthStore.AuthStore;
+        const app = yield* store.authenticate("rbx_app", "client");
+        const future = yield* store.authenticate("rbx_future", "client", "key-future");
+        const kept = JSON.parse(yield* Effect.promise(() => readFile(authPath, "utf8"))) as { sessions: { id: string; keyFrom?: string }[] };
+        return { app: app?.id, future, kept: kept.sessions.find((entry) => entry.id === "future")?.keyFrom, ended: yield* store.endConnect() };
+      }).pipe(Effect.provide(AuthStore.layer.pipe(Layer.provideMerge(ServerPaths.layer(stateDir)), Layer.provideMerge(NodeServices.layer)))),
+    );
+    assert.equal(outcome.app, "app");
+    assert.equal(outcome.future !== undefined && AuthStore.viaConnect(outcome.future), true);
+    assert.deepEqual(outcome.future?.scopes, ["history:read", "runners:read", "access:write"], "nothing widened");
+    assert.equal(outcome.kept, "future", "the writes that recorded each use kept it");
+    assert.equal(outcome.ended, 1, "the link watch ends it as Connect");
+  } finally {
+    await rm(stateDir, { recursive: true, force: true });
+  }
+});
+
+test("a web page's session with a socket open is kept from expiring, at most once a day; one without a socket isn't", async () => {
+  const stateDir = await mkdtemp(join(tmpdir(), "runnerbox-auth-"));
+  try {
+    const authPath = join(stateDir, ".server", "auth.json");
+    const day = 24 * 60 * 60_000;
+    const inDays = (days: number) => new Date(Date.now() + days * day).toISOString();
+    const session = (id: string, expiresAt: string) => ({
+      id, tokenHash: sha256(`rbx_${id}`), label: id, audience: "client", scopes: ["history:read"], createdAt: "2026-01-01T00:00:00.000Z", lastSeenAt: null, proofKeyThumbprint: `key-${id}`, keyFrom: "pairing", expiresAt,
+    });
+    const sessions = [session("open", inDays(2)), session("closed", inDays(2)), session("pushed-today", inDays(29.5))];
+    await mkdir(join(stateDir, ".server"), { recursive: true });
+    await writeFile(authPath, JSON.stringify({ v: 1, codes: [], sessions }));
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const store = yield* AuthStore.AuthStore;
+          // Sockets for two of them, as the RPC socket watches its session; one closes again.
+          yield* Effect.forkScoped(store.revoked("open"));
+          yield* Effect.forkScoped(store.revoked("pushed-today"));
+          const closing = yield* Effect.forkScoped(store.revoked("closed"));
+          yield* Effect.sleep("20 millis");
+          yield* Fiber.interrupt(closing);
+          yield* store.keepOpenSessions;
+        }),
+      ).pipe(Effect.provide(AuthStore.layer.pipe(Layer.provideMerge(ServerPaths.layer(stateDir)), Layer.provideMerge(NodeServices.layer)))),
+    );
+    const stored = JSON.parse(await readFile(authPath, "utf8")) as { sessions: { id: string; expiresAt: string }[] };
+    const expiresAt = (id: string) => stored.sessions.find((entry) => entry.id === id)?.expiresAt;
+    assert.ok(Date.parse(expiresAt("open")!) > Date.now() + 30 * day - 60_000);
+    assert.equal(expiresAt("closed"), sessions[1]!.expiresAt);
+    assert.equal(expiresAt("pushed-today"), sessions[2]!.expiresAt);
   } finally {
     await rm(stateDir, { recursive: true, force: true });
   }

@@ -76,9 +76,24 @@ test("a page on another origin must prove a key, and its session works only with
   }
 });
 
-test("a sandboxed frame's opaque origin counts as a web page", async () => {
+test("a sandboxed frame, an extension, blob: and data: count as web pages, and a refusal leaves the code unspent", async () => {
   const { code } = await server.createPairingCode([...FULL]);
-  assert.deepEqual(await pair(code, { origin: "null" }), { status: 400, body: { error: "proof_required" } });
+  for (const origin of ["null", "chrome-extension://abcdefghijklmnop", "moz-extension://0b6c1d3e-0000-4000-8000-000000000000", "safari-web-extension://example", "blob:https://example.com/1", "data:text/html,x"]) {
+    assert.deepEqual(await pair(code, { origin }), { status: 400, body: { error: "proof_required" } }, origin);
+  }
+  assert.equal((await pair(code)).status, 200);
+});
+
+test("the access list shows a page's origin in full, or unknown when it's longer than any real origin, never cut", async () => {
+  const host = `app.example.com.${"a".repeat(60)}.${"b".repeat(60)}.${"c".repeat(60)}.example.net`;
+  const longer = `https://${host}.${"d".repeat(60)}`;
+  for (const [origin, shown] of [[`https://${host}`, `https://${host}`], [longer, "unknown"], ["chrome-extension://abcdefghijklmnop", "chrome-extension://abcdefghijklmnop"]] as const) {
+    const { code } = await server.createPairingCode(["history:read"]);
+    const paired = await pair(code, { origin, key: await createProofKey() });
+    assert.equal(paired.status, 200, origin);
+    const listed = await Effect.runPromise(server.auth.list(""));
+    assert.equal(listed.at(-1)?.origin, shown);
+  }
 });
 
 test("the CLI, the desktop app's own scheme and a page served from this machine pair as before", async () => {
