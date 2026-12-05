@@ -24,6 +24,8 @@ export function ConnectSection() {
   const setActive = usePreferences((state) => state.setActive);
   const [relayUrl, setRelayUrl] = useState("");
   const [error, setError] = useState<string | null>(null);
+  // The link being added, which can take a while as a saved environment's key is confirmed.
+  const [adding, setAdding] = useState<string | null>(null);
   const status = answerOf(useAtomValue(connectStatusAtom));
   const linked = answerOf(useAtomValue(linkedEnvironmentsAtom));
   const { ownerName } = useOwnerName();
@@ -55,8 +57,9 @@ export function ConnectSection() {
                 const saved = environments.find((candidate) => candidate.environmentId === environment.environmentId);
                 const added = saved?.routes.some((route) => isConnectRouteThrough(route, organization)) === true;
                 // One machine can be linked under more than one owner, so the row is the link's.
+                const rowKey = `${organization?.id ?? "personal"}/${environment.environmentId}`;
                 return (
-                  <tr key={`${organization?.id ?? "personal"}/${environment.environmentId}`}>
+                  <tr key={rowKey}>
                     <td className="py-0.5 pr-4">{environment.label}</td>
                     <td className="py-0.5 pr-4 text-muted-foreground">{new URL(environment.httpBaseUrl).host}</td>
                     <td className="py-0.5 pr-4 text-muted-foreground">{ownerName(organization)}</td>
@@ -67,8 +70,21 @@ export function ConnectSection() {
                       ) : added ? (
                         <span className="text-muted-foreground">added</span>
                       ) : (
-                        <Button variant="secondary" size="xs" onClick={() => attempt(() => runtime.addConnectRoute(environment, signedInAt!).then((saved) => setActive(saved.environmentId)))}>
-                          Add
+                        <Button
+                          variant="secondary"
+                          size="xs"
+                          disabled={adding !== null}
+                          onClick={() => {
+                            setAdding(rowKey);
+                            attempt(() =>
+                              runtime
+                                .addConnectRoute(environment, signedInAt!)
+                                .then((added) => added && setActive(added.environmentId))
+                                .finally(() => setAdding(null)),
+                            );
+                          }}
+                        >
+                          {adding === rowKey ? "Adding" : "Add"}
                         </Button>
                       )}
                     </td>
