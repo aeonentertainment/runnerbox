@@ -1,10 +1,10 @@
 # Runnerbox Connect setup
 
-Connect lets the desktop app reach a runnerbox environment on another machine through a managed Cloudflare tunnel, after one sign-in, with nothing to open on that machine's network. It has three parts:
+Connect is optional. The desktop app pairs with a server by address or over SSH, and the hosted web app by an HTTPS address ([web-setup.md](web-setup.md)), with no Runnerbox Connect account and no relay. Connect adds reaching an environment on another machine through a managed Cloudflare tunnel, after one sign-in, with nothing to open on that machine's network; organizations; Slack alerts; GitHub events, so a pool hears of a queued job in a second or two ([relay-github.md](relay-github.md)); and bot passes, so reviews post as the GitHub App rather than under the owner's name. It has three parts:
 
 - **The relay** (`infra/relay`), a Cloudflare Worker you deploy once. It checks who you are with Clerk, keeps which environments you linked in D1, creates one tunnel and hostname per linked environment, and asks an environment for a one-time credential when your app connects. It never holds a session to an environment and never carries app traffic. [infra/relay/README.md](../infra/relay/README.md) has what it owns, its code and how to deploy it.
 - **The server** (`runnerbox serve`, linked with `runnerbox link`) on each machine, which links it and runs `cloudflared`.
-- **The desktop app**, which signs in and connects over the tunnel.
+- **The desktop app**, which signs in and connects over the tunnel. The hosted web app deployed with this relay will too, once its sign-in shell ships.
 
 Nothing in this repo deploys anything. These are the steps to do by hand, in the order that works. Every value below that looks like `example.com`, `example.net` or `<...>` is a placeholder for your own.
 

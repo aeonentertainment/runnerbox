@@ -139,6 +139,67 @@ None of this has run against Cloudflare or Clerk. Tick these off on the first de
 - [ ] Turnstile and `img.clerk.com` are the only third-party sources the sign-in uses.
 - [ ] The release workflow's `web` job, with its GNU tar flags, has never run: check the first nightly carries `runnerbox-web.tar.gz` and its `.sha256` and `.sig`.
 
+### Unchecked in a real browser until a first deploy
+
+Pairing in the page has run only against a stand-in for the browser's storage, and a pairing-only site only loaded in Chromium. Every line in [Pairing from the page](#pairing-from-the-page) about what a browser does is unverified until this list has been run. Do each item in Chrome, Firefox and Safari, and note the browser and its version beside each tick.
+
+- [ ] **Pair from a link.** `runnerbox pair --address <the server's address> --app https://app.example.com` on the server, then open the link it prints: the link leaves the address bar at once, Back doesn't bring it back, Add environment opens with the server's host on its own line, and Pair connects.
+- [ ] **Pair by a typed address.** Settings, Environments, Add environment, type the address and a fresh code: it connects, with the scopes `runnerbox pair` printed.
+- [ ] **Reload.** The pairing is still there and connects with no new code.
+- [ ] **A second tab.** The pairing shows there too. Forget it in one tab: the other stops using it at once. Pair it again in either tab, then reload the other: the new pairing is there and connects.
+- [ ] **A private window.** Pairing is refused with "This browser won't let the page keep a pairing, as some private windows don't. Pair from a normal window.", or it works and is gone once the window closes. Note which.
+- [ ] **A loopback address.** From the machine running `serve`, pair with `http://127.0.0.1:4517`: note whether the browser lets an HTTPS page reach it, asks first, or refuses.
+- [ ] **The persistence request.** After the first pairing, note whether the browser shows a prompt, and what `await navigator.storage.persisted()` says in the console.
+- [ ] **Safari's seven-day eviction.** Pair in Safari, then don't open the site for more than seven days: note whether the pairing is gone.
+- [ ] **A revoked pairing.** Revoke the page's session under the server's Access, from the desktop app: the page says "This pairing ended: it was revoked, or went 30 days unused. Pair again." Pairing again connects.
+- [ ] **A used or expired code.** Pair with a code already used, or one older than 15 minutes: "That pairing code is wrong, used or expired."
+- [ ] **Plain HTTP to another host.** Type `http://` and a host other than `127.0.0.1` or `localhost`: "Use the server's address alone: https://, or http:// to 127.0.0.1 or localhost on this machine, with nothing after the host."
+- [ ] **Sign-out, with a relay** (not runnable until the sign-in shell ships). Signed in to Connect, with one machine paired by address and one linked: signing out takes away the linked one and keeps the paired one, still connected.
+- [ ] **No relay at all.** On a pairing-only site: no Clerk request in the network panel, no Runnerbox Connect anywhere in Settings, and the Slack row says alerts need a linked server.
+
+## Pairing from the page
+
+Unverified in real browsers until the list above has been run.
+
+The page talks to each server straight from the browser. It never goes through the site's host, so the server needs an address the browser can reach over HTTPS, as [the next section](#putting-serve-behind-https) shows. The one exception is `http://127.0.0.1` or `http://localhost` on the machine with the browser, which the page's policy allows, but a browser may still stop an HTTPS page from reaching loopback.
+
+Whoever runs the app's site controls the page, so they can use every pairing made there, with its scopes, until it's revoked. Pair only on an app you run or trust. For any other, pair with a code from `runnerbox pair --scopes` limited to what it needs, and revoke the session under the server's Access when you're done.
+
+In the app, Settings, Environments, Add environment takes the address and a code from `runnerbox pair` on that machine. A pairing link fills in both for you. On the server's machine, `runnerbox pair --address https://runner.example.com --app https://app.example.com` prints the code and a link, `https://app.example.com/pair#address=…&code=…`, which works once, for 15 minutes. Opened from a link, the form shows the server's host on its own line before you pair. The link hands the app's page the code, so name only an app you run or trust with `--app`.
+
+Pairing needs no account. The page keeps each pairing in the browser's IndexedDB for this site: the server's address and key, and a session token bound to a key the page made, which no script can read out. The token alone gets nothing. Some limits come from the browser:
+
+- Safari deletes a site's storage after seven days without a visit, and with it the pairings. After the first pairing the page asks once for persistent storage, which a browser may refuse.
+- A private window keeps nothing past its own life, and some refuse storage outright; pairing then says to use a normal window.
+- Forgetting a pairing in one tab tells the others, which stop using it at once.
+- A pairing ends after 30 days unused, or when it's revoked under the server's Access; the page then says to pair again.
+
+Signing out of Connect, on a site with a relay (once the sign-in shell ships), forgets the linked machines and keeps the paired ones.
+
+## Putting serve behind HTTPS
+
+`serve` listens on `127.0.0.1:4517` and speaks plain HTTP. Leave it there, and put something in front of it that ends HTTPS. `serve` answers at the root of its address, so the proxy can't put it under a path.
+
+**Tailscale, recommended.** On the server's machine, `tailscale serve --bg 4517` serves it at `https://<machine>.<tailnet>.ts.net`, with a certificate Tailscale gets for you, to devices on your tailnet only. Turn on HTTPS for the tailnet first, in its DNS settings. Pair with that address from a browser on a device in the tailnet. Devices on your tailnet include other members' devices, if the tailnet is shared. Never use `tailscale funnel` for this: it serves the address to the public internet.
+
+**Your own proxy.** Any reverse proxy that ends TLS and passes WebSockets through works. With Caddy, this site block gets a certificate and forwards both:
+
+```
+runner.example.com {
+	reverse_proxy 127.0.0.1:4517
+}
+```
+
+Pair with `https://runner.example.com`. This puts `serve` on the public internet. `serve` can't tell it's behind a proxy, since it's still bound to loopback, so it doesn't warn as it does with `--host`.
+
+Either way, what reaches that address reaches `serve`:
+
+- Anyone who can reach it can try a pairing code, from any page or program: the server doesn't check which site a page comes from. Codes are 100 random bits, work once and last 15 minutes.
+- The descriptor at `/.well-known/runnerbox/environment`, with the machine's label, ID and version, is public there.
+- The proxy must pass the `Origin` header through unchanged. A request with no `Origin` is taken as local, from the CLI or the desktop app, and may pair without a key; one with it from a web page must prove a key. Check that yours does.
+
+Before the page sends a token, the server must prove the key pinned at pairing, so a proxy that later points at another machine gets none.
+
 ## Troubleshooting
 
 | What you see | Why, and what to do |
@@ -148,3 +209,6 @@ None of this has run against Cloudflare or Clerk. Tick these off on the first de
 | `prepare.ts` says `release-keys.json` has no keys | Releases from this repository aren't signed yet. Only a bundle you built and checked yourself should go out with `--unsigned-local-build`. |
 | The relay answers the page with no `access-control-allow-origin` | `WEB_APP_ORIGINS` doesn't name the page's origin exactly, or the relay wasn't deployed again after it was set. |
 | `wrangler deploy` fails on the route | The hostname already has a DNS record, or its zone isn't in the account. |
+| "Use the server's address alone: https://, or http:// to 127.0.0.1 or localhost on this machine, with nothing after the host." | The page pairs only with `https://`, or `http://` to `127.0.0.1` or `localhost`, with no user name or password and nothing after the host. So `serve` must answer at the root of its address, and a proxy can't put it under a path. Put `serve` behind HTTPS, as above. |
+| Add environment can't reach the server | The address doesn't answer from this browser, or its certificate isn't trusted. Open `<address>/.well-known/runnerbox/environment` in the same browser: it should show the server's descriptor. |
+| A pairing is gone after a while | The browser cleared the site's storage, as Safari does after seven days without a visit, or the pairing went 30 days unused. Pair again. |
