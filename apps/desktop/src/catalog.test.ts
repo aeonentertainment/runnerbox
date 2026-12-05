@@ -94,6 +94,21 @@ test("changes land in the order they were made: a save still writing when a forg
   }
 });
 
+test("a list asked for just after a forget, as by a window reloading, doesn't see the forgotten entry", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "runnerbox-catalog-"));
+  try {
+    const catalog = createCatalog(directory, { available: () => true, encrypt: (text) => `sealed:${text}`, decrypt: (text) => text.replace(/^sealed:/, "") });
+    for (let round = 0; round < 20; round++) {
+      await catalog.save(environment("rbx_secret"));
+      const forgetting = catalog.remove("env-paired");
+      assert.deepEqual(await catalog.list(), [], `round ${round}`);
+      await forgetting;
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("a token is never written in the clear: without a keychain it isn't saved at all", async () => {
   const directory = await mkdtemp(join(tmpdir(), "runnerbox-catalog-"));
   try {
