@@ -34,7 +34,8 @@ const USAGE = `Usage:
   runnerbox codex-login [--device] [--sign-out]
 
 serve: answers the desktop app over HTTP and WebSocket. Binds 127.0.0.1:4517 by default; reach
-  it from another machine over SSH rather than binding a public address.
+  it from another machine over SSH, or through an HTTPS proxy such as tailscale serve, rather
+  than binding a public address.
 pair: prints a one-time code, valid for 15 minutes, that pairs one client. --scopes is a
   comma-separated subset of ${ALL_SCOPES.join(",")} (default: all). With --address, where a
   browser reaches this server, and --app, where the hosted web app is served, it also prints a
@@ -162,18 +163,18 @@ export function runServerCommand(args: string[]) {
   if (command === "pair") {
     const scopes = values.scopes === undefined ? ALL_SCOPES : decodeScopes(values.scopes.split(","));
     // Checked first, so a mistyped flag spends no code.
-    const link = pairingLinkFor({ address: values.address, app: values.app });
+    const pairing = pairingLinkFor({ address: values.address, app: values.app });
     const program = Effect.gen(function* () {
       const store = yield* AuthStore.AuthStore;
       const { descriptor } = yield* EnvironmentIdentity.EnvironmentIdentity;
       const code = yield* store.createPairingCode(scopes);
       // The SSH route reads this line, so it stays one JSON object.
-      if (values.json) return console.log(JSON.stringify({ ...code, environmentId: descriptor.environmentId, ...(link === undefined ? {} : { link: link(code.code) }) }));
+      if (values.json) return console.log(JSON.stringify({ ...code, environmentId: descriptor.environmentId, ...(pairing === undefined ? {} : { link: pairing.link(code.code) }) }));
       console.log(`Pairing code: ${code.code}\nScopes: ${code.scopes.join(", ")}\nExpires: ${code.expiresAt}`);
       // It carries the code, so it goes only where the code does.
-      if (link !== undefined) {
-        console.log(`Pairing link, which works once and for 15 minutes:\n${link(code.code)}`);
-        console.log(`Open it only if you trust ${values.app}: its page receives the code. For an app you don't run, use --scopes.`);
+      if (pairing !== undefined) {
+        console.log(`Pairing link, which works once and for 15 minutes:\n${pairing.link(code.code)}`);
+        console.log(`Open it only if you trust ${pairing.app}: its page receives the code. For an app you don't run, use --scopes.`);
       }
     });
     const layer = Layer.mergeAll(AuthStore.layer, EnvironmentIdentity.layer(values.label)).pipe(
