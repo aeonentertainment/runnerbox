@@ -17,6 +17,10 @@ export const EnvironmentDescriptor = Schema.Struct({
   publicKey: Schema.optional(Schema.String),
   // Base64url Ed25519 signature over `serverProofMessage(environmentId, nonce)`.
   proof: Schema.optional(Schema.String),
+  // True when `/api/auth/pair` binds a code-paired session to the key behind a DPoP proof. A web
+  // page that keeps its session checks this before it spends a code, so an older server never
+  // hands it a bearer token.
+  pairsKeyBound: Schema.optional(Schema.Boolean),
 });
 export type EnvironmentDescriptor = typeof EnvironmentDescriptor.Type;
 

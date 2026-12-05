@@ -61,9 +61,15 @@ const StoredSession = Schema.Struct({
   scopes: StoredScopes,
   createdAt: Schema.String,
   lastSeenAt: Schema.NullOr(Schema.String),
-  // Set for a session bought with a Connect credential: every use must carry a DPoP proof from
-  // the key with this thumbprint.
+  // Every use must carry a DPoP proof from the key with this thumbprint. Set for a session bought
+  // with a Connect credential, and for one a web page paired with a code.
   proofKeyThumbprint: Schema.optionalKey(Schema.String),
+  // `pairing` for a key-bound session paired with a code, which is no Connect session. A server a
+  // release older drops it on its next write and reads the session as Connect, which its link
+  // watch then ends within seconds: a rollback ends these sessions, never widens them.
+  keyFrom: Schema.optionalKey(Schema.Literal("pairing")),
+  // The web page that paired it, as its Origin named it, for the access list.
+  origin: Schema.optionalKey(Schema.String),
   // Key-bound sessions and a thread turn's MCP token expire; others last until revoked.
   expiresAt: Schema.optionalKey(Schema.String),
   // A server a release older drops this when it rewrites the file, so such a session can't be
@@ -91,10 +97,11 @@ const decodeAuthFile = Schema.decodeUnknownEffect(Schema.fromJsonString(AuthFile
 // accepts key-bound Connect credentials and sessions and nothing else.
 export type Entry = "local" | "tunnel";
 
-export type Session = Pick<typeof StoredSession.Type, "id" | "label" | "audience" | "proofKeyThumbprint" | "connect"> & { readonly scopes: ReadonlyArray<AuthScope> };
+export type Session = Pick<typeof StoredSession.Type, "id" | "label" | "audience" | "proofKeyThumbprint" | "keyFrom" | "connect"> & { readonly scopes: ReadonlyArray<AuthScope> };
 
-// Bought with a Connect credential, the only kind bound to a proof key, so it came through the relay.
-export const viaConnect = (session: Pick<Session, "proofKeyThumbprint">) => session.proofKeyThumbprint !== undefined;
+// Bought with a Connect credential, so it came through the relay: bound to a key, and not by a
+// pairing code.
+export const viaConnect = (session: Pick<Session, "proofKeyThumbprint" | "keyFrom">) => session.proofKeyThumbprint !== undefined && session.keyFrom !== "pairing";
 
 // A credential bound to a proof key never buys more than a Connect admin's scopes, whoever asked.
 const PROOF_BOUND_SCOPES: ReadonlyArray<AuthScope> = CONNECT_ROLE_SCOPES.admin;
@@ -106,6 +113,9 @@ const SEEN_RESOLUTION_MS = 60_000;
 // A Connect session lasts long enough to open its socket and reconnect for a while. Each new
 // connection mints another, so a failing reconnect loop can't pile up sessions that last forever.
 const KEY_BOUND_SESSION_TTL_MS = 60 * 60_000;
+// A web page's session ends after 30 days unused, each use pushing that back. The desktop app's
+// sessions last until revoked.
+const PAGE_SESSION_IDLE_MS = 30 * 24 * 60 * 60_000;
 const unexpired = (now: number) => (session: { expiresAt?: string }) => session.expiresAt === undefined || Date.parse(session.expiresAt) > now;
 
 // Pairing codes, sessions and WebSocket tickets. The file is shared with `pair` and `mcp-token`
@@ -123,11 +133,13 @@ export class AuthStore extends Context.Service<
       session: Session,
       scopes: ReadonlyArray<AuthScope>,
     ) => Effect.Effect<PairingCode, AuthStoreError | AccessError>;
-    // `proofKeyThumbprint` is the key that signed the request's DPoP proof, if it had one.
+    // `proofKeyThumbprint` is the key that signed the request's DPoP proof, if it had one. A code
+    // bound to no key binds the session to that one, if given; `origin` is the page that asked.
     readonly pair: (input: {
       readonly code: string;
       readonly label: string;
       readonly proofKeyThumbprint?: string | undefined;
+      readonly origin?: string | undefined;
       // Refuses a code that isn't bound to a key, leaving it unspent for its owner.
       readonly keyBoundOnly?: boolean;
     }) => Effect.Effect<{ readonly token: string; readonly session: Session }, AuthStoreError | PairingRejected>;
@@ -149,7 +161,7 @@ export class AuthStore extends Context.Service<
     // `changedAt` (seconds): sessions, whose sockets close, and credentials not yet redeemed. A grant
     // made after it, at the role the change left, stays. Returns how many sessions ended.
     readonly revokeMember: (input: { readonly ownerId: string; readonly memberId: string; readonly changedAt: number }) => Effect.Effect<number, AuthStoreError>;
-    // Ends key-bound sessions and unredeemed credentials, and closes their sockets: for a link made
+    // Ends Connect sessions and unredeemed credentials, and closes their sockets: for a link made
     // or removed, or bounds that now grant less. `keeps` says which may stay; without it none do. Sockets this server holds for sessions no
     // longer in the file close too, since another process, such as `link`, may have removed them.
     readonly endConnect: (keeps?: (held: KeyBound) => boolean) => Effect.Effect<number, AuthStoreError>;
@@ -164,10 +176,10 @@ export class AuthStore extends Context.Service<
 // device gets what the server learns; `changes:approve` is the first that lets a device change how
 // runners run, and `reviews:configure` only splits off review settings `access:write` already
 // covered. Stored scopes never change, so an older server reads the file as before; MCP tokens and
-// Connect (key-bound) sessions get nothing extra. The list is WIDENED_BY_ACCESS_WRITE, shared with
-// the Access page so a pairing code shows what it will really grant.
-const effectiveScopes = ({ audience, scopes: stored, proofKeyThumbprint }: typeof StoredSession.Type): ReadonlyArray<AuthScope> =>
-  audience === "client" ? heldScopes(stored, proofKeyThumbprint !== undefined) : knownScopes(stored);
+// Connect sessions get nothing extra. The list is WIDENED_BY_ACCESS_WRITE, shared with the Access
+// page so a pairing code shows what it will really grant.
+const effectiveScopes = (stored: typeof StoredSession.Type): ReadonlyArray<AuthScope> =>
+  stored.audience === "client" ? heldScopes(stored.scopes, viaConnect(stored)) : knownScopes(stored.scopes);
 
 const toSession = (stored: typeof StoredSession.Type): Session => ({
   id: stored.id,
@@ -175,6 +187,7 @@ const toSession = (stored: typeof StoredSession.Type): Session => ({
   audience: stored.audience,
   scopes: effectiveScopes(stored),
   ...(stored.proofKeyThumbprint === undefined ? {} : { proofKeyThumbprint: stored.proofKeyThumbprint }),
+  ...(stored.keyFrom === undefined ? {} : { keyFrom: stored.keyFrom }),
   ...(stored.connect === undefined ? {} : { connect: stored.connect }),
 });
 
@@ -267,6 +280,7 @@ const make = Effect.gen(function* () {
     readonly code: string;
     readonly label: string;
     readonly proofKeyThumbprint?: string | undefined;
+    readonly origin?: string | undefined;
     readonly keyBoundOnly?: boolean;
   }) {
     const codeHash = sha256(normalizeCode(input.code));
@@ -276,20 +290,24 @@ const make = Effect.gen(function* () {
       // A bound code is useless without its key: a wrong key leaves it unspent for its owner.
       if (grant.proofKeyThumbprint !== undefined && grant.proofKeyThumbprint !== input.proofKeyThumbprint) return Effect.fail(new PairingRejected());
       const spent = { ...file, codes: file.codes.filter((code) => code !== grant) };
-      return Effect.succeed(
-        addSession(spent, now, {
-          label: input.label || "client",
-          audience: "client",
-          scopes: grant.proofKeyThumbprint === undefined ? grant.scopes : knownScopes(grant.scopes).filter((scope) => PROOF_BOUND_SCOPES.includes(scope)),
-          ...(grant.proofKeyThumbprint === undefined
-            ? {}
-            : {
-                proofKeyThumbprint: grant.proofKeyThumbprint,
-                expiresAt: new Date(now + KEY_BOUND_SESSION_TTL_MS).toISOString(),
-                ...(grant.connect === undefined ? {} : { connect: grant.connect }),
-              }),
-        }),
-      );
+      const label = input.label || "client";
+      const origin = input.origin === undefined ? {} : { origin: input.origin };
+      if (grant.proofKeyThumbprint !== undefined) {
+        return Effect.succeed(
+          addSession(spent, now, {
+            label,
+            audience: "client",
+            scopes: knownScopes(grant.scopes).filter((scope) => PROOF_BOUND_SCOPES.includes(scope)),
+            proofKeyThumbprint: grant.proofKeyThumbprint,
+            expiresAt: new Date(now + KEY_BOUND_SESSION_TTL_MS).toISOString(),
+            ...(grant.connect === undefined ? {} : { connect: grant.connect }),
+            ...origin,
+          }),
+        );
+      }
+      // A code bound to no key grants what it says, bound to the requester's key if it proved one.
+      const bound = input.proofKeyThumbprint === undefined ? {} : { proofKeyThumbprint: input.proofKeyThumbprint, keyFrom: "pairing" as const, expiresAt: new Date(now + PAGE_SESSION_IDLE_MS).toISOString() };
+      return Effect.succeed(addSession(spent, now, { label, audience: "client", scopes: grant.scopes, ...bound, ...origin }));
     });
   });
 
@@ -317,10 +335,10 @@ const make = Effect.gen(function* () {
     if (found.proofKeyThumbprint !== undefined && found.proofKeyThumbprint !== proofKeyThumbprint) return undefined;
     const now = yield* Clock.currentTimeMillis;
     if (found.lastSeenAt === null || now - Date.parse(found.lastSeenAt) > SEEN_RESOLUTION_MS) {
-      const seen = new Date(now).toISOString();
+      const seen = { lastSeenAt: new Date(now).toISOString(), ...(found.keyFrom === "pairing" ? { expiresAt: new Date(now + PAGE_SESSION_IDLE_MS).toISOString() } : {}) };
       yield* update((file) =>
         Effect.succeed([
-          { ...file, sessions: file.sessions.map((session) => (session.id === found.id ? { ...session, lastSeenAt: seen } : session)) },
+          { ...file, sessions: file.sessions.map((session) => (session.id === found.id ? { ...session, ...seen } : session)) },
           undefined,
         ] as const),
       );
@@ -364,6 +382,7 @@ const make = Effect.gen(function* () {
       createdAt: stored.createdAt,
       lastSeenAt: stored.lastSeenAt,
       current: stored.id === currentId,
+      ...(stored.origin === undefined ? {} : { origin: stored.origin }),
     }));
   });
 
@@ -395,7 +414,7 @@ const make = Effect.gen(function* () {
   });
 
   const endConnect = Effect.fn("AuthStore.endConnect")(function* (keeps: (held: KeyBound) => boolean = () => false) {
-    const ends = (held: KeyBound & { proofKeyThumbprint?: string }) => held.proofKeyThumbprint !== undefined && !keeps(held);
+    const ends = (held: KeyBound & Pick<Session, "proofKeyThumbprint" | "keyFrom">) => viaConnect(held) && !keeps(held);
     // Only sockets open before the read can be judged by it; one opened since waits for the next call.
     const watched = [...watchers.keys()];
     const now = yield* readLive;

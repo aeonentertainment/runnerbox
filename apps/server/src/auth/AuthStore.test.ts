@@ -148,3 +148,49 @@ test("a full session paired before threads, reproduce, changes or review setting
     await rm(stateDir, { recursive: true, force: true });
   }
 });
+
+test("a code paired with a proof key buys a session bound to that key that isn't Connect: full scopes, kept by endConnect, ended after 30 days unused", async () => {
+  const stateDir = await mkdtemp(join(tmpdir(), "runnerbox-auth-"));
+  try {
+    const authPath = join(stateDir, ".server", "auth.json");
+    const day = 24 * 60 * 60_000;
+    const session = (id: string, extra: object) => ({
+      id, tokenHash: sha256(`rbx_${id}`), label: id, audience: "client", scopes: ["history:read", "runners:read", "access:write"], createdAt: "2026-01-01T00:00:00.000Z", ...extra,
+    });
+    await mkdir(join(stateDir, ".server"), { recursive: true });
+    await writeFile(authPath, JSON.stringify({ v: 1, codes: [], sessions: [
+      // Last used 29 days ago, so it has a day left, which a use pushes back to 30.
+      session("idle", { proofKeyThumbprint: "key-idle", keyFrom: "pairing", lastSeenAt: new Date(Date.now() - 29 * day).toISOString(), expiresAt: new Date(Date.now() + day).toISOString() }),
+      session("expired", { proofKeyThumbprint: "key-expired", keyFrom: "pairing", lastSeenAt: null, expiresAt: new Date(Date.now() - 1).toISOString() }),
+      // A page's session as a server a release older rewrites it: the marker dropped.
+      session("rolled-back", { proofKeyThumbprint: "key-old", lastSeenAt: null, expiresAt: new Date(Date.now() + day).toISOString() }),
+    ] }));
+    const outcome = await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* AuthStore.AuthStore;
+        const { code } = yield* store.createPairingCode(["history:read", "runners:read", "access:write"]);
+        const paired = yield* store.pair({ code, label: "browser", proofKeyThumbprint: "key-page", origin: "https://app.example.com" });
+        const withoutKey = yield* store.authenticate(paired.token, "client");
+        const withKey = yield* store.authenticate(paired.token, "client", "key-page");
+        const idle = yield* store.authenticate("rbx_idle", "client", "key-idle");
+        const expired = yield* store.authenticate("rbx_expired", "client", "key-expired");
+        const ended = yield* store.endConnect();
+        return { paired, withoutKey, withKey, idle, expired, ended, listed: yield* store.list("") };
+      }).pipe(Effect.provide(AuthStore.layer.pipe(Layer.provideMerge(ServerPaths.layer(stateDir)), Layer.provideMerge(NodeServices.layer)))),
+    );
+    assert.deepEqual(outcome.paired.session.scopes, ["history:read", "runners:read", "access:write", "threads:operate", "threads:reproduce", "changes:approve", "reviews:configure"]);
+    assert.equal(outcome.paired.session.proofKeyThumbprint, "key-page");
+    assert.equal(AuthStore.viaConnect(outcome.paired.session), false);
+    assert.equal(outcome.withoutKey, undefined, "the token alone gets nothing");
+    assert.equal(outcome.withKey?.id, outcome.paired.session.id);
+    assert.equal(outcome.idle?.id, "idle");
+    assert.equal(outcome.expired, undefined);
+    assert.equal(outcome.ended, 1, "only the one read as Connect ends");
+    assert.deepEqual(outcome.listed.map((entry) => [entry.label, entry.origin]), [["idle", undefined], ["browser", "https://app.example.com"]]);
+    const stored = JSON.parse(await readFile(authPath, "utf8")) as { sessions: { label: string; expiresAt?: string }[] };
+    const expiresIn = (label: string) => Date.parse(stored.sessions.find((entry) => entry.label === label)!.expiresAt!) - Date.now();
+    for (const label of ["idle", "browser"]) assert.ok(expiresIn(label) > 30 * day - 60_000 && expiresIn(label) <= 30 * day, `${label} expires in ${expiresIn(label)} ms`);
+  } finally {
+    await rm(stateDir, { recursive: true, force: true });
+  }
+});
