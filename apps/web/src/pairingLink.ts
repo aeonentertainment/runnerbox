@@ -1,4 +1,5 @@
-// A pairing link: `<app>/pair#address=<server>&code=<code>`. Everything is in the fragment, which a
+// A pairing link: `<app>/pair#address=<server>&code=<code>`, as `runnerbox pair --address <server>
+// --app <app>` prints it, built on the server's side. Everything is in the fragment, which a
 // browser never sends to the host, so the hosted origin never sees the code. `main.tsx` imports this
 // first, so the link leaves the address bar, and its entry in this tab's history is replaced, before
 // any other module runs; nothing here logs it. The link only fills in the pairing form; the person
