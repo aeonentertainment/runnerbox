@@ -194,24 +194,125 @@ const quietConnect = (requiresRelayPin: boolean) => ({
   requestCredential: async () => Promise.reject(new Error("relay unreachable")),
 });
 
-test("a key pinned at pairing beats the relay's, and an unpinned Connect environment takes the relay's", async () => {
+test("a relay key that differs from the one pinned at pairing is refused and the saved environment left as it was; a matching one merges, and an unpinned one takes the relay's", async () => {
   const pairedKey = stubIdentity("paired").publicKey;
   const relayKey = stubIdentity("paired").publicKey;
   const base = { label: "example", token: null, scopes: ["history:read" as const], pairedAt: new Date(0).toISOString() };
+  const direct = { kind: "direct", url: "http://127.0.0.1:9" } as const;
   const saved: ReadonlyArray<SavedEnvironment> = [
-    { ...base, environmentId: "paired", routes: [{ kind: "direct", url: "http://127.0.0.1:9" }], serverPublicKey: pairedKey },
+    { ...base, environmentId: "paired", routes: [direct], serverPublicKey: pairedKey },
     { ...base, environmentId: "unpinned", routes: [{ kind: "connect", relayUrl: "https://relay.example.com" }] },
   ];
-  const runtime = createClientRuntime({ catalog: { list: async () => saved, save: async () => {}, remove: async () => {} }, connect: quietConnect(false) });
+  const writes: string[] = [];
+  const runtime = createClientRuntime({ catalog: { list: async () => saved, save: async (environment) => void writes.push(environment.environmentId), remove: async () => {} }, connect: quietConnect(false) });
   await runtime.load();
+  const paired = () => runtime.store.getState().environments.find((environment) => environment.environmentId === "paired");
   try {
-    assert.equal((await runtime.addConnectRoute({ environmentId: "paired", label: "example", environmentPublicKey: relayKey }, "https://relay.example.com")).serverPublicKey, pairedKey);
-    assert.equal((await runtime.addConnectRoute({ environmentId: "unpinned", label: "example", environmentPublicKey: relayKey }, "https://relay.example.com")).serverPublicKey, relayKey);
-    const kept = runtime.store.getState().environments.find((environment) => environment.environmentId === "paired");
-    assert.deepEqual(kept?.routes.map((route) => route.kind), ["direct", "connect"]);
+    await assert.rejects(runtime.addConnectRoute({ environmentId: "paired", label: "example", environmentPublicKey: relayKey }, "https://relay.example.com"), { reason: "pin_conflict" });
+    assert.deepEqual(paired(), saved[0]);
+    assert.deepEqual(writes, [], "nothing saved, nothing re-pinned");
+
+    const merged = await runtime.addConnectRoute({ environmentId: "paired", label: "example", environmentPublicKey: pairedKey }, "https://relay.example.com");
+    assert.equal(merged?.serverPublicKey, pairedKey);
+    assert.deepEqual(merged?.routes, [direct, { kind: "connect", relayUrl: "https://relay.example.com" }]);
+    assert.equal((await runtime.addConnectRoute({ environmentId: "unpinned", label: "example", environmentPublicKey: relayKey }, "https://relay.example.com"))?.serverPublicKey, relayKey);
   } finally {
     await runtime.remove("paired");
     await runtime.remove("unpinned");
+  }
+});
+
+test("a saved environment with its own route and no pin proves its key there before a link is added, and the relay's key never stands in for it", async () => {
+  const relayUrl = "https://relay.example.com";
+  const identity = stubIdentity("env-1");
+  const server = createServer((request, response) => void response.end(identity.describe(request) ?? "{}"));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const reachable = { kind: "direct", url: `http://127.0.0.1:${(server.address() as AddressInfo).port}` } as const;
+  const unpinned = (routes: SavedEnvironment["routes"]): SavedEnvironment => ({ environmentId: "env-1", label: "example", routes, token: null, scopes: ["history:read"], pairedAt: new Date(0).toISOString() });
+  const loaded = async (environment: SavedEnvironment) => {
+    const runtime = createClientRuntime({ catalog: { list: async () => [environment], save: async () => {}, remove: async () => {} }, connect: quietConnect(false) });
+    await runtime.load();
+    return runtime;
+  };
+  const pinOf = (runtime: Awaited<ReturnType<typeof loaded>>) => runtime.store.getState().environments[0]?.serverPublicKey;
+  const linked = (environmentPublicKey: string) => ({ environmentId: "env-1", label: "example", environmentPublicKey });
+  try {
+    // An impostor's key under the same ID: the saved one's own key is pinned, and the link refused.
+    const impostor = await loaded(unpinned([reachable]));
+    await assert.rejects(impostor.addConnectRoute(linked(stubIdentity("env-1").publicKey), relayUrl), { reason: "pin_conflict" });
+    assert.equal(pinOf(impostor), identity.publicKey);
+    await impostor.remove("env-1");
+
+    const honest = await loaded(unpinned([reachable]));
+    assert.deepEqual((await honest.addConnectRoute(linked(identity.publicKey), relayUrl))?.routes, [reachable, { kind: "connect", relayUrl }]);
+    await honest.remove("env-1");
+
+    // Its own route doesn't answer: nothing is confirmed, so nothing is added or pinned.
+    const away = await loaded(unpinned([{ kind: "direct", url: "http://127.0.0.1:9" }]));
+    await assert.rejects(away.addConnectRoute(linked(identity.publicKey), relayUrl), { reason: "key_unconfirmed" });
+    assert.equal(pinOf(away), undefined);
+    assert.equal(away.store.getState().environments[0]?.routes.length, 1);
+    await away.remove("env-1");
+  } finally {
+    server.close();
+  }
+});
+
+test("confirming a saved environment's key takes a round trip: one forgotten meanwhile stays forgotten, an edit made meanwhile is kept, and a pin set meanwhile is never replaced", async () => {
+  const relayUrl = "https://relay.example.com";
+  const identity = stubIdentity("env-1");
+  // Holds each descriptor answer until the test lets it go.
+  let release = () => {};
+  const server = createServer((request, response) => {
+    const descriptor = identity.describe(request) ?? "{}";
+    release = () => void response.end(descriptor);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const route = { kind: "direct", url: `http://127.0.0.1:${(server.address() as AddressInfo).port}` } as const;
+  const environment: SavedEnvironment = { environmentId: "env-1", label: "example", routes: [route], token: null, scopes: ["history:read"], pairedAt: new Date(0).toISOString() };
+  const linked = { environmentId: "env-1", label: "example", environmentPublicKey: identity.publicKey };
+  const asked = () => new Promise<void>((resolve) => server.once("request", () => setImmediate(resolve)));
+  try {
+    const writes: SavedEnvironment[] = [];
+    const runtime = createClientRuntime({ catalog: { list: async () => [environment], save: async (saved) => void writes.push(saved), remove: async () => {} }, connect: quietConnect(false) });
+    await runtime.load();
+    const confirming = asked();
+    const adding = runtime.addConnectRoute(linked, relayUrl);
+    await confirming;
+    await runtime.remove("env-1");
+    release();
+    assert.equal(await adding, undefined);
+    assert.deepEqual(runtime.store.getState().environments, []);
+    assert.deepEqual(writes, [], "nothing written back");
+
+    const edited = createClientRuntime({ catalog: { list: async () => [environment], save: async () => {}, remove: async () => {} }, connect: quietConnect(false) });
+    await edited.load();
+    const again = asked();
+    const addingAgain = edited.addConnectRoute(linked, relayUrl);
+    await again;
+    edited.store.setState({ environments: [{ ...environment, label: "renamed" }] });
+    release();
+    const added = await addingAgain;
+    assert.deepEqual([added?.label, added?.serverPublicKey, added?.routes.length], ["renamed", identity.publicKey, 2]);
+    await edited.remove("env-1");
+
+    // Forgotten and paired again meanwhile, with another key: that pin stands, and the link,
+    // which holds the old address's key, is refused against it; one holding the new key merges.
+    const repaired = createClientRuntime({ catalog: { list: async () => [environment], save: async () => {}, remove: async () => {} }, connect: quietConnect(false) });
+    await repaired.load();
+    const newKey = stubIdentity("env-1").publicKey;
+    const third = asked();
+    const addingOld = repaired.addConnectRoute(linked, relayUrl);
+    await third;
+    await repaired.remove("env-1");
+    repaired.store.setState({ environments: [{ ...environment, routes: [{ kind: "direct", url: "http://127.0.0.1:9" }], serverPublicKey: newKey }] });
+    release();
+    await assert.rejects(addingOld, { reason: "pin_conflict" });
+    assert.equal(repaired.store.getState().environments[0]?.serverPublicKey, newKey);
+    assert.equal((await repaired.addConnectRoute({ ...linked, environmentPublicKey: newKey }, relayUrl))?.serverPublicKey, newKey);
+    await repaired.remove("env-1");
+  } finally {
+    server.close();
   }
 });
 
@@ -365,7 +466,7 @@ test("a platform that keeps no pins refuses a linked environment the relay sent 
   const runtime = createClientRuntime({ catalog: { list: async () => [], save: async () => {}, remove: async () => {} }, connect: quietConnect(true) });
   await assert.rejects(runtime.addConnectRoute(unpinned!, "https://relay.example.com"), { reason: "relay_unpinned" });
   assert.deepEqual(runtime.store.getState().environments, []);
-  assert.equal((await runtime.addConnectRoute(pinned!, "https://relay.example.com")).serverPublicKey, key);
+  assert.equal((await runtime.addConnectRoute(pinned!, "https://relay.example.com"))?.serverPublicKey, key);
   await runtime.remove("env-1");
 });
 
@@ -392,6 +493,12 @@ test("pairing never replaces a saved environment, and refuses a session for anot
   // With "env-a" already saved, pairing at an address that answers as it is refused before a code is spent.
   runtime.store.setState({ environments: [{ environmentId: "env-a", label: "example", routes: [{ kind: "direct", url: "http://127.0.0.1:9" }], token: "rbx_old", scopes: ["history:read"], pairedAt: new Date(0).toISOString() }] });
   pairs.length = 0;
+  assert.equal(await reason(runtime.pairDirect(url, "AAAAA-BBBBB-CCCCC-DDDDD", "test")), "already_paired");
+  // Saved with another key, the server at this address is a second machine claiming its identity.
+  const [first] = runtime.store.getState().environments;
+  runtime.store.setState({ environments: [{ ...first!, serverPublicKey: stubIdentity("env-a").publicKey }] });
+  assert.equal(await reason(runtime.pairDirect(url, "AAAAA-BBBBB-CCCCC-DDDDD", "test")), "pin_conflict");
+  runtime.store.setState({ environments: [{ ...first!, serverPublicKey: identity.publicKey }] });
   assert.equal(await reason(runtime.pairDirect(url, "AAAAA-BBBBB-CCCCC-DDDDD", "test")), "already_paired");
   assert.deepEqual(pairs, []);
   hostile.close();

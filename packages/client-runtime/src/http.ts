@@ -4,7 +4,7 @@ import * as Schema from "effect/Schema";
 import { newServerNonce, verifyServerProof } from "./serverProof.ts";
 
 export class ConnectionError extends Schema.TaggedError<ConnectionError>()("ConnectionError", {
-  reason: Schema.Literals(["unreachable", "unauthorized", "wrong_environment", "incompatible", "pairing_rejected", "tunnel_failed", "relay_refused", "already_paired", "no_keychain", "server_unproven", "relay_unpinned", "membership_ended", "link_gone"]),
+  reason: Schema.Literals(["unreachable", "unauthorized", "wrong_environment", "incompatible", "pairing_rejected", "tunnel_failed", "relay_refused", "already_paired", "no_keychain", "server_unproven", "relay_unpinned", "pin_conflict", "key_unconfirmed", "membership_ended", "link_gone"]),
   cause: Schema.optional(Schema.Defect()),
 }) {
   override get message() {
@@ -29,6 +29,11 @@ export class ConnectionError extends Schema.TaggedError<ConnectionError>()("Conn
         return "The system keychain isn't available, so runnerbox can't keep a pairing safely. Set up a keychain (on Linux, GNOME Keyring or KWallet) and try again.";
       case "relay_unpinned":
         return "The relay didn't say which key this environment linked with, so it can't be checked here. The relay needs updating.";
+      case "pin_conflict":
+        // Neither side is favoured: either can be the one that copied the other's ID.
+        return "Two machines claim the same identity but hold different keys, so one of them isn't that machine. Forget the one you don't recognise. If you recognise neither, remove both and ask whoever runs the machine.";
+      case "key_unconfirmed":
+        return "This environment's key was never confirmed. Reach it once at its own address, then add the link. If that address is gone for good, forget the environment and add the link.";
       case "relay_refused":
         return "Runnerbox Connect couldn't reach this environment. Check you're signed in and it's online.";
       case "membership_ended":
