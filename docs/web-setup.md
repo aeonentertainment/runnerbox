@@ -60,9 +60,10 @@ The archive, its `.sha256` and its `.sig` land in `infra/web`, which ignores the
 
 ```bash
 node src/prepare.ts --artifact runnerbox-web.tar.gz --version <version> \
-  --relay https://relay.example.com --clerk-frontend-api clerk.example.com --tunnel-domain example.net \
-  --out site
+  --relay https://relay.example.com --out site
 ```
+
+Leave out `--relay` for an app that only pairs by address, with no Connect sign-in.
 
 `<version>` is the tag without its `v`. Before unpacking anything, it checks the archive against its sha256, and the signature against `release-keys.json` in this checkout, for that version. So the checkout must be at the release's tag. A release's signature covers this one file, so `runnerbox.js.sig` can't stand in for it. Any signed release passes, an older one included: nothing stops an old release going out again, so check `<version>` is the one you mean. It then reads every entry itself, without `tar`, and refuses the archive if any entry is:
 
@@ -74,14 +75,10 @@ node src/prepare.ts --artifact runnerbox-web.tar.gz --version <version> \
 
 It unpacks into `site`, which must not exist yet, and removes what it made if anything fails. It then writes two files beside the bundle:
 
-- `config.json`, naming the relay. The app reads it on load, and stops rather than guess if it's missing or not as expected.
-- `_headers`, with the page's Content Security Policy and other headers, built from the three values. The page may connect only to itself, the relay, the Clerk Frontend API and the tunnel hostnames (`https://*.example.net`, `wss://*.example.net`). It runs only its own scripts and Cloudflare Turnstile (Clerk's bot check), starts no worker, and can't be framed.
+- `config.json`, naming the relay, or `{}` with none. The app reads it on load, and stops rather than guess if it's missing or not as expected.
+- `_headers`, with the page's Content Security Policy and other headers. The page may connect to itself, any HTTPS or WSS host, since it pairs with servers at addresses people type, and this machine's loopback. It runs only its own scripts and, with a relay, Cloudflare Turnstile (Clerk's bot check), starts no worker, and can't be framed.
 
 A bundle you built yourself has no signature. `--unsigned-local-build`, in place of `--version`, skips that check and says so. Nothing then vouches for who built it.
-
-The tunnel domain must be one you own, such as `example.net`, never a public suffix such as `co.uk`. The script can't tell them apart, and `*.co.uk` would let the page connect to every site under it. Even your own tunnel domain is wide: anyone with an account on your relay can link a machine and get a hostname under it. So a script injected into the page could send what it reads to such a machine.
-
-With one zone for both the relay and tunnels (connect-setup step 1), the tunnel domain is that zone, and the page may connect to every hostname in it.
 
 ## 6. The DNS record and the deploy
 
@@ -139,6 +136,5 @@ None of this has run against Cloudflare or Clerk. Tick these off on the first de
 | The page says runnerbox can't start because of `config.json` | `config.json` is missing, unreachable or not as expected. Prepare the site again; don't edit `config.json` by hand. |
 | `prepare.ts` says the archive isn't signed for the version | `--version` isn't the release's (no `v`), or the checkout isn't at its tag, so `release-keys.json` differs. |
 | `prepare.ts` says `release-keys.json` has no keys | Releases from this repository aren't signed yet. Only a bundle you built and checked yourself should go out with `--unsigned-local-build`. |
-| The console shows a CSP violation for a tunnel hostname | The tunnel domain given to `prepare.ts` isn't the relay's `TUNNEL_BASE_DOMAIN`. |
 | The relay answers the page with no `access-control-allow-origin` | `WEB_APP_ORIGINS` doesn't name the page's origin exactly, or the relay wasn't deployed again after it was set. |
 | `wrangler deploy` fails on the route | The hostname already has a DNS record, or its zone isn't in the account. |

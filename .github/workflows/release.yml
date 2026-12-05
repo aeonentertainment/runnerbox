@@ -140,8 +140,7 @@ jobs:
       # The archive must be one the deploy accepts. Placeholder values; nothing is deployed.
       - run: |
           node infra/web/src/prepare.ts --artifact dist/runnerbox-web.tar.gz --unsigned-local-build \
-            --relay https://relay.example.com --clerk-frontend-api clerk.example.com --tunnel-domain example.net \
-            --out "$RUNNER_TEMP/site"
+            --relay https://relay.example.com --out "$RUNNER_TEMP/site"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: web

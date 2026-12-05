@@ -12,9 +12,10 @@ const isRelayUrl = (value: string) => {
 };
 
 // `config.json`, which the deploy writes beside the bundle: the one relay this hosted app signs in
-// to, fixed at deploy so nothing in the page can point it at another.
+// to, fixed at deploy so nothing in the page can point it at another. `{}` names none, and the app
+// only pairs by address.
 export const HostedConfig = Schema.Struct({
-  relayUrl: Schema.String.check(Schema.makeFilter(isRelayUrl, { expected: "an https URL" })),
+  relayUrl: Schema.optionalKey(Schema.String.check(Schema.makeFilter(isRelayUrl, { expected: "an https URL" }))),
 });
 export type HostedConfig = typeof HostedConfig.Type;
 

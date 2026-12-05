@@ -16,10 +16,11 @@ import { hostedCatalog } from "./hostedCatalog.ts";
 
 // The hosted web app pairing with no account: by address and code against a real server, kept in
 // IndexedDB across a reload, and left in place by a Connect sign-out. One IDBFactory stands for
-// the browser's storage for this origin; a new platform over it is the page loaded again.
+// the browser's storage for this origin; a new platform over it is the page loaded again. Unless a
+// test signs in to Connect, the page is a deploy that names no relay.
 
 const relayUrl = "https://relay.example.com";
-const signedOut = { getToken: async () => null, signOut: async () => {} };
+const noRelay = { getToken: async () => assert.fail("no relay, so no Clerk"), signOut: async () => assert.fail("no relay, so no Clerk") };
 
 let server: Awaited<ReturnType<typeof startTestServer>>;
 before(async () => {
@@ -27,8 +28,8 @@ before(async () => {
 });
 after(() => server.close());
 
-const load = async (indexedDb: IDBFactory, session: { getToken: () => Promise<string | null>; signOut: () => Promise<void> } = signedOut) => {
-  const runtime = createClientRuntime(createHostedPlatform({ relayUrl, session, indexedDb }));
+const load = async (indexedDb: IDBFactory) => {
+  const runtime = createClientRuntime(createHostedPlatform({ relayUrl: undefined, session: noRelay, indexedDb }));
   await runtime.load();
   return runtime;
 };
