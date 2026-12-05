@@ -41,19 +41,20 @@ export function createCatalog(directory: string, cipher: TokenCipher) {
     await rename(temporary, path);
   };
 
-  // Each change reads and writes the file in its turn, in the order it was asked for, so a save
-  // still writing when a forget comes can't put the entry back after it. A change that fails
-  // doesn't hold up the next.
+  // Each read and change of the file takes its turn, in the order it was asked for, so a save still
+  // writing when a forget comes can't put the entry back after it, and a list asked for after a
+  // forget, as by a window reloading, doesn't see the entry. One that fails doesn't hold up the next.
   let last: Promise<unknown> = Promise.resolve();
-  const inTurn = (change: (stored: unknown) => ReadonlyArray<unknown>) => {
-    const turn = last.then(async () => writeStored(change(await readStored())));
+  const inTurn = <A>(work: () => Promise<A>) => {
+    const turn = last.then(work);
     last = turn.catch(() => undefined);
     return turn;
   };
+  const change = (next: (stored: unknown) => ReadonlyArray<unknown>) => inTurn(async () => writeStored(next(await readStored())));
 
   return {
     async list(): Promise<SavedEnvironment[]> {
-      const stored = await readStored();
+      const stored = await inTurn(readStored);
       if (!Array.isArray(stored)) return [];
       // Each entry's `encrypted` flag says how its token was written, read with that entry so one
       // this build can't read takes its flag with it.
@@ -67,10 +68,10 @@ export function createCatalog(directory: string, cipher: TokenCipher) {
     async save(environment: SavedEnvironment) {
       // A Connect-only environment has no token, so there's nothing to encrypt.
       const entry = environment.token === null ? { ...environment, encrypted: false } : { ...environment, token: sealSecret(cipher, environment.token), encrypted: true };
-      await inTurn((stored) => [...storedExcept(stored, environment.environmentId), entry]);
+      await change((stored) => [...storedExcept(stored, environment.environmentId), entry]);
     },
     async remove(environmentId: string) {
-      await inTurn((stored) => storedExcept(stored, environmentId));
+      await change((stored) => storedExcept(stored, environmentId));
     },
   };
 }
