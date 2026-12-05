@@ -4,7 +4,7 @@ import * as Schema from "effect/Schema";
 import { newServerNonce, verifyServerProof } from "./serverProof.ts";
 
 export class ConnectionError extends Schema.TaggedError<ConnectionError>()("ConnectionError", {
-  reason: Schema.Literals(["unreachable", "unauthorized", "wrong_environment", "incompatible", "pairing_rejected", "tunnel_failed", "relay_refused", "already_paired", "no_keychain", "server_unproven", "relay_unpinned", "pin_conflict", "key_unconfirmed", "membership_ended", "link_gone", "pairing_unbound", "pairing_ended", "no_storage"]),
+  reason: Schema.Literals(["unreachable", "unauthorized", "wrong_environment", "incompatible", "pairing_rejected", "tunnel_failed", "relay_refused", "already_paired", "no_keychain", "server_unproven", "relay_unpinned", "pin_conflict", "key_unconfirmed", "membership_ended", "link_gone", "pairing_unbound", "pairing_ended", "pairing_lost", "key_failed", "no_storage"]),
   cause: Schema.optional(Schema.Defect()),
 }) {
   override get message() {
@@ -16,6 +16,10 @@ export class ConnectionError extends Schema.TaggedError<ConnectionError>()("Conn
       case "pairing_ended":
         // A browser's pairing ends on its own after 30 days unused, as well as when revoked.
         return "This pairing ended: it was revoked, or went 30 days unused. Pair again.";
+      case "pairing_lost":
+        return "This browser lost the key this pairing is bound to, so it can't be used. Forget it and pair again.";
+      case "key_failed":
+        return "This browser couldn't make a key to bind the pairing to.";
       case "pairing_unbound":
         return "This server can't pair with the web app yet. Update runnerbox on it.";
       case "wrong_environment":
@@ -63,7 +67,8 @@ const request = (url: string, init: RequestInit, failure: { status: number; reas
       if (prove) headers.set(DPOP_HEADER, await prove({ method: init.method ?? "GET", url }));
       return fetch(url, { ...init, headers, cache: "no-store" });
     },
-    catch: (cause) => new ConnectionError({ reason: "unreachable", cause }),
+    // A proof that can't be signed says why itself; anything else is the network.
+    catch: (cause) => (cause instanceof ConnectionError ? cause : new ConnectionError({ reason: "unreachable", cause })),
   }).pipe(
     Effect.flatMap((response) =>
       failure && response.status === failure.status

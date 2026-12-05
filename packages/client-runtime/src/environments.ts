@@ -103,6 +103,9 @@ export interface ClientPlatform {
     readonly remove: (environmentId: string) => Promise<void>;
     // False when a token couldn't be kept safely (the desktop app with no keychain). Absent means yes.
     readonly canSaveTokens?: () => Promise<boolean>;
+    // Where the catalog is shared with other copies of the app (the hosted app's other tabs): calls
+    // `listener` with each environment another copy forgot, which this one should stop using too.
+    readonly onForgotten?: (listener: (environmentId: string) => void) => void;
   };
   // Runnerbox Connect, through the desktop app's main process, which holds the Clerk sign-in, or
   // the hosted app's page, which signs in with Clerk itself.

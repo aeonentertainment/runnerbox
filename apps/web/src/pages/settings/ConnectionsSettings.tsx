@@ -11,7 +11,7 @@ import { Dialog, DialogDescription, DialogHeader, DialogPanel, DialogPopup, Dial
 import { orderedRoutes } from "@runnerbox/client-runtime";
 import { useActiveEnvironment } from "../../hooks/useEnvironment.ts";
 import { useOwnerName } from "../../hooks/useOwnerName.ts";
-import { pendingPairing } from "../../pairingLink.ts";
+import { pairingLinkDialogClosed, pairingLinkOpensDialog } from "../../pairingLink.ts";
 import { routeAddress, routePhrase } from "../../lib/routes.ts";
 import { runtime } from "../../runtime.ts";
 import { usePreferences } from "../../state/preferences.ts";
@@ -23,8 +23,12 @@ export function ConnectionsSettings() {
   const connections = useStore(runtime.store, (state) => state.connections);
   const { environment } = useActiveEnvironment();
   const setActive = usePreferences((state) => state.setActive);
-  // Open from the start when the app was loaded from a pairing link.
-  const [adding, setAdding] = useState(() => pendingPairing() !== null);
+  // Open from the start when the app was loaded from a pairing link, until it's first closed.
+  const [adding, setAdding] = useState(pairingLinkOpensDialog);
+  const showAdding = (open: boolean) => {
+    if (!open) pairingLinkDialogClosed();
+    setAdding(open);
+  };
   const { ownerName } = useOwnerName();
   return (
     <SettingsPageContainer>
@@ -68,7 +72,7 @@ export function ConnectionsSettings() {
       <div className="px-3 sm:px-4">
         <ConnectSection />
       </div>
-      <Dialog open={adding} onOpenChange={setAdding}>
+      <Dialog open={adding} onOpenChange={showAdding}>
         <DialogPopup className="max-w-lg">
           <DialogHeader>
             <DialogTitle>Add environment</DialogTitle>

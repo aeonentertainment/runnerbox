@@ -392,6 +392,24 @@ test("where the platform follows the relay's list, a Connect route it no longer 
   assert.deepEqual(await kept(false, false), { "env-own": 1, "env-both": 2, "env-elsewhere": 1 });
 });
 
+test("a change the catalog fails to save doesn't stop the relay's list from taking out the rest, and the failure is reported after", async () => {
+  const relayUrl = "https://relay.example.com";
+  const environment = (environmentId: string, routes: SavedEnvironment["routes"]): SavedEnvironment => ({ environmentId, label: "example", routes, token: null, scopes: ["history:read"], pairedAt: new Date(0).toISOString() });
+  const saved = [
+    environment("env-paired", [{ kind: "direct", url: "http://127.0.0.1:9" }, { kind: "connect", relayUrl }]),
+    environment("env-connect", [{ kind: "connect", relayUrl }]),
+  ];
+  const full = new Error("storage full");
+  const runtime = createClientRuntime({
+    catalog: { list: async () => saved, save: async () => Promise.reject(full), remove: async () => {} },
+    connect: { ...quietConnect(false), followsRelayList: true },
+  });
+  await runtime.load();
+  await assert.rejects(runtime.forgetUnlisted({ environments: [], organizationsUnavailable: false }, relayUrl), full);
+  assert.deepEqual(runtime.store.getState().environments.map((each) => each.environmentId), ["env-paired"]);
+  await runtime.remove("env-paired");
+});
+
 test("no host a relay names stops the other routes, whatever it says it speaks", async () => {
   const listen = async (server: ReturnType<typeof createServer>) => {
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

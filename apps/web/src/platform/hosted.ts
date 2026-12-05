@@ -11,7 +11,7 @@ import { proofKeys } from "./proofKeys.ts";
 // `ssh`, `updates`, `signIn` or `connectSlack`, the pages that hide by capability hide SSH routes,
 // app updates, the relay URL field and starting a Slack install, which the relay refuses from a
 // browser sign-in.
-export function createHostedPlatform(input: { relayUrl: string; session: HostedSession; indexedDb: IDBFactory }): ClientPlatform {
+export function createHostedPlatform(input: { relayUrl: string; session: HostedSession; indexedDb: IDBFactory; openTabs?: () => BroadcastChannel }): ClientPlatform {
   const { relayUrl, session } = input;
   const relay = relayClient(relayUrl);
   const keys = proofKeys();
@@ -21,7 +21,7 @@ export function createHostedPlatform(input: { relayUrl: string; session: HostedS
     return current;
   };
   return {
-    ...hostedCatalog(input.indexedDb),
+    ...hostedCatalog(input.indexedDb, input.openTabs),
     connect: {
       requiresRelayPin: true,
       followsRelayList: true,

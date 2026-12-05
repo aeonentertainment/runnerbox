@@ -10,7 +10,7 @@ import { fakeConnectRelay } from "@runnerbox/server/src/testing/fakeConnectRelay
 import { connectionSettled, reviewSettingsSeen, reviewUnapprovedRepo } from "@runnerbox/server/src/testing/reviewSettingsSeen.ts";
 import { startTestServer } from "@runnerbox/server/src/testing/testServer.ts";
 import * as Effect from "effect/Effect";
-import { IDBFactory } from "fake-indexeddb";
+import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
 import { sessionMay } from "../lib/sessionMay.ts";
 import { endHostedSession } from "./endHostedSession.ts";
 import { createHostedPlatform } from "./hosted.ts";
@@ -34,14 +34,25 @@ after(() => server.close());
 // The relay, which grants the person `roles` by owner: by default, a member on their own link.
 const fakeRelay = (environmentId: string, roles: Readonly<Record<string, ConnectRole>> = { [TEST_GRANT.ownerId]: "member" }) => fakeConnectRelay({ relayUrl, server, environmentId, roles });
 
-// Any read of a browser storage API counts, so a write can't slip past.
+// Any read of a global browser storage API counts, so a write can't slip past, and so does any
+// write to the IndexedDB the platform is given, whose stores all share one prototype.
 function watchStorage() {
   const touched: string[] = [];
   const names = ["localStorage", "sessionStorage", "indexedDB", "document"] as const;
   for (const name of names) {
     Object.defineProperty(globalThis, name, { configurable: true, get: () => (touched.push(name), undefined) });
   }
-  return { touched, restore: () => names.forEach((name) => Reflect.deleteProperty(globalThis, name)) };
+  const writes = (["put", "add", "delete", "clear"] as const).map((name) => mock.method(IDBObjectStore.prototype, name, function (this: unknown) {
+    touched.push(`IndexedDB ${name}`);
+    throw new Error("written");
+  }));
+  return {
+    touched,
+    restore: () => {
+      names.forEach((name) => Reflect.deleteProperty(globalThis, name));
+      writes.forEach((write) => write.mock.restore());
+    },
+  };
 }
 
 test("a proof key made in the page signs proofs the server's own check accepts, and its private half can't be exported", async () => {
@@ -61,7 +72,7 @@ test("a proof key made in the page signs proofs the server's own check accepts, 
   await assert.rejects(crypto.subtle.exportKey("jwk", pair.privateKey));
 });
 
-test("a Connect session opens with the page's Clerk token and key, and neither the platform nor the runtime touches browser storage", async () => {
+test("a Connect session opens with the page's Clerk token and key, and neither the platform nor the runtime touches browser storage or writes to the IndexedDB it was given", async () => {
   const { environmentId, publicKey } = await Effect.runPromise(fetchProvenDescriptor(server.baseUrl));
   const relay = fakeRelay(environmentId);
   const storage = watchStorage();

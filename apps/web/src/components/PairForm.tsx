@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { clearPendingPairing, pendingPairing } from "../pairingLink.ts";
+import { clearPendingPairing, pairableAddress, pendingPairing } from "../pairingLink.ts";
 import { platformKind } from "../platform.ts";
 import { runtime } from "../runtime.ts";
 import { Button } from "./ui/button.tsx";
@@ -20,11 +20,20 @@ export function PairForm({ onPaired }: { onPaired: (environmentId: string) => vo
   const [code, setCode] = useState(() => pendingPairing()?.code ?? "");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Filled in from a link, the server it pairs with is spelled out in full, wrapping rather than
+  // cut, so a long lookalike name can't hide its end.
+  const fromLink = pendingPairing() !== null;
+  const linkedHost = URL.parse(url.trim())?.host ?? url;
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    setBusy(true);
     setError(null);
+    // The hosted page can reach only what its CSP lets it, so say so rather than fail to connect.
+    if (HOSTED && mode === "direct" && pairableAddress(url) === null) {
+      setError("Use an https:// address, or http:// to 127.0.0.1 or localhost on this machine.");
+      return;
+    }
+    setBusy(true);
     const label = HOSTED ? "web app" : "desktop";
     const paired =
       mode === "direct"
@@ -58,6 +67,12 @@ export function PairForm({ onPaired }: { onPaired: (environmentId: string) => vo
           <>
             <label htmlFor="url" className="text-muted-foreground">Server address</label>
             <Input id="url" value={url} placeholder={HOSTED ? "https://example.com" : undefined} onChange={(event) => setUrl(event.target.value)} />
+            {fromLink ? (
+              <>
+                <span className="text-muted-foreground">Pairs with</span>
+                <span className="break-all font-mono text-foreground">{linkedHost}</span>
+              </>
+            ) : null}
             {HOSTED ? (
               <>
                 <span />

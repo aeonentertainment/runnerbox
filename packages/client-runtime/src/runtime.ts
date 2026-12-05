@@ -33,7 +33,7 @@ export type ClientState = {
 // Seconds before each retry: quick at first, then every 15 seconds while the server stays away.
 const BACKOFF_SECONDS = [1, 2, 5, 10, 15];
 // These won't fix themselves by retrying the same route, so it waits for the user.
-const FINAL: ReadonlySet<ConnectionError["reason"]> = new Set(["unauthorized", "pairing_ended", "incompatible", "wrong_environment", "server_unproven", "membership_ended", "link_gone"]);
+const FINAL: ReadonlySet<ConnectionError["reason"]> = new Set(["unauthorized", "pairing_ended", "pairing_lost", "incompatible", "wrong_environment", "server_unproven", "membership_ended", "link_gone"]);
 
 // Relay refusals no retry changes: an organization's link to someone no longer in it, and a link
 // the relay doesn't hold for this person, such as one an admin removed.
@@ -79,7 +79,11 @@ export function createClientRuntime(platform: ClientPlatform) {
         const { token, proofKeyId } = environment;
         const keys = platform.pairingKeys;
         if (token === null || (proofKeyId !== undefined && keys === undefined)) return yield* new ConnectionError({ reason: "unauthorized" });
-        const prove: ProveRequest | undefined = proofKeyId === undefined || keys === undefined ? undefined : (request) => keys.prove(proofKeyId, request);
+        // A key the platform can't sign with, such as one its storage lost, won't come back by retrying.
+        const prove: ProveRequest | undefined =
+          proofKeyId === undefined || keys === undefined
+            ? undefined
+            : (request) => keys.prove(proofKeyId, request).catch((cause: unknown) => Promise.reject(new ConnectionError({ reason: "pairing_lost", cause })));
         // Read as the server reads it, for a server too old to say what the session holds.
         const session: { token: string; prove: ProveRequest | undefined; scopes: ReadonlyArray<AuthScope> } = { token, prove, scopes: heldScopes(environment.scopes, false) };
         return { baseUrl: yield* baseUrlFor(route), authenticate: Effect.succeed(session) };
@@ -204,15 +208,21 @@ export function createClientRuntime(platform: ClientPlatform) {
     return environment;
   };
 
+  // Stops using an environment and takes it off the list, leaving the catalog to the caller.
+  const drop = (environmentId: string) => {
+    stop(environmentId);
+    store.setState((current) => {
+      const { [environmentId]: _removed, ...connections } = current.connections;
+      return { environments: current.environments.filter((saved) => saved.environmentId !== environmentId), connections };
+    });
+  };
+
   const remove = async (environmentId: string) => {
     const environment = store.getState().environments.find((saved) => saved.environmentId === environmentId);
     stop(environmentId);
     await platform.catalog.remove(environmentId);
     for (const route of environment?.routes ?? []) if (route.kind === "ssh") await platform.ssh?.closeTunnel(route);
-    store.setState((current) => {
-      const { [environmentId]: _removed, ...connections } = current.connections;
-      return { environments: current.environments.filter((saved) => saved.environmentId !== environmentId), connections };
-    });
+    drop(environmentId);
   };
 
   // A saved environment with an address or SSH route and no pin, as one paired before keys were
@@ -249,7 +259,7 @@ export function createClientRuntime(platform: ClientPlatform) {
         // the code is spent, and a session that comes back unbound isn't kept.
         const keys = platform.pairingKeys;
         if (keys !== undefined && descriptor.pairsKeyBound !== true) return yield* new ConnectionError({ reason: "pairing_unbound" });
-        const key = keys === undefined ? undefined : yield* Effect.tryPromise({ try: () => keys.create(), catch: (cause) => new ConnectionError({ reason: "unreachable", cause }) });
+        const key = keys === undefined ? undefined : yield* Effect.tryPromise({ try: () => keys.create(), catch: (cause) => new ConnectionError({ reason: "key_failed", cause }) });
         const prove: ProveRequest | undefined = key === undefined || keys === undefined ? undefined : (request) => keys.prove(key.keyId, request);
         const paired = yield* pairWithCode(baseUrl, code, label, prove);
         if (key !== undefined && paired.proofBound !== true) return yield* new ConnectionError({ reason: "pairing_unbound" });
@@ -312,7 +322,7 @@ export function createClientRuntime(platform: ClientPlatform) {
     // On a platform that follows the relay's list, takes out the Connect routes through `relayUrl`
     // that `listed` no longer holds, as after an admin removed the machine, and any environment
     // left with no route. An organization's route stays while the list says organizations couldn't
-    // be read.
+    // be read. A change that fails to save doesn't stop the rest; the first failure is thrown after.
     async forgetUnlisted(listed: { readonly environments: ReadonlyArray<LinkedEnvironment>; readonly organizationsUnavailable: boolean }, relayUrl: string) {
       if (!platform.connect?.followsRelayList) return;
       const stillListed = (environmentId: string, route: Route) =>
@@ -320,18 +330,21 @@ export function createClientRuntime(platform: ClientPlatform) {
         route.relayUrl !== relayUrl ||
         (route.owner !== undefined && listed.organizationsUnavailable) ||
         listed.environments.some((linked) => linked.environmentId === environmentId && isConnectRouteThrough(route, linkOrganization(linked)));
-      for (const environment of store.getState().environments) {
+      const changes = store.getState().environments.flatMap((environment) => {
         const routes = environment.routes.filter((route) => stillListed(environment.environmentId, route));
-        if (routes.length === environment.routes.length) continue;
-        if (routes.length === 0) await remove(environment.environmentId);
-        else await save({ ...environment, routes });
-      }
+        if (routes.length === environment.routes.length) return [];
+        return [() => (routes.length === 0 ? remove(environment.environmentId) : save({ ...environment, routes }))];
+      });
+      const failed: unknown[] = [];
+      for (const change of changes) await change().catch((error: unknown) => void failed.push(error));
+      if (failed.length > 0) throw failed[0];
     },
 
     async load() {
       const environments = await platform.catalog.list();
       store.setState({ loaded: true, environments });
       environments.forEach(start);
+      platform.catalog.onForgotten?.(drop);
     },
 
     pairDirect: (url: string, code: string, label: string) => pair({ kind: "direct", url }, code, label),

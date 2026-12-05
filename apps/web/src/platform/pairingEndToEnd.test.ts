@@ -95,6 +95,74 @@ test("a server too old to bind the session is refused before the code is spent",
   await runtime.remove(environmentId);
 });
 
+test("a revoked pairing ends, says to pair again and stops retrying", async () => {
+  const runtime = await load(new IDBFactory());
+  const { code } = await server.createPairingCode(["history:read", "runners:read"]);
+  const { environmentId } = await runtime.pairDirect(server.baseUrl, code, "to revoke");
+  await connectionSettled(runtime, environmentId);
+  const session = (await Effect.runPromise(server.auth.list(""))).find((candidate) => candidate.label === "to revoke");
+  assert.ok(session);
+  await Effect.runPromise(server.auth.revoke(session.id));
+  runtime.reconnect(environmentId);
+  const ended = await connectionSettled(runtime, environmentId);
+  assert.deepEqual(ended?.status === "disconnected" ? [ended.reason, ended.retryAt] : ended?.status, ["pairing_ended", null]);
+  await runtime.remove(environmentId);
+});
+
+test("a session that comes back unbound is refused, and its token isn't kept", async () => {
+  const realFetch = globalThis.fetch;
+  // A server that says it binds but answers the pairing as though it hadn't.
+  const unbound = mock.method(globalThis, "fetch", async (request: RequestInfo | URL, init?: RequestInit) => {
+    const response = await realFetch(request, init);
+    if (new URL(String(request)).pathname !== "/api/auth/pair") return response;
+    return Response.json({ ...((await response.json()) as Record<string, unknown>), proofBound: false });
+  });
+  const storage = new IDBFactory();
+  const runtime = await load(storage);
+  const { code } = await server.createPairingCode(["history:read"]);
+  try {
+    await assert.rejects(runtime.pairDirect(server.baseUrl, code, "web app"), (error: unknown) => error instanceof ConnectionError && error.reason === "pairing_unbound");
+  } finally {
+    unbound.mock.restore();
+  }
+  assert.deepEqual(runtime.store.getState().environments, []);
+  assert.deepEqual(await hostedCatalog(storage).catalog.list(), []);
+});
+
+// Rewrites one stored pairing's key, as a browser that couldn't keep it might leave it.
+const spoilKey = (storage: IDBFactory, environmentId: string) =>
+  new Promise<void>((resolve, reject) => {
+    const opening = storage.open("runnerbox", 1);
+    opening.onerror = () => reject(opening.error);
+    opening.onsuccess = () => {
+      const transaction = opening.result.transaction("pairings", "readwrite");
+      const pairings = transaction.objectStore("pairings");
+      const read = pairings.get(environmentId);
+      read.onsuccess = () => pairings.put({ ...read.result, key: { privateKey: "not a key" } });
+      transaction.oncomplete = () => (opening.result.close(), resolve());
+      transaction.onerror = () => reject(transaction.error);
+    };
+  });
+
+test("a stored key the browser can't use ends that pairing as lost, without retrying, and the others still connect", async () => {
+  const other = await startTestServer({ fixtures: false });
+  const storage = new IDBFactory();
+  const first = await load(storage);
+  try {
+    const broken = await first.pairDirect(server.baseUrl, (await server.createPairingCode(["history:read"])).code, "web app");
+    const fine = await first.pairDirect(other.baseUrl, (await other.createPairingCode(["history:read"])).code, "web app");
+    await spoilKey(storage, broken.environmentId);
+
+    const reloaded = await load(storage);
+    const lost = await connectionSettled(reloaded, broken.environmentId);
+    assert.deepEqual(lost?.status === "disconnected" ? [lost.reason, lost.retryAt] : lost?.status, ["pairing_lost", null]);
+    assert.equal((await connectionSettled(reloaded, fine.environmentId))?.status, "connected");
+    for (const runtime of [first, reloaded]) for (const { environmentId } of [broken, fine]) await runtime.remove(environmentId);
+  } finally {
+    await other.close();
+  }
+});
+
 test("signing out of Connect forgets the Connect route and keeps the pairing, still connected", async () => {
   const link = await writeTestLink(server.stateDir);
   const { environmentId, publicKey } = await Effect.runPromise(fetchProvenDescriptor(server.baseUrl));
