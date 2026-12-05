@@ -41,6 +41,16 @@ export function createCatalog(directory: string, cipher: TokenCipher) {
     await rename(temporary, path);
   };
 
+  // Each change reads and writes the file in its turn, in the order it was asked for, so a save
+  // still writing when a forget comes can't put the entry back after it. A change that fails
+  // doesn't hold up the next.
+  let last: Promise<unknown> = Promise.resolve();
+  const inTurn = (change: (stored: unknown) => ReadonlyArray<unknown>) => {
+    const turn = last.then(async () => writeStored(change(await readStored())));
+    last = turn.catch(() => undefined);
+    return turn;
+  };
+
   return {
     async list(): Promise<SavedEnvironment[]> {
       const stored = await readStored();
@@ -57,10 +67,10 @@ export function createCatalog(directory: string, cipher: TokenCipher) {
     async save(environment: SavedEnvironment) {
       // A Connect-only environment has no token, so there's nothing to encrypt.
       const entry = environment.token === null ? { ...environment, encrypted: false } : { ...environment, token: sealSecret(cipher, environment.token), encrypted: true };
-      await writeStored([...storedExcept(await readStored(), environment.environmentId), entry]);
+      await inTurn((stored) => [...storedExcept(stored, environment.environmentId), entry]);
     },
     async remove(environmentId: string) {
-      await writeStored(storedExcept(await readStored(), environmentId));
+      await inTurn((stored) => storedExcept(stored, environmentId));
     },
   };
 }
