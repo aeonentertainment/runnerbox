@@ -218,6 +218,7 @@
     "apps/web/src/pages/settings/AccessSettings.tsx": {"relation":"follows","upstream":"apps/web/src/components/settings/AuthorizedClientsSettings.tsx","commit":"7462f234e89027943cf0d1a73d3ae1f36571d4e3"},
     "apps/web/src/pages/settings/ConnectionsSettings.tsx": {"relation":"follows","upstream":"apps/web/src/components/settings/ConnectionsSettings.tsx","commit":"7462f234e89027943cf0d1a73d3ae1f36571d4e3"},
     "apps/web/src/pages/settings/ProvidersSettings.tsx": {"relation":"follows","upstream":"apps/web/src/components/settings/ProviderSettingsPanel.tsx","commit":"3ee426272bd69f5214a1693d9728180e6986867d"},
+    "apps/web/src/platform/hostedCatalog.ts": {"relation":"follows","upstream":"apps/web/src/cloud/dpop.ts","note":"a non-extractable CryptoKey kept in IndexedDB, here beside the pairing it signs for","commit":"36f4801cb326b7091e4f3a1d4e858e0a937a5393"},
     "apps/web/src/pairingLink.ts": {"relation":"follows","upstream":"apps/web/src/environments/primary/auth.ts","note":"its #token pairing bootstrap, taken out of the URL with replaceState","commit":"36f4801cb326b7091e4f3a1d4e858e0a937a5393"},
     "apps/web/src/state/access.ts": {"relation":"follows","upstream":"apps/web/src/cloud/cloudLinkState.ts","commit":"4c8cb0445da6c84fa799edee057af355d1e992aa"},
     "apps/web/src/state/connect.ts": {"relation":"follows","upstream":"apps/web/src/cloud/cloudLinkState.ts","commit":"4c8cb0445da6c84fa799edee057af355d1e992aa"},

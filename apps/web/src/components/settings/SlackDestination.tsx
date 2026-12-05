@@ -7,8 +7,9 @@ import { alertDestinationsAtom, connectStatusAtom } from "../../state/connect.ts
 import { Button } from "../ui/button.tsx";
 import { SettingsRow } from "./settingsLayout.tsx";
 
-// Alerts in Slack, through the RunnerBox account this app is signed in to. The relay keeps the
-// channel; the app only starts the install and shows which channel.
+// Alerts in Slack, through the Runnerbox Connect account this app is signed in to. The relay keeps
+// the channel; the app only starts the install and shows which channel. Without Connect, as on a
+// hosted site with no relay, it says what Slack needs instead.
 export function SlackDestination() {
   const connect = runtime.connect;
   const status = answerOf(useAtomValue(connectStatusAtom));
@@ -28,13 +29,13 @@ export function SlackDestination() {
   const signedIn = connect !== undefined && status.data?.signedIn === true;
   const description =
     connect === undefined
-      ? "Alerts go to Slack through your RunnerBox account, from the desktop app."
+      ? "Slack alerts need this server linked to Runnerbox Connect, with runnerbox link, and a channel connected from the desktop app."
       : !signedIn
-        ? "Sign in to RunnerBox Connect under Settings, Environments, and link this server, to send its alerts to Slack."
+        ? "Sign in to Runnerbox Connect under Settings, Environments, and link this server, to send its alerts to Slack."
         : slack
           ? `Alerts from servers linked to your account go to ${slack.channel} in ${slack.team}.`
           : !connectSlack
-            ? "Alerts go to Slack through your RunnerBox account. Connect a channel from the desktop app."
+            ? "Alerts go to Slack through your Runnerbox Connect account. Connect a channel from the desktop app."
             : waiting
               ? "Finish in the browser, then check again."
               : "Pick a channel in Slack. Alerts from servers linked to your account go there.";
