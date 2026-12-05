@@ -1,6 +1,7 @@
+import { pairableAddress } from "@runnerbox/contracts";
 import { useState } from "react";
 import { parseUrl } from "../lib/parseUrl.ts";
-import { clearPendingPairing, pairableAddress, pendingPairing } from "../pairingLink.ts";
+import { clearPendingPairing, pendingPairing } from "../pairingLink.ts";
 import { platformKind } from "../platform.ts";
 import { runtime } from "../runtime.ts";
 import { Button } from "./ui/button.tsx";
@@ -31,7 +32,7 @@ export function PairForm({ onPaired }: { onPaired: (environmentId: string) => vo
     setError(null);
     // The hosted page can reach only what its CSP lets it, so say so rather than fail to connect.
     if (HOSTED && mode === "direct" && pairableAddress(url) === null) {
-      setError("Use an https:// address, or http:// to 127.0.0.1 or localhost on this machine.");
+      setError("Use the server's address alone: https://, or http:// to 127.0.0.1 or localhost on this machine, with nothing after the host.");
       return;
     }
     setBusy(true);

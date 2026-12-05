@@ -38,8 +38,9 @@ serve: answers the desktop app over HTTP and WebSocket. Binds 127.0.0.1:4517 by 
 pair: prints a one-time code, valid for 15 minutes, that pairs one client. --scopes is a
   comma-separated subset of ${ALL_SCOPES.join(",")} (default: all). With --address, where a
   browser reaches this server, and --app, where the hosted web app is served, it also prints a
-  link that opens the app's pairing form filled in. The link holds the code: share it as you
-  would the code.
+  link that opens the app's pairing form filled in. The link holds the code, and the app's page
+  reads it, so the app can pair with this server itself, with the code's scopes. Use only an app
+  you trust, and for one you don't run, pass --scopes with fewer.
 link: signs in to a Runnerbox Connect relay and links this environment, so your apps can reach
   it through a managed tunnel. Opens a browser, or with --device shows a code to approve from
   any browser, for a machine you reach over SSH. --tunnel-port is the loopback port serve opens
@@ -170,7 +171,10 @@ export function runServerCommand(args: string[]) {
       if (values.json) return console.log(JSON.stringify({ ...code, environmentId: descriptor.environmentId, ...(link === undefined ? {} : { link: link(code.code) }) }));
       console.log(`Pairing code: ${code.code}\nScopes: ${code.scopes.join(", ")}\nExpires: ${code.expiresAt}`);
       // It carries the code, so it goes only where the code does.
-      if (link !== undefined) console.log(`Pairing link, which works once and for 15 minutes:\n${link(code.code)}`);
+      if (link !== undefined) {
+        console.log(`Pairing link, which works once and for 15 minutes:\n${link(code.code)}`);
+        console.log(`Open it only if you trust ${values.app}: its page receives the code. For an app you don't run, use --scopes.`);
+      }
     });
     const layer = Layer.mergeAll(AuthStore.layer, EnvironmentIdentity.layer(values.label)).pipe(
       Layer.provideMerge(paths),
