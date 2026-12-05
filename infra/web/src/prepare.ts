@@ -10,6 +10,15 @@ import { readReleaseKeys } from "../../../scripts/release-keys.ts";
 import { readHostInputs } from "./hostInputs.ts";
 import { prepareSite, type Provenance } from "./prepareSite.ts";
 
+// Flags older releases of this script took. Refused by name, so a deploy script written for them
+// stops instead of going out with a policy its author didn't expect.
+const DROPPED = ["--clerk-frontend-api", "--tunnel-domain"];
+const dropped = DROPPED.filter((flag) => process.argv.some((arg) => arg === flag || arg.startsWith(`${flag}=`)));
+if (dropped.length > 0) {
+  console.error(`${dropped.join(" and ")} no longer exist: the page may connect to any HTTPS host, which covers the Clerk Frontend API and the tunnel hostnames. Leave them out; see docs/web-setup.md.`);
+  process.exit(1);
+}
+
 const { values } = parseArgs({
   options: {
     artifact: { type: "string" },
