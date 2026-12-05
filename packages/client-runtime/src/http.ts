@@ -4,7 +4,7 @@ import * as Schema from "effect/Schema";
 import { newServerNonce, verifyServerProof } from "./serverProof.ts";
 
 export class ConnectionError extends Schema.TaggedError<ConnectionError>()("ConnectionError", {
-  reason: Schema.Literals(["unreachable", "unauthorized", "wrong_environment", "incompatible", "pairing_rejected", "tunnel_failed", "relay_refused", "already_paired", "no_keychain", "server_unproven", "relay_unpinned", "membership_ended", "link_gone"]),
+  reason: Schema.Literals(["unreachable", "unauthorized", "wrong_environment", "incompatible", "pairing_rejected", "tunnel_failed", "relay_refused", "already_paired", "no_keychain", "server_unproven", "relay_unpinned", "pin_conflict", "membership_ended", "link_gone"]),
   cause: Schema.optional(Schema.Defect()),
 }) {
   override get message() {
@@ -29,6 +29,8 @@ export class ConnectionError extends Schema.TaggedError<ConnectionError>()("Conn
         return "The system keychain isn't available, so runnerbox can't keep a pairing safely. Set up a keychain (on Linux, GNOME Keyring or KWallet) and try again.";
       case "relay_unpinned":
         return "The relay didn't say which key this environment linked with, so it can't be checked here. The relay needs updating.";
+      case "pin_conflict":
+        return "An environment you saved, such as one paired by address, claims this machine's identity but proves a different key from the one it linked with. Runnerbox can't tell which is honest. Forgetting the saved one lets the linked one in.";
       case "relay_refused":
         return "Runnerbox Connect couldn't reach this environment. Check you're signed in and it's online.";
       case "membership_ended":

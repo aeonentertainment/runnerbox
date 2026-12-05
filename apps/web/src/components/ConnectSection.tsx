@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { isConnectRouteThrough, linkOrganization } from "@runnerbox/client-runtime";
+import { ConnectionError, isConnectRouteThrough, linkOrganization, pinConflict } from "@runnerbox/client-runtime";
 import { Input } from "./ui/input.tsx";
 import { Button } from "./ui/button.tsx";
 import { useState } from "react";
@@ -51,7 +51,8 @@ export function ConnectSection() {
             <tbody>
               {(linked.data?.environments ?? []).map((environment) => {
                 const organization = linkOrganization(environment);
-                const added = environments.some((saved) => saved.environmentId === environment.environmentId && saved.routes.some((route) => isConnectRouteThrough(route, organization)));
+                const saved = environments.find((candidate) => candidate.environmentId === environment.environmentId);
+                const added = saved?.routes.some((route) => isConnectRouteThrough(route, organization)) === true;
                 // One machine can be linked under more than one owner, so the row is the link's.
                 return (
                   <tr key={`${organization?.id ?? "personal"}/${environment.environmentId}`}>
@@ -60,7 +61,9 @@ export function ConnectSection() {
                     <td className="py-0.5 pr-4 text-muted-foreground">{ownerName(organization)}</td>
                     <td className="py-0.5 pr-4 text-muted-foreground">{environment.role ?? ""}</td>
                     <td className="py-0.5">
-                      {added ? (
+                      {pinConflict(saved, environment) ? (
+                        <span className="text-destructive">{new ConnectionError({ reason: "pin_conflict" }).message}</span>
+                      ) : added ? (
                         <span className="text-muted-foreground">added</span>
                       ) : (
                         <Button variant="secondary" size="xs" onClick={() => attempt(() => runtime.addConnectRoute(environment, signedInAt!).then((saved) => setActive(saved.environmentId)))}>

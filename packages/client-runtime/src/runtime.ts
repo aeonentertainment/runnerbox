@@ -10,6 +10,7 @@ import { createStore } from "zustand/vanilla";
 import type { ClientPlatform, Route, SavedEnvironment, SshRoute } from "./environments.ts";
 import { ConnectionError, fetchProvenDescriptor, pairWithCode, type ProveRequest } from "./http.ts";
 import { isConnectRouteThrough, linkOrganization } from "./linkOwner.ts";
+import { pinConflict } from "./pinConflict.ts";
 import { orderedRoutes } from "./routeOrder.ts";
 import { openSession, type RunnerboxClient } from "./session.ts";
 
@@ -239,12 +240,14 @@ export function createClientRuntime(platform: ClientPlatform) {
     // has, or saves a new environment reachable only through Connect. The machine's ID is the key,
     // so a machine linked under two owners is one environment with a route through each. The key
     // the relay pinned at link becomes the environment's pin unless it already has one, so the
-    // server at every route's tunnel must prove that one key before a credential reaches it. An
-    // older relay sends no key; the environment then pins the key its first session proves, as a
-    // paired one without a pin does, except on a platform that keeps no pins, which would trust
-    // whatever answers on every load.
+    // server at every route's tunnel must prove that one key before a credential reaches it. A pin
+    // that differs from the relay's is refused outright (`pinConflict`). An older relay sends no
+    // key; the environment then pins the key its first session proves, as a paired one without a
+    // pin does, except on a platform that keeps no pins, which would trust whatever answers on
+    // every load.
     addConnectRoute(linked: Pick<LinkedEnvironment, "environmentId" | "label" | "environmentPublicKey" | "owner" | "role">, relayUrl: string) {
       const existing = store.getState().environments.find((saved) => saved.environmentId === linked.environmentId);
+      if (pinConflict(existing, linked)) return Promise.reject(new ConnectionError({ reason: "pin_conflict" }));
       const serverPublicKey = existing?.serverPublicKey ?? linked.environmentPublicKey;
       if (serverPublicKey === undefined && platform.connect?.requiresRelayPin) return Promise.reject(new ConnectionError({ reason: "relay_unpinned" }));
       const pinned = serverPublicKey === undefined ? {} : { serverPublicKey };
