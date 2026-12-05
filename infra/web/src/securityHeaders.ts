@@ -6,25 +6,27 @@ const TURNSTILE = "https://challenges.cloudflare.com";
 // Where Clerk serves profile pictures.
 const CLERK_IMAGES = "https://img.clerk.com";
 
-// The page pairs with servers at addresses people type, so besides itself, the relay, Clerk's
-// Frontend API and the tunnel hostnames it may connect to any HTTPS or WSS host, and to this
-// machine's loopback, which browsers may allow from an HTTPS page. That gives up keeping a script
-// injected into the page from sending what it reads to a host of its choosing; what the page holds
-// is worth little elsewhere instead, its tokens bound to keys no script can export.
+// The page pairs with servers at addresses people type, so besides itself it may connect to any
+// HTTPS or WSS host, the relay, Clerk's Frontend API and the tunnel hostnames among them, and to
+// this machine's loopback, which browsers may allow from an HTTPS page. That gives up keeping a
+// script injected into the page from sending what it reads to a host of its choosing; what the
+// page holds is worth little elsewhere instead, its tokens bound to keys no script can export.
 const PAIRED_SERVERS = ["https:", "wss:", "http://127.0.0.1:*", "ws://127.0.0.1:*", "http://localhost:*", "ws://localhost:*"];
 
-// The page's CSP. clerk-js is bundled rather than loaded from Clerk's CDN, so no script comes from
-// the Frontend API. Styles stay inline-capable: the UI and Clerk set them at run time. No workers
-// at all, a service worker included, until something in the page needs one.
-export function contentSecurityPolicy({ relayUrl, clerkFrontendApi, tunnelDomain }: HostInputs) {
+// The page's CSP. Clerk's needs come in only with a relay to sign in to: clerk-js is bundled rather
+// than loaded from Clerk's CDN, so its one outside script and frame is Turnstile. Styles stay
+// inline-capable: the UI and Clerk set them at run time. No workers at all, a service worker
+// included, until something in the page needs one.
+export function contentSecurityPolicy({ relayUrl }: HostInputs) {
+  const signIn = relayUrl !== undefined;
   const directives = {
     "default-src": ["'self'"],
-    "script-src": ["'self'", TURNSTILE],
+    "script-src": ["'self'", ...(signIn ? [TURNSTILE] : [])],
     "style-src": ["'self'", "'unsafe-inline'"],
-    "img-src": ["'self'", "data:", "blob:", CLERK_IMAGES],
+    "img-src": ["'self'", "data:", "blob:", ...(signIn ? [CLERK_IMAGES] : [])],
     "font-src": ["'self'"],
-    "connect-src": ["'self'", relayUrl, `https://${clerkFrontendApi}`, `https://*.${tunnelDomain}`, `wss://*.${tunnelDomain}`, ...PAIRED_SERVERS],
-    "frame-src": [TURNSTILE],
+    "connect-src": ["'self'", ...PAIRED_SERVERS],
+    "frame-src": signIn ? [TURNSTILE] : ["'none'"],
     "worker-src": ["'none'"],
     "object-src": ["'none'"],
     "base-uri": ["'none'"],
@@ -49,8 +51,8 @@ export function headersFile(inputs: HostInputs) {
         "Strict-Transport-Security": "max-age=31536000",
         "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "no-referrer",
-        // Clerk's sign-in may open a provider's page in a popup and needs to hear back from it.
-        "Cross-Origin-Opener-Policy": "same-origin-allow-popups",
+        // With a relay, Clerk's sign-in may open a provider's page in a popup and hear back from it.
+        "Cross-Origin-Opener-Policy": inputs.relayUrl === undefined ? "same-origin" : "same-origin-allow-popups",
         "Cross-Origin-Resource-Policy": "same-origin",
         "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), hid=(), bluetooth=()",
       },

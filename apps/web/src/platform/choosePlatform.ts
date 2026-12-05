@@ -8,9 +8,9 @@ import { memoryCatalog } from "./memoryCatalog.ts";
 
 export type PlatformChoice = { readonly kind: "desktop" | "hosted" | "dev" | "refused"; readonly platform: ClientPlatform };
 
-// The desktop bridge when there is one. Otherwise `config.json` beside the bundle decides: a relay
-// named there makes this the hosted app, and no such file on the Vite dev server means today's dev
-// platform. Anything else, a built bundle missing the file included, is refused with a platform
+// The desktop bridge when there is one. Otherwise `config.json` beside the bundle decides: a valid
+// one makes this the hosted app, with Connect when it names a relay, and no such file on the Vite
+// dev server means today's dev platform. Anything else, a built bundle missing the file included, is refused with a platform
 // that reaches nothing, rather than falling back to one that keeps tokens in this origin's storage.
 export async function choosePlatform(bridge: ClientPlatform | undefined, fetchConfig: () => Promise<Response>, devServer: boolean): Promise<PlatformChoice> {
   if (bridge) return { kind: "desktop", platform: bridge };

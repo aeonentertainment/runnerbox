@@ -12,7 +12,7 @@ import { siteEntries } from "./siteEntries.ts";
 export type Provenance = { readonly version: string; readonly keys: ReadonlyArray<ReleaseKey> } | "unsigned-local-build";
 
 // Turns a release's `runnerbox-web.tar.gz` into a directory ready for `wrangler deploy`: the bundle
-// as built, plus `config.json` naming the relay and `_headers` with the CSP. Before unpacking it
+// as built, plus `config.json` naming the relay, if any, and `_headers` with the CSP. Before unpacking it
 // checks the archive's sha256 and the release's signature over it, and reads every entry, refusing
 // anything but plain files the bundle should hold. It writes into a directory it creates, and
 // removes it again if anything fails.
@@ -40,7 +40,7 @@ export function prepareSite({ artifact, out, inputs, provenance }: { readonly ar
         writeFileSync(path, entry.data, { flag: "wx", mode: 0o644 });
       }
     }
-    writeFileSync(join(out, "config.json"), `${JSON.stringify({ relayUrl: inputs.relayUrl })}\n`, { flag: "wx" });
+    writeFileSync(join(out, "config.json"), `${JSON.stringify(inputs.relayUrl === undefined ? {} : { relayUrl: inputs.relayUrl })}\n`, { flag: "wx" });
     writeFileSync(join(out, "_headers"), headersFile(inputs), { flag: "wx" });
   } catch (error) {
     rmSync(created, { recursive: true, force: true });

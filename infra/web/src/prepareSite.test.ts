@@ -15,7 +15,7 @@ import { type TestEntry, ustar } from "./testing/ustar.ts";
 
 const work = mkdtempSync(join(tmpdir(), "runnerbox-web-"));
 after(() => rmSync(work, { recursive: true, force: true }));
-const inputs = readHostInputs({ relayUrl: "https://relay.example.com", clerkFrontendApi: "clerk.example.com", tunnelDomain: "example.net" });
+const inputs = readHostInputs({ relayUrl: "https://relay.example.com" });
 const VERSION = "0.3.2-nightly.20261115.1";
 const throwawayKey = () => {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
@@ -53,6 +53,14 @@ test("a signed release becomes a directory with the bundle as built, the relay's
   assert.deepEqual(JSON.parse(readFileSync(join(out, "config.json"), "utf8")), { relayUrl: "https://relay.example.com" });
   assert.equal(readFileSync(join(out, "_headers"), "utf8"), headersFile(inputs));
   assert.equal(readFileSync(join(out, "assets/index-abc.js"), "utf8"), "console.log(1)");
+});
+
+test("with no relay named, config.json names none and the headers let in nothing of Clerk's", () => {
+  const out = fresh();
+  const pairingOnly = readHostInputs({ relayUrl: undefined });
+  prepareSite({ artifact: release(bundle), out, inputs: pairingOnly, provenance: signed });
+  assert.deepEqual(JSON.parse(readFileSync(join(out, "config.json"), "utf8")), {});
+  assert.equal(readFileSync(join(out, "_headers"), "utf8"), headersFile(pairingOnly));
 });
 
 test("an archive that isn't the release's is refused before anything is written: a wrong sha256, another key, runnerbox.js's signature, or no keys at all", () => {
