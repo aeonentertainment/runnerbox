@@ -1,7 +1,6 @@
 import { ConnectSection } from "../components/ConnectSection.tsx";
 import { PairForm } from "../components/PairForm.tsx";
 import { Reading } from "../components/Reading.tsx";
-import { offersPairing } from "../platform.ts";
 import { usePreferences } from "../state/preferences.ts";
 
 // What the app shows before it has an environment: how to get a pairing code, and the form.
@@ -16,7 +15,7 @@ export function ConnectPage() {
           <code className="font-mono text-foreground">runnerbox pair</code> for a new one.
         </Reading.Meta>
       </Reading.Header>
-      {offersPairing ? <PairForm onPaired={setActive} /> : null}
+      <PairForm onPaired={setActive} />
       <ConnectSection />
     </Reading.Root>
   );

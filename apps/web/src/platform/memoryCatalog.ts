@@ -1,8 +1,7 @@
 import type { ClientPlatform, SavedEnvironment } from "@runnerbox/client-runtime";
 
-// Environments for as long as the page is open, and no server tokens at all: a Connect route buys
-// a fresh session on every connect, so nothing needs one kept. Pairing by address, which would,
-// is refused before its code is spent.
+// Environments for as long as the page is open, and no server tokens at all: the catalog of the
+// platform a refused bundle gets, which reaches nothing and keeps nothing.
 export function memoryCatalog(): ClientPlatform["catalog"] {
   const saved = new Map<string, SavedEnvironment>();
   return {

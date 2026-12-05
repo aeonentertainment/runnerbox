@@ -4,7 +4,7 @@ import * as Schema from "effect/Schema";
 import { newServerNonce, verifyServerProof } from "./serverProof.ts";
 
 export class ConnectionError extends Schema.TaggedError<ConnectionError>()("ConnectionError", {
-  reason: Schema.Literals(["unreachable", "unauthorized", "wrong_environment", "incompatible", "pairing_rejected", "tunnel_failed", "relay_refused", "already_paired", "no_keychain", "server_unproven", "relay_unpinned", "pin_conflict", "key_unconfirmed", "membership_ended", "link_gone"]),
+  reason: Schema.Literals(["unreachable", "unauthorized", "wrong_environment", "incompatible", "pairing_rejected", "tunnel_failed", "relay_refused", "already_paired", "no_keychain", "server_unproven", "relay_unpinned", "pin_conflict", "key_unconfirmed", "membership_ended", "link_gone", "pairing_unbound", "pairing_ended", "no_storage"]),
   cause: Schema.optional(Schema.Defect()),
 }) {
   override get message() {
@@ -13,6 +13,11 @@ export class ConnectionError extends Schema.TaggedError<ConnectionError>()("Conn
         return "The server didn't answer.";
       case "unauthorized":
         return "The server no longer accepts this pairing. Pair again.";
+      case "pairing_ended":
+        // A browser's pairing ends on its own after 30 days unused, as well as when revoked.
+        return "This pairing ended: it was revoked, or went 30 days unused. Pair again.";
+      case "pairing_unbound":
+        return "This server can't pair with the web app yet. Update runnerbox on it.";
       case "wrong_environment":
         return "A different runnerbox server answers at this address.";
       case "incompatible":
@@ -27,6 +32,8 @@ export class ConnectionError extends Schema.TaggedError<ConnectionError>()("Conn
         return "The server at this address can't prove it's the machine you paired with. If you reinstalled it, forget the environment and pair again.";
       case "no_keychain":
         return "The system keychain isn't available, so runnerbox can't keep a pairing safely. Set up a keychain (on Linux, GNOME Keyring or KWallet) and try again.";
+      case "no_storage":
+        return "This browser won't let the page keep a pairing, as some private windows don't. Pair from a normal window.";
       case "relay_unpinned":
         return "The relay didn't say which key this environment linked with, so it can't be checked here. The relay needs updating.";
       case "pin_conflict":
@@ -45,7 +52,8 @@ export class ConnectionError extends Schema.TaggedError<ConnectionError>()("Conn
   }
 }
 
-// Signs a DPoP proof for one request, for sessions bound to a key (those bought through Connect).
+// Signs a DPoP proof for one request, for sessions bound to a key: those bought through Connect,
+// and those the hosted app pairs.
 export type ProveRequest = (request: { method: string; url: string }) => Promise<string>;
 
 const request = (url: string, init: RequestInit, failure: { status: number; reason: ConnectionError["reason"] } | null = null, prove?: ProveRequest) =>

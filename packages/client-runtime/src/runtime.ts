@@ -33,7 +33,7 @@ export type ClientState = {
 // Seconds before each retry: quick at first, then every 15 seconds while the server stays away.
 const BACKOFF_SECONDS = [1, 2, 5, 10, 15];
 // These won't fix themselves by retrying the same route, so it waits for the user.
-const FINAL: ReadonlySet<ConnectionError["reason"]> = new Set(["unauthorized", "incompatible", "wrong_environment", "server_unproven", "membership_ended", "link_gone"]);
+const FINAL: ReadonlySet<ConnectionError["reason"]> = new Set(["unauthorized", "pairing_ended", "incompatible", "wrong_environment", "server_unproven", "membership_ended", "link_gone"]);
 
 // Relay refusals no retry changes: an organization's link to someone no longer in it, and a link
 // the relay doesn't hold for this person, such as one an admin removed.
@@ -76,10 +76,12 @@ export function createClientRuntime(platform: ClientPlatform) {
   const reach = (environment: SavedEnvironment, route: Route) =>
     Effect.gen(function* () {
       if (route.kind !== "connect") {
-        const token = environment.token;
-        if (token === null) return yield* new ConnectionError({ reason: "unauthorized" });
+        const { token, proofKeyId } = environment;
+        const keys = platform.pairingKeys;
+        if (token === null || (proofKeyId !== undefined && keys === undefined)) return yield* new ConnectionError({ reason: "unauthorized" });
+        const prove: ProveRequest | undefined = proofKeyId === undefined || keys === undefined ? undefined : (request) => keys.prove(proofKeyId, request);
         // Read as the server reads it, for a server too old to say what the session holds.
-        const session: { token: string; prove: ProveRequest | undefined; scopes: ReadonlyArray<AuthScope> } = { token, prove: undefined, scopes: heldScopes(environment.scopes, false) };
+        const session: { token: string; prove: ProveRequest | undefined; scopes: ReadonlyArray<AuthScope> } = { token, prove, scopes: heldScopes(environment.scopes, false) };
         return { baseUrl: yield* baseUrlFor(route), authenticate: Effect.succeed(session) };
       }
       const connect = platform.connect;
@@ -143,7 +145,9 @@ export function createClientRuntime(platform: ClientPlatform) {
         );
         // A session that ran and then closed ends the walk; the loop starts it again from the top.
         if (Exit.isSuccess(attempt)) return yield* new ConnectionError({ reason: "unreachable" });
-        const failed = asConnectionError(Cause.squash(attempt.cause));
+        const refusedHere = asConnectionError(Cause.squash(attempt.cause));
+        // A key-bound pairing the server stops accepting was revoked or went 30 days unused.
+        const failed = refusedHere.reason === "unauthorized" && route.kind !== "connect" && environment.proofKeyId !== undefined ? new ConnectionError({ reason: "pairing_ended" }) : refusedHere;
         if (failed.reason === "incompatible" && route.kind !== "connect") return yield* failed;
         if (FINAL.has(failed.reason)) retired.set(key, failed);
         else retrying = failed;
@@ -240,8 +244,15 @@ export function createClientRuntime(platform: ClientPlatform) {
         if (saved !== undefined) return yield* new ConnectionError({ reason: pinConflict(saved, { environmentPublicKey: descriptor.publicKey }) ? "pin_conflict" : "already_paired" });
         // Checked before the code is spent, so a pairing that can't be saved leaves no session behind.
         const canSave = yield* Effect.promise(() => platform.catalog.canSaveTokens?.() ?? Promise.resolve(true));
-        if (!canSave) return yield* new ConnectionError({ reason: "no_keychain" });
-        const paired = yield* pairWithCode(baseUrl, code, label);
+        if (!canSave) return yield* new ConnectionError({ reason: platform.pairingKeys === undefined ? "no_keychain" : "no_storage" });
+        // Where the session must be bound to a key, a server that can't bind one is refused before
+        // the code is spent, and a session that comes back unbound isn't kept.
+        const keys = platform.pairingKeys;
+        if (keys !== undefined && descriptor.pairsKeyBound !== true) return yield* new ConnectionError({ reason: "pairing_unbound" });
+        const key = keys === undefined ? undefined : yield* Effect.tryPromise({ try: () => keys.create(), catch: (cause) => new ConnectionError({ reason: "unreachable", cause }) });
+        const prove: ProveRequest | undefined = key === undefined || keys === undefined ? undefined : (request) => keys.prove(key.keyId, request);
+        const paired = yield* pairWithCode(baseUrl, code, label, prove);
+        if (key !== undefined && paired.proofBound !== true) return yield* new ConnectionError({ reason: "pairing_unbound" });
         // The session must be for the environment that answered, not another it names.
         if (paired.environmentId !== descriptor.environmentId) return yield* new ConnectionError({ reason: "wrong_environment" });
         return {
@@ -252,6 +263,7 @@ export function createClientRuntime(platform: ClientPlatform) {
           scopes: paired.scopes,
           pairedAt: new Date().toISOString(),
           serverPublicKey: descriptor.publicKey,
+          ...(key === undefined ? {} : { proofKeyId: key.keyId }),
         } satisfies SavedEnvironment;
       }),
     ).then(save);

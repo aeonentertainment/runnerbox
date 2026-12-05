@@ -1,16 +1,17 @@
 import type { ClientPlatform } from "@runnerbox/client-runtime";
 import { relayClient } from "@runnerbox/connect/relay";
+import { hostedCatalog } from "./hostedCatalog.ts";
 import type { HostedSession } from "./hostedSession.ts";
-import { memoryCatalog } from "./memoryCatalog.ts";
 import { proofKeys } from "./proofKeys.ts";
 
-// The web app on a hosted origin: Connect only, through the one relay its deploy names, signed in
-// with Clerk in the page. Its keys, environment list and sessions live in this page's memory, and
-// it writes no credential, token or key anywhere. (The app's own preferences and drafts still sit
-// in local storage.) With no `ssh`, `updates`, `signIn` or `connectSlack`, the pages that hide by
-// capability hide SSH routes, app updates, the relay URL field and starting a Slack install, which
-// the relay refuses from a browser sign-in.
-export function createHostedPlatform(input: { relayUrl: string; session: HostedSession }): ClientPlatform {
+// The web app on a hosted origin. It pairs by address, each session bound to a key it keeps in
+// `indexedDb` with that environment, and reaches machines through the one relay its deploy names
+// once someone signs in with Clerk in the page. Connect's keys, routes and sessions live in this
+// page's memory only. (The app's own preferences and drafts still sit in local storage.) With no
+// `ssh`, `updates`, `signIn` or `connectSlack`, the pages that hide by capability hide SSH routes,
+// app updates, the relay URL field and starting a Slack install, which the relay refuses from a
+// browser sign-in.
+export function createHostedPlatform(input: { relayUrl: string; session: HostedSession; indexedDb: IDBFactory }): ClientPlatform {
   const { relayUrl, session } = input;
   const relay = relayClient(relayUrl);
   const keys = proofKeys();
@@ -20,7 +21,7 @@ export function createHostedPlatform(input: { relayUrl: string; session: HostedS
     return current;
   };
   return {
-    catalog: memoryCatalog(),
+    ...hostedCatalog(input.indexedDb),
     connect: {
       requiresRelayPin: true,
       followsRelayList: true,

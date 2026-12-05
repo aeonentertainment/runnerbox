@@ -45,7 +45,8 @@ export type Route = typeof Route.Type;
 // `routes` is tried in order until one connects. `token` is the session from pairing over a
 // direct or SSH route; a Connect route buys a fresh, key-bound session each time instead.
 // `serverPublicKey` is the environment's key, pinned at pairing. Environments saved before keys
-// were pinned have none until their next connect that the server authenticates.
+// were pinned have none until their next connect that the server authenticates. `proofKeyId` names
+// the platform's key that `token` is bound to, where pairing binds one (the hosted app).
 export const SavedEnvironment = Schema.Struct({
   environmentId: Schema.String,
   label: Schema.String,
@@ -54,6 +55,7 @@ export const SavedEnvironment = Schema.Struct({
   scopes: AuthScopes,
   pairedAt: Schema.String,
   serverPublicKey: Schema.optional(Schema.String),
+  proofKeyId: Schema.optional(Schema.String),
 });
 export type SavedEnvironment = typeof SavedEnvironment.Type;
 
@@ -132,6 +134,13 @@ export interface ClientPlatform {
     // keys in main, where WebCrypto is always there; its renderer, served from a scheme that isn't a
     // secure context, has none.
     readonly createProofKey: () => Promise<{ readonly keyId: string; readonly thumbprint: string }>;
+    readonly prove: (keyId: string, request: { readonly method: string; readonly url: string }) => Promise<string>;
+  };
+  // Where a paired session must be bound to a key the platform keeps (the hosted app, whose
+  // storage a later script could read): pairing makes a key here, and the session's token works
+  // only with proofs from it. The catalog keeps the key with the environment it was saved with.
+  readonly pairingKeys?: {
+    readonly create: () => Promise<{ readonly keyId: string; readonly thumbprint: string }>;
     readonly prove: (keyId: string, request: { readonly method: string; readonly url: string }) => Promise<string>;
   };
   readonly ssh?: {

@@ -6,10 +6,16 @@ const TURNSTILE = "https://challenges.cloudflare.com";
 // Where Clerk serves profile pictures.
 const CLERK_IMAGES = "https://img.clerk.com";
 
-// The page's CSP. The page talks to itself, the relay, Clerk's Frontend API and the tunnel
-// hostnames, and to nothing else. clerk-js is bundled rather than loaded from Clerk's CDN, so no
-// script comes from the Frontend API. Styles stay inline-capable: the UI and Clerk set them at
-// run time. No workers at all, a service worker included, until something in the page needs one.
+// The page pairs with servers at addresses people type, so besides itself, the relay, Clerk's
+// Frontend API and the tunnel hostnames it may connect to any HTTPS or WSS host, and to this
+// machine's loopback, which browsers may allow from an HTTPS page. That gives up keeping a script
+// injected into the page from sending what it reads to a host of its choosing; what the page holds
+// is worth little elsewhere instead, its tokens bound to keys no script can export.
+const PAIRED_SERVERS = ["https:", "wss:", "http://127.0.0.1:*", "ws://127.0.0.1:*", "http://localhost:*", "ws://localhost:*"];
+
+// The page's CSP. clerk-js is bundled rather than loaded from Clerk's CDN, so no script comes from
+// the Frontend API. Styles stay inline-capable: the UI and Clerk set them at run time. No workers
+// at all, a service worker included, until something in the page needs one.
 export function contentSecurityPolicy({ relayUrl, clerkFrontendApi, tunnelDomain }: HostInputs) {
   const directives = {
     "default-src": ["'self'"],
@@ -17,7 +23,7 @@ export function contentSecurityPolicy({ relayUrl, clerkFrontendApi, tunnelDomain
     "style-src": ["'self'", "'unsafe-inline'"],
     "img-src": ["'self'", "data:", "blob:", CLERK_IMAGES],
     "font-src": ["'self'"],
-    "connect-src": ["'self'", relayUrl, `https://${clerkFrontendApi}`, `https://*.${tunnelDomain}`, `wss://*.${tunnelDomain}`],
+    "connect-src": ["'self'", relayUrl, `https://${clerkFrontendApi}`, `https://*.${tunnelDomain}`, `wss://*.${tunnelDomain}`, ...PAIRED_SERVERS],
     "frame-src": [TURNSTILE],
     "worker-src": ["'none'"],
     "object-src": ["'none'"],

@@ -11,8 +11,8 @@ import { Dialog, DialogDescription, DialogHeader, DialogPanel, DialogPopup, Dial
 import { orderedRoutes } from "@runnerbox/client-runtime";
 import { useActiveEnvironment } from "../../hooks/useEnvironment.ts";
 import { useOwnerName } from "../../hooks/useOwnerName.ts";
+import { pendingPairing } from "../../pairingLink.ts";
 import { routeAddress, routePhrase } from "../../lib/routes.ts";
-import { offersPairing } from "../../platform.ts";
 import { runtime } from "../../runtime.ts";
 import { usePreferences } from "../../state/preferences.ts";
 
@@ -23,7 +23,8 @@ export function ConnectionsSettings() {
   const connections = useStore(runtime.store, (state) => state.connections);
   const { environment } = useActiveEnvironment();
   const setActive = usePreferences((state) => state.setActive);
-  const [adding, setAdding] = useState(false);
+  // Open from the start when the app was loaded from a pairing link.
+  const [adding, setAdding] = useState(() => pendingPairing() !== null);
   const { ownerName } = useOwnerName();
   return (
     <SettingsPageContainer>
@@ -31,11 +32,9 @@ export function ConnectionsSettings() {
       <SettingsSection
         title="Environments"
         headerAction={
-          offersPairing ? (
-            <Button size="sm" variant="outline" onClick={() => setAdding(true)}>
-              <PlusIcon className="size-3.5" /> Add environment
-            </Button>
-          ) : undefined
+          <Button size="sm" variant="outline" onClick={() => setAdding(true)}>
+            <PlusIcon className="size-3.5" /> Add environment
+          </Button>
         }
       >
         {environments.map((saved) => (
@@ -74,7 +73,7 @@ export function ConnectionsSettings() {
           <DialogHeader>
             <DialogTitle>Add environment</DialogTitle>
             <DialogDescription>
-              Run <code className="font-mono text-foreground">runnerbox pair</code> on that machine for a code, or pair over SSH and leave the code empty.
+              Run <code className="font-mono text-foreground">runnerbox pair</code> on that machine for a code{runtime.canUseSsh ? ", or pair over SSH and leave the code empty" : ""}.
             </DialogDescription>
           </DialogHeader>
           <DialogPanel>

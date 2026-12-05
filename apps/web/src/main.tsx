@@ -1,3 +1,5 @@
+// First, so a pairing link's code is out of the address bar before anything else runs.
+import "./pairingLink.ts";
 import { RouterProvider } from "@tanstack/react-router";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
