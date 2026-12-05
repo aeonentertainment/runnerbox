@@ -258,7 +258,7 @@ test("a saved environment with its own route and no pin proves its key there bef
   }
 });
 
-test("confirming a saved environment's key takes a round trip: one forgotten meanwhile stays forgotten, and an edit made meanwhile is kept", async () => {
+test("confirming a saved environment's key takes a round trip: one forgotten meanwhile stays forgotten, an edit made meanwhile is kept, and a pin set meanwhile is never replaced", async () => {
   const relayUrl = "https://relay.example.com";
   const identity = stubIdentity("env-1");
   // Holds each descriptor answer until the test lets it go.
@@ -295,6 +295,22 @@ test("confirming a saved environment's key takes a round trip: one forgotten mea
     const added = await addingAgain;
     assert.deepEqual([added?.label, added?.serverPublicKey, added?.routes.length], ["renamed", identity.publicKey, 2]);
     await edited.remove("env-1");
+
+    // Forgotten and paired again meanwhile, with another key: that pin stands, and the link,
+    // which holds the old address's key, is refused against it; one holding the new key merges.
+    const repaired = createClientRuntime({ catalog: { list: async () => [environment], save: async () => {}, remove: async () => {} }, connect: quietConnect(false) });
+    await repaired.load();
+    const newKey = stubIdentity("env-1").publicKey;
+    const third = asked();
+    const addingOld = repaired.addConnectRoute(linked, relayUrl);
+    await third;
+    await repaired.remove("env-1");
+    repaired.store.setState({ environments: [{ ...environment, routes: [{ kind: "direct", url: "http://127.0.0.1:9" }], serverPublicKey: newKey }] });
+    release();
+    await assert.rejects(addingOld, { reason: "pin_conflict" });
+    assert.equal(repaired.store.getState().environments[0]?.serverPublicKey, newKey);
+    assert.equal((await repaired.addConnectRoute({ ...linked, environmentPublicKey: newKey }, relayUrl))?.serverPublicKey, newKey);
+    await repaired.remove("env-1");
   } finally {
     server.close();
   }

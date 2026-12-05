@@ -95,16 +95,18 @@ export function createClientRuntime(platform: ClientPlatform) {
     });
 
   // Pins the key an environment's server proved, on the environment as it is now: proving it took a
-  // round trip, during which it may have been changed or forgotten, and a forgotten one stays so.
-  // It's kept in memory even if saving fails, as it does without a keychain, and the next start
-  // pins it again.
+  // round trip, during which it may have been changed, forgotten or paired again. A forgotten one
+  // stays so, and a pin is never replaced. Gives the environment's pin as it now stands, which the
+  // caller goes by rather than its own proof. A new pin is kept in memory even if saving fails, as
+  // it is without a keychain, and the next start pins it again.
   const pin = (environmentId: string, serverPublicKey: string) =>
-    Effect.promise(async () => {
+    Effect.promise(async (): Promise<string | undefined> => {
       const current = store.getState().environments.find((saved) => saved.environmentId === environmentId);
-      if (current === undefined) return;
+      if (current === undefined || current.serverPublicKey !== undefined) return current?.serverPublicKey;
       const pinned = { ...current, serverPublicKey };
       await platform.catalog.save(pinned).catch(() => undefined);
       store.setState((state) => ({ environments: state.environments.map((saved) => (saved.environmentId === environmentId ? { ...saved, serverPublicKey } : saved)) }));
+      return serverPublicKey;
     });
 
   // Walks the routes in order and keeps the first that connects. A route that fails for good, such
@@ -130,9 +132,11 @@ export function createClientRuntime(platform: ClientPlatform) {
               const { publicKey } = yield* fetchProvenDescriptor(baseUrl, environment);
               const { token, prove, scopes: paired } = yield* authenticate;
               const { client, closed, scopes } = yield* openSession(baseUrl, token, prove);
+              // The server accepted the session, so the key it proved is this environment's, unless
+              // the environment was pinned to another meanwhile, as by pairing it again.
+              const pinned = environment.serverPublicKey ?? (yield* pin(environment.environmentId, publicKey));
+              if (pinned !== undefined && pinned !== publicKey) return yield* new ConnectionError({ reason: "server_unproven" });
               setConnection(environment.environmentId, { status: "connected", client, since: Date.now(), route, baseUrl, scopes: scopes ?? paired });
-              // The server accepted the session, so the key it proved is this environment's.
-              if (environment.serverPublicKey === undefined) yield* pin(environment.environmentId, publicKey);
               yield* closed;
             }),
           ),
@@ -217,7 +221,9 @@ export function createClientRuntime(platform: ClientPlatform) {
       const proving = Effect.flatMap(baseUrlFor(route), (baseUrl) => fetchProvenDescriptor(baseUrl, environment));
       const proven = await Effect.runPromise(proving.pipe(Effect.timeout(Duration.seconds(10)), Effect.option));
       if (proven._tag === "None") continue;
-      return Effect.runPromise(pin(environment.environmentId, proven.value.publicKey));
+      // What it pins, or a pin set meanwhile, is what the caller reads back from the store.
+      await Effect.runPromise(pin(environment.environmentId, proven.value.publicKey));
+      return;
     }
     throw new ConnectionError({ reason: "key_unconfirmed" });
   };
