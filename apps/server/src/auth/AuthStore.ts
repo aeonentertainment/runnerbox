@@ -6,6 +6,7 @@ import {
   heldScopes,
   knownScopes,
   MCP_SCOPES,
+  ORIGIN_MAX_LENGTH,
   type PairingCode,
   ScopeName,
   SessionAudience,
@@ -387,7 +388,9 @@ const make = Effect.gen(function* () {
       createdAt: stored.createdAt,
       lastSeenAt: stored.lastSeenAt,
       current: stored.id === currentId,
-      ...(stored.origin === undefined ? {} : { origin: stored.origin }),
+      // One longer than any real origin, written by hand or by a later release, shows as `unknown`
+      // rather than failing the whole list; the file keeps it as written.
+      ...(stored.origin === undefined ? {} : { origin: stored.origin.length > ORIGIN_MAX_LENGTH ? "unknown" : stored.origin }),
     }));
   });
 

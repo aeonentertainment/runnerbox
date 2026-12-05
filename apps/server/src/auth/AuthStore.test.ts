@@ -4,10 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { ALL_SCOPES } from "@runnerbox/contracts";
+import { ALL_SCOPES, SessionSummary } from "@runnerbox/contracts";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import * as ServerPaths from "../config/ServerPaths.ts";
 import * as AuthStore from "./AuthStore.ts";
 import { normalizeCode, sha256 } from "./secrets.ts";
@@ -255,6 +256,30 @@ test("a web page's session with a socket open is kept from expiring, at most onc
     assert.ok(Date.parse(expiresAt("open")!) > Date.now() + 30 * day - 60_000);
     assert.equal(expiresAt("closed"), sessions[1]!.expiresAt);
     assert.equal(expiresAt("pushed-today"), sessions[2]!.expiresAt);
+  } finally {
+    await rm(stateDir, { recursive: true, force: true });
+  }
+});
+
+test("a stored origin longer than any real one lists as unknown, so the access list still encodes, and stays in the file as written", async () => {
+  const stateDir = await mkdtemp(join(tmpdir(), "runnerbox-auth-"));
+  try {
+    const authPath = join(stateDir, ".server", "auth.json");
+    const origin = `https://${"a".repeat(300)}.example.com`;
+    const stored = { id: "long", tokenHash: sha256("rbx_long"), label: "browser", audience: "client", scopes: ["history:read"], createdAt: "2026-01-01T00:00:00.000Z", lastSeenAt: null, origin };
+    await mkdir(join(stateDir, ".server"), { recursive: true });
+    await writeFile(authPath, JSON.stringify({ v: 1, codes: [], sessions: [stored] }));
+    const listed = await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* AuthStore.AuthStore;
+        yield* store.authenticate("rbx_long", "client");
+        return yield* store.list("");
+      }).pipe(Effect.provide(AuthStore.layer.pipe(Layer.provideMerge(ServerPaths.layer(stateDir)), Layer.provideMerge(NodeServices.layer)))),
+    );
+    assert.deepEqual(listed.map((entry) => entry.origin), ["unknown"]);
+    assert.doesNotThrow(() => Schema.encodeUnknownSync(Schema.Array(SessionSummary))(listed));
+    const kept = JSON.parse(await readFile(authPath, "utf8")) as { sessions: { origin?: string }[] };
+    assert.equal(kept.sessions[0]?.origin, origin);
   } finally {
     await rm(stateDir, { recursive: true, force: true });
   }
