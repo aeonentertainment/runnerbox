@@ -203,6 +203,21 @@ export function createClientRuntime(platform: ClientPlatform) {
     });
   };
 
+  // A saved environment with an address or SSH route and no pin, as one paired before keys were
+  // pinned: the key its server proves over the first of those that answers, pinned. Connect-only
+  // ones are left as they are; one none of whose routes answers can't be confirmed.
+  const confirmedPin = async (environment: SavedEnvironment) => {
+    const own = orderedRoutes(environment.routes).filter((route) => route.kind !== "connect");
+    if (environment.serverPublicKey !== undefined || own.length === 0) return environment;
+    for (const route of own) {
+      const proven = await Effect.runPromise(Effect.flatMap(baseUrlFor(route), (baseUrl) => fetchProvenDescriptor(baseUrl, environment)).pipe(Effect.option));
+      if (proven._tag === "None") continue;
+      await Effect.runPromise(pin(environment, proven.value.publicKey));
+      return { ...environment, serverPublicKey: proven.value.publicKey };
+    }
+    throw new ConnectionError({ reason: "key_unconfirmed" });
+  };
+
   const pair = (route: Exclude<Route, { kind: "connect" }>, code: string, label: string) =>
     Effect.runPromise(
       Effect.gen(function* () {
@@ -210,9 +225,9 @@ export function createClientRuntime(platform: ClientPlatform) {
         const descriptor = yield* fetchProvenDescriptor(baseUrl);
         // A server can name any environment ID, so pairing never replaces a saved one: forgetting it
         // first is the way to pair it again.
-        if (store.getState().environments.some((saved) => saved.environmentId === descriptor.environmentId)) {
-          return yield* new ConnectionError({ reason: "already_paired" });
-        }
+        // One saved with another key is a second machine claiming its identity, not the same one again.
+        const saved = store.getState().environments.find((environment) => environment.environmentId === descriptor.environmentId);
+        if (saved !== undefined) return yield* new ConnectionError({ reason: pinConflict(saved, { environmentPublicKey: descriptor.publicKey }) ? "pin_conflict" : "already_paired" });
         // Checked before the code is spent, so a pairing that can't be saved leaves no session behind.
         const canSave = yield* Effect.promise(() => platform.catalog.canSaveTokens?.() ?? Promise.resolve(true));
         if (!canSave) return yield* new ConnectionError({ reason: "no_keychain" });
@@ -241,13 +256,15 @@ export function createClientRuntime(platform: ClientPlatform) {
     // so a machine linked under two owners is one environment with a route through each. The key
     // the relay pinned at link becomes the environment's pin unless it already has one, so the
     // server at every route's tunnel must prove that one key before a credential reaches it. A pin
-    // that differs from the relay's is refused outright (`pinConflict`). An older relay sends no
-    // key; the environment then pins the key its first session proves, as a paired one without a
-    // pin does, except on a platform that keeps no pins, which would trust whatever answers on
-    // every load.
-    addConnectRoute(linked: Pick<LinkedEnvironment, "environmentId" | "label" | "environmentPublicKey" | "owner" | "role">, relayUrl: string) {
-      const existing = store.getState().environments.find((saved) => saved.environmentId === linked.environmentId);
-      if (pinConflict(existing, linked)) return Promise.reject(new ConnectionError({ reason: "pin_conflict" }));
+    // that differs from the relay's is refused outright (`pinConflict`). A saved environment with
+    // its own routes and no pin yet first proves its key over them, so the relay's never stands in
+    // for it. An older relay sends no key; the environment then pins the key its first session
+    // proves, as a paired one without a pin does, except on a platform that keeps no pins, which
+    // would trust whatever answers on every load.
+    async addConnectRoute(linked: Pick<LinkedEnvironment, "environmentId" | "label" | "environmentPublicKey" | "owner" | "role">, relayUrl: string) {
+      const found = store.getState().environments.find((saved) => saved.environmentId === linked.environmentId);
+      const existing = found === undefined ? undefined : await confirmedPin(found);
+      if (pinConflict(existing, linked)) throw new ConnectionError({ reason: "pin_conflict" });
       const serverPublicKey = existing?.serverPublicKey ?? linked.environmentPublicKey;
       if (serverPublicKey === undefined && platform.connect?.requiresRelayPin) return Promise.reject(new ConnectionError({ reason: "relay_unpinned" }));
       const pinned = serverPublicKey === undefined ? {} : { serverPublicKey };

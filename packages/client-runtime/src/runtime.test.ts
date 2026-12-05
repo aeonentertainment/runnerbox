@@ -222,6 +222,42 @@ test("a relay key that differs from the one pinned at pairing is refused and the
   }
 });
 
+test("a saved environment with its own route and no pin proves its key there before a link is added, and the relay's key never stands in for it", async () => {
+  const relayUrl = "https://relay.example.com";
+  const identity = stubIdentity("env-1");
+  const server = createServer((request, response) => void response.end(identity.describe(request) ?? "{}"));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const reachable = { kind: "direct", url: `http://127.0.0.1:${(server.address() as AddressInfo).port}` } as const;
+  const unpinned = (routes: SavedEnvironment["routes"]): SavedEnvironment => ({ environmentId: "env-1", label: "example", routes, token: null, scopes: ["history:read"], pairedAt: new Date(0).toISOString() });
+  const loaded = async (environment: SavedEnvironment) => {
+    const runtime = createClientRuntime({ catalog: { list: async () => [environment], save: async () => {}, remove: async () => {} }, connect: quietConnect(false) });
+    await runtime.load();
+    return runtime;
+  };
+  const pinOf = (runtime: Awaited<ReturnType<typeof loaded>>) => runtime.store.getState().environments[0]?.serverPublicKey;
+  const linked = (environmentPublicKey: string) => ({ environmentId: "env-1", label: "example", environmentPublicKey });
+  try {
+    // An impostor's key under the same ID: the saved one's own key is pinned, and the link refused.
+    const impostor = await loaded(unpinned([reachable]));
+    await assert.rejects(impostor.addConnectRoute(linked(stubIdentity("env-1").publicKey), relayUrl), { reason: "pin_conflict" });
+    assert.equal(pinOf(impostor), identity.publicKey);
+    await impostor.remove("env-1");
+
+    const honest = await loaded(unpinned([reachable]));
+    assert.deepEqual((await honest.addConnectRoute(linked(identity.publicKey), relayUrl)).routes, [reachable, { kind: "connect", relayUrl }]);
+    await honest.remove("env-1");
+
+    // Its own route doesn't answer: nothing is confirmed, so nothing is added or pinned.
+    const away = await loaded(unpinned([{ kind: "direct", url: "http://127.0.0.1:9" }]));
+    await assert.rejects(away.addConnectRoute(linked(identity.publicKey), relayUrl), { reason: "key_unconfirmed" });
+    assert.equal(pinOf(away), undefined);
+    assert.equal(away.store.getState().environments[0]?.routes.length, 1);
+    await away.remove("env-1");
+  } finally {
+    server.close();
+  }
+});
+
 test("a machine linked personally and through an organization is one environment, with one route through each link", async () => {
   const relayUrl = "https://relay.example.com";
   const org = { kind: "org", id: "org_example" } as const;
@@ -399,6 +435,12 @@ test("pairing never replaces a saved environment, and refuses a session for anot
   // With "env-a" already saved, pairing at an address that answers as it is refused before a code is spent.
   runtime.store.setState({ environments: [{ environmentId: "env-a", label: "example", routes: [{ kind: "direct", url: "http://127.0.0.1:9" }], token: "rbx_old", scopes: ["history:read"], pairedAt: new Date(0).toISOString() }] });
   pairs.length = 0;
+  assert.equal(await reason(runtime.pairDirect(url, "AAAAA-BBBBB-CCCCC-DDDDD", "test")), "already_paired");
+  // Saved with another key, the server at this address is a second machine claiming its identity.
+  const [first] = runtime.store.getState().environments;
+  runtime.store.setState({ environments: [{ ...first!, serverPublicKey: stubIdentity("env-a").publicKey }] });
+  assert.equal(await reason(runtime.pairDirect(url, "AAAAA-BBBBB-CCCCC-DDDDD", "test")), "pin_conflict");
+  runtime.store.setState({ environments: [{ ...first!, serverPublicKey: identity.publicKey }] });
   assert.equal(await reason(runtime.pairDirect(url, "AAAAA-BBBBB-CCCCC-DDDDD", "test")), "already_paired");
   assert.deepEqual(pairs, []);
   hostile.close();

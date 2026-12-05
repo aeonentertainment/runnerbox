@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { ConnectionError, isConnectRouteThrough, linkOrganization, pinConflict } from "@runnerbox/client-runtime";
+import { isConnectRouteThrough, linkOrganization, pinConflict } from "@runnerbox/client-runtime";
 import { Input } from "./ui/input.tsx";
 import { Button } from "./ui/button.tsx";
 import { useState } from "react";
@@ -12,6 +12,7 @@ import { useOwnerName } from "../hooks/useOwnerName.ts";
 import { connectStatusAtom, linkedEnvironmentsAtom } from "../state/connect.ts";
 import { usePreferences } from "../state/preferences.ts";
 import { Heading } from "./Heading.tsx";
+import { PinConflictNotice } from "./PinConflictNotice.tsx";
 
 
 // Runnerbox Connect: sign in once, then reach any environment linked to the same account, or to an
@@ -61,8 +62,8 @@ export function ConnectSection() {
                     <td className="py-0.5 pr-4 text-muted-foreground">{ownerName(organization)}</td>
                     <td className="py-0.5 pr-4 text-muted-foreground">{environment.role ?? ""}</td>
                     <td className="py-0.5">
-                      {pinConflict(saved, environment) ? (
-                        <span className="text-destructive">{new ConnectionError({ reason: "pin_conflict" }).message}</span>
+                      {saved !== undefined && pinConflict(saved, environment) ? (
+                        <PinConflictNotice saved={saved} linkLabel={environment.label} linkedBy={organization === undefined ? "linked to your account" : `linked under ${ownerName(organization)}`} />
                       ) : added ? (
                         <span className="text-muted-foreground">added</span>
                       ) : (
