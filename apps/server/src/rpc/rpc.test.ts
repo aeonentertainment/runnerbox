@@ -215,14 +215,15 @@ test("pairing pins the server's key, and an environment saved before pinning pin
   const { serverPublicKey: _, ...legacy } = paired;
   const upgraded = createClientRuntime({ catalog: { list: async () => [legacy], save: async (environment) => void saves.push(environment), remove: async () => {} } });
   await upgraded.load();
+  // The key is pinned before the session counts as connected.
   await new Promise<void>((resolve) => {
     const unsubscribe = upgraded.store.subscribe((state) => {
-      if (state.environments[0]?.serverPublicKey === undefined) return;
+      if (state.connections[legacy.environmentId]?.status !== "connected") return;
       unsubscribe();
       resolve();
     });
   });
-  assert.equal(upgraded.store.getState().connections[legacy.environmentId]?.status, "connected");
+  assert.equal(upgraded.store.getState().environments[0]?.serverPublicKey, descriptor.publicKey);
   assert.equal(saves.at(-1)?.serverPublicKey, descriptor.publicKey);
   await upgraded.remove(legacy.environmentId);
 });
