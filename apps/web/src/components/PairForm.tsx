@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { parseUrl } from "../lib/parseUrl.ts";
 import { clearPendingPairing, pairableAddress, pendingPairing } from "../pairingLink.ts";
 import { platformKind } from "../platform.ts";
 import { runtime } from "../runtime.ts";
@@ -23,7 +24,7 @@ export function PairForm({ onPaired }: { onPaired: (environmentId: string) => vo
   // Filled in from a link, the server it pairs with is spelled out in full, wrapping rather than
   // cut, so a long lookalike name can't hide its end.
   const fromLink = pendingPairing() !== null;
-  const linkedHost = URL.parse(url.trim())?.host ?? url;
+  const linkedHost = parseUrl(url.trim())?.host ?? url;
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();

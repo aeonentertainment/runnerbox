@@ -4,6 +4,8 @@
 // any other module runs; nothing here logs it. The link only fills in the pairing form; the person
 // still presses Pair.
 
+import { parseUrl } from "./lib/parseUrl.ts";
+
 export type PairingLink = { readonly address: string; readonly code: string };
 
 // The loopback names the hosted page's CSP lets it reach over plain HTTP.
@@ -12,8 +14,8 @@ const onThisMachine = (host: string) => host === "localhost" || host === "127.0.
 // The origin of a server the hosted app may pair with: HTTPS, or plain HTTP on this machine, with
 // no credentials in it. Null for anything else, typed or from a link.
 export function pairableAddress(address: string): string | null {
-  const server = URL.parse(address.trim());
-  if (server === null || server.username !== "" || server.password !== "") return null;
+  const server = parseUrl(address.trim());
+  if (server === undefined || server.username !== "" || server.password !== "") return null;
   if (server.protocol !== "https:" && !(server.protocol === "http:" && onThisMachine(server.hostname))) return null;
   return server.origin;
 }
@@ -21,8 +23,8 @@ export function pairableAddress(address: string): string | null {
 // The link's address and code, when it's one: a pairable address, and a code of the characters
 // `runnerbox pair` prints. Anything else is no link.
 export function readPairingLink(href: string, base: string): PairingLink | null {
-  const url = URL.parse(href);
-  if (url === null || url.pathname !== `${base}pair`) return null;
+  const url = parseUrl(href);
+  if (url === undefined || url.pathname !== `${base}pair`) return null;
   const fields = new URLSearchParams(url.hash.slice(1));
   const address = pairableAddress(fields.get("address") ?? "");
   const code = (fields.get("code") ?? "").trim();

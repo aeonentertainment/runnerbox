@@ -1,11 +1,12 @@
 import * as Schema from "effect/Schema";
+import { parseUrl } from "../lib/parseUrl.ts";
 
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 // HTTPS, or plain HTTP to a relay on this machine for trying the hosted app locally.
 const isRelayUrl = (value: string) => {
-  if (!URL.canParse(value)) return false;
-  const url = new URL(value);
+  const url = parseUrl(value);
+  if (url === undefined) return false;
   const transport = url.protocol === "https:" || (url.protocol === "http:" && LOOPBACK.has(url.hostname));
   return transport && url.username === "" && url.password === "";
 };

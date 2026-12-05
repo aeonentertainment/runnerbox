@@ -22,6 +22,8 @@ const StoredKey = Schema.Struct({
 const StoredPairing = Schema.Struct({ environment: Schema.Unknown, key: Schema.Unknown });
 const decodeKey = Schema.decodeUnknownOption(StoredKey);
 const decodePairing = Schema.decodeUnknownOption(StoredPairing);
+// What a tab says when it forgets a pairing: which one, and the key it was bound to.
+const decodeForgotten = Schema.decodeUnknownOption(Schema.Struct({ environmentId: Schema.String, keyId: Schema.String }));
 
 const settled = <A>(request: IDBRequest<A>) =>
   new Promise<A>((resolve, reject) => {
@@ -38,16 +40,26 @@ const committed = (transaction: IDBTransaction) =>
 // The hosted app's environments. Ones paired here are kept in IndexedDB with their key; a Connect
 // route stays in memory, since each load buys fresh Connect sessions and the relay's list says
 // which routes there are. A token is kept only bound to a key this page made. `openTabs` opens a
-// channel to this origin's other tabs, on first use, to say which environments were forgotten here
-// so they stop using them at once.
+// channel to this origin's other tabs, on first use, to say which pairings were forgotten here so
+// they stop using them at once; a browser that won't open one leaves each tab to find out on load.
 export function hostedCatalog(indexedDb: IDBFactory, openTabs?: () => BroadcastChannel): Pick<ClientPlatform, "catalog"> & Required<Pick<ClientPlatform, "pairingKeys">> {
   let channel: BroadcastChannel | undefined;
-  const tabs = () => (openTabs === undefined ? undefined : (channel ??= openTabs()));
+  let noChannel = openTabs === undefined;
+  const tabs = () => {
+    if (noChannel || openTabs === undefined) return undefined;
+    try {
+      return (channel ??= openTabs());
+    } catch {
+      noChannel = true;
+      return undefined;
+    }
+  };
   const shown = new Map<string, SavedEnvironment>();
   const keys = new Map<string, ProofKey>();
   // Environments this tab has seen in storage, so one forgotten in another tab isn't written back.
   const stored = new Set<string>();
   let persistAsked = false;
+  let forgotten = (_environmentId: string) => {};
 
   let opened: Promise<IDBDatabase> | undefined;
   const database = () =>
@@ -69,20 +81,34 @@ export function hostedCatalog(indexedDb: IDBFactory, openTabs?: () => BroadcastC
     return result;
   };
 
-  // Writes a pairing unless, since this tab read it, another tab forgot it or paired it again with
-  // another key. Read and write share one transaction, so no other tab's change lands between.
-  const write = async (pairing: Pairing) => {
+  // Changes the stored pairing only while it's this tab's: bound to `keyId`, or absent where this
+  // tab never saw one. Another tab may have forgotten it, or paired it again with another key, since
+  // this one read it. Read and change share one transaction, so nothing lands between. Says whether
+  // it changed anything.
+  const ifOurs = async (environmentId: string, keyId: string, change: (store: IDBObjectStore) => void) => {
     const transaction = (await database()).transaction(PAIRINGS, "readwrite");
     const store = transaction.objectStore(PAIRINGS);
-    const read = store.get(pairing.environmentId);
+    const read = store.get(environmentId);
+    let changed = false;
     read.onsuccess = () => {
       const current = decodePairing(read.result);
       const currentKeyId = current._tag === "Some" ? readSavedEnvironment(current.value.environment)?.proofKeyId : undefined;
-      const ours = current._tag === "None" ? !stored.has(pairing.environmentId) : currentKeyId === pairing.environment.proofKeyId;
-      if (ours) store.put(pairing);
+      const ours = read.result === undefined ? !stored.has(environmentId) : currentKeyId === keyId;
+      if (!ours) return;
+      change(store);
+      changed = true;
     };
     await committed(transaction);
-    stored.add(pairing.environmentId);
+    return changed;
+  };
+
+  // Stops holding a pairing another tab forgot or replaced, and tells the runtime to stop using it.
+  const drop = (environmentId: string) => {
+    const keyId = shown.get(environmentId)?.proofKeyId;
+    shown.delete(environmentId);
+    stored.delete(environmentId);
+    if (keyId !== undefined) keys.delete(keyId);
+    forgotten(environmentId);
   };
 
   // Asks the browser once to keep this origin's storage under pressure. Best effort: a refusal, or a
@@ -112,36 +138,44 @@ export function hostedCatalog(indexedDb: IDBFactory, openTabs?: () => BroadcastC
         return [...shown.values()];
       },
       async save(environment) {
-        const key = environment.proofKeyId === undefined ? undefined : keys.get(environment.proofKeyId);
+        const { environmentId, proofKeyId } = environment;
+        const key = proofKeyId === undefined ? undefined : keys.get(proofKeyId);
         if (environment.token !== null && key === undefined) throw new Error("This page keeps a pairing only bound to a key it made.");
         const routes = environment.routes.filter((route) => route.kind !== "connect");
-        if (key !== undefined && routes.length > 0) {
-          await write({ environmentId: environment.environmentId, environment: { ...environment, routes }, key });
+        if (proofKeyId !== undefined && key !== undefined && routes.length > 0) {
+          const pairing: Pairing = { environmentId, environment: { ...environment, routes }, key };
+          if (!(await ifOurs(environmentId, proofKeyId, (store) => store.put(pairing)))) {
+            drop(environmentId);
+            throw new Error("Another tab of this app forgot or paired this environment again. Reload to see it as it is now.");
+          }
+          stored.add(environmentId);
           askToPersist();
         }
-        shown.set(environment.environmentId, environment);
+        shown.set(environmentId, environment);
       },
       async remove(environmentId) {
         const keyId = shown.get(environmentId)?.proofKeyId;
         shown.delete(environmentId);
         if (keyId === undefined) return;
         keys.delete(keyId);
-        await run("readwrite", (store) => store.delete(environmentId));
+        const deleted = await ifOurs(environmentId, keyId, (store) => store.delete(environmentId));
         stored.delete(environmentId);
-        tabs()?.postMessage(environmentId);
+        if (!deleted) return;
+        try {
+          tabs()?.postMessage({ environmentId, keyId });
+        } catch {
+          // The other tabs find out when they next load.
+        }
       },
       canSaveTokens: () => database().then(() => true, () => false),
       onForgotten(listener) {
+        forgotten = listener;
         const others = tabs();
         if (others === undefined) return;
         others.onmessage = (event: MessageEvent<unknown>) => {
-          const environmentId = event.data;
-          if (typeof environmentId !== "string") return;
-          const keyId = shown.get(environmentId)?.proofKeyId;
-          if (keyId === undefined) return;
-          shown.delete(environmentId);
-          keys.delete(keyId);
-          listener(environmentId);
+          const message = decodeForgotten(event.data);
+          // Only the pairing that was forgotten, not one this tab made again since.
+          if (message._tag === "Some" && shown.get(message.value.environmentId)?.proofKeyId === message.value.keyId) drop(message.value.environmentId);
         };
       },
     },
