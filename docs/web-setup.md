@@ -179,7 +179,7 @@ Pairing needs no account. The page keeps each pairing in the browser's IndexedDB
 - Forgetting a pairing in one tab tells the others, which stop using it at once.
 - A pairing ends after 30 days unused, or when it's revoked under the server's Access; the page then says to pair again.
 
-Signing out of Connect, on a site with a relay, forgets the linked machines and keeps the paired ones. So does a session Clerk ends on its own, as when it expires or another tab signs out.
+Signing out of Connect, on a site with a relay, forgets the linked machines and keeps the paired ones. So does a session Clerk ends on its own, as when it expires or another tab signs out. If Clerk doesn't answer the sign-out, the row says this browser is still signed in to Clerk and offers Sign out again; until one gets through, a reload signs it back in.
 
 ## Putting serve behind HTTPS
 
@@ -216,4 +216,6 @@ Before the page sends a token, the server must prove the key pinned at pairing, 
 | `wrangler deploy` fails on the route | The hostname already has a DNS record, or its zone isn't in the account. |
 | "Use the server's address alone: https://, or http:// to 127.0.0.1 or localhost on this machine, with nothing after the host." | The page pairs only with `https://`, or `http://` to `127.0.0.1` or `localhost`, with no user name or password and nothing after the host. So `serve` must answer at the root of its address, and a proxy can't put it under a path. Put `serve` behind HTTPS, as above. |
 | Add environment can't reach the server | The address doesn't answer from this browser, or its certificate isn't trusted. Open `<address>/.well-known/runnerbox/environment` in the same browser: it should show the server's descriptor. |
+| The Connect row says the relay's sign-in settings don't match it | The relay's `RELAY_ISSUER` isn't the `--relay` address the site was prepared with, or `CLERK_PUBLISHABLE_KEY` belongs to another Clerk instance than `CLERK_FRONTEND_API`. Fix the relay's settings, or prepare the site again with the right `--relay`. |
+| The Connect row says the relay didn't answer | `/v1/config` took more than 10 seconds or didn't arrive. Check the relay is up, then press Try again. |
 | A pairing is gone after a while | The browser cleared the site's storage, as Safari does after seven days without a visit, or the pairing went 30 days unused. Pair again. |

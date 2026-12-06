@@ -38,9 +38,13 @@ const APPEARANCE = {
 } satisfies Appearance;
 
 // Clerk's navigation goes through the app's router, so finishing a sign-in doesn't reload the page.
+// Its sign-in and sign-up pages are the one the page loaded on, the page a provider returns to: a
+// return Clerk can't finish (a stale or repeated `#/sso-callback`) goes back to it, without the
+// hash, rather than to the instance's Account Portal.
 export async function loadClerk(publishableKey: string, history: { push: (to: string) => void; replace: (to: string) => void }): Promise<LoadedClerk> {
   const clerk = new Clerk(publishableKey);
-  await clerk.load({ ui, appearance: APPEARANCE, telemetry: false, routerPush: history.push, routerReplace: history.replace });
+  const page = `${location.pathname}${location.search}`;
+  await clerk.load({ ui, appearance: APPEARANCE, telemetry: false, routerPush: history.push, routerReplace: history.replace, signInUrl: page, signUpUrl: page });
   return {
     clerk,
     // Hash routing keeps Clerk's steps, and its return from a provider, on the page it started on,

@@ -4,6 +4,7 @@ import { answerOf } from "../lib/answer.ts";
 import { relaySignIn } from "../lib/relaySignIn.ts";
 import { runtime } from "../runtime.ts";
 import { connectStatusAtom } from "../state/connect.ts";
+import { ConnectStatusFailed } from "./ConnectStatusFailed.tsx";
 import { DefaultRelay } from "./DefaultRelay.tsx";
 import { Heading } from "./Heading.tsx";
 import { HostedSignIn } from "./HostedSignIn.tsx";
@@ -20,12 +21,16 @@ const SIGN_IN = relaySignIn(runtime.connect);
 export function ConnectSection() {
   const status = answerOf(useAtomValue(connectStatusAtom));
   const { asking, busy, error, press, close } = useRelayPress(status.data?.signedIn === true);
-  if (!runtime.connect || !status.data) return null;
+  const data = status.data;
+  // A failed check shows here, over the last answer it would otherwise keep showing.
+  if (!runtime.connect || (!data && !status.isError)) return null;
   return (
     <div>
       <Heading>Runnerbox Connect</Heading>
-      {status.data.signedIn ? (
-        <LinkedEnvironments signedInAt={status.data.relayUrl} />
+      {status.isError || !data ? (
+        <ConnectStatusFailed error={status.error} />
+      ) : data.signedIn ? (
+        <LinkedEnvironments signedInAt={data.relayUrl} />
       ) : !SIGN_IN ? (
         <HostedSignIn />
       ) : (

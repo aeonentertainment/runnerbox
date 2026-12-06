@@ -2,6 +2,7 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
+import { clerkStaysLazy } from "./scripts/clerkStaysLazy.ts";
 
 const src = (path: string) => fileURLToPath(new URL(`./src/${path}`, import.meta.url)).replace(/\/$/, "");
 
@@ -21,7 +22,7 @@ export default defineConfig({
       { find: /^@t3tools\/client-runtime\/(.*)$/, replacement: `${src("t3tools/client-runtime")}/$1` },
     ],
   },
-  plugins: [react({ compiler: { logDiagnostics: true } }), tailwindcss()],
+  plugins: [react({ compiler: { logDiagnostics: true } }), tailwindcss(), clerkStaysLazy()],
   server: { host: "127.0.0.1", port: 5733, strictPort: true },
   // Effect makes one large chunk, and the app loads from disk, so size matters less than for the web.
   build: { outDir: "dist", emptyOutDir: true, chunkSizeWarningLimit: 1500 },

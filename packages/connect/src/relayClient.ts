@@ -82,8 +82,14 @@ const withOwner = (owner: OrgOwner | undefined) => (owner === undefined ? {} : {
 const environmentPath = (environmentId: string, action: "connect" | "status" | "unlink") => `/v1/environments/${encodeURIComponent(environmentId)}/${action}`;
 const orgQuery = (owner: OrgOwner | undefined) => (owner === undefined ? "" : `?org=${encodeURIComponent(owner.id)}`);
 
+// How long and how large the relay's config may be: every client reads it before anything else,
+// so a relay that hangs or answers without end mustn't stall or swamp the caller.
+const CONFIG_TIMEOUT_MS = 10_000;
+const CONFIG_MAX_BYTES = 16 * 1024;
+
 export const relayClient = (relayUrl: string) => ({
-  config: () => call(relayUrl, "/v1/config", RelayConfig),
+  // Fails with a `TimeoutError` once `timeoutMs` passes without the whole answer.
+  config: (timeoutMs = CONFIG_TIMEOUT_MS) => call(relayUrl, "/v1/config", RelayConfig, { signal: AbortSignal.timeout(timeoutMs), maxBytes: CONFIG_MAX_BYTES }),
   // Everyone the user can link a machine to or reach one of. A relay older than owners answers 404.
   owners: (token: string) => call(relayUrl, "/v1/owners", OwnersResponse, { token }),
   linkChallenge: (token: string, owner?: OrgOwner) =>
@@ -107,7 +113,7 @@ export const relayClient = (relayUrl: string) => ({
   // Signed by the environment's key, like unlinking, so a headless machine sends its own alerts.
   notify: (proof: string) => call(relayUrl, "/v1/alerts/notify", Schema.Struct({ sent: Schema.Boolean, reason: Schema.optionalKey(Schema.String) }), { method: "POST", body: { proof } }),
   // Which GitHub App the relay serves, if any, from the same config clients read, up to 16 KB.
-  githubApp: (signal: AbortSignal) => call(relayUrl, "/v1/config", RelayGitHubDiscovery, { signal, maxBytes: 16 * 1024 }),
+  githubApp: (signal: AbortSignal) => call(relayUrl, "/v1/config", RelayGitHubDiscovery, { signal, maxBytes: CONFIG_MAX_BYTES }),
   // Signed by the environment's key, and carrying the user's GitHub token, which the relay checks
   // at GitHub in this one request and drops.
   githubSubscribe: (proof: string, githubToken: string, signal: AbortSignal) =>

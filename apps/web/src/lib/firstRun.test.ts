@@ -10,12 +10,12 @@ test("with no relay, the first run offers the steps and pairing and nothing abou
   assert.deepEqual(firstRun(await choosePlatform(undefined, serve("not found", 404), true)), { setup: "commands", ssh: false, connect: "none" });
 });
 
-test("a hosted deploy skips the setup steps and has no SSH, and offers a Connect sign-in only with a relay", async () => {
+test("a hosted deploy skips the setup steps and has no SSH, and leaves a Connect sign-in to the relay it names", async () => {
   assert.deepEqual(firstRun(await choosePlatform(undefined, serve("{}"), false)), { setup: "note", ssh: false, connect: "none" });
   assert.deepEqual(firstRun(await choosePlatform(undefined, serve(JSON.stringify({ relayUrl: "https://relay.example.com" })), false)), {
     setup: "note",
     ssh: false,
-    connect: "sign-in",
+    connect: "if-relay-allows",
   });
 });
 

@@ -6,7 +6,9 @@ export const appAtomRegistry = AtomRegistry.make();
 
 // A reader subscribes once to its atom's node, and a reset removes every node, so a reader left
 // mounted would never hear of a new value. Each reset therefore remounts everything under the
-// provider, and every reader subscribes afresh.
+// provider, and every reader subscribes afresh. React state under it, such as a half-typed form,
+// starts over too: readers across the app hold the registry and its subscriptions, so nothing
+// narrower is sure to leave none of them stale.
 let resets = 0;
 const onReset = new Set<() => void>();
 const subscribeToResets = (listener: () => void) => {
