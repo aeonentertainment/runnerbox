@@ -18,6 +18,7 @@ import { WorkspacePageContainer } from "../components/WorkspacePageContainer.tsx
 import { useActiveEnvironment } from "../hooks/useEnvironment.ts";
 import { useMoveCi } from "../hooks/useMoveCi.ts";
 import { useRange } from "../hooks/useRange.ts";
+import { baySize } from "../lib/baySize.ts";
 import { useAtomValue } from "@effect/atom-react";
 import { useRunnerMachines } from "../hooks/useRunnerMachines.ts";
 import { type RunnerMachine, runnerQueueEverywhereAtom } from "../state/runnerMachines.ts";
@@ -86,6 +87,7 @@ function Runners({ machines, picked, onPick, ask }: { machines: ReadonlyArray<Ru
   const moveCi = useMoveCi();
   const shown = picked ? [picked] : machines;
   const several = shown.length > 1;
+  const size = baySize(shown);
   const answered = shown.flatMap((machine) => (machine.install ? [{ ...machine, install: machine.install }] : []));
   // Ages on the page are measured from the newest answer, so it renders the same from the same data.
   const now = Math.max(0, ...answered.map((machine) => machine.now));
@@ -131,7 +133,7 @@ function Runners({ machines, picked, onPick, ask }: { machines: ReadonlyArray<Ru
       </header>
       {moveCi.view !== null && moveCi.view.repos.length > 0 ? <MoveCi view={moveCi.view} runs={moveCi.runs} days={days} setRunner={moveCi.canSet ? moveCi.setRunner : null} /> : null}
       {shown.map((machine) => (
-        <MachineSection key={machine.key} machine={machine} running={queues.get(machine.environmentId)?.running ?? []} onPick={several ? () => onPick(machine) : null} />
+        <MachineSection key={machine.key} machine={machine} running={queues.get(machine.environmentId)?.running ?? []} size={size} onPick={several ? () => onPick(machine) : null} />
       ))}
       {lanes.length > 0 ? (
         <section>
