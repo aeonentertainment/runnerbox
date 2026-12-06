@@ -115,8 +115,12 @@ const headline = (review: Review) => {
   const p2 = review.findings.length - p1;
   if (p1 > 0) return `Fix ${p1} before merging`;
   if (p2 > 0) return p2 === 1 ? "1 thing to consider" : `${p2} things to consider`;
-  return "No problems found";
+  return review.fixed !== undefined && review.fixed.length > 0 ? "No problems left" : "No problems found";
 };
+
+// The earlier findings this review found no longer hold, which may still sit on their lines.
+const fixedList = (review: Review) =>
+  review.fixed === undefined || review.fixed.length === 0 ? [] : ["#### No longer holding", "", ...review.fixed.map((finding) => `- **${finding.priority}** ${asText(finding.title)}`), ""];
 
 // `withCode` leaves the excerpt out, for a finding that wouldn't fit with it.
 const detail = (site: string, review: Review, finding: ReviewFinding, withCode: boolean) => {
@@ -156,6 +160,7 @@ export function reviewComment(review: Review, site = "https://github.com") {
     ...(review.flow && review.flow.length > 0 ? ["#### How it flows", "", flowDiagram(review.flow), ""] : []),
     ...(review.reach === null ? [] : [asText(review.reach), ""]),
     ...(review.verdict === null ? [] : [asText(review.verdict), ""]),
+    ...fixedList(review),
   ];
   const foot = ["", `<sub>Reviewed commit <code>${review.headSha.slice(0, 7)}</code>. ${FOOTER}.</sub>`];
   const details: string[] = [];

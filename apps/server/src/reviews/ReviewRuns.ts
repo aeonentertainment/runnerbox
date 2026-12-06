@@ -34,6 +34,7 @@ import { readBrief, unreadBrief } from "./reviewBrief.ts";
 import { reviewableDiff } from "./reviewableDiff.ts";
 import { findingComment, reviewComment } from "./reviewComment.ts";
 import { anchorOf, commentableLines } from "./diffLines.ts";
+import { findingKey, openFindings } from "./openFindings.ts";
 import { matchesAny } from "./pathPatterns.ts";
 import { type CommitStatus, DIDNT_FINISH, QUEUED, REVIEWING, settledStatus, tooLarge } from "./pullStatus.ts";
 import { reviewPrompt, reviewSystemPrompt } from "./reviewPrompt.ts";
@@ -43,8 +44,10 @@ import * as ReviewStore from "./ReviewStore.ts";
 import * as ReviewStatus from "./ReviewStatus.ts";
 
 // Runs a review: fetches the pull request's head and base commits into a bare repository on this
-// machine, gives a Claude turn the diff, the repository's brief from the base (reviewBrief.ts) and
-// tools that read the head commit, and keeps what it hands in. The
+// machine, gives a Claude turn the diff, the repository's brief from the base (reviewBrief.ts), the
+// findings earlier reviews left open and tools that read the head commit, and keeps what it hands
+// in, with every open finding it didn't say no longer holds, so its summary and status agree with
+// the findings left on the pull request's lines. The
 // agent gets no checkout, no shell and none of runnerbox's other tools. A finished review is posted
 // on the pull request as one comment, on a repository the owner turned that on for, as the App or
 // under the owner's sign-in as PostingCredential.ts decides; the agent never writes to GitHub
@@ -243,7 +246,7 @@ const make = Effect.gen(function* () {
     const { repo, number, headSha, findings } = run.review;
     const placed = yield* Effect.try(() =>
       findings.flatMap((finding) => {
-        const key = `${finding.priority}\n${finding.path}\n${finding.title}`;
+        const key = findingKey(finding);
         const anchor = earlier.has(key) ? null : anchorOf(finding, lines.get(finding.path));
         if (anchor === null) return [];
         const where = "start_line" in anchor ? { ...anchor, start_side: "RIGHT" } : anchor;
@@ -367,6 +370,11 @@ const make = Effect.gen(function* () {
     );
   };
 
+  // The pull request's open findings before `review`: those of its newest earlier review that
+  // finished, which carried every finding still open then.
+  const openBefore = (review: Review) =>
+    store.list(review.repo, review.number).pipe(Effect.map((kept) => kept.find((each) => each.id !== review.id && each.state === "done")?.findings ?? []));
+
   const work = (run: Run, pull: PullToReview, account: TurnAccount, rules: ReviewRules) =>
     Effect.gen(function* () {
       yield* keep(run, { state: "running" });
@@ -398,11 +406,12 @@ const make = Effect.gen(function* () {
         Effect.sync(() => readings.set(grant.session.id, reading)),
         () => Effect.sync(() => readings.delete(grant.session.id)),
       );
+      const earlier = yield* openBefore(run.review);
       let costUsd: number | null = null;
       const turn = yield* claude
         .runTurn({
-          systemPrompt: reviewSystemPrompt(rules, yield* memory.rulesOf(pull.repo), brief !== null && brief.files.length > 0),
-          prompt: reviewPrompt(pull, shown.diff, brief),
+          systemPrompt: reviewSystemPrompt(rules, yield* memory.rulesOf(pull.repo), { brief: brief !== null && brief.files.length > 0, earlier: earlier.length > 0 }),
+          prompt: reviewPrompt(pull, shown.diff, brief, earlier),
           images: [],
           mcp: { url: `${yield* endpoint.baseUrl}/mcp`, token: grant.token },
           reproduce: false,
@@ -425,8 +434,8 @@ const make = Effect.gen(function* () {
       if (submitted === null) return yield* Exit.isFailure(turn) ? Effect.failCause(turn.cause) : new ReviewFailed({ why: "The reviewer ended without handing in a review." });
       // The prompt already asks for P1s only; a P2 the reviewer reports anyway is still left out.
       const asked = rules.strictness === "high" ? submitted.findings.filter((finding) => finding.priority === "P1") : submitted.findings;
-      const findings = yield* Effect.forEach(asked, (finding) => excerpt(reading, finding));
-      yield* keep(run, { state: "done", finishedAt: yield* nowIso, costUsd, filesRead: reading.opened.size, score: submitted.score, impact: submitted.impact, reach: submitted.reach, verdict: submitted.verdict, findings, ...(submitted.summary ? { summary: submitted.summary } : {}), ...(submitted.flow && submitted.flow.length > 0 ? { flow: submitted.flow } : {}) });
+      const { findings, fixed } = openFindings(earlier, yield* Effect.forEach(asked, (finding) => excerpt(reading, finding)), submitted.fixed ?? []);
+      yield* keep(run, { state: "done", finishedAt: yield* nowIso, costUsd, filesRead: reading.opened.size, score: submitted.score, impact: submitted.impact, reach: submitted.reach, verdict: submitted.verdict, findings, ...(fixed.length > 0 ? { fixed } : {}), ...(submitted.summary ? { summary: submitted.summary } : {}), ...(submitted.flow && submitted.flow.length > 0 ? { flow: submitted.flow } : {}) });
       // After the review is kept as done, so a comment that can't be posted doesn't cost the review.
       // Uninterruptible, so a stop or the time limit can't land between GitHub taking the comment
       // and its ID being kept, which would leave a second comment for the next review to make.
