@@ -48,7 +48,6 @@ const settingsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/set
 const routeTree = rootRoute.addChildren([
   // Overview opens the app.
   createRoute({ getParentRoute: () => rootRoute, path: "/", component: OverviewPage }),
-  createRoute({ getParentRoute: () => rootRoute, path: "/inbox", component: NotificationPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/inbox/$itemId", component: NotificationPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/runs", component: RunsPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/runs/$jobId", component: RunPage }),
@@ -78,6 +77,8 @@ const routeTree = rootRoute.addChildren([
     createRoute({ getParentRoute: () => settingsRoute, path: "/about", component: AboutSettings }),
   ]),
   // Earlier names, so saved links, and links in threads, still land somewhere.
+  // The bell's popover is the list now, so the page that stood in for it opens the Overview.
+  createRoute({ getParentRoute: () => rootRoute, path: "/inbox", beforeLoad: () => { throw redirect({ to: "/", search: true }); } }),
   createRoute({ getParentRoute: () => rootRoute, path: "/now", beforeLoad: () => { throw redirect({ to: "/runners", search: true }); } }),
   createRoute({ getParentRoute: () => rootRoute, path: "/item/$itemId", beforeLoad: ({ params }) => { throw redirect({ to: "/inbox/$itemId", params, search: true }); } }),
   createRoute({ getParentRoute: () => rootRoute, path: "/analytics", beforeLoad: () => { throw redirect({ to: "/speed", search: true }); } }),

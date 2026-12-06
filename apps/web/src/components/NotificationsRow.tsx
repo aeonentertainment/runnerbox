@@ -10,7 +10,7 @@ export function NotificationsRow({ count }: { count: number }) {
   return (
     <NotificationsPopover side="right">
       <SidebarMenuItem>
-        <SidebarMenuButton isActive={path === "/inbox" || openNotificationId(path) !== undefined} tooltip="Notifications" render={<PopoverTrigger />}>
+        <SidebarMenuButton isActive={openNotificationId(path) !== undefined} tooltip="Notifications" render={<PopoverTrigger />}>
           <Bell />
           <span className="sr-only">Notifications</span>
         </SidebarMenuButton>
