@@ -54,21 +54,44 @@ test("a download that doesn't match its sha256 leaves the old file and doesn't r
   assert.deepEqual([bad.installed, bad.restarted], ["old", null]);
 });
 
-test("the install command fetches this app's release and fails when runnerbox.js doesn't match its sha256", async () => {
+// Runs the install command as pasted in an empty directory, with `curl` standing in: it writes what
+// the release would serve, or fails as a download does. Without `sha256sum`, a stand-in exits as a
+// shell does for a missing command, as on a Mac too old to ship one.
+async function runInstall(served: { script: string } | "fails", sha256sum: "present" | "missing") {
   const dir = await mkdtemp(join(tmpdir(), "rbx-install-"));
   try {
     const bin = join(dir, "bin");
     await mkdir(bin);
-    const install = (script: string) =>
-      writeFile(join(bin, "curl"), `#!/bin/sh\nprintf '%s' '${script}' > runnerbox.js\nprintf '%s  runnerbox.js\\n' '${createHash("sha256").update("new").digest("hex")}' > runnerbox.js.sha256\necho "$@" > curl-args\n`)
-        .then(() => chmod(join(bin, "curl"), 0o755))
-        .then(() => spawnSync("sh", ["-c", installCommand("owner/name", "0.2.1")], { cwd: dir, env: { PATH: `${bin}:${process.env.PATH}` } }).status);
-    assert.equal(await install("new"), 0);
-    assert.equal((await readFile(join(dir, "curl-args"), "utf8")).trim(), "-fsSL -O https://github.com/owner/name/releases/download/v0.2.1/runnerbox.js -O https://github.com/owner/name/releases/download/v0.2.1/runnerbox.js.sha256");
-    assert.notEqual(await install("tampered"), 0);
+    const sha = createHash("sha256").update("new").digest("hex");
+    // A good pair left from an earlier download, which a failed one must not pass on.
+    await writeFile(join(dir, "runnerbox.js"), "new");
+    await writeFile(join(dir, "runnerbox.js.sha256"), `${sha}  runnerbox.js\n`);
+    const curl = served === "fails" ? "exit 22" : `printf '%s' '${served.script}' > runnerbox.js\nprintf '%s  runnerbox.js\\n' '${sha}' > runnerbox.js.sha256\necho "$@" > curl-args`;
+    await writeFile(join(bin, "curl"), `#!/bin/sh\n${curl}\n`);
+    await chmod(join(bin, "curl"), 0o755);
+    if (sha256sum === "missing") {
+      await writeFile(join(bin, "sha256sum"), "#!/bin/sh\nexit 127\n");
+      await chmod(join(bin, "sha256sum"), 0o755);
+    }
+    const ran = spawnSync("sh", ["-c", installCommand("owner/name", "0.2.1")], { cwd: dir, env: { PATH: `${bin}:${process.env.PATH}` } });
+    return { status: ran.status, curlArgs: await readFile(join(dir, "curl-args"), "utf8").catch(() => null) };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+}
+
+test("the install command fetches this app's release and fails when runnerbox.js doesn't match its sha256", async () => {
+  const good = await runInstall({ script: "new" }, "present");
+  assert.equal(good.status, 0);
+  assert.equal(good.curlArgs?.trim(), "-fsSL -O https://github.com/owner/name/releases/download/v0.2.1/runnerbox.js -O https://github.com/owner/name/releases/download/v0.2.1/runnerbox.js.sha256");
+  assert.notEqual((await runInstall({ script: "tampered" }, "present")).status, 0);
+});
+
+test("without sha256sum the install command checks with shasum, and a failed download never reaches the check", async () => {
+  assert.equal((await runInstall({ script: "new" }, "missing")).status, 0);
+  assert.notEqual((await runInstall({ script: "tampered" }, "missing")).status, 0);
+  assert.notEqual((await runInstall("fails", "missing")).status, 0, "a failed download fails, even with a good pair left from before");
+  assert.notEqual((await runInstall("fails", "present")).status, 0);
 });
 
 test("a server that reports no real version is called older, not 0.0.0", () => {

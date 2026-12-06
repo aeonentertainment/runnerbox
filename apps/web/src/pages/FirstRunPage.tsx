@@ -1,4 +1,5 @@
 import packageJson from "../../package.json" with { type: "json" };
+import workspacePackage from "../../../../package.json" with { type: "json" };
 import type { ReactNode } from "react";
 import { CommandToCopy } from "../components/CommandToCopy.tsx";
 import { ConnectRow } from "../components/ConnectRow.tsx";
@@ -6,7 +7,7 @@ import { PairForm } from "../components/PairForm.tsx";
 import { Reading } from "../components/Reading.tsx";
 import { WorkspacePageHeader } from "../components/WorkspacePageHeader.tsx";
 import { firstRun } from "../lib/firstRun.ts";
-import { installCommand, releaseRepository } from "../lib/serverUpdate.ts";
+import { CHECK_COMMAND, installCommand, releaseRepository } from "../lib/serverUpdate.ts";
 import { platform, platformKind } from "../platform.ts";
 import { usePreferences } from "../state/preferences.ts";
 
@@ -15,6 +16,8 @@ const PAGE = firstRun({ kind: platformKind, platform });
 // build from a checkout names none, and says what to fetch instead.
 const REPOSITORY = releaseRepository(import.meta.env.RUNNERBOX_RELEASE_REPO);
 const RELEASED = REPOSITORY !== null && packageJson.version !== "0.0.0" ? { repository: REPOSITORY, version: packageJson.version } : null;
+// The Node runnerbox.js needs, from the workspace's own `engines`, which the README matches.
+const NODE = workspacePackage.engines.node.replace(/^>=/, "");
 
 function Step({ number, title, children }: { number: number; title: string; children: ReactNode }) {
   return (
@@ -68,18 +71,19 @@ export function FirstRunPage() {
           </>
         ) : (
           <ol className="flex flex-col gap-4.5">
-            <Step number={1} title="Get runnerbox on the machine and check it.">
+            <Step number={1} title="Get runnerbox on the machine and check the download.">
               {RELEASED ? (
-                <CommandToCopy command={installCommand(RELEASED.repository, RELEASED.version)} />
+                <CommandToCopy command={installCommand(RELEASED.repository, RELEASED.version)} name="the install command" />
               ) : (
                 <>
                   <span className="text-muted-foreground">This build doesn't name its releases. Download runnerbox.js and runnerbox.js.sha256 from one, then:</span>
-                  <CommandToCopy command="sha256sum -c runnerbox.js.sha256" />
+                  <CommandToCopy command={CHECK_COMMAND} name="the check command" />
                 </>
               )}
             </Step>
             <Step number={2} title="Start it. It prints a pairing code.">
-              <CommandToCopy command="node runnerbox.js serve" />
+              <CommandToCopy command="node runnerbox.js serve" name="the serve command" />
+              <span className="text-muted-foreground">Needs Node {NODE} or newer.</span>
             </Step>
             <Step number={3} title="Pair this app with it.">
               <PairForm onPaired={setActive} layout="page" />
