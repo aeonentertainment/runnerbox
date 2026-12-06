@@ -7,6 +7,7 @@ import { connectStatusAtom } from "../state/connect.ts";
 import { DefaultRelay } from "./DefaultRelay.tsx";
 import { LinkedEnvironments } from "./LinkedEnvironments.tsx";
 import { RelaySignInForm } from "./RelaySignInForm.tsx";
+import { SignInNote } from "./SignInNote.tsx";
 import { Button } from "./ui/button.tsx";
 
 const SIGN_IN = relaySignIn(runtime.connect);
@@ -17,7 +18,7 @@ const SIGN_IN = relaySignIn(runtime.connect);
 // shows only once there's a session, so the first screen offers nothing that can't work.
 export function ConnectRow() {
   const status = answerOf(useAtomValue(connectStatusAtom));
-  const { asking, error, press } = useRelayPress();
+  const { asking, busy, error, press, close } = useRelayPress(status.data?.signedIn === true);
   if (!runtime.connect || !status.data || (!status.data.signedIn && !SIGN_IN)) return null;
   return (
     <section className="flex flex-col gap-1.5">
@@ -41,16 +42,16 @@ export function ConnectRow() {
               </Button>
             )}
           </div>
-          {asking ? <RelaySignInForm signIn={SIGN_IN.signInAt} autoFocus /> : null}
+          {asking ? <RelaySignInForm signIn={SIGN_IN.signInAt} press={press} busy={busy} autoFocus onCancel={close} /> : null}
           {!asking && SIGN_IN.relay !== null ? (
             <div className="flex flex-wrap items-center gap-x-3">
-              <Button variant="outline" size="sm" onClick={() => press(SIGN_IN.signIn)}>
+              <Button variant="outline" size="sm" disabled={busy} onClick={() => press(SIGN_IN.signIn)}>
                 Sign in
               </Button>
               <DefaultRelay relay={SIGN_IN.relay} useAnother={SIGN_IN.useAnother} press={press} />
-              {error ? <span className="text-destructive">{error}</span> : null}
             </div>
           ) : null}
+          <SignInNote busy={busy} error={error} />
         </div>
       )}
     </section>

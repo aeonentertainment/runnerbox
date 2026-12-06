@@ -8,6 +8,7 @@ import { DefaultRelay } from "./DefaultRelay.tsx";
 import { Heading } from "./Heading.tsx";
 import { LinkedEnvironments } from "./LinkedEnvironments.tsx";
 import { RelaySignInForm } from "./RelaySignInForm.tsx";
+import { SignInNote } from "./SignInNote.tsx";
 import { Button } from "./ui/button.tsx";
 
 const SIGN_IN = relaySignIn(runtime.connect);
@@ -16,22 +17,28 @@ const SIGN_IN = relaySignIn(runtime.connect);
 // where the platform can: one press to the relay the build names, or the field to name one.
 export function ConnectSection() {
   const status = answerOf(useAtomValue(connectStatusAtom));
-  const { asking, error, press } = useRelayPress();
+  const { asking, busy, error, press, close } = useRelayPress(status.data?.signedIn === true);
   if (!runtime.connect || !status.data) return null;
   return (
     <div>
       <Heading>Runnerbox Connect</Heading>
       {status.data.signedIn ? (
         <LinkedEnvironments signedInAt={status.data.relayUrl} />
-      ) : !SIGN_IN ? null : asking || SIGN_IN.relay === null ? (
-        <RelaySignInForm signIn={SIGN_IN.signInAt} autoFocus={SIGN_IN.relay !== null} />
-      ) : (
-        <div className="flex flex-wrap items-center gap-x-3">
-          <Button variant="secondary" onClick={() => press(SIGN_IN.signIn)}>
-            Sign in
-          </Button>
-          <DefaultRelay relay={SIGN_IN.relay} useAnother={SIGN_IN.useAnother} press={press} />
-          {error ? <span className="text-destructive">{error}</span> : null}
+      ) : !SIGN_IN ? null : (
+        <div className="flex flex-col gap-1.5">
+          {SIGN_IN.relay === null ? (
+            <RelaySignInForm signIn={SIGN_IN.signInAt} press={press} busy={busy} />
+          ) : asking ? (
+            <RelaySignInForm signIn={SIGN_IN.signInAt} press={press} busy={busy} autoFocus onCancel={close} />
+          ) : (
+            <div className="flex flex-wrap items-center gap-x-3">
+              <Button variant="secondary" disabled={busy} onClick={() => press(SIGN_IN.signIn)}>
+                Sign in
+              </Button>
+              <DefaultRelay relay={SIGN_IN.relay} useAnother={SIGN_IN.useAnother} press={press} />
+            </div>
+          )}
+          <SignInNote busy={busy} error={error} />
         </div>
       )}
     </div>

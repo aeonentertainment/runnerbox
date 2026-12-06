@@ -35,7 +35,7 @@ A release is created as a draft with every file attached, then published, so a f
 
 ### Its relay
 
-The repository variable `RUNNERBOX_RELAY_URL` (Settings, Secrets and variables, Actions, Variables), optional, is the relay the app signs in to with one press, such as `https://relay.example.com`. It must be a plain https origin. Anything else counts as unset, and the build's log warns about it. Unset, the app asks for a relay when Sign in is pressed. Either way, the person can still choose another relay. The value is read at build time, so changing it takes effect at the next release.
+The repository secret `RUNNERBOX_RELAY_URL` (Settings, Secrets and variables, Actions, Secrets), optional, is the relay the app signs in to with one press, such as `https://relay.example.com`. It isn't confidential, since every copy of the app carries it, but as a secret Actions masks it in the release's public log, which would otherwise print it with the step's environment. It must be a plain https origin. Anything else counts as unset, and the build's log warns about it. Unset, as on a fork, it's empty, and the app asks for a relay when Sign in is pressed. Either way, the person can still choose another relay. It's read at build time, so a change takes effect at the next release.
 
 ### Signing
 

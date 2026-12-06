@@ -35,6 +35,28 @@ test("with a relay in the build, one press signs in there", async () => {
   assert.deepEqual(signedInAt, ["https://relay.example.com"]);
 });
 
+test("a second press while a sign-in is in the browser joins it, and a press after it starts another", async () => {
+  const started: string[] = [];
+  let finish = () => {};
+  const { connect } = desktopConnect("https://relay.example.com");
+  const signIn = relaySignIn({
+    ...connect,
+    signIn: (relayUrl) =>
+      new Promise<void>((resolve) => {
+        started.push(relayUrl);
+        finish = resolve;
+      }),
+  });
+  if (signIn?.signIn.kind !== "sign-in") return assert.fail("no one-press sign-in");
+  const first = signIn.signIn.run();
+  const second = signIn.signIn.run();
+  assert.deepEqual(started, ["https://relay.example.com"]);
+  finish();
+  await Promise.all([first, second]);
+  void signIn.signIn.run();
+  assert.equal(started.length, 2);
+});
+
 test("a build's relay that isn't a plain https origin counts as none", () => {
   for (const malformed of ["http://relay.example.com", "https://relay.example.com/v1", "https://user@relay.example.com", "https://relay.example.com?next=x", "relay.example.com", ""]) {
     const signIn = relaySignIn(desktopConnect(malformed).connect);

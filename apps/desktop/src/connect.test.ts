@@ -42,6 +42,29 @@ test("a sign-in that can't be saved without a keychain isn't held either", async
   }
 });
 
+test("a relay that doesn't answer is named in words a person can act on, and one that refuses keeps its own", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "runnerbox-connect-"));
+  const refusing = createServer((_request, response) => {
+    response.statusCode = 503;
+    response.end(JSON.stringify({ error: "relay_closed" }));
+  });
+  await new Promise<void>((resolve) => refusing.listen(0, "127.0.0.1", resolve));
+  const refusingUrl = `http://127.0.0.1:${(refusing.address() as AddressInfo).port}`;
+  // A port that was just free: nothing answers there.
+  const gone = createServer();
+  await new Promise<void>((resolve) => gone.listen(0, "127.0.0.1", resolve));
+  const goneHost = `127.0.0.1:${(gone.address() as AddressInfo).port}`;
+  await new Promise((resolve) => gone.close(resolve));
+  try {
+    const connect = createConnect(directory, { available: () => false, encrypt: (text) => text, decrypt: (text) => text }, () => assert.fail("no browser"));
+    await assert.rejects(connect.signIn(`http://${goneHost}`), { message: `Couldn't reach ${goneHost}. Check your connection, or use another relay.` });
+    await assert.rejects(connect.signIn(refusingUrl), /The relay refused the request: relay_closed \(503\)/);
+  } finally {
+    refusing.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 // The renderer's Connect, as the preload hands it over: main's calls, with a failure reduced to
 // its message, which is all Electron's IPC carries.
 const overIpc =

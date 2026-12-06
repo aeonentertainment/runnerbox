@@ -6,9 +6,11 @@
 import { build, type BuildOptions } from "esbuild";
 import { relayOrigin } from "../../../packages/client-runtime/src/relayOrigin.ts";
 
-const named = process.env.RUNNERBOX_RELAY_URL ?? "";
+// Blank counts as unset, as an unset secret reads in a workflow.
+const named = (process.env.RUNNERBOX_RELAY_URL ?? "").trim();
 const relay = named === "" ? null : relayOrigin(named);
-// The value isn't printed: a release's log is public, and the address is the builder's to share.
+// The value isn't printed, and the release reads it from a secret, which Actions masks: the log is
+// public, and keeping a real host name out of it is the builder's choice, though the app carries it.
 if (named !== "" && relay === null) {
   console.error("::warning::RUNNERBOX_RELAY_URL isn't a plain https origin (https://host or https://host:port, nothing after), so this build names no relay.");
 }
