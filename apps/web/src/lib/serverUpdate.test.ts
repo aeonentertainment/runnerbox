@@ -5,7 +5,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { releaseRepository, ROLLBACK_COMMAND, serverIsBehind, restartCommand, serverUpdateCommand, serverVersionWords, staleInstalls, underwayLine } from "./serverUpdate.ts";
+import { installCommand, releaseRepository, ROLLBACK_COMMAND, serverIsBehind, restartCommand, serverUpdateCommand, serverVersionWords, staleInstalls, underwayLine } from "./serverUpdate.ts";
 
 test("a server is behind only when it's older than a released app", () => {
   assert.equal(serverIsBehind("0.2.1", "0.2.0"), true);
@@ -52,6 +52,23 @@ test("a download that doesn't match its sha256 leaves the old file and doesn't r
   const bad = await runUpdate({ script: "tampered", sha256Of: "new" });
   assert.notEqual(bad.status, 0);
   assert.deepEqual([bad.installed, bad.restarted], ["old", null]);
+});
+
+test("the install command fetches this app's release and fails when runnerbox.js doesn't match its sha256", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "rbx-install-"));
+  try {
+    const bin = join(dir, "bin");
+    await mkdir(bin);
+    const install = (script: string) =>
+      writeFile(join(bin, "curl"), `#!/bin/sh\nprintf '%s' '${script}' > runnerbox.js\nprintf '%s  runnerbox.js\\n' '${createHash("sha256").update("new").digest("hex")}' > runnerbox.js.sha256\necho "$@" > curl-args\n`)
+        .then(() => chmod(join(bin, "curl"), 0o755))
+        .then(() => spawnSync("sh", ["-c", installCommand("owner/name", "0.2.1")], { cwd: dir, env: { PATH: `${bin}:${process.env.PATH}` } }).status);
+    assert.equal(await install("new"), 0);
+    assert.equal((await readFile(join(dir, "curl-args"), "utf8")).trim(), "-fsSL -O https://github.com/owner/name/releases/download/v0.2.1/runnerbox.js -O https://github.com/owner/name/releases/download/v0.2.1/runnerbox.js.sha256");
+    assert.notEqual(await install("tampered"), 0);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test("a server that reports no real version is called older, not 0.0.0", () => {

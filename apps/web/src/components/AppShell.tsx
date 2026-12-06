@@ -4,7 +4,7 @@ import { type CSSProperties, useEffect } from "react";
 import { useStore } from "zustand";
 import { useActiveEnvironment } from "../hooks/useEnvironment.ts";
 import { useNeedsYouNotifications } from "../hooks/useNeedsYouNotifications.ts";
-import { ConnectPage } from "../pages/ConnectPage.tsx";
+import { FirstRunPage } from "../pages/FirstRunPage.tsx";
 import { PanelAnimationSuppressionProvider, usePanelAnimationSettings, usePanelNavigationSuppression } from "../panelAnimations.ts";
 import { appAtomRegistry } from "../rpc/atomRegistry.ts";
 import { runtime } from "../runtime.ts";
@@ -47,7 +47,7 @@ export function AppShell() {
   }, []);
   if (!loaded) return null;
   // Pairing comes first: without an environment there's nothing to put in the sidebar.
-  if (!environment && !path.startsWith("/settings")) return <ConnectPage />;
+  if (!environment && !path.startsWith("/settings")) return <FirstRunPage />;
   return (
     <TooltipProvider>
       <ToastProvider>

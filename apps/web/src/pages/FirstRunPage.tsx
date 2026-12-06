@@ -1,0 +1,93 @@
+import packageJson from "../../package.json" with { type: "json" };
+import type { ReactNode } from "react";
+import { CommandToCopy } from "../components/CommandToCopy.tsx";
+import { ConnectRow } from "../components/ConnectRow.tsx";
+import { PairForm } from "../components/PairForm.tsx";
+import { Reading } from "../components/Reading.tsx";
+import { WorkspacePageHeader } from "../components/WorkspacePageHeader.tsx";
+import { firstRun } from "../lib/firstRun.ts";
+import { installCommand, releaseRepository } from "../lib/serverUpdate.ts";
+import { platform, platformKind } from "../platform.ts";
+import { usePreferences } from "../state/preferences.ts";
+
+const PAGE = firstRun({ kind: platformKind, platform });
+// A release names the repository it came from, so the command fetches this app's own version. A
+// build from a checkout names none, and says what to fetch instead.
+const REPOSITORY = releaseRepository(import.meta.env.RUNNERBOX_RELEASE_REPO);
+const RELEASED = REPOSITORY !== null && packageJson.version !== "0.0.0" ? { repository: REPOSITORY, version: packageJson.version } : null;
+
+function Step({ number, title, children }: { number: number; title: string; children: ReactNode }) {
+  return (
+    <li className="grid grid-cols-[1.125rem_minmax(0,1fr)] gap-x-2.5">
+      <span className="text-muted-foreground tabular-nums">{number}</span>
+      <div className="flex min-w-0 flex-col gap-2">
+        <span className="font-medium">{title}</span>
+        {children}
+      </div>
+    </li>
+  );
+}
+
+// What the app shows before it has an environment: getting runnerbox onto a machine, starting it,
+// and pairing with it, with Runnerbox Connect as an optional row under them. Nothing here needs an
+// account. The hosted page can't help with the first two, so it says what the server needs instead.
+export function FirstRunPage() {
+  const setActive = usePreferences((state) => state.setActive);
+  return (
+    <div className="flex min-h-svh flex-col">
+      <WorkspacePageHeader>
+        <span className="font-semibold">Runnerbox</span>
+      </WorkspacePageHeader>
+      <Reading.Root className="gap-6 pt-2">
+        <Reading.Header>
+          <Reading.Title className="text-lg">Set up your first machine</Reading.Title>
+          <Reading.Meta>A Linux machine with KVM, or a Mac with Apple silicon. No account needed.</Reading.Meta>
+        </Reading.Header>
+        {PAGE.setup === "note" ? (
+          <>
+            <p className="text-muted-foreground">
+              Runnerbox runs on your machine, and this page reaches it at an HTTPS address, such as from tailscale serve.
+              {RELEASED ? (
+                <>
+                  {" "}
+                  <a
+                    className="text-foreground underline decoration-foreground/30 underline-offset-3"
+                    href={`https://github.com/${RELEASED.repository}/blob/v${RELEASED.version}/docs/web-setup.md#putting-serve-behind-https`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    How to give it one
+                  </a>
+                </>
+              ) : null}
+            </p>
+            <section className="flex flex-col gap-2">
+              <span className="font-medium">Pair this app with it.</span>
+              <PairForm onPaired={setActive} layout="page" />
+            </section>
+          </>
+        ) : (
+          <ol className="flex flex-col gap-4.5">
+            <Step number={1} title="Get runnerbox on the machine and check it.">
+              {RELEASED ? (
+                <CommandToCopy command={installCommand(RELEASED.repository, RELEASED.version)} />
+              ) : (
+                <>
+                  <span className="text-muted-foreground">This build doesn't name its releases. Download runnerbox.js and runnerbox.js.sha256 from one, then:</span>
+                  <CommandToCopy command="sha256sum -c runnerbox.js.sha256" />
+                </>
+              )}
+            </Step>
+            <Step number={2} title="Start it. It prints a pairing code.">
+              <CommandToCopy command="node runnerbox.js serve" />
+            </Step>
+            <Step number={3} title="Pair this app with it.">
+              <PairForm onPaired={setActive} layout="page" />
+            </Step>
+          </ol>
+        )}
+        <ConnectRow />
+      </Reading.Root>
+    </div>
+  );
+}
