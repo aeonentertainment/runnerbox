@@ -12,14 +12,15 @@ export const GITHUB_REQUEST_TIMEOUT_MS = 15_000;
 
 // One request with the signed-in user's token, to the one API host. A redirect is never followed,
 // so the token can't be sent anywhere else. Callers build paths only from checked names and numbers GitHub gave.
-export async function githubRequest(apiBase: string, method: "GET" | "POST" | "PATCH" | "DELETE", path: string, token: string, body?: object): Promise<GitHubReply> {
+// `signal` lets a caller that stops waiting end the request too.
+export async function githubRequest(apiBase: string, method: "GET" | "POST" | "PATCH" | "DELETE", path: string, token: string, body?: object, signal?: AbortSignal): Promise<GitHubReply> {
   try {
     const response = await fetch(`${apiBase}/${path}`, {
       method,
       headers: { ...githubHeaders(token), ...(body ? { "Content-Type": "application/json" } : {}) },
       ...(body ? { body: JSON.stringify(body) } : {}),
       redirect: "manual",
-      signal: AbortSignal.timeout(GITHUB_REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.any([AbortSignal.timeout(GITHUB_REQUEST_TIMEOUT_MS), ...(signal ? [signal] : [])]),
     });
     // A 204, as a variable written or deleted answers, has no body.
     if (response.ok) return { kind: "ok", body: await response.json().catch(() => null) };

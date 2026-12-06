@@ -7,7 +7,8 @@ import { connectedAtom, serverMethodsAtom, sessionScopesAtom } from "./connectio
 
 // Each repository's pull requests opened in the last 30 days, asked of the server once, when the
 // Repositories page is about to ask which to review. Null from a server older than the question,
-// a session that may not ask it, or an ask that failed, so the dialog still opens.
+// a session that may not ask it, or an ask that failed, so the dialog still opens. While there's no
+// connection it waits; RepoFirstVisitAsk stops waiting on its own.
 export const recentPullsAtom = Atom.family((environmentId: string) =>
   Atom.make((get) => {
     const connection = get(connectedAtom(environmentId));

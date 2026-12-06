@@ -397,8 +397,9 @@ export const RunnerboxRpcGroup = RpcGroup.make(
   Rpc.make(RPC_METHODS.reviewsRead, { payload: { repo: RepoName, number: PullNumber }, success: PullReviews, error: ReviewFailure }),
   Rpc.make(RPC_METHODS.reviewsInsights, { payload: { days: Days }, success: ReviewInsights, error: ReviewFailure }),
   // Each installed repository's pull requests opened in the last 30 days, while none has reviews on
-  // (an empty list otherwise). Through Connect, only the accounts the owner approved.
-  Rpc.make(RPC_METHODS.reviewsRecentPulls, { success: RecentPulls, error: ReviewFailure }),
+  // (an empty list otherwise), or null when the server had no answer within its limit. Through
+  // Connect, only the accounts the owner approved.
+  Rpc.make(RPC_METHODS.reviewsRecentPulls, { success: Schema.NullOr(RecentPulls), error: ReviewFailure }),
   // Starts a review of the pull request's newest commit and returns at once; the review fills in as it runs.
   Rpc.make(RPC_METHODS.reviewsStart, { payload: { repo: RepoName, number: PullNumber }, success: Review, error: ReviewFailure }),
   Rpc.make(RPC_METHODS.reviewsStop, { payload: { repo: RepoName, number: PullNumber }, success: Review, error: ReviewFailure }),

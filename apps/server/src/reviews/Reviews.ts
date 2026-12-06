@@ -93,7 +93,8 @@ export class Reviews extends Context.Service<
     readonly heads: Effect.Effect<ReadonlyMap<string, ReadonlyArray<string>> | null, ReviewError>;
     // Each repository's pull requests opened in the last 30 days, while none the App can see has
     // reviews on (empty otherwise), for picking which to turn on; through Connect, only approved accounts.
-    readonly recentPulls: (caller: Caller) => Effect.Effect<RecentPulls, ReviewError>;
+    // Null when no answer came within the ask's limit.
+    readonly recentPulls: (caller: Caller) => Effect.Effect<RecentPulls | null, ReviewError>;
     // What finished reviews found over the last `days`, from the reviews kept here.
     readonly insights: (days: number) => Effect.Effect<ReviewInsights, ReviewError>;
     // Counts up when the view may have changed here: a setting saved, or a look that read GitHub.
@@ -111,7 +112,7 @@ const make = Effect.gen(function* () {
   const checks = yield* PullChecks.PullChecks;
   const cloud = yield* CloudLink.CloudLink;
   const reader = createGitHubReader(apiBase);
-  const askRecent = yield* makeRecentPulls((path, token) => githubRequest(apiBase, "GET", path, token));
+  const askRecent = yield* makeRecentPulls((path, token, signal) => githubRequest(apiBase, "GET", path, token, undefined, signal));
   const path = join(serverDir, "reviews.json");
   const unreadable = () => new ReviewError({ reason: "unreadable" });
   const lock = yield* Semaphore.make(1);
@@ -318,12 +319,16 @@ const make = Effect.gen(function* () {
   });
 
   const recentPulls = Effect.fn("Reviews.recentPulls")(function* (caller: Caller) {
-    const reached = yield* reach;
-    if (reached === null) return yield* new ReviewError({ reason: "not_connected" });
-    const on = new Set((yield* read).repos);
-    if (!noneReviewed(reached.repos.map((repo) => ({ review: on.has(repo) })))) return [];
-    const accounts = viaConnect(caller) ? yield* approvedAccounts : null;
-    return yield* askRecent(accounts === null ? reached.repos : reached.repos.filter((repo) => inAccounts(accounts, repo)), reached.token);
+    return yield* askRecent(
+      Effect.gen(function* () {
+        const reached = yield* reach;
+        if (reached === null) return yield* new ReviewError({ reason: "not_connected" });
+        const on = new Set((yield* read).repos);
+        if (!noneReviewed(reached.repos.map((repo) => ({ review: on.has(repo) })))) return { repos: [], token: reached.token };
+        const accounts = viaConnect(caller) ? yield* approvedAccounts : null;
+        return { repos: accounts === null ? reached.repos : reached.repos.filter((repo) => inAccounts(accounts, repo)), token: reached.token };
+      }),
+    );
   });
 
   const insights = Effect.fn("Reviews.insights")(function* (days: number) {
