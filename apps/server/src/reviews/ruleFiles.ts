@@ -1,82 +1,63 @@
-import { filesAmong, readText } from "./gitObjects.ts";
+import { entriesAmong } from "./gitObjects.ts";
+import { count, readTold } from "./toldFiles.ts";
 
 // A repository's rules for the code a pull request changes: AGENTS.md and CLAUDE.md at the root and
 // in each directory above a changed file, read at the commit the pull request targets, never at its
-// head, so a pull request can't rewrite the rules it's judged by. Bounded like the brief
-// (reviewBrief.ts), so rules can't crowd out the diff, and one that can't be read never fails the
-// review: it runs without, and says so.
+// head, so a pull request can't rewrite the rules it's judged by. Bounded like every file a review
+// is told (toldFiles.ts), and searched for in a bounded number of directories, so what git is asked
+// stays small whatever the diff names. Rule files that can't be read never fail the review: it runs
+// without them, and says so.
 
 export const RULE_NAMES = ["AGENTS.md", "CLAUDE.md"] as const;
-export const MAX_RULE_FILES = 8;
-export const MAX_RULE_FILE_CHARS = 12_000;
-export const MAX_RULE_CHARS = 32_000;
-// A path is put in the reviewer's prompt and kept with the review, so only plain ones are read.
-const PLAIN_PATH = /^(?:[A-Za-z0-9_][A-Za-z0-9._-]{0,99}\/){0,20}(?:AGENTS|CLAUDE)\.md$/;
+export const MAX_RULE_DIRS = 64;
+// A path is put in the reviewer's prompt and kept with the review, so only plain directories are
+// searched: at most 20 deep, each name letters, digits, dots, dashes and underscores, not starting
+// with a dot or a dash, so never `.`, `..` or empty.
+const PLAIN_PART = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$/;
+const MAX_DEPTH = 20;
 
 export type RuleFile = { readonly path: string; readonly text: string };
 // `cut` says, in the server's own words, what was cut or left out.
 export type RuleFiles = { readonly commit: string; readonly files: ReadonlyArray<RuleFile>; readonly cut: ReadonlyArray<string> };
 
-const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
-const chars = (n: number) => n.toLocaleString("en-US");
-
-// Where rule files for `changed` could be, the root's first, then each directory's above its own.
-export function ruleCandidates(changed: ReadonlyArray<string>) {
+// The directories whose rule files cover `changed`, the root first and then the shallowest, and what
+// wasn't searched. A changed file under a directory that isn't plain is covered by the plain ones above it.
+export function ruleDirectories(changed: ReadonlyArray<string>) {
   const dirs = new Set([""]);
+  let unplain = 0;
   for (const path of changed) {
     const parts = path.split("/").slice(0, -1);
-    parts.forEach((_, index) => dirs.add(`${parts.slice(0, index + 1).join("/")}/`));
+    let dir = "";
+    for (const [depth, part] of parts.entries()) {
+      if (depth === MAX_DEPTH || !PLAIN_PART.test(part)) {
+        unplain += 1;
+        break;
+      }
+      dir += `${part}/`;
+      dirs.add(dir);
+    }
   }
-  return [...dirs].toSorted((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b)).flatMap((dir) => RULE_NAMES.map((name) => `${dir}${name}`));
-}
-
-// The paths of the files a unified diff changes, on either side.
-export function changedPaths(diff: string) {
-  return [...new Set([...diff.matchAll(/^(?:\+\+\+ b|--- a)\/(.+)$/gm)].map((match) => match[1] ?? ""))].filter((path) => path !== "");
-}
-
-// The rule files for `changed` at `commit` in the bare repository at `dir`, or null when there are none.
-export async function readRuleFiles(dir: string, commit: string, changed: ReadonlyArray<string>, signal?: AbortSignal): Promise<RuleFiles | null> {
-  const listed = await filesAmong(dir, commit, ruleCandidates(changed), signal);
-  if (!listed.ok) return unreadRuleFiles(commit, "Couldn't list the rule files at the base commit.");
-  if (listed.value.length === 0) return null;
-  const plain = listed.value.filter((path) => PLAIN_PATH.test(path));
+  const sorted = [...dirs].toSorted((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b));
   const cut: string[] = [];
-  const unplain = listed.value.length - plain.length;
-  if (unplain > 0) cut.push(`${count(unplain, "file was", "files were")} left out for a path other than letters, digits, dots, dashes and underscores.`);
-  const beyond = plain.length - MAX_RULE_FILES;
-  if (beyond > 0) cut.push(`${count(beyond, "file", "files")} past the first ${MAX_RULE_FILES} ${beyond === 1 ? "was" : "were"} left out.`);
-  const files: RuleFile[] = [];
-  let room = MAX_RULE_CHARS;
-  for (const path of plain.slice(0, MAX_RULE_FILES)) {
-    if (room === 0) {
-      cut.push(`${path} was left out: the rules reached ${chars(MAX_RULE_CHARS)} characters.`);
-      continue;
-    }
-    const read = await readText(dir, commit, path, MAX_RULE_FILE_CHARS, signal);
-    if (!read.ok) {
-      cut.push(`${path} was left out: it couldn't be read as text.`);
-      continue;
-    }
-    if (read.value.cut) cut.push(`${path} was cut to ${chars(MAX_RULE_FILE_CHARS)} characters.`);
-    const text = read.value.text.slice(0, room).toWellFormed();
-    if (text.length < read.value.text.length) cut.push(`${path} was cut where the rules reached ${chars(MAX_RULE_CHARS)} characters.`);
-    room -= text.length;
-    if (text.trim() !== "") files.push({ path, text });
-  }
-  return { commit, files, cut };
+  if (unplain > 0) cut.push(`${count(unplain, "changed file is", "changed files are")} under a directory deeper than ${MAX_DEPTH} or named with more than letters, digits, dots, dashes and underscores, which wasn't searched for rule files.`);
+  const beyond = sorted.length - MAX_RULE_DIRS;
+  if (beyond > 0) cut.push(`${count(beyond, "directory", "directories")} past the first ${MAX_RULE_DIRS} ${beyond === 1 ? "wasn't" : "weren't"} searched for rule files.`);
+  return { dirs: sorted.slice(0, MAX_RULE_DIRS), cut };
+}
+
+// The rule files for `changed` at `commit` in the bare repository at `dir`, or null when there are
+// none and nothing was left out.
+export async function readRuleFiles(dir: string, commit: string, changed: ReadonlyArray<string>, signal?: AbortSignal): Promise<RuleFiles | null> {
+  const searched = ruleDirectories(changed);
+  const listed = await entriesAmong(dir, commit, searched.dirs.flatMap((at) => RULE_NAMES.map((name) => `${at}${name}`)), signal);
+  if (!listed.ok) return unreadRuleFiles(commit, "Couldn't list the rule files at the base commit.");
+  const unfiled = listed.value.filter((entry) => !entry.file).map(({ path }) => `${path} was left out: it's a link, a directory or a submodule, not a file.`);
+  const files = listed.value.filter((entry) => entry.file).map(({ path }) => ({ name: path, path }));
+  const cut = [...searched.cut, ...unfiled];
+  if (files.length === 0 && cut.length === 0) return null;
+  const read = await readTold(dir, commit, files, "the rules", signal);
+  return { commit, files: read.files.map(({ name, text }) => ({ path: name, text })), cut: [...cut, ...read.cut] };
 }
 
 // The review goes on without the rule files at `commit`, for the reason given.
 export const unreadRuleFiles = (commit: string, why: string): RuleFiles => ({ commit, files: [], cut: [`${why} The review ran without the repository's rule files.`] });
-
-// Words and digits only, so a rule quoted without its list marker, backticks or line break still matches.
-const words = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-
-// Whether `rule` is quoted from the rule file at `path`: a rule finding stands only on a rule the
-// server read at the base, never on one the reviewer made up or read at the head.
-// A quote of fewer than three words would match almost any file.
-export function quotes(files: ReadonlyArray<RuleFile>, path: string, rule: string) {
-  const quoted = words(rule);
-  return quoted.split(" ").length >= 3 && files.some((file) => file.path === path && words(file.text).includes(quoted));
-}

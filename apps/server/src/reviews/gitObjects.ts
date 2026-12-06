@@ -38,13 +38,19 @@ const git = (cwd: string, args: ReadonlyArray<string>, options: GitOptions = {})
     // Node still starts a process for a signal that has already fired, and kills it a moment
     // later, so a slow machine could let that git run. A stopped review starts none.
     if (options.signal?.aborted) return resolve({ code: -1, stdout: "", stderr: "" });
-    execFile("git", args, { cwd, env: { ...baseEnv(), ...options.env }, timeout: options.timeoutMs ?? READ_TIMEOUT_MS, maxBuffer: options.maxBytes ?? MAX_FILE_BYTES, encoding: "utf8", ...(options.signal ? { signal: options.signal } : {}) }, (error, stdout, stderr) => {
-      if (error === null) return resolve({ code: 0, stdout, stderr });
-      if (error.code === "ENOENT") return resolve({ code: "missing", stdout, stderr });
-      if (error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return resolve({ code: "too_big", stdout, stderr });
-      if (error.killed) return resolve({ code: "timeout", stdout, stderr });
-      resolve({ code: typeof error.code === "number" ? error.code : -1, stdout, stderr });
-    });
+    // Node throws, rather than calling back, when git can't be started at all, as for arguments
+    // longer than the system takes. That's a failed run like any other, never a thrown one.
+    try {
+      execFile("git", args, { cwd, env: { ...baseEnv(), ...options.env }, timeout: options.timeoutMs ?? READ_TIMEOUT_MS, maxBuffer: options.maxBytes ?? MAX_FILE_BYTES, encoding: "utf8", ...(options.signal ? { signal: options.signal } : {}) }, (error, stdout, stderr) => {
+        if (error === null) return resolve({ code: 0, stdout, stderr });
+        if (error.code === "ENOENT") return resolve({ code: "missing", stdout, stderr });
+        if (error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return resolve({ code: "too_big", stdout, stderr });
+        if (error.killed) return resolve({ code: "timeout", stdout, stderr });
+        resolve({ code: typeof error.code === "number" ? error.code : -1, stdout, stderr });
+      });
+    } catch {
+      resolve({ code: -1, stdout: "", stderr: "" });
+    }
   });
 
 // Brings one commit of each ID into the bare repository at `dir`, without history. The token goes to
@@ -102,18 +108,28 @@ export async function listDirectory(dir: string, commit: string, path: string, s
   }));
 }
 
-// One file's text at one commit, its first `maxChars` characters, and whether it had more.
-// Which of `paths` are plain files in `commit`, in the order given, asked of git once. Each path is
-// read as written, never as a pattern.
-export async function filesAmong(dir: string, commit: string, paths: ReadonlyArray<string>, signal?: AbortSignal): Promise<GitResult<ReadonlyArray<string>>> {
-  if (!COMMIT_ID.test(commit) || paths.some((path) => path === "" || path.includes("\0"))) return failed("That isn't a path in the repository.");
-  if (paths.length === 0) return fine([]);
-  const listed = await git(dir, ["ls-tree", "-z", "--full-tree", commit, "--", ...paths], { signal, env: { GIT_LITERAL_PATHSPECS: "1" }, maxBytes: MAX_LIST_BYTES });
+// Which of `paths` are entries of `commit`, in the order given, each with whether it's a plain file
+// rather than a link, a directory or a submodule, asked of git once. Each path is read as written,
+// never as a pattern. One git couldn't take, with an empty, `.` or `..` part, or a NUL, is in no
+// commit, so it's left out rather than failing the rest.
+export async function entriesAmong(dir: string, commit: string, paths: ReadonlyArray<string>, signal?: AbortSignal): Promise<GitResult<ReadonlyArray<{ readonly path: string; readonly file: boolean }>>> {
+  if (!COMMIT_ID.test(commit)) return failed("That isn't a commit.");
+  const asked = paths.filter((path) => !path.includes("\0") && path.split("/").every((part) => part !== "" && part !== "." && part !== ".."));
+  if (asked.length === 0) return fine([]);
+  const listed = await git(dir, ["ls-tree", "-z", "--full-tree", commit, "--", ...asked], { signal, env: { GIT_LITERAL_PATHSPECS: "1" }, maxBytes: MAX_LIST_BYTES });
   if (listed.code !== 0) return failed("Couldn't list the files in this commit.");
-  const found = new Set(listed.stdout.split("\0").flatMap((entry) => /^100\d{3} blob [0-9a-f]+\t(.+)$/s.exec(entry)?.[1] ?? []));
-  return fine(paths.filter((path) => found.has(path)));
+  // Each entry is `<mode> <type> <id>\t<path>`; a plain file's mode is 100644 or 100755.
+  const found = new Map(listed.stdout.split("\0").flatMap((entry) => {
+    const match = /^(\d{6}) \w+ [0-9a-f]+\t(.+)$/s.exec(entry);
+    return match?.[1] === undefined || match[2] === undefined ? [] : [[match[2], match[1].startsWith("100")] as const];
+  }));
+  return fine(asked.flatMap((path) => {
+    const file = found.get(path);
+    return file === undefined ? [] : [{ path, file }];
+  }));
 }
 
+// One file's text at one commit, its first `maxChars` characters, and whether it had more.
 export async function readText(dir: string, commit: string, path: string, maxChars: number, signal?: AbortSignal): Promise<GitResult<{ readonly text: string; readonly cut: boolean }>> {
   if (!COMMIT_ID.test(commit) || path.includes("\0")) return failed("That isn't a path in the repository.");
   const shown = await git(dir, ["cat-file", "blob", `${commit}:${path}`], { signal });

@@ -124,6 +124,13 @@ const label = (finding: ReviewFinding) => (finding.rule === null ? finding.prior
 const ruleLine = (finding: ReviewFinding) =>
   finding.rule === null ? [] : [`Rule it breaks${finding.ruleFile === undefined ? "" : `, from ${asText(finding.ruleFile)}`}: ${asText(finding.rule)}`, ""];
 
+// One plain line, in the server's own words, when the repository's rule files weren't all read, so a
+// reader of the pull request knows its rules weren't all checked.
+const rulesNote = (review: Review) => {
+  if (review.ruleFiles === undefined || review.ruleFiles.cut.length === 0) return [];
+  return [review.ruleFiles.files.length === 0 ? "This review didn't check the repository's AGENTS.md and CLAUDE.md: they couldn't be read or were left out." : "Not every rule in the repository's AGENTS.md and CLAUDE.md was checked: a rule file was cut or left out.", ""];
+};
+
 // `withCode` leaves the excerpt out, for a finding that wouldn't fit with it.
 const detail = (site: string, review: Review, finding: ReviewFinding, withCode: boolean) => {
   const url = linesUrl(site, review, finding);
@@ -162,6 +169,7 @@ export function reviewComment(review: Review, site = "https://github.com") {
     ...(review.flow && review.flow.length > 0 ? ["#### How it flows", "", flowDiagram(review.flow), ""] : []),
     ...(review.reach === null ? [] : [asText(review.reach), ""]),
     ...(review.verdict === null ? [] : [asText(review.verdict), ""]),
+    ...rulesNote(review),
   ];
   const foot = ["", `<sub>Reviewed commit <code>${review.headSha.slice(0, 7)}</code>. ${FOOTER}.</sub>`];
   const details: string[] = [];

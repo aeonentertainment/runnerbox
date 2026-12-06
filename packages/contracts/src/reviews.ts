@@ -119,7 +119,8 @@ export const Review = Schema.Struct({
   // base commit, and what was cut or left out, in the server's words. Left out when the repository has none.
   brief: Schema.optionalKey(Schema.Struct({ commit: Schema.String, files: Schema.Array(Schema.String), cut: Schema.Array(Schema.String) })),
   // The AGENTS.md and CLAUDE.md files it checked the change against, by path, read at the base
-  // commit, and what was cut or left out, in the server's words. Left out when the repository has none.
+  // commit, and what was cut or left out, in the server's words. Left out when the repository has
+  // none and nothing was left out.
   ruleFiles: Schema.optionalKey(Schema.Struct({ commit: Schema.String, files: Schema.Array(Schema.String), cut: Schema.Array(Schema.String) })),
   // The comment it was posted as on the pull request, when it was.
   comment: Schema.optionalKey(Schema.Struct({ id: Schema.Int, url: Schema.String })),

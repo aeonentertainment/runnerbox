@@ -32,7 +32,9 @@ import * as PullSummaries from "./PullSummaries.ts";
 import { repoDirectory } from "./repoDirectory.ts";
 import { readBrief, unreadBrief } from "./reviewBrief.ts";
 import { reviewableDiff } from "./reviewableDiff.ts";
-import { changedPaths, quotes, readRuleFiles, unreadRuleFiles } from "./ruleFiles.ts";
+import { changedPaths } from "./diffPaths.ts";
+import { readRuleFiles, unreadRuleFiles } from "./ruleFiles.ts";
+import { quotes } from "./ruleQuotes.ts";
 import { findingComment, reviewComment } from "./reviewComment.ts";
 import { anchorOf, commentableLines } from "./diffLines.ts";
 import { matchesAny } from "./pathPatterns.ts";
@@ -394,8 +396,11 @@ const make = Effect.gen(function* () {
       if (diff.kind === "error") return yield* new ReviewFailed({ why: `Couldn't get the diff from GitHub: ${diff.message}.` });
       const shown = reviewableDiff(diff.diff, matchesAny(rules.ignoreFiles));
       if (shown.changedLines > maxChangedLines || shown.diff.length > Math.min(maxChangedLines * DIFF_CHARS_PER_LINE, MAX_DIFF_CHARS)) return yield* new ReviewFailed({ why: tooLarge(maxChangedLines) });
-      // Read at the base like the brief, for the files the reviewer is shown changing.
-      const ruleFiles = base.ok ? yield* Effect.promise((signal) => readRuleFiles(dir, pull.baseSha, changedPaths(shown.diff), signal)) : unreadRuleFiles(pull.baseSha, "Couldn't fetch the base commit.");
+      // Read at the base like the brief, for the files the reviewer is shown changing. Whatever
+      // goes wrong reading them, the review goes on without them and says so.
+      const ruleFiles = base.ok
+        ? yield* Effect.tryPromise((signal) => readRuleFiles(dir, pull.baseSha, changedPaths(shown.diff), signal)).pipe(Effect.orElseSucceed(() => unreadRuleFiles(pull.baseSha, "Couldn't read the rule files at the base commit.")))
+        : unreadRuleFiles(pull.baseSha, "Couldn't fetch the base commit.");
       if (ruleFiles !== null) yield* keep(run, { ruleFiles: { commit: ruleFiles.commit, files: ruleFiles.files.map((file) => file.path), cut: ruleFiles.cut } });
       const grant = yield* Effect.acquireRelease(auth.mintMcpToken("review", { ttlMs: TOKEN_TTL_MS }), ({ session }) => auth.revoke(session.id).pipe(Effect.ignore));
       const reading: Reading = { dir, commit: pull.headSha, opened: new Set(), submitted: null };
@@ -430,12 +435,12 @@ const make = Effect.gen(function* () {
       if (submitted === null) return yield* Exit.isFailure(turn) ? Effect.failCause(turn.cause) : new ReviewFailed({ why: "The reviewer ended without handing in a review." });
       // The prompt already asks for P1s only; a P2 the reviewer reports anyway is still left out.
       const asked = rules.strictness === "high" ? submitted.findings.filter((finding) => finding.priority === "P1") : submitted.findings;
-      // A rule finding stands only on a rule quoted from a rule file read at the base; one that
-      // quotes anything else, or a file it wasn't given, is dropped.
-      const grounded = asked.flatMap(({ ruleFile, ...finding }): Array<Omit<ReviewFinding, "code">> => {
-        if (finding.rule === null || finding.rule.trim() === "") return [{ ...finding, rule: null }];
-        return ruleFile !== undefined && ruleFile !== null && quotes(ruleFiles?.files ?? [], ruleFile, finding.rule) ? [{ ...finding, ruleFile }] : [];
-      });
+      // A finding is a rule's only when its rule is quoted from a rule file read at the base. One that
+      // quotes anything else, or a file it wasn't given, is kept as an ordinary finding, so a real
+      // defect is never lost for the rule it named.
+      const grounded = asked.map(({ ruleFile, ...finding }): Omit<ReviewFinding, "code"> =>
+        finding.rule !== null && ruleFile !== undefined && ruleFile !== null && quotes(ruleFiles?.files ?? [], ruleFile, finding.rule) ? { ...finding, ruleFile } : { ...finding, rule: null },
+      );
       const findings = yield* Effect.forEach(grounded, (finding) => excerpt(reading, finding));
       yield* keep(run, { state: "done", finishedAt: yield* nowIso, costUsd, filesRead: reading.opened.size, score: submitted.score, impact: submitted.impact, reach: submitted.reach, verdict: submitted.verdict, findings, ...(submitted.summary ? { summary: submitted.summary } : {}), ...(submitted.flow && submitted.flow.length > 0 ? { flow: submitted.flow } : {}) });
       // After the review is kept as done, so a comment that can't be posted doesn't cost the review.
