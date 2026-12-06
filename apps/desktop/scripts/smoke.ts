@@ -3,6 +3,7 @@
 // the app's own runnerbox:// page is not, so only a launch like this catches what breaks there.
 //   node scripts/smoke.ts <app binary> [extra Electron flags]
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -87,6 +88,9 @@ try {
   if (children === 0) throw new Error("The page rendered nothing in 30 seconds.");
   console.log(`The app's page loaded and rendered, at ${page.url}.`);
 } finally {
+  // The app writes to its profile until it has exited, so the profile goes only after.
+  const exited = app.exitCode !== null || app.signalCode !== null ? Promise.resolve() : once(app, "exit");
   app.kill();
-  await rm(profile, { recursive: true, force: true });
+  await exited;
+  await rm(profile, { recursive: true, force: true, maxRetries: 5 });
 }
