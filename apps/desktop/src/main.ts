@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import { opensInBrowser, SavedEnvironment, SshRoute, UpdateChannel } from "@runnerbox/client-runtime";
 import { OrgOwner } from "@runnerbox/contracts";
-import { app, BrowserWindow, type IpcMainInvokeEvent, ipcMain, protocol, safeStorage, session, shell } from "electron";
+import { app, BrowserWindow, clipboard, type IpcMainInvokeEvent, ipcMain, protocol, safeStorage, session, shell } from "electron";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as ManagedRuntime from "effect/ManagedRuntime";
@@ -56,6 +56,8 @@ const decodeId = Schema.decodeUnknownSync(Schema.String);
 const decodeOwner = Schema.decodeUnknownSync(Schema.UndefinedOr(OrgOwner));
 const decodeRoute = Schema.decodeUnknownSync(SshRoute);
 const decodeProofRequest = Schema.decodeUnknownSync(Schema.Struct({ method: Schema.String, url: Schema.String }));
+// The longest copy is a workflow patch or a chat message; a million characters is far past either.
+const decodeClipboardText = Schema.decodeUnknownSync(Schema.String.check(Schema.isMaxLength(1_000_000)));
 const tunnels = createTunnels();
 
 // Why this build never updates itself, or null when it has a feed to check. A release build
@@ -181,6 +183,11 @@ function registerIpc() {
   ipcMain.handle(CHANNELS.sshFetchPairingCode, (event, route: unknown) => {
     fromApp(event);
     return tunnels.fetchPairingCode(decodeRoute(route));
+  });
+  // Write only: no channel reads the clipboard, so the page can't see what else was copied.
+  ipcMain.handle(CHANNELS.clipboardWrite, (event, text: unknown) => {
+    fromApp(event);
+    clipboard.writeText(decodeClipboardText(text));
   });
 }
 

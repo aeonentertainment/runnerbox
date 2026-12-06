@@ -48,6 +48,7 @@ const bridge: ClientPlatform = {
     check: () => invoke(CHANNELS.updatesCheck),
     install: () => invoke(CHANNELS.updatesInstall),
   },
+  writeClipboard: (text) => invoke(CHANNELS.clipboardWrite, text),
 };
 
 contextBridge.exposeInMainWorld("runnerbox", bridge);

@@ -1,4 +1,5 @@
 import { createProof, createProofKey, type ProofKey } from "@runnerbox/connect/dpop";
+import { randomId } from "../lib/randomId.ts";
 
 // Each connection makes a key and needs it only while that connection lasts, so a few recent ones
 // are kept and older ones dropped, which also bounds a reconnect loop. As the desktop app's main.
@@ -11,7 +12,7 @@ export function proofKeys() {
   return {
     async createProofKey() {
       const key = await createProofKey();
-      const keyId = crypto.randomUUID();
+      const keyId = randomId();
       keys.set(keyId, key);
       for (const old of [...keys.keys()].slice(0, Math.max(0, keys.size - KEPT))) keys.delete(old);
       return { keyId, thumbprint: key.thumbprint };

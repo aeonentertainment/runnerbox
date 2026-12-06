@@ -163,4 +163,7 @@ export interface ClientPlatform {
     // Quits and installs the downloaded update, then opens the app again.
     readonly install: () => Promise<void>;
   };
+  // Puts text on the system clipboard, where the page can't itself: the desktop app's page isn't a
+  // secure context, so it has no `navigator.clipboard`. Write only; nothing reads the clipboard back.
+  readonly writeClipboard?: (text: string) => Promise<void>;
 }

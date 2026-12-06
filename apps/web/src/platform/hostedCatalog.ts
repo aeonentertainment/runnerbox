@@ -1,6 +1,7 @@
 import { type ClientPlatform, readSavedEnvironment, type SavedEnvironment } from "@runnerbox/client-runtime";
 import { createProof, createProofKey, type ProofKey } from "@runnerbox/connect/dpop";
 import * as Schema from "effect/Schema";
+import { randomId } from "../lib/randomId.ts";
 
 const DATABASE = "runnerbox";
 const PAIRINGS = "pairings";
@@ -186,7 +187,7 @@ export function hostedCatalog(indexedDb: IDBFactory, openTabs?: () => BroadcastC
     pairingKeys: {
       async create() {
         const key = await createProofKey();
-        const keyId = crypto.randomUUID();
+        const keyId = randomId();
         keys.set(keyId, key);
         return { keyId, thumbprint: key.thumbprint };
       },

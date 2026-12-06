@@ -1,6 +1,12 @@
 // A stand-in of runnerbox's, not T3 Code's file: what the copied toast and copy button use to copy
 // text, in the same shape as theirs, without the rich clipboard formats their composer needs.
 import { useEffect, useRef, useState } from "react";
+import { clipboardWriter } from "../lib/clipboardWriter.ts";
+import { platform } from "../platform.ts";
+
+const writeClipboard = clipboardWriter(platform, globalThis.navigator?.clipboard);
+// False where the page can't copy at all, so a button that only copies can hide.
+export const CAN_COPY = writeClipboard !== undefined;
 
 export function useCopyToClipboard<TContext = void>({
   timeout = 2000,
@@ -10,7 +16,8 @@ export function useCopyToClipboard<TContext = void>({
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => void (timer.current && clearTimeout(timer.current)), []);
   const copyToClipboard = (value: string, _context: TContext) => {
-    navigator.clipboard.writeText(value).then(
+    const written = writeClipboard ? writeClipboard(value) : Promise.reject(new Error("This page can't use the clipboard."));
+    written.then(
       () => {
         if (timer.current) clearTimeout(timer.current);
         setIsCopied(true);

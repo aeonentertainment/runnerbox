@@ -1,12 +1,9 @@
-import { useCopyToClipboard } from "../hooks/useCopyToClipboard.ts";
+import { CAN_COPY, useCopyToClipboard } from "../hooks/useCopyToClipboard.ts";
 import { Button } from "./ui/button.tsx";
 
-// The clipboard is only for secure contexts, which the desktop app's page isn't, so there the
-// command is selected whole, by a click or by tabbing to it, to copy with the keyboard.
-const CAN_COPY = typeof navigator !== "undefined" && "clipboard" in navigator;
-
 // One shell command, to copy and paste on a machine. A long one wraps, so all of it shows. `name`
-// says what it is, as "the install command", so each Copy button is told apart.
+// says what it is, as "the install command", so each Copy button is told apart. The command is
+// also selected whole by a click or by tabbing to it, the one way to copy where the page can't.
 export function CommandToCopy({ command, name }: { command: string; name: string }) {
   const { copyToClipboard, isCopied } = useCopyToClipboard();
   return (
