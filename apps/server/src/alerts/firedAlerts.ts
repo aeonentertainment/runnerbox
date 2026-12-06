@@ -57,7 +57,8 @@ export function firedAlerts(input: { readonly rules: ReadonlyArray<AlertRule>; r
     if (rule.kind !== "review_p1") continue;
     for (const review of input.reviews) {
       if (review.state !== "done" || !input.isNew(reviewKey(review)) || (rule.repo !== null && rule.repo !== review.repo)) continue;
-      const p1 = review.findings.filter((finding) => finding.priority === "P1").length;
+      // Only what this review found: one it carried open from an earlier review fired then.
+      const p1 = review.findings.filter((finding) => finding.priority === "P1" && finding.commit === undefined).length;
       if (p1 === 0) continue;
       alerts.push({ id: `${rule.id}:review:${review.id}`, ruleId: rule.id, kind: rule.kind, title: `A review found ${p1} to fix before merging in ${review.repo} #${review.number}`, subject: { _tag: "pull", repo: review.repo, number: review.number }, at });
     }
