@@ -464,7 +464,7 @@ test("a later review that words an open finding differently, naming it, keeps it
       reworded(title, line);
       const { review, summary } = await posted();
       // As it reads now, under the key it was first left on its lines with.
-      assert.deepEqual(review.findings.map((finding) => [finding.id, finding.title, finding.startLine]), [["P1\nsrc/queue.ts\nA waiting job has no label", title, line]]);
+      assert.deepEqual(review.findings.map((finding) => [finding.first?.title, finding.title, finding.startLine]), [["A waiting job has no label", title, line]]);
       assert.match(summary, /^### Fix 1 before merging\n/);
       assert.equal(github.lineReviews.length, 1);
     }
