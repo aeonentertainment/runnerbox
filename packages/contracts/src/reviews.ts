@@ -58,8 +58,8 @@ export const ReviewPriority = Schema.Literals(["P1", "P2"]);
 // One defect the reviewer verified. P1 should be fixed before merging; P2 is real but narrow.
 export const ReviewFinding = Schema.Struct({
   // The priority, path and title it was first reported under, which name it across a pull request's
-  // reviews, kept when a later review reports it again in other words. Left out until then, when
-  // its own name it.
+  // reviews, set when a later review reports it again, in any words. Left out until then, when its
+  // own name it.
   first: Schema.optionalKey(Schema.Struct({ priority: ReviewPriority, path: Schema.String, title: Schema.String })),
   priority: ReviewPriority,
   // The symptom as a person would see it, in a few words.

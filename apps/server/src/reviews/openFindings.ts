@@ -4,12 +4,11 @@ import { earlierId } from "./reviewPrompt.ts";
 // The priority, path and title a finding was first reported under, which name it however a later
 // review words it.
 const firstOf = (finding: Pick<ReviewFinding, "first" | "priority" | "path" | "title">) => finding.first ?? { priority: finding.priority, path: finding.path, title: finding.title };
+// How a finding reads now.
+const wordsOf = (finding: Pick<ReviewFinding, "priority" | "path" | "title">) => `${finding.priority}\n${finding.path}\n${finding.title}`;
 
 // Which finding it is, as the pull request's record of findings left on its lines knows it.
-export const findingKey = (finding: Pick<ReviewFinding, "first" | "priority" | "path" | "title">) => {
-  const { priority, path, title } = firstOf(finding);
-  return `${priority}\n${path}\n${title}`;
-};
+export const findingKey = (finding: Pick<ReviewFinding, "first" | "priority" | "path" | "title">) => wordsOf(firstOf(finding));
 
 // What a review starts from: the open findings of `last`, the pull request's newest earlier finished
 // review, each with the commit it was found on, and the reviewer is `shown` at most `most` of them,
@@ -31,16 +30,18 @@ export function earlierOpen(last: Review | undefined, rules: ReadonlyArray<Memor
 
 // A review's open findings: the earlier ones, open before it, that the reviewer didn't name in
 // `named` as no longer holding, then what it found. It can name only the ones it was `shown`; the
-// rest are carried unchecked. One it found again, by naming it in `earlier` or under the same key,
-// is the same finding: kept once, as it reads now, under its first key, and open whatever `named`
-// says. A name is taken only for a finding in the same file, and only by the first finding to give it.
+// rest are carried unchecked. One it found again is the same finding, kept once, as it reads now,
+// under its first key in `first`, and open whatever `named` says: the one it names in `earlier`
+// when that's in the same file, else one that reads now exactly as it does. Each is taken once.
 export function openFindings(earlier: { readonly open: ReadonlyArray<ReviewFinding>; readonly shown: ReadonlyArray<ReviewFinding> }, found: ReadonlyArray<ReviewFinding & { readonly earlier?: string }>, named: ReadonlyArray<string>) {
   const ids = new Map(earlier.shown.map((finding, index) => [earlierId(index), finding]));
-  const taken = new Set<string>();
+  const reading = new Map(earlier.open.map((finding) => [wordsOf(finding), finding]));
+  const taken = new Set<ReviewFinding>();
   const kept = found.map(({ earlier: was, ...finding }) => {
-    const same = was === undefined || taken.has(was) ? undefined : ids.get(was);
-    if (was === undefined || same === undefined || same.path !== finding.path) return finding;
-    taken.add(was);
+    const byId = was === undefined ? undefined : ids.get(was);
+    const same = [byId?.path === finding.path ? byId : undefined, reading.get(wordsOf(finding))].find((each) => each !== undefined && !taken.has(each));
+    if (same === undefined) return finding;
+    taken.add(same);
     return { ...finding, first: firstOf(same) };
   });
   const gone = new Set(earlier.shown.filter((_, index) => named.includes(earlierId(index))));

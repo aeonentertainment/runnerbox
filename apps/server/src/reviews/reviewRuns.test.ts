@@ -458,8 +458,8 @@ test("a later review that words an open finding differently, naming it, keeps it
   const steps: FakeStep[] = [...REVIEW_SCRIPT];
   const { github, session, ended, close } = await start(steps);
   const [first] = REVIEW_SCRIPT[3].input.findings;
-  const reworded = (title: string, line: number) => {
-    const finding = { ...first, title, body: "Every job still waiting has no runner, so label() throws on it.", startLine: line, endLine: line, earlier: "E1" };
+  const reworded = (title: string, line: number, named: { earlier?: string } = { earlier: "E1" }) => {
+    const finding = { ...first, title, body: "Every job still waiting has no runner, so label() throws on it.", startLine: line, endLine: line, ...named };
     steps.splice(0, steps.length, ...REVIEW_SCRIPT.map((step): FakeStep => (step.tool === "submit_review" ? { ...step, input: { ...step.input, findings: [finding] } } : step)));
   };
   const posted = async () => {
@@ -481,6 +481,12 @@ test("a later review that words an open finding differently, naming it, keeps it
       assert.match(summary, /^### Fix 1 before merging\n/);
       assert.equal(github.lineReviews.length, 1);
     }
+    // Reported once more in the words it was last given under, without its id, it's still that finding.
+    reworded("Waiting jobs break the label", 11, {});
+    const { review, summary } = await posted();
+    assert.deepEqual(review.findings.map((finding) => [finding.first?.title, finding.title]), [["A waiting job has no label", "Waiting jobs break the label"]]);
+    assert.match(summary, /^### Fix 1 before merging\n/);
+    assert.equal(github.lineReviews.length, 1);
   } finally {
     await close();
   }
