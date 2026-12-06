@@ -20,7 +20,6 @@ const UNAVAILABLE = {
 export function HostedSignIn() {
   const state = useStore(hostedSignIn);
   const [open, setOpen] = useState(clerkStep);
-  const [retrying, setRetrying] = useState(false);
   const router = useRouter();
   if (state.phase === "off") return null;
   if (state.phase === "unavailable") {
@@ -35,22 +34,14 @@ export function HostedSignIn() {
       </div>
     );
   }
-  if (state.phase === "ready" && state.signOutFailed) {
+  // Until Clerk answers the page's sign-out, its session may still be live, so there's no Sign in.
+  if (state.phase === "ready" && state.signOut === "pending") return <p className="text-muted-foreground">Signing out</p>;
+  if (state.phase === "ready" && state.signOut === "failed") {
     return (
       <div className="flex flex-col items-start gap-1.5">
-        <p className="text-destructive">Sign-out didn't reach Clerk. This browser is still signed in, and a reload signs it back in.</p>
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={retrying}
-          onClick={() => {
-            // A failure leaves the message as it is; only the press ends.
-            const done = () => setRetrying(false);
-            setRetrying(true);
-            state.retrySignOut().then(done, done);
-          }}
-        >
-          {retrying ? "Signing out" : "Sign out again"}
+        <p className="text-destructive">Clerk didn't confirm the sign-out. This browser may still be signed in, and a reload would sign it back in.</p>
+        <Button variant="outline" size="sm" onClick={() => void state.retrySignOut().catch(() => undefined)}>
+          Sign out again
         </Button>
       </div>
     );

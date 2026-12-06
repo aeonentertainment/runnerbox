@@ -1,5 +1,6 @@
 import { Clerk } from "@clerk/clerk-js";
 import { type Appearance, ui } from "@clerk/ui";
+import { currentPage } from "./currentPage.ts";
 import type { LoadedClerk } from "./hostedSignIn.ts";
 
 // The one module that imports Clerk. `main.tsx` loads it with `import()` only once the hosted
@@ -40,19 +41,21 @@ const APPEARANCE = {
 // Clerk's navigation goes through the app's router, so finishing a sign-in doesn't reload the page.
 // Its sign-in and sign-up pages are the one the page loaded on, the page a provider returns to: a
 // return Clerk can't finish (a stale or repeated `#/sso-callback`) goes back to it, without the
-// hash, rather than to the instance's Account Portal.
+// hash, rather than to the instance's Account Portal. Every URL it's given is `currentPage`'s.
 export async function loadClerk(publishableKey: string, history: { push: (to: string) => void; replace: (to: string) => void }): Promise<LoadedClerk> {
   const clerk = new Clerk(publishableKey);
-  const page = `${location.pathname}${location.search}`;
+  const page = currentPage();
   await clerk.load({ ui, appearance: APPEARANCE, telemetry: false, routerPush: history.push, routerReplace: history.replace, signInUrl: page, signUpUrl: page });
   return {
     clerk,
     // Hash routing keeps Clerk's steps, and its return from a provider, on the page it started on,
     // which it comes back to when it's done. Signing up, where the instance allows it, stays there too.
     mountSignIn: (node) => {
-      const here = `${location.pathname}${location.search}`;
+      const here = currentPage();
       clerk.mountSignIn(node, { withSignUp: true, fallbackRedirectUrl: here, signUpFallbackRedirectUrl: here });
       return () => clerk.unmountSignIn(node);
     },
+    // A sign-out leaves the tab where it was, not on Clerk's default of `/`.
+    page: currentPage,
   };
 }

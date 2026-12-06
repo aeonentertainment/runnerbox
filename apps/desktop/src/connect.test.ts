@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import { type ClientRuntime, ConnectionError, createClientRuntime, fetchProvenDescriptor } from "@runnerbox/client-runtime";
 import type { ConnectRole } from "@runnerbox/contracts";
 import { writeTestLink } from "@runnerbox/server/src/testing/connectGrant.ts";
@@ -61,6 +61,21 @@ test("a relay that doesn't answer is named in words a person can act on, and one
     await assert.rejects(connect.signIn(refusingUrl), /The relay refused the request: relay_closed \(503\)/);
   } finally {
     refusing.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("a relay whose config doesn't arrive in time reads as unreachable, not as the browser's abort", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "runnerbox-connect-"));
+  // What fetch rejects with once the config's time limit passes.
+  const fetched = mock.method(globalThis, "fetch", async () => {
+    throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+  });
+  try {
+    const connect = createConnect(directory, { available: () => false, encrypt: (text) => text, decrypt: (text) => text }, () => assert.fail("no browser"));
+    await assert.rejects(connect.signIn("https://relay.example.com"), { message: "Couldn't reach relay.example.com. Check your connection, or use another relay." });
+  } finally {
+    fetched.mock.restore();
     await rm(directory, { recursive: true, force: true });
   }
 });

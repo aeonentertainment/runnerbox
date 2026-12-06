@@ -4,10 +4,10 @@ import type { ClientPlatform } from "@runnerbox/client-runtime";
 import type { RelayConfig } from "@runnerbox/contracts";
 import { createClientRuntime } from "@runnerbox/client-runtime";
 import { choosePlatform } from "./choosePlatform.ts";
-import type { BridgedClerk } from "./clerkBridge.ts";
+import { type BridgedClerk, SIGN_OUT_LIMIT_MS } from "./clerkBridge.ts";
 import { endHostedSession } from "./endHostedSession.ts";
 import { setHostedSession } from "./hostedSession.ts";
-import { hostedSignIn, startHostedSignIn } from "./hostedSignIn.ts";
+import { hostedSignIn, type LoadedClerk, startHostedSignIn } from "./hostedSignIn.ts";
 
 const relayUrl = "https://relay.example.com";
 const RELAY: RelayConfig = {
@@ -24,10 +24,12 @@ const hosted = (config: unknown) => choosePlatform(undefined, serve(config), fal
 
 // Clerk as the page sees it: a session that's active until `end`, whose template tokens are numbered
 // so a fresh one can be told from the last. A sign-out drops the session and tells listeners before
-// it asks the server, as Clerk's does; while `signOutFails`, the server refuses and the sign-out
-// throws, and `restore` stands for Clerk reading the still-live session back from its server.
+// it asks the server, as Clerk's does. `control.signOut` is the server's answer: it ends the session,
+// refuses (the sign-out throws), can't be reached while offline (the sign-out resolves, as Clerk's
+// does, with the client still holding the session), or never comes. `restore` stands for Clerk
+// reading the still-live session back from its server.
 function fakeClerk() {
-  const control = { signOutFails: false };
+  const control: { signOut: "ends" | "refuses" | "offline" | "hangs" } = { signOut: "ends" };
   let restore = () => {};
   const listeners = new Set<() => void>();
   const templates: string[] = [];
@@ -41,35 +43,51 @@ function fakeClerk() {
       return `clerk-jwt-${issued}`;
     },
   };
+  let signedInSessions: unknown[] = [session];
   const clerk: BridgedClerk = {
     get session() {
       return session;
     },
     organization: { name: "Example Org" },
+    get client() {
+      return { signedInSessions };
+    },
     addListener: (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    signOut: async () => {
+    signOut: async ({ redirectUrl }) => {
       const kept = session;
       session = null;
       listeners.forEach((listener) => listener());
-      if (control.signOutFails) {
+      if (control.signOut === "hangs") return new Promise<void>(() => {});
+      if (control.signOut !== "ends") {
         restore = () => {
           session = kept;
           listeners.forEach((listener) => listener());
         };
-        throw new Error("Clerk refused the sign-out");
+        if (control.signOut === "refuses") throw new Error("Clerk refused the sign-out");
+        return;
       }
-      signOuts.push("signed out");
+      signedInSessions = [];
+      signOuts.push(`signed out to ${redirectUrl}`);
     },
   };
   const end = () => {
     session = null;
+    signedInSessions = [];
     listeners.forEach((listener) => listener());
   };
   return { clerk, templates, signOuts, end, control, restore: () => restore() };
 }
+
+const PAGE = "https://app.example.com/settings/connections";
+const loaded = (clerk: BridgedClerk): LoadedClerk => ({ clerk, mountSignIn: () => () => {}, page: () => PAGE });
+
+const signOutProgress = () => {
+  const state = hostedSignIn.getState();
+  return state.phase === "ready" ? state.signOut : undefined;
+};
 
 const never = {
   readConfig: async () => assert.fail("the relay's config was read"),
@@ -121,7 +139,7 @@ test("once Clerk has a session, the relay gets its template token on every call,
   await startHostedSignIn(choice, {
     ...never,
     readConfig: async (url) => (assert.equal(url, relayUrl), RELAY),
-    loadClerk: async (key) => (loadedWith.push(key), { clerk, mountSignIn: () => () => {} }),
+    loadClerk: async (key) => (loadedWith.push(key), loaded(clerk)),
     onSignedIn: () => (signedIn += 1),
   });
   assert.deepEqual(loadedWith, [RELAY.clerkPublishableKey]);
@@ -147,7 +165,7 @@ test("a session Clerk loses ends the hosted session once, and the relay is asked
   const choice = await hosted({ relayUrl });
   const { clerk, signOuts, end } = fakeClerk();
   let lost = 0;
-  await startHostedSignIn(choice, { ...never, readConfig: async () => RELAY, loadClerk: async () => ({ clerk, mountSignIn: () => () => {} }), onSignedIn: () => {}, onLost: () => (lost += 1) });
+  await startHostedSignIn(choice, { ...never, readConfig: async () => RELAY, loadClerk: async () => loaded(clerk), onSignedIn: () => {}, onLost: () => (lost += 1) });
   end();
   end();
   assert.equal(lost, 1);
@@ -165,12 +183,13 @@ test("a session Clerk loses ends the hosted session once, and the relay is asked
   assert.deepEqual(relay.sent, []);
 });
 
-test("signing out in the page signs out of Clerk and isn't then taken for a lost session", async () => {
+test("signing out in the page signs out of Clerk, leaves the tab on its page, and isn't then taken for a lost session", async () => {
   const choice = await hosted({ relayUrl });
   const { clerk, signOuts } = fakeClerk();
-  await startHostedSignIn(choice, { ...never, readConfig: async () => RELAY, loadClerk: async () => ({ clerk, mountSignIn: () => () => {} }), onSignedIn: () => {} });
+  await startHostedSignIn(choice, { ...never, readConfig: async () => RELAY, loadClerk: async () => loaded(clerk), onSignedIn: () => {} });
   await choice.platform.connect?.signOut();
-  assert.deepEqual(signOuts, ["signed out"]);
+  assert.deepEqual(signOuts, [`signed out to ${PAGE}`]);
+  assert.equal(signOutProgress(), "idle");
   assert.equal((await choice.platform.connect?.status())?.signedIn, false);
 });
 
@@ -178,36 +197,63 @@ test("a sign-out Clerk refuses is kept beyond the page's clearing, uses Clerk's 
   const choice = await hosted({ relayUrl });
   const { clerk, signOuts, control, restore } = fakeClerk();
   let signedIn = 0;
-  await startHostedSignIn(choice, { ...never, readConfig: async () => RELAY, loadClerk: async () => ({ clerk, mountSignIn: () => () => {} }), onSignedIn: () => (signedIn += 1) });
-  const failed = () => {
-    const state = hostedSignIn.getState();
-    return state.phase === "ready" ? state.signOutFailed : undefined;
-  };
+  await startHostedSignIn(choice, { ...never, readConfig: async () => RELAY, loadClerk: async () => loaded(clerk), onSignedIn: () => (signedIn += 1) });
 
-  control.signOutFails = true;
+  control.signOut = "refuses";
   // Clearing the page's stores remounts every component, so whatever reports the failure must live
   // outside them: here nothing has failed yet when they're cleared.
-  let failedWhenCleared: boolean | undefined;
+  let progressWhenCleared: string | undefined;
   const runtime = createClientRuntime(choice.platform);
-  await assert.rejects(endHostedSession({ runtime, platform: choice.platform, clearStores: () => (failedWhenCleared = failed()) }), /Clerk refused the sign-out/);
-  assert.equal(failedWhenCleared, false);
-  assert.equal(failed(), true);
+  await assert.rejects(endHostedSession({ runtime, platform: choice.platform, clearStores: () => (progressWhenCleared = signOutProgress()) }), /Clerk refused the sign-out/);
+  assert.equal(progressWhenCleared, "idle");
+  assert.equal(signOutProgress(), "failed");
   // Clerk's live session, read back, neither signs the page in again nor reaches the relay.
   restore();
   assert.equal(clerk.session?.status, "active");
-  assert.equal(failed(), true);
+  assert.equal(signOutProgress(), "failed");
   assert.equal(signedIn, 1);
   assert.equal((await choice.platform.connect?.status())?.signedIn, false);
 
   const state = hostedSignIn.getState();
   assert.equal(state.phase, "ready");
   await assert.rejects(state.phase === "ready" ? state.retrySignOut() : Promise.resolve());
-  assert.equal(failed(), true);
-  control.signOutFails = false;
+  assert.equal(signOutProgress(), "failed");
+  control.signOut = "ends";
   if (state.phase === "ready") await state.retrySignOut();
-  assert.equal(failed(), false);
-  assert.deepEqual(signOuts, ["signed out"]);
+  assert.equal(signOutProgress(), "idle");
+  assert.deepEqual(signOuts, [`signed out to ${PAGE}`]);
   assert.equal(signedIn, 1);
+});
+
+test("a sign-out Clerk resolves while offline, with its session still held, is reported as failed", async () => {
+  const choice = await hosted({ relayUrl });
+  const { clerk, control } = fakeClerk();
+  await startHostedSignIn(choice, { ...never, readConfig: async () => RELAY, loadClerk: async () => loaded(clerk), onSignedIn: () => {} });
+  control.signOut = "offline";
+  await assert.rejects(choice.platform.connect?.signOut() ?? Promise.resolve(), /Clerk didn't confirm the sign-out/);
+  assert.equal(signOutProgress(), "failed");
+  assert.equal((await choice.platform.connect?.status())?.signedIn, false);
+});
+
+test("a sign-out Clerk never answers shows as under way, fails at the limit, and a new attempt then works", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const choice = await hosted({ relayUrl });
+  const { clerk, control, signOuts } = fakeClerk();
+  await startHostedSignIn(choice, { ...never, readConfig: async () => RELAY, loadClerk: async () => loaded(clerk), onSignedIn: () => {} });
+  control.signOut = "hangs";
+  const signingOut = choice.platform.connect?.signOut() ?? Promise.resolve();
+  assert.equal(signOutProgress(), "pending");
+  t.mock.timers.tick(SIGN_OUT_LIMIT_MS - 1);
+  assert.equal(signOutProgress(), "pending");
+  t.mock.timers.tick(1);
+  await assert.rejects(signingOut, { name: "TimeoutError" });
+  assert.equal(signOutProgress(), "failed");
+
+  control.signOut = "ends";
+  const state = hostedSignIn.getState();
+  if (state.phase === "ready") await state.retrySignOut();
+  assert.equal(signOutProgress(), "idle");
+  assert.deepEqual(signOuts, [`signed out to ${PAGE}`]);
 });
 
 test("a relay whose sign-in settings don't agree with themselves or with config.json leaves Clerk unloaded", async () => {
@@ -226,7 +272,7 @@ test("a relay whose sign-in settings don't agree with themselves or with config.
   await startHostedSignIn(choice, {
     ...never,
     readConfig: async () => ({ ...RELAY, relayIssuer: `${relayUrl}/`, clerkFrontendApi: "https://clerk.example.com" }),
-    loadClerk: async () => ({ clerk, mountSignIn: () => () => {} }),
+    loadClerk: async () => loaded(clerk),
     onSignedIn: () => {},
   });
   assert.equal(hostedSignIn.getState().phase, "ready");
@@ -242,7 +288,7 @@ test("a relay that doesn't answer in time says so, and trying again signs in", a
       if (answers) return RELAY;
       throw new DOMException("The operation timed out.", "TimeoutError");
     },
-    loadClerk: async () => ({ clerk, mountSignIn: () => () => {} }),
+    loadClerk: async () => loaded(clerk),
     onSignedIn: () => {},
   });
   const state = hostedSignIn.getState();
