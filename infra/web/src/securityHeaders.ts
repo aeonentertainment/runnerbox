@@ -13,13 +13,15 @@ const CLERK_IMAGES = "https://img.clerk.com";
 // page holds is worth little elsewhere instead, its tokens bound to keys no script can export.
 const PAIRED_SERVERS = ["https:", "wss:", "http://127.0.0.1:*", "ws://127.0.0.1:*", "http://localhost:*", "ws://localhost:*"];
 
-// The page's CSP. Clerk's needs come in only with a relay to sign in to: clerk-js is bundled rather
-// than loaded from Clerk's CDN, so its one outside script and frame is Turnstile. Styles stay
-// inline-capable: the UI and Clerk set them at run time. No workers at all, a service worker
-// included, until something in the page needs one.
-export function contentSecurityPolicy({ relayUrl }: HostInputs) {
+// The page's CSP. Clerk's needs come in only with a relay to sign in to: clerk-js and its UI are
+// bundled rather than loaded from Clerk's CDN, so its one outside script and frame is Turnstile,
+// and its Frontend API is among the HTTPS hosts the page already reaches. Clerk keeps its session
+// timers in a worker it makes from a blob, so they still fire in a background tab; that worker is
+// the only one allowed, and only with a relay. Styles stay inline-capable: the UI and Clerk set
+// them at run time.
+function directives({ relayUrl }: HostInputs) {
   const signIn = relayUrl !== undefined;
-  const directives = {
+  return {
     "default-src": ["'self'"],
     "script-src": ["'self'", ...(signIn ? [TURNSTILE] : [])],
     "style-src": ["'self'", "'unsafe-inline'"],
@@ -27,16 +29,20 @@ export function contentSecurityPolicy({ relayUrl }: HostInputs) {
     "font-src": ["'self'"],
     "connect-src": ["'self'", ...PAIRED_SERVERS],
     "frame-src": signIn ? [TURNSTILE] : ["'none'"],
-    "worker-src": ["'none'"],
+    "worker-src": signIn ? ["blob:"] : ["'none'"],
     "object-src": ["'none'"],
     "base-uri": ["'none'"],
     "form-action": ["'self'"],
     "frame-ancestors": ["'none'"],
   };
-  return Object.entries(directives)
-    .map(([name, sources]) => `${name} ${sources.join(" ")}`)
-    .join("; ");
 }
+
+const policyOf = (entries: ReadonlyArray<[string, ReadonlyArray<string>]>) => entries.map(([name, sources]) => `${name} ${sources.join(" ")}`).join("; ");
+
+export const contentSecurityPolicy = (inputs: HostInputs) => policyOf(Object.entries(directives(inputs)));
+
+// The same policy for the page's `<meta>` tag, where browsers ignore `frame-ancestors` and say so.
+export const metaContentSecurityPolicy = (inputs: HostInputs) => policyOf(Object.entries(directives(inputs)).filter(([name]) => name !== "frame-ancestors"));
 
 // Cloudflare's `_headers` file for the site: every response gets the security headers; the page
 // and `config.json` are checked again on every load, so a new deploy or relay URL takes effect at

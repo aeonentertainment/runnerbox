@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useStore } from "zustand";
 import { useOwnerName } from "../hooks/useOwnerName.ts";
 import { answerOf } from "../lib/answer.ts";
+import { hostedSignIn } from "../platform/hostedSignIn.ts";
 import { appAtomRegistry } from "../rpc/atomRegistry.ts";
 import { runtime } from "../runtime.ts";
 import { signOut } from "../signOut.ts";
@@ -22,6 +23,8 @@ export function LinkedEnvironments({ signedInAt }: { signedInAt: string | null }
   // The link being added, which can take a while as a saved environment's key is confirmed.
   const [adding, setAdding] = useState<string | null>(null);
   const linked = answerOf(useAtomValue(linkedEnvironmentsAtom));
+  // The hosted page's active organization in Clerk, which Clerk's own sign-in chooses.
+  const organization = useStore(hostedSignIn, (state) => (state.phase === "ready" ? state.organization : null));
   const { ownerName } = useOwnerName();
   // A new status asks for the linked environments again.
   const attempt = (run: () => Promise<unknown>) => {
@@ -35,7 +38,10 @@ export function LinkedEnvironments({ signedInAt }: { signedInAt: string | null }
   return (
     <>
       <div className="flex items-baseline gap-3 pb-1">
-        <span className="text-muted-foreground">Signed in at {signedInAt}</span>
+        <span className="text-muted-foreground">
+          Signed in at {signedInAt}
+          {organization === null ? null : `, in ${organization}`}
+        </span>
         <Button variant="ghost-muted" size="xs" onClick={() => attempt(signOut)}>Sign out</Button>
       </div>
       {linked.data?.environments.length === 0 ? <p className="text-muted-foreground">No environments linked to this account. On a machine, run runnerbox link.</p> : null}
