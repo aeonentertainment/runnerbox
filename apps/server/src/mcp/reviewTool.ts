@@ -36,6 +36,8 @@ export const SubmittedReview = Schema.Struct({
   summary: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(600))),
   flow: Schema.optionalKey(Schema.Array(SubmittedFlowStep).check(Schema.isMaxLength(8))),
   findings: Schema.Array(SubmittedFinding).check(Schema.isMaxLength(20)),
+  // The ids of the earlier findings the message gave that no longer hold at the head commit.
+  fixed: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMaxLength(10))).check(Schema.isMaxLength(100))),
 });
 export type SubmittedReview = typeof SubmittedReview.Type;
 

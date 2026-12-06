@@ -109,7 +109,12 @@ export const Review = Schema.Struct({
   // What the change touches, and what to do before merging, a sentence each.
   reach: Schema.NullOr(Schema.String),
   verdict: Schema.NullOr(Schema.String),
+  // The pull request's open findings as of this review: what it found, and what earlier reviews
+  // found that no review has said no longer holds, so a review never reads as clean beside a
+  // finding still open on the pull request.
   findings: Schema.Array(ReviewFinding),
+  // Earlier reviews' open findings that this one found fixed, or no longer holding. Left out when none.
+  fixed: Schema.optionalKey(Schema.Array(ReviewFinding)),
   // What the change does, in a few sentences, and how it flows, when the reviewer said. A review
   // from before these, or one whose change has no flow worth drawing, leaves them out.
   summary: Schema.optionalKey(Schema.String),
