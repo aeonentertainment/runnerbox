@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { MAX_MEMORY_RULES, MemoryRule, type RepoMemory, ReviewError } from "@runnerbox/contracts";
+import { MAX_MEMORY_RULES, MemoryRule, type MemoryRuleFrom, type RepoMemory, ReviewError } from "@runnerbox/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -28,9 +28,10 @@ export class ReviewMemory extends Context.Service<
   {
     readonly all: Effect.Effect<ReadonlyArray<RepoMemory>, ReviewError>;
     // The rules a review of `repo` is told, oldest first.
-    readonly rulesOf: (repo: string) => Effect.Effect<ReadonlyArray<string>, ReviewError>;
+    readonly rulesOf: (repo: string) => Effect.Effect<ReadonlyArray<MemoryRule>, ReviewError>;
     // Through Connect, both need the repository's account approved for it (Reviews.approved).
-    readonly remember: (repo: string, text: string, caller: Caller) => Effect.Effect<ReadonlyArray<RepoMemory>, ReviewError>;
+    // `from` is the pull request a rule was kept from by "Not a problem", which it may dismiss on.
+    readonly remember: (repo: string, text: string, caller: Caller, from?: MemoryRuleFrom) => Effect.Effect<ReadonlyArray<RepoMemory>, ReviewError>;
     readonly forget: (repo: string, id: string, caller: Caller) => Effect.Effect<ReadonlyArray<RepoMemory>, ReviewError>;
   }
 >()("runnerbox/server/reviews/ReviewMemory") {}
@@ -61,14 +62,14 @@ const make = Effect.gen(function* () {
 
   // Only a repository with reviews on, so the file holds rules for repositories the owner chose,
   // not any name a client sends.
-  const remember = Effect.fn("ReviewMemory.remember")(function* (repo: string, text: string, caller: Caller) {
+  const remember = Effect.fn("ReviewMemory.remember")(function* (repo: string, text: string, caller: Caller, from?: MemoryRuleFrom) {
     yield* reviews.approved(repo, caller);
     if (repo.length > MAX_REPO_NAME || !(yield* reviews.settings).repos.includes(repo)) return yield* new ReviewError({ reason: "reviews_off" });
     const addedAt = new Date(yield* Clock.currentTimeMillis).toISOString();
     return yield* change((file) => {
       const rules = file.repos[repo] ?? [];
       if (rules.length >= MAX_MEMORY_RULES) return Effect.fail(new ReviewError({ reason: "memory_full" }));
-      return Effect.succeed({ ...file, repos: { ...file.repos, [repo]: [...rules, { id: randomUUID(), text: text.trim(), addedAt }] } });
+      return Effect.succeed({ ...file, repos: { ...file.repos, [repo]: [...rules, { id: randomUUID(), text: text.trim(), addedAt, ...(from === undefined ? {} : { from }) }] } });
     });
   });
 
@@ -79,7 +80,7 @@ const make = Effect.gen(function* () {
 
   return ReviewMemory.of({
     all: read.pipe(Effect.map(listed)),
-    rulesOf: (repo) => read.pipe(Effect.map((file) => (file.repos[repo] ?? []).map((rule) => rule.text))),
+    rulesOf: (repo) => read.pipe(Effect.map((file) => file.repos[repo] ?? [])),
     remember,
     forget,
   });
