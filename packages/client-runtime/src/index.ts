@@ -2,6 +2,7 @@ export * from "./environments.ts";
 export * from "./http.ts";
 export * from "./linkOwner.ts";
 export * from "./pinConflict.ts";
+export * from "./relayOrigin.ts";
 export * from "./routeOrder.ts";
 export * from "./session.ts";
 export * from "./runtime.ts";
