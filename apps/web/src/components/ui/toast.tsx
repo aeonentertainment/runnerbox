@@ -25,7 +25,7 @@ import {
 import { cn } from "~/lib/utils";
 import { Button, buttonVariants } from "~/components/ui/button";
 import { useComposerDraftStore } from "~/composerDraftStore";
-import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
+import { CAN_COPY, useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import {
   buildVisibleToastLayout,
   hasVisibleToastAction,
@@ -318,8 +318,9 @@ function deriveToastBodyDescriptor(toast: {
     toast.data?.actionVariant ?? "default";
   const secondaryActionVariant: NonNullable<ThreadToastData["secondaryActionVariant"]> =
     toast.data?.secondaryActionVariant ?? "outline";
+  // runnerbox: no copy button where the page can't copy (CAN_COPY).
   const copyErrorText =
-    toast.type === "error" && typeof toast.description === "string" && !toast.data?.hideCopyButton
+    toast.type === "error" && typeof toast.description === "string" && !toast.data?.hideCopyButton && CAN_COPY
       ? toast.description
       : null;
   const hasAdditionalActions = (toast.data?.additionalActions?.length ?? 0) > 0;

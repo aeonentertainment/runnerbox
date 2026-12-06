@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useCopyToClipboard } from "../../hooks/useCopyToClipboard.ts";
+import { CAN_COPY, useCopyToClipboard } from "../../hooks/useCopyToClipboard.ts";
 import { useReviewBot } from "../../hooks/useReviewBot.ts";
 import { Button } from "../ui/button.tsx";
 import { Input } from "../ui/input.tsx";
@@ -66,9 +66,11 @@ export function ReviewBotSection({ canConfigure }: { canConfigure: boolean }) {
               <Button size="sm" render={<a href={startUrl} {...outside} />}>
                 Continue in your browser
               </Button>
-              <Button size="sm" variant="outline" onClick={() => copyToClipboard(startUrl)}>
-                {isCopied ? "Copied" : "Copy link"}
-              </Button>
+              {CAN_COPY ? (
+                <Button size="sm" variant="outline" onClick={() => copyToClipboard(startUrl)}>
+                  {isCopied ? "Copied" : "Copy link"}
+                </Button>
+              ) : null}
               {/* The link stops working after an hour, and the owner may have picked the wrong organization. */}
               <Button size="sm" variant="ghost" onClick={() => setStarted(null)}>
                 Start over

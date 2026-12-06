@@ -1,7 +1,7 @@
 import { opensInBrowser } from "@runnerbox/client-runtime";
 import type { PullRequest, Review, ReviewsView } from "@runnerbox/contracts";
 import { useState } from "react";
-import { useCopyToClipboard } from "../../hooks/useCopyToClipboard.ts";
+import { CAN_COPY, useCopyToClipboard } from "../../hooks/useCopyToClipboard.ts";
 import { usePullReviews } from "../../hooks/usePullReviews.ts";
 import { formatAge, formatDuration } from "../../lib/format.ts";
 import { fixPrompt, going, impactWords } from "../../lib/reviewWords.ts";
@@ -103,7 +103,7 @@ export function PullReview({ pull, environmentId, view, start, stop }: Props) {
       {error ? <p className="pt-2 text-destructive">{error}</p> : null}
 
       <div className="flex flex-wrap items-center gap-x-3.5 gap-y-2 pt-3">
-        {review?.state === "done" && review.findings.length > 0 ? (
+        {CAN_COPY && review?.state === "done" && review.findings.length > 0 ? (
           <Button size="xs" className="border-transparent bg-foreground text-background hover:bg-foreground/90" onClick={() => copyToClipboard(fixPrompt(review))}>
             {isCopied ? "Copied" : "Copy fix prompt"}
           </Button>

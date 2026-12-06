@@ -2,7 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import type { SavedEnvironment } from "@runnerbox/client-runtime";
 import { useState } from "react";
 import type { UpdateOutcome } from "@runnerbox/contracts";
-import { useCopyToClipboard } from "../../hooks/useCopyToClipboard.ts";
+import { CAN_COPY, useCopyToClipboard } from "../../hooks/useCopyToClipboard.ts";
 import { useRunnerState } from "../../hooks/useRunnerState.ts";
 import { useServerCapabilityState } from "../../hooks/useServerCapabilities.ts";
 import { answerOf } from "../../lib/answer.ts";
@@ -84,9 +84,11 @@ function CopyCommand({ command }: { command: string }) {
   return (
     <span className="flex items-center gap-2">
       <code className="rounded-md bg-surface px-2 py-0.5 font-mono text-[12px] text-muted-foreground">{command}</code>
-      <Button variant="secondary" size="xs" onClick={() => copyToClipboard(command, undefined)}>
-        {isCopied ? "Copied" : "Copy"}
-      </Button>
+      {CAN_COPY ? (
+        <Button variant="secondary" size="xs" onClick={() => copyToClipboard(command, undefined)}>
+          {isCopied ? "Copied" : "Copy"}
+        </Button>
+      ) : null}
     </span>
   );
 }

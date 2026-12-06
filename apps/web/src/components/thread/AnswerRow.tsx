@@ -1,5 +1,6 @@
 import { cn } from "~/lib/utils";
 import { MessageCopyButton } from "../chat/MessageCopyButton.tsx";
+import { CAN_COPY } from "../../hooks/useCopyToClipboard.ts";
 import { MessageAuthorHeading } from "../chat/TimelineRowParts.tsx";
 import { MessageMarkdown } from "./MessageMarkdown.tsx";
 import { RowTime } from "./RowTime.tsx";
@@ -20,7 +21,7 @@ export function AnswerRow({ text, at, last }: { text: string; at: string | null;
               last ? "opacity-100" : "opacity-0 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover/assistant:opacity-100",
             )}
           >
-            <MessageCopyButton text={text} variant="ghost" />
+            {CAN_COPY ? <MessageCopyButton text={text} variant="ghost" /> : null}
             <RowTime at={at} />
           </div>
         ) : null}

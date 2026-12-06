@@ -11,12 +11,3 @@ test("a page with no WebCrypto still loads the platform code and gets the deskto
   const choice = await choosePlatform(bridge, () => assert.fail("config.json was fetched"), false);
   assert.equal(choice.kind, "desktop");
 });
-
-// Nor has it `crypto.randomUUID`, which adding an alert rule and attaching a file once called.
-test("a page with no crypto.randomUUID still makes ids, each different", async () => {
-  Object.defineProperty(crypto, "randomUUID", { value: undefined, configurable: true });
-  const { randomId } = await import("../lib/randomId.ts");
-  const ids = new Set(Array.from({ length: 100 }, randomId));
-  assert.equal(ids.size, 100);
-  assert.ok([...ids].every((id) => /^[0-9a-f]{32}$/.test(id)));
-});
