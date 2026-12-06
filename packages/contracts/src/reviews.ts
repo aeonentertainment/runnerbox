@@ -64,9 +64,9 @@ export const ReviewFinding = Schema.Struct({
   startLine: Schema.Int,
   endLine: Schema.Int,
   body: Schema.String,
-  // The line of the repository's AGENTS.md or CLAUDE.md it breaks, quoted, and that file's path, as
-  // read at the base commit. A finding with a rule is a rule finding, not a bug's. One from before
-  // rule files were read at the base leaves the path out.
+  // The rule of the repository's AGENTS.md or CLAUDE.md it breaks, in the server's text of it, and
+  // that file's path, as read at the base commit. A finding with a rule is a rule finding, not a
+  // bug's. One from before rule files were read at the base leaves the path out.
   rule: Schema.NullOr(Schema.String),
   ruleFile: Schema.optionalKey(Schema.String),
   // The lines it points at, as they are at the reviewed commit. Empty when they couldn't be read.

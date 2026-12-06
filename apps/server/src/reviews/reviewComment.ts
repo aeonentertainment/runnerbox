@@ -124,11 +124,17 @@ const label = (finding: ReviewFinding) => (finding.rule === null ? finding.prior
 const ruleLine = (finding: ReviewFinding) =>
   finding.rule === null ? [] : [`Rule it breaks${finding.ruleFile === undefined ? "" : `, from ${asText(finding.ruleFile)}`}: ${asText(finding.rule)}`, ""];
 
-// One plain line, in the server's own words, when the repository's rule files weren't all read, so a
-// reader of the pull request knows its rules weren't all checked.
+// The first few of what was cut or left out of the rule files, in the server's own words, so a
+// reader of the pull request knows which rules weren't all checked. Nothing when nothing was:
+// a repository without rule files has nothing to say. Bounded, since a path in it can be any length.
+const NOTED_CUTS = 3;
+const MAX_NOTE_CHARS = 1000;
 const rulesNote = (review: Review) => {
-  if (review.ruleFiles === undefined || review.ruleFiles.cut.length === 0) return [];
-  return [review.ruleFiles.files.length === 0 ? "This review didn't check the repository's AGENTS.md and CLAUDE.md: they couldn't be read or were left out." : "Not every rule in the repository's AGENTS.md and CLAUDE.md was checked: a rule file was cut or left out.", ""];
+  const cut = review.ruleFiles?.cut ?? [];
+  if (cut.length === 0) return [];
+  const more = cut.length - NOTED_CUTS;
+  const note = `Rule files: ${cut.slice(0, NOTED_CUTS).join(" ")}${more > 0 ? ` And ${more} more.` : ""}`;
+  return [asText(note.length > MAX_NOTE_CHARS ? `${note.slice(0, MAX_NOTE_CHARS)}…` : note), ""];
 };
 
 // `withCode` leaves the excerpt out, for a finding that wouldn't fit with it.

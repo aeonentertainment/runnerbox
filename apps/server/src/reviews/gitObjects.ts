@@ -108,25 +108,31 @@ export async function listDirectory(dir: string, commit: string, path: string, s
   }));
 }
 
-// Which of `paths` are entries of `commit`, in the order given, each with whether it's a plain file
-// rather than a link, a directory or a submodule, asked of git once. Each path is read as written,
-// never as a pattern. One git couldn't take, with an empty, `.` or `..` part, or a NUL, is in no
-// commit, so it's left out rather than failing the rest.
-export async function entriesAmong(dir: string, commit: string, paths: ReadonlyArray<string>, signal?: AbortSignal): Promise<GitResult<ReadonlyArray<{ readonly path: string; readonly file: boolean }>>> {
+// git's tree with nothing in it, which every repository has without storing it.
+const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+export const MAX_NAMED_BYTES = 1024 * 1024;
+
+export type Named = { readonly entries: ReadonlyArray<{ readonly path: string; readonly file: boolean }>; readonly cut: boolean };
+
+// Every entry of `commit` whose own name is one of `names`, at any depth, each with whether it's a
+// plain file rather than a link or a submodule. git walks the tree and hands over only those, so a
+// large repository costs a walk, not a listing of every file; past `maxBytes` of them the rest is
+// cut, and `cut` says so. Each name is the server's own and is matched as written.
+export async function entriesNamed(dir: string, commit: string, names: ReadonlyArray<string>, signal?: AbortSignal, maxBytes = MAX_NAMED_BYTES): Promise<GitResult<Named>> {
   if (!COMMIT_ID.test(commit)) return failed("That isn't a commit.");
-  const asked = paths.filter((path) => !path.includes("\0") && path.split("/").every((part) => part !== "" && part !== "." && part !== ".."));
-  if (asked.length === 0) return fine([]);
-  const listed = await git(dir, ["ls-tree", "-z", "--full-tree", commit, "--", ...asked], { signal, env: { GIT_LITERAL_PATHSPECS: "1" }, maxBytes: MAX_LIST_BYTES });
-  if (listed.code !== 0) return failed("Couldn't list the files in this commit.");
-  // Each entry is `<mode> <type> <id>\t<path>`; a plain file's mode is 100644 or 100755.
-  const found = new Map(listed.stdout.split("\0").flatMap((entry) => {
-    const match = /^(\d{6}) \w+ [0-9a-f]+\t(.+)$/s.exec(entry);
-    return match?.[1] === undefined || match[2] === undefined ? [] : [[match[2], match[1].startsWith("100")] as const];
-  }));
-  return fine(asked.flatMap((path) => {
-    const file = found.get(path);
-    return file === undefined ? [] : [{ path, file }];
-  }));
+  // As a diff from the empty tree, since `ls-tree` takes no patterns. Every entry reads as added.
+  const listed = await git(dir, ["diff-tree", "-r", "-z", "--no-renames", EMPTY_TREE, commit, "--", ...names.map((name) => `:(glob)**/${name}`)], { signal, maxBytes });
+  if (listed.code !== 0 && listed.code !== "too_big") return failed("Couldn't list the files in this commit.");
+  // `:000000 <mode> <id> <id> A` and the path, each ended by a NUL. The last field may be cut short
+  // or be an empty one after the last NUL, so it's never used.
+  const fields = listed.stdout.split("\0").slice(0, -1);
+  const entries = fields.flatMap((field, at) => {
+    const mode = /^:000000 (\d{6}) 0+ [0-9a-f]+ A$/.exec(field)?.[1];
+    const path = fields[at + 1];
+    if (mode === undefined || path === undefined || !names.includes(path.slice(path.lastIndexOf("/") + 1))) return [];
+    return [{ path, file: mode.startsWith("100") }];
+  });
+  return fine({ entries, cut: listed.code === "too_big" });
 }
 
 // One file's text at one commit, its first `maxChars` characters, and whether it had more.

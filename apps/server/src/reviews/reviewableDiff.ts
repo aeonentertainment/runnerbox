@@ -1,4 +1,4 @@
-import { fileParts, pathOf } from "./diffPaths.ts";
+import { fileParts, firstHunk, pathOf } from "./diffPaths.ts";
 
 // Lockfiles and generated files: a reviewer can't judge them line by line, and one dependency bump
 // would crowd out the change itself.
@@ -11,12 +11,12 @@ export function reviewableDiff(diff: string, ignored: (path: string) => boolean 
   let changedLines = 0;
   const parts = fileParts(diff).map((part) => {
     const path = pathOf(part);
-    const first = part.slice(0, part.indexOf("\n") + 1);
+    const first = `${part.split("\n", 1)[0]}\n`;
     if (path !== undefined && NOT_REVIEWED.test(path)) return `${first}(a lockfile or generated file, not shown)\n`;
     if (path !== undefined && ignored(path)) return `${first}(left out by the owner's ignore patterns, not shown)\n`;
     // Only lines inside hunks count, so the `---` and `+++` lines naming the file don't.
-    const hunks = part.search(/^@@ /m);
-    if (hunks !== -1) changedLines += part.slice(hunks).split("\n").filter((line) => /^[+-]/.test(line)).length;
+    const hunks = firstHunk(part);
+    if (hunks !== -1) changedLines += part.slice(hunks).split("\n").filter((line) => line.startsWith("+") || line.startsWith("-")).length;
     return part;
   });
   return { diff: parts.join(""), changedLines };

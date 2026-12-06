@@ -34,7 +34,7 @@ import { readBrief, unreadBrief } from "./reviewBrief.ts";
 import { reviewableDiff } from "./reviewableDiff.ts";
 import { changedPaths } from "./diffPaths.ts";
 import { readRuleFiles, unreadRuleFiles } from "./ruleFiles.ts";
-import { quotes } from "./ruleQuotes.ts";
+import { quotedRule } from "./ruleQuotes.ts";
 import { findingComment, reviewComment } from "./reviewComment.ts";
 import { anchorOf, commentableLines } from "./diffLines.ts";
 import { matchesAny } from "./pathPatterns.ts";
@@ -435,12 +435,14 @@ const make = Effect.gen(function* () {
       if (submitted === null) return yield* Exit.isFailure(turn) ? Effect.failCause(turn.cause) : new ReviewFailed({ why: "The reviewer ended without handing in a review." });
       // The prompt already asks for P1s only; a P2 the reviewer reports anyway is still left out.
       const asked = rules.strictness === "high" ? submitted.findings.filter((finding) => finding.priority === "P1") : submitted.findings;
-      // A finding is a rule's only when its rule is quoted from a rule file read at the base. One that
-      // quotes anything else, or a file it wasn't given, is kept as an ordinary finding, so a real
-      // defect is never lost for the rule it named.
-      const grounded = asked.map(({ ruleFile, ...finding }): Omit<ReviewFinding, "code"> =>
-        finding.rule !== null && ruleFile !== undefined && ruleFile !== null && quotes(ruleFiles?.files ?? [], ruleFile, finding.rule) ? { ...finding, ruleFile } : { ...finding, rule: null },
-      );
+      // A finding is a rule's only when its rule is a whole rule, or a whole sentence of one, from a
+      // rule file read at the base, and it keeps the server's text of that rule and file, never the
+      // reviewer's. One that quotes anything else, or a file it wasn't given, is kept as an ordinary
+      // finding, so a real defect is never lost for the rule it named.
+      const grounded = asked.map(({ ruleFile, ...finding }): Omit<ReviewFinding, "code"> => {
+        const quoted = finding.rule === null || ruleFile === undefined || ruleFile === null ? null : quotedRule(ruleFiles?.files ?? [], ruleFile, finding.rule);
+        return quoted === null ? { ...finding, rule: null } : { ...finding, rule: quoted.rule, ruleFile: quoted.path };
+      });
       const findings = yield* Effect.forEach(grounded, (finding) => excerpt(reading, finding));
       yield* keep(run, { state: "done", finishedAt: yield* nowIso, costUsd, filesRead: reading.opened.size, score: submitted.score, impact: submitted.impact, reach: submitted.reach, verdict: submitted.verdict, findings, ...(submitted.summary ? { summary: submitted.summary } : {}), ...(submitted.flow && submitted.flow.length > 0 ? { flow: submitted.flow } : {}) });
       // After the review is kept as done, so a comment that can't be posted doesn't cost the review.
