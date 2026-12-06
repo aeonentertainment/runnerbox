@@ -82,7 +82,7 @@ export function MemoryPage() {
           Rules every review of a repository follows. Add your own, or press "Not a problem" on a finding to keep it from being reported again.
         </p>
         {error ? <p className="text-destructive">{error}</p> : null}
-        {repos.length === 0 ? <p className="text-muted-foreground">Turn reviews on for a repository under Settings, Reviews.</p> : null}
+        {repos.length === 0 ? <p className="text-muted-foreground">Turn reviews on for a repository under Code Review, Repositories.</p> : null}
         {repos.map((repo) => {
           const rules = memory.find((each) => each.repo === repo)?.rules ?? [];
           return (

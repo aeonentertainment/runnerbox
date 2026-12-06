@@ -3,7 +3,7 @@ import { Activity, GitPullRequest } from "lucide-react";
 // The app is two products in one window. The open page says which one is showing.
 export type Product = "ci" | "review";
 
-type PagePath = "/" | "/runs" | "/flaky" | "/speed" | "/runners" | "/pulls" | "/insights" | "/memory";
+type PagePath = "/" | "/runs" | "/flaky" | "/speed" | "/runners" | "/pulls" | "/repos" | "/insights" | "/memory";
 
 // Each product's pages, in tab order. The first is where the product opens.
 export const PRODUCTS = {
@@ -23,6 +23,7 @@ export const PRODUCTS = {
     icon: GitPullRequest,
     pages: [
       { to: "/pulls", label: "Pull requests" },
+      { to: "/repos", label: "Repositories" },
       { to: "/insights", label: "Analytics" },
       { to: "/memory", label: "Memory" },
     ],

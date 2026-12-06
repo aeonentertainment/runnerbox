@@ -258,7 +258,7 @@ const REVIEW_ERROR_SAYS = {
   github_unreachable: "The server couldn't get an answer from GitHub. Try again in a minute.",
   not_connected: "The server isn't signed in to GitHub. Sign in under Settings, GitHub.",
   unknown_repo: "The App isn't installed on that repository.",
-  reviews_off: "Reviews are off for that repository. Turn them on in Settings, Reviews.",
+  reviews_off: "Reviews are off for that repository. Turn them on under Code Review, Repositories.",
   pull_not_found: "That pull request isn't open, or the App can't see it.",
   review_running: "A review of that pull request is already running.",
   no_review: "No review of that pull request is running.",

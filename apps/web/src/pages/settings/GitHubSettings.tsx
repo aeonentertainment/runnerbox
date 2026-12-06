@@ -148,7 +148,7 @@ export function GitHubSettings() {
               title="Reviews"
               description={reviewed === 1 ? "1 repository on" : `${reviewed} repositories on`}
               control={
-                <Link to="/settings/reviews" search={(previous: RootSearch) => previous} className={link}>
+                <Link to="/repos" search={(previous: RootSearch) => previous} className={link}>
                   Choose repositories
                 </Link>
               }
