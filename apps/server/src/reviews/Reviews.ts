@@ -16,10 +16,12 @@ import { writeFileAtomic } from "../config/atomicWrite.ts";
 import * as ServerPaths from "../config/ServerPaths.ts";
 import * as GitHub from "../github/GitHub.ts";
 import { createGitHubReader } from "../github/githubReader.ts";
+import { githubRequest } from "../github/githubRequest.ts";
 import { QueueConfig } from "../runners/QueueConfig.ts";
 import { type ListedPull, ruleSkipOf, skipOf } from "./autoReview.ts";
 import * as PullChecks from "./PullChecks.ts";
 import { pullsOf } from "./pullRequests.ts";
+import { makeRecentPulls } from "./recentPulls.ts";
 import { reviewInsights } from "./reviewInsights.ts";
 import { DEFAULT_REVIEW_MODEL, offersReviewModel, REVIEW_MODELS } from "./reviewModels.ts";
 import * as ReviewStore from "./ReviewStore.ts";
@@ -106,6 +108,7 @@ const make = Effect.gen(function* () {
   const checks = yield* PullChecks.PullChecks;
   const cloud = yield* CloudLink.CloudLink;
   const reader = createGitHubReader(apiBase);
+  const recentPulls = yield* makeRecentPulls((path, token) => githubRequest(apiBase, "GET", path, token));
   const path = join(serverDir, "reviews.json");
   const unreadable = () => new ReviewError({ reason: "unreadable" });
   const lock = yield* Semaphore.make(1);
@@ -190,9 +193,14 @@ const make = Effect.gen(function* () {
     const posts = new Set(postOf(file));
     const { pulls, problem, at } = yield* look(reached.repos.filter((repo) => on.has(repo)), reached.token);
     const checksOf = yield* checks.of(pulls, reached.token, at);
+    // Only the first visit's dialog uses the counts, so a machine with reviews on never asks for them.
+    const recent = file.repos.length === 0 && may.configure ? yield* recentPulls(reached.repos, reached.token) : null;
     return {
       app: reached.app,
-      repos: reached.repos.map((repo) => ({ repo, review: on.has(repo), post: posts.has(repo) })),
+      repos: reached.repos.map((repo) => {
+        const pullsIn30Days = recent?.get(repo);
+        return { repo, review: on.has(repo), post: posts.has(repo), ...(pullsIn30Days === undefined ? {} : { pullsIn30Days }) };
+      }),
       // Each pull request's review is read now, so a running review shows as it changes between looks at GitHub.
       pulls: yield* Effect.forEach(pulls, (listed) => withReview(listed, rulesOf(file)).pipe(Effect.map((pull) => ({ ...pull, checks: checksOf(pull) })))),
       problem: reached.problem ?? problem,

@@ -1,6 +1,7 @@
 import type { GitHubAppName, ReviewRepo } from "@runnerbox/contracts";
 import { useState } from "react";
 import { appInstallUrl } from "../../lib/appInstallUrl.ts";
+import { busiestFirst, recentlyActive, recentWords } from "../../lib/recentPulls.ts";
 import { repoGroups, repoName } from "../../lib/repoGroups.ts";
 import { Button } from "../ui/button.tsx";
 import { Checkbox } from "../ui/checkbox.tsx";
@@ -14,11 +15,11 @@ const words = (cause: unknown) => (cause instanceof Error ? cause.message : "Tha
 const listed = (repos: ReadonlyArray<string>) => repos.join(", ");
 
 // The first visit while no repository has review on: tick the repositories to review, then one
-// button. Nothing is ticked for you, since the app only knows the pull requests of repositories
-// already reviewed. `onReview` turns review on for one; each ticked one is tried in turn, and when
-// any is refused the dialog stays to say which were turned on and why the rest weren't.
+// button. The ones with pull requests in the last 30 days come ticked and listed first, with their
+// count; nothing is turned on until the button. `onReview` turns review on for one; each ticked one
+// is tried in turn, and when any is refused the dialog stays to say which were turned on and why the rest weren't.
 export function RepoFirstVisit({ repos, app, onReview, onClose }: { repos: ReadonlyArray<ReviewRepo>; app: GitHubAppName; onReview: (repo: string) => Promise<void>; onClose: () => void }) {
-  const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
+  const [ticked, setTicked] = useState<ReadonlySet<string>>(() => recentlyActive(repos));
   const [pending, setPending] = useState(false);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const groups = repoGroups(repos);
@@ -64,10 +65,11 @@ export function RepoFirstVisit({ repos, app, onReview, onClose }: { repos: Reado
               {groups.map(({ owner, repos: inGroup }) => (
                 <section key={owner} className="flex flex-col">
                   {groups.length > 1 ? <h3 className="pb-1 text-muted-foreground text-xs">{owner}</h3> : null}
-                  {inGroup.map(({ repo }) => (
-                    <label key={repo} className="flex items-center gap-3 py-1.5">
-                      <Checkbox checked={ticked.has(repo)} disabled={pending} onCheckedChange={(on) => toggle(repo, on)} />
-                      <span className="truncate">{groups.length > 1 ? repoName(repo) : repo}</span>
+                  {busiestFirst(inGroup).map((each) => (
+                    <label key={each.repo} className="flex items-center gap-3 py-1.5">
+                      <Checkbox checked={ticked.has(each.repo)} disabled={pending} onCheckedChange={(on) => toggle(each.repo, on)} />
+                      <span className="min-w-0 flex-1 truncate">{groups.length > 1 ? repoName(each.repo) : each.repo}</span>
+                      <span className="shrink-0 text-muted-foreground text-xs tabular-nums">{recentWords(each)}</span>
                     </label>
                   ))}
                 </section>

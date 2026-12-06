@@ -8,7 +8,10 @@ import { RepoName } from "./history.ts";
 
 // A repository the App is installed on, whether the owner turned reviews on for it, and whether a
 // finished review is posted on its pull request. A server older than posting leaves `post` out.
-export const ReviewRepo = Schema.Struct({ repo: RepoName, review: Schema.Boolean, post: Schema.optionalKey(Schema.Boolean) });
+// `pullsIn30Days` counts its pull requests opened or updated in the last 30 days, given only while
+// no repository has reviews on, to a session that may change that, and left out when GitHub
+// couldn't say or by a server older than it.
+export const ReviewRepo = Schema.Struct({ repo: RepoName, review: Schema.Boolean, post: Schema.optionalKey(Schema.Boolean), pullsIn30Days: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))) });
 export type ReviewRepo = typeof ReviewRepo.Type;
 
 // What the owner tells reviews beyond which repositories: which pull requests are reviewed unasked,

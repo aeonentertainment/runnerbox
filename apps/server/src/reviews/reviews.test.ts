@@ -25,9 +25,11 @@ const TIMING = { pollMs: 50, slowMs: 300, maxBackoffMs: 400, idleMs: 200, checkM
 // signed-in user's token.
 async function fakeGitHub() {
   // `installationsDown` answers 502 where the installations are listed, and `listed` counts those requests.
-  // `pullsAsked` counts the requests for owner/name's open pull requests.
-  const script = { installationsDown: false, listed: 0, pullsAsked: 0 };
+  // `pullsAsked` counts the requests for owner/name's open pull requests. `searching` answers the
+  // search for recent pull requests, two on owner/name, and `searched` counts those requests.
+  const script = { installationsDown: false, listed: 0, pullsAsked: 0, searching: false, searched: 0 };
   const pull = { number: 7, title: "Fix the\u0007 widget\nagain", draft: false, user: { login: "someone" }, head: { ref: "fix/widget", sha: "a".repeat(40), repo: { full_name: "owner/name" } }, base: { ref: "main" }, created_at: "2026-11-14T10:00:00Z", updated_at: "2026-11-15T10:00:00Z" };
+  const github = "https://api.example";
   const server = createServer((request, response) => {
     const path = request.url ?? "";
     const json = (status: number, body: unknown) => void response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
@@ -37,6 +39,10 @@ async function fakeGitHub() {
       return script.installationsDown ? json(502, {}) : json(200, { installations: [{ id: 11, repository_selection: "selected", account: { login: "owner" } }] });
     }
     if (path.startsWith("/user/installations/11/repositories?")) return json(200, { total_count: 2, repositories: [{ full_name: "owner/name" }, { full_name: "owner/other" }] });
+    if (script.searching && path.startsWith("/search/issues?")) {
+      script.searched += 1;
+      return json(200, { total_count: 2, incomplete_results: false, items: [{ repository_url: `${github}/repos/owner/name` }, { repository_url: `${github}/repos/owner/name` }] });
+    }
     if (path.startsWith("/repos/owner/name/pulls?")) {
       script.pullsAsked += 1;
       return json(200, [pull]);
@@ -79,6 +85,24 @@ test("a signed-in server lists the repositories the App is installed on, and rea
     const again = await session(["history:read"], (client) => client["reviews.status"]());
     assert.ok(Exit.isSuccess(again) && again.value.pulls.length === 1);
     assert.equal(github.script.pullsAsked, 1);
+  } finally {
+    await close();
+  }
+});
+
+test("while no repository has review on, a session that may turn one on sees each one's recent pull requests, and after, GitHub isn't searched", async () => {
+  const { github, session, close } = await start();
+  github.script.searching = true;
+  try {
+    const first = await session(ALL_SCOPES, (client) => client["reviews.status"]());
+    assert.ok(Exit.isSuccess(first));
+    assert.deepEqual(first.value.repos, [{ repo: "owner/name", review: false, post: false, pullsIn30Days: 2 }, { repo: "owner/other", review: false, post: false, pullsIn30Days: 0 }]);
+    const reader = await session(["history:read"], (client) => client["reviews.status"]());
+    assert.ok(Exit.isSuccess(reader) && reader.value.repos.every((repo) => repo.pullsIn30Days === undefined));
+
+    const on = await session(ALL_SCOPES, (client) => client["reviews.setRepo"]({ repo: "owner/name", review: true }));
+    assert.ok(Exit.isSuccess(on) && on.value.repos.every((repo) => repo.pullsIn30Days === undefined));
+    assert.equal(github.script.searched, 1);
   } finally {
     await close();
   }
