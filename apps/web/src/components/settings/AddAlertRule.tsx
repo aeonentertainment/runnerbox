@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import type { AlertKind, AlertRule } from "@runnerbox/contracts";
 import { useState } from "react";
 import { ALERT_KINDS, hasThreshold, THRESHOLD } from "../../lib/alertWords.ts";
+import { randomId } from "../../lib/randomId.ts";
 import { reposEverywhereAtom } from "../../state/history.ts";
 import { Button } from "../ui/button.tsx";
 import { Input } from "../ui/input.tsx";
@@ -22,7 +23,7 @@ export function AddAlertRule({ onAdd }: { onAdd: (rule: AlertRule) => void }) {
   const add = () => {
     const count = Number.parseInt(threshold, 10);
     onAdd({
-      id: crypto.randomUUID().slice(0, 12),
+      id: randomId(),
       kind,
       enabled: true,
       repo: repo === ANY ? null : repo,

@@ -22,6 +22,7 @@ export const CHANNELS = {
   updatesSetChannel: "runnerbox:updates:set-channel",
   updatesCheck: "runnerbox:updates:check",
   updatesInstall: "runnerbox:updates:install",
+  clipboardWrite: "runnerbox:clipboard:write",
   // Main to the page: the update state, whenever it changes.
   updatesState: "runnerbox:updates:state",
 } as const;

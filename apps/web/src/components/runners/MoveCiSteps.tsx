@@ -1,7 +1,7 @@
 import type { CiJob, CiRepo, DockerUse } from "@runnerbox/contracts";
 import { Check } from "lucide-react";
 import type { ReactNode } from "react";
-import { useCopyToClipboard } from "../../hooks/useCopyToClipboard.ts";
+import { CAN_COPY, useCopyToClipboard } from "../../hooks/useCopyToClipboard.ts";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
 
@@ -70,11 +70,13 @@ export function MoveCiSteps({ repo, landed, choose }: { repo: CiRepo; landed: bo
                       </div>
                     ))}
                 </pre>
-                <div>
-                  <Button size="sm" onClick={() => repo.patch !== null && copyToClipboard(repo.patch)}>
-                    {isCopied ? "Copied" : "Copy patch"}
-                  </Button>
-                </div>
+                {CAN_COPY ? (
+                  <div>
+                    <Button size="sm" onClick={() => repo.patch !== null && copyToClipboard(repo.patch)}>
+                      {isCopied ? "Copied" : "Copy patch"}
+                    </Button>
+                  </div>
+                ) : null}
               </>
             ) : null}
           </Step>

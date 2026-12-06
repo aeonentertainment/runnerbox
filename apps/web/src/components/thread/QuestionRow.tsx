@@ -1,5 +1,6 @@
 import type { ThreadItem } from "@runnerbox/contracts";
 import { MessageCopyButton } from "../chat/MessageCopyButton.tsx";
+import { CAN_COPY } from "../../hooks/useCopyToClipboard.ts";
 import { MessageAuthorHeading } from "../chat/TimelineRowParts.tsx";
 import { MessageMarkdown } from "./MessageMarkdown.tsx";
 import { RowTime } from "./RowTime.tsx";
@@ -28,7 +29,7 @@ export function QuestionRow({ item, environmentId, threadId }: { item: Extract<T
       </div>
       <div className={`flex w-full max-w-[80%] items-center justify-end gap-2 pe-1 text-xs tabular-nums ${REVEAL_ON_HOVER}`}>
         <RowTime at={item.at} />
-        <MessageCopyButton text={item.text} variant="ghost" />
+        {CAN_COPY ? <MessageCopyButton text={item.text} variant="ghost" /> : null}
       </div>
     </div>
   );

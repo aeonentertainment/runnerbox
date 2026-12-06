@@ -4,6 +4,7 @@ import { type StagedFile, useComposerDraftStore } from "../composerDraftStore.ts
 import { attachmentPreviews } from "../lib/attachmentPreviews.ts";
 import { precheck } from "../lib/attachmentIntake.ts";
 import { dataUrlOf } from "../lib/dataUrl.ts";
+import { randomId } from "../lib/randomId.ts";
 import { runtime } from "../runtime.ts";
 
 // A file on its way to the server: how much of it has gone, and its picture if it's an image.
@@ -27,7 +28,7 @@ export function useComposerAttachments(environmentId: string, draftKey: string) 
   const [refusal, setRefusal] = useState<string | null>(null);
 
   const upload = async (file: File, kind: AttachmentKind) => {
-    const localId = crypto.randomUUID();
+    const localId = randomId();
     const patch = (change: Partial<Uploading>) => setUploading((all) => all.map((each) => (each.localId === localId ? { ...each, ...change } : each)));
     // Counted as uploading from the start, so Send waits and the count holds while the picture is read.
     setUploading((all) => [...all, { localId, name: file.name, size: file.size, kind, sent: 0, preview: null }]);

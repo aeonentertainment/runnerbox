@@ -6,7 +6,7 @@ import { SettingsIntro } from "../../components/settings/SettingsIntro.tsx";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "../../components/settings/settingsLayout.tsx";
 import { StatusDot } from "../../components/settings/StatusDot.tsx";
 import { Button } from "../../components/ui/button.tsx";
-import { useCopyToClipboard } from "../../hooks/useCopyToClipboard.ts";
+import { CAN_COPY, useCopyToClipboard } from "../../hooks/useCopyToClipboard.ts";
 import { useGitHub } from "../../hooks/useGitHub.ts";
 import { useReviews } from "../../hooks/useReviews.ts";
 import type { RootSearch } from "../../lib/search.ts";
@@ -39,8 +39,8 @@ function SignInCode({ prompt, cancel }: { prompt: GitHubSignInPrompt; cancel: ()
         )}
       </div>
       <div className="flex items-center gap-2 py-3">
-        <Button size="sm" render={<a href={prompt.verificationUri} {...outside} />} onClick={() => copyToClipboard(prompt.userCode)}>
-          {isCopied ? "Copied. Opening GitHub" : "Copy code and open GitHub"}
+        <Button size="sm" render={<a href={prompt.verificationUri} {...outside} />} onClick={() => CAN_COPY && copyToClipboard(prompt.userCode)}>
+          {!CAN_COPY ? "Open GitHub" : isCopied ? "Copied. Opening GitHub" : "Copy code and open GitHub"}
         </Button>
         <Button size="sm" variant="outline" onClick={cancel}>
           Cancel

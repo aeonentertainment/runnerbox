@@ -66,7 +66,7 @@
     "apps/web/src/components/ui/table.tsx": {"relation":"copied"},
     "apps/web/src/components/ui/textarea.tsx": {"relation":"copied"},
     "apps/web/src/components/ui/toast.logic.ts": {"relation":"copied"},
-    "apps/web/src/components/ui/toast.tsx": {"relation":"copied"},
+    "apps/web/src/components/ui/toast.tsx": {"relation":"adapted","note":"an error's copy button shows only where the page can copy (CAN_COPY)"},
     "apps/web/src/components/ui/toastHelpers.ts": {"relation":"copied"},
     "apps/web/src/components/ui/toggle-group.tsx": {"relation":"copied"},
     "apps/web/src/components/ui/toggle.tsx": {"relation":"copied"},
