@@ -1,6 +1,7 @@
 import { useNow } from "../../hooks/useNow.ts";
 import type { OverviewMachine } from "../../hooks/useOverview.ts";
 import type { RunnerMachine } from "../../state/runnerMachines.ts";
+import { baySize, lastSeen } from "../../lib/baySize.ts";
 import { formatDuration } from "../../lib/format.ts";
 import { machineTrouble } from "../../lib/machineTrouble.ts";
 import { cn } from "../../lib/utils.ts";
@@ -19,19 +20,20 @@ export function RunnersNow({ runners, machines }: { runners: ReadonlyArray<Runne
   const tiles = runners.flatMap((runner) => (runner.install && !runner.install.stale ? runner.install.runners : []));
   const queues = machines.flatMap((machine) => (machine.queue && machine.queue.status !== "off" ? [{ key: machine.environmentId, machine: null, queue: machine.queue }] : []));
   const waiting = waitingEverywhere(queues);
+  const size = baySize(runners);
   return (
     <OverviewSection title="Runners now" aside={tiles.length > 0 ? `${tiles.filter((tile) => tile.state === "running").length} of ${tiles.length} working` : null}>
       <div className="flex flex-col gap-4">
         {runners.map((runner) => {
           const trouble = runner.install ? machineTrouble(runner.install, runner.connection) : null;
           return (
-            <div key={runner.key} className={cn(runner.install?.stale && "opacity-70")}>
+            <div key={runner.key} className={cn(lastSeen(runner) && "opacity-60")}>
               <div className="flex justify-between gap-2.5 pb-1.5">
                 <span className="truncate font-semibold">{runner.name}</span>
                 {trouble ? <span className={TONE[trouble.tone]}>{trouble.note}</span> : runner.note ? <span className="text-muted-foreground">{runner.note}</span> : null}
               </div>
               {runner.install ? (
-                <RunnerBays runners={runner.install.runners} running={machines.find((machine) => machine.environmentId === runner.environmentId)?.queue?.running ?? []} now={runner.now} small />
+                <RunnerBays runners={runner.install.runners} running={machines.find((machine) => machine.environmentId === runner.environmentId)?.queue?.running ?? []} now={runner.now} size={size} lastSeen={lastSeen(runner)} />
               ) : null}
             </div>
           );

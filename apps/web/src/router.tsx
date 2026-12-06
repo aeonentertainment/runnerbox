@@ -9,6 +9,7 @@ import { NotificationPage } from "./pages/NotificationPage.tsx";
 import { OverviewPage } from "./pages/OverviewPage.tsx";
 import { ReviewInsightsPage } from "./pages/ReviewInsightsPage.tsx";
 import { PullRequestsPage } from "./pages/PullRequestsPage.tsx";
+import { RepositoriesPage } from "./pages/RepositoriesPage.tsx";
 import { RunnersPage } from "./pages/RunnersPage.tsx";
 import { RunPage } from "./pages/RunPage.tsx";
 import { RunsPage } from "./pages/RunsPage.tsx";
@@ -52,6 +53,8 @@ const routeTree = rootRoute.addChildren([
   createRoute({ getParentRoute: () => rootRoute, path: "/runs/$jobId", component: RunPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/pulls", component: PullRequestsPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/pulls/$owner/$name/$number", component: PullRequestsPage }),
+  createRoute({ getParentRoute: () => rootRoute, path: "/repos", component: RepositoriesPage }),
+  createRoute({ getParentRoute: () => rootRoute, path: "/repos/$owner/$name", component: RepositoriesPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/insights", component: ReviewInsightsPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/memory", component: MemoryPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/speed", component: SpeedPage }),
