@@ -113,6 +113,9 @@ export interface ClientPlatform {
     readonly status: () => Promise<{ readonly relayUrl: string | null; readonly signedIn: boolean }>;
     // Signs in at a relay the user names. Absent in the hosted app, whose relay is fixed at deploy.
     readonly signIn?: (relayUrl: string) => Promise<void>;
+    // The relay this build signs in to with one press, which its builder chose. The person can still
+    // name another. Absent where the build names none.
+    readonly defaultRelayUrl?: string;
     readonly signOut: () => Promise<void>;
     readonly environments: () => ReturnType<RelayClient["linked"]>;
     // The person and the organizations they belong to, with each one's name and their role there.

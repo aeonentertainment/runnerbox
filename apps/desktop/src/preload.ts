@@ -10,6 +10,10 @@ const invoke = <T>(channel: string, ...args: unknown[]): Promise<T> =>
     throw new Error(message.replace(/^Error invoking remote method '[^']+': (\w*Error: )?/, ""));
   });
 
+// The relay the build named in RUNNERBOX_RELAY_URL as an https origin, or null; scripts/build.ts
+// checks it and defines it.
+declare const RUNNERBOX_DEFAULT_RELAY: string | null;
+
 // The one bridge the renderer gets. It runs sandboxed, so it only forwards calls to main, which
 // checks every argument.
 const bridge: ClientPlatform = {
@@ -22,6 +26,7 @@ const bridge: ClientPlatform = {
   connect: {
     status: () => invoke(CHANNELS.connectStatus),
     signIn: (relayUrl) => invoke(CHANNELS.connectSignIn, relayUrl),
+    ...(RUNNERBOX_DEFAULT_RELAY === null ? {} : { defaultRelayUrl: RUNNERBOX_DEFAULT_RELAY }),
     signOut: () => invoke(CHANNELS.connectSignOut),
     environments: () => invoke(CHANNELS.connectEnvironments),
     owners: () => invoke(CHANNELS.connectOwners),

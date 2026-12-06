@@ -1,27 +1,30 @@
 import { useAtomValue } from "@effect/atom-react";
-import { useState } from "react";
+import { useRelayPress } from "../hooks/useRelayPress.ts";
 import { answerOf } from "../lib/answer.ts";
+import { relaySignIn } from "../lib/relaySignIn.ts";
 import { runtime } from "../runtime.ts";
 import { connectStatusAtom } from "../state/connect.ts";
+import { DefaultRelay } from "./DefaultRelay.tsx";
 import { LinkedEnvironments } from "./LinkedEnvironments.tsx";
 import { RelaySignInForm } from "./RelaySignInForm.tsx";
 import { Button } from "./ui/button.tsx";
 
+const SIGN_IN = relaySignIn(runtime.connect);
+
 // Runnerbox Connect on the first-run page: optional, one row. Signed in, the linked environments
-// take the row's place. Sign in asks for the relay only once pressed, since no build names one yet.
-// Where the platform can't sign in (the hosted page until its sign-in shell ships), it shows only
-// once there's a session, so the first screen offers nothing that can't work.
+// take the row's place. Sign in goes straight to the relay the build names, or asks for one once
+// pressed. Where the platform can't sign in (the hosted page until its sign-in shell ships), it
+// shows only once there's a session, so the first screen offers nothing that can't work.
 export function ConnectRow() {
   const status = answerOf(useAtomValue(connectStatusAtom));
-  const [asking, setAsking] = useState(false);
-  const signIn = runtime.connect?.signIn;
-  if (!runtime.connect || !status.data || (!status.data.signedIn && !signIn)) return null;
+  const { asking, error, press } = useRelayPress();
+  if (!runtime.connect || !status.data || (!status.data.signedIn && !SIGN_IN)) return null;
   return (
     <section className="flex flex-col gap-1.5">
       <h3 className="flex items-baseline gap-2.5 px-3 font-medium">
         Runnerbox Connect <span className="font-normal text-muted-foreground text-xs">optional</span>
       </h3>
-      {status.data.signedIn || !signIn ? (
+      {status.data.signedIn || !SIGN_IN ? (
         <div className="px-3">
           <LinkedEnvironments signedInAt={status.data.relayUrl} />
         </div>
@@ -32,13 +35,22 @@ export function ConnectRow() {
               <div className="font-medium">Reach your machines from anywhere</div>
               <p className="text-muted-foreground text-xs">Sign in to list the machines linked to you or your organization.</p>
             </div>
-            {asking ? null : (
-              <Button variant="outline" size="sm" onClick={() => setAsking(true)}>
+            {asking || SIGN_IN.relay !== null ? null : (
+              <Button variant="outline" size="sm" onClick={() => press(SIGN_IN.signIn)}>
                 Sign in
               </Button>
             )}
           </div>
-          {asking ? <RelaySignInForm signIn={signIn} autoFocus /> : null}
+          {asking ? <RelaySignInForm signIn={SIGN_IN.signInAt} autoFocus /> : null}
+          {!asking && SIGN_IN.relay !== null ? (
+            <div className="flex flex-wrap items-center gap-x-3">
+              <Button variant="outline" size="sm" onClick={() => press(SIGN_IN.signIn)}>
+                Sign in
+              </Button>
+              <DefaultRelay relay={SIGN_IN.relay} useAnother={SIGN_IN.useAnother} press={press} />
+              {error ? <span className="text-destructive">{error}</span> : null}
+            </div>
+          ) : null}
         </div>
       )}
     </section>

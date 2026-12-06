@@ -8,6 +8,8 @@ name: release
 #                       nightly already shipped
 # Nightly and stable also carry the desktop app, its update feed and the web client's archive. Tags this workflow creates
 # use GITHUB_TOKEN, so they never start it again.
+# The repository variable RUNNERBOX_RELAY_URL, optional, is the relay the desktop app signs in to
+# with one press (docs/connect-setup.md). Unset, the app asks for one.
 
 on:
   push:
@@ -170,6 +172,7 @@ jobs:
       - run: pnpm --filter @runnerbox/desktop ensure:electron
       - env:
           RUNNERBOX_UPDATE_REPO: ${{ github.repository }}
+          RUNNERBOX_RELAY_URL: ${{ vars.RUNNERBOX_RELAY_URL }}
         run: pnpm desktop:dist --linux
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -213,6 +216,7 @@ jobs:
           fi
       - env:
           RUNNERBOX_UPDATE_REPO: ${{ github.repository }}
+          RUNNERBOX_RELAY_URL: ${{ vars.RUNNERBOX_RELAY_URL }}
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
           APPLE_API_KEY: ${{ env.APPLE_API_KEY_FILE }}

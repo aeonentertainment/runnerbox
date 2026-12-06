@@ -244,6 +244,7 @@
     "infra/relay/src/tunnels.ts": {"relation":"follows","upstream":["infra/relay/src/environments/ManagedEndpointProvider.ts","infra/relay/src/environments/ManagedEndpointAllocations.ts"],"commit":"3a8c250cb0c8056f2f563091fd412fe5db809fa1"},
     "packages/client-runtime/src/environments.ts": {"relation":"follows","upstream":["packages/client-runtime/src/connection/model.ts","packages/client-runtime/src/connection/routes.ts"],"commit":"3a8c250cb0c8056f2f563091fd412fe5db809fa1"},
     "packages/client-runtime/src/runtime.ts": {"relation":"follows","upstream":"packages/client-runtime/src/connection/supervisor.ts","commit":"3a8c250cb0c8056f2f563091fd412fe5db809fa1"},
+    "packages/client-runtime/src/relayOrigin.ts": {"relation":"follows","upstream":["packages/shared/src/relayUrl.ts","apps/web/src/cloud/publicConfig.ts"],"commit":"36f4801cb326b7091e4f3a1d4e858e0a937a5393","note":"normalizeSecureRelayUrl's rule, for a relay a build names, as hasCloudPublicConfig reads one"},
     "packages/connect/src/dpop.ts": {"relation":"follows","upstream":"infra/relay/src/auth/DpopProofs.ts","commit":"3a8c250cb0c8056f2f563091fd412fe5db809fa1"},
     "packages/connect/src/jwt.ts": {"relation":"follows","upstream":["infra/relay/src/auth/CloudMintSigner.ts","infra/relay/src/environments/EnvironmentPublishSignatures.ts"],"commit":"3a8c250cb0c8056f2f563091fd412fe5db809fa1"},
     "packages/connect/src/oauth.ts": {"relation":"follows","upstream":"apps/server/src/cloud/CliTokenManager.ts","commit":"3a8c250cb0c8056f2f563091fd412fe5db809fa1"},

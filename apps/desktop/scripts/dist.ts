@@ -7,6 +7,8 @@
 // The release workflow also sets:
 //   RUNNERBOX_UPDATE_REPO   owner/name whose GitHub releases are the update feed. Without it the
 //                           app has no feed, so it never checks for updates.
+//   RUNNERBOX_RELAY_URL     the relay Sign in goes to with one press, which scripts/build.ts
+//                           builds into the preload. Without it the app asks for one.
 //   CSC_LINK, CSC_KEY_PASSWORD, APPLE_API_KEY (a .p8 file's path), APPLE_API_KEY_ID,
 //   APPLE_API_ISSUER        electron-builder's own names, for signing with a Developer ID and
 //                           notarizing. Without them the macOS build is unsigned and gets no feed,
