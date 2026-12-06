@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { BUILT_IN_ACCOUNT_ID, type PullReviews, type Review, ReviewError, type ReviewFinding, type ReviewRules } from "@runnerbox/contracts";
+import { BUILT_IN_ACCOUNT_ID, type MemoryRule, type PullReviews, type Review, ReviewError, type ReviewFinding, type ReviewRules } from "@runnerbox/contracts";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -377,7 +377,7 @@ const make = Effect.gen(function* () {
 
   // The pull request's open findings before `review`: those of its newest earlier review that
   // finished, which carried every finding still open then, less the ones `rules` dismiss.
-  const openBefore = (review: Review, rules: ReadonlyArray<string>) =>
+  const openBefore = (review: Review, rules: ReadonlyArray<MemoryRule>) =>
     store.list(review.repo, review.number).pipe(Effect.map((kept) => earlierOpen(kept.find((each) => each.id !== review.id && each.state === "done"), rules, MAX_EARLIER)));
 
   const work = (run: Run, pull: PullToReview, account: TurnAccount, rules: ReviewRules) =>
@@ -422,8 +422,12 @@ const make = Effect.gen(function* () {
       let costUsd: number | null = null;
       const turn = yield* claude
         .runTurn({
-          systemPrompt: reviewSystemPrompt(rules, remembered, { brief: brief !== null && brief.files.length > 0, rules: ruleFiles !== null && ruleFiles.files.length > 0, earlier: earlier.open.length > 0 }),
-          prompt: reviewPrompt(pull, shown.diff, brief, ruleFiles, earlier.open),
+          systemPrompt: reviewSystemPrompt(
+            rules,
+            remembered.map((rule) => rule.text),
+            { brief: brief !== null && brief.files.length > 0, rules: ruleFiles !== null && ruleFiles.files.length > 0, earlier: earlier.shown.length > 0 },
+          ),
+          prompt: reviewPrompt(pull, shown.diff, brief, ruleFiles, earlier.shown),
           images: [],
           mcp: { url: `${yield* endpoint.baseUrl}/mcp`, token: grant.token },
           reproduce: false,
@@ -454,9 +458,13 @@ const make = Effect.gen(function* () {
         const quoted = finding.rule === null || ruleFile === undefined || ruleFile === null ? null : quotedRule(ruleFiles?.files ?? [], ruleFile, finding.rule);
         return quoted === null ? { ...finding, rule: null } : { ...finding, rule: quoted.rule, ruleFile: quoted.path };
       });
-      const { findings, fixed } = openFindings(earlier.open, yield* Effect.forEach(grounded, (finding) => excerpt(reading, finding)), submitted.fixed ?? []);
-      const { dismissed, uncounted } = earlier;
-      yield* keep(run, { state: "done", finishedAt: yield* nowIso, costUsd, filesRead: reading.opened.size, score: scoreWith(submitted.score, findings), impact: submitted.impact, reach: submitted.reach, verdict: submitted.verdict, findings, ...(fixed.length > 0 ? { fixed } : {}), ...(dismissed.length > 0 ? { dismissed } : {}), ...(uncounted > 0 ? { uncounted } : {}), ...(submitted.summary ? { summary: submitted.summary } : {}), ...(submitted.flow && submitted.flow.length > 0 ? { flow: submitted.flow } : {}) });
+      const { findings, fixed, unchecked } = openFindings(earlier, yield* Effect.forEach(grounded, (finding) => excerpt(reading, finding)), submitted.fixed ?? []);
+      const { dismissed } = earlier;
+      // A score held below the reviewer's means its verdict didn't count the findings it carried,
+      // so the verdict, which could read "safe to merge" beside "Fix 1 before merging", is left out.
+      const score = scoreWith(submitted.score, findings);
+      const verdict = score < submitted.score ? null : submitted.verdict;
+      yield* keep(run, { state: "done", finishedAt: yield* nowIso, costUsd, filesRead: reading.opened.size, score, impact: submitted.impact, reach: submitted.reach, verdict, findings, ...(fixed.length > 0 ? { fixed } : {}), ...(dismissed.length > 0 ? { dismissed } : {}), ...(unchecked > 0 ? { unchecked } : {}), ...(submitted.summary ? { summary: submitted.summary } : {}), ...(submitted.flow && submitted.flow.length > 0 ? { flow: submitted.flow } : {}) });
       // After the review is kept as done, so a comment that can't be posted doesn't cost the review.
       // Uninterruptible, so a stop or the time limit can't land between GitHub taking the comment
       // and its ID being kept, which would leave a second comment for the next review to make.

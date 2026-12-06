@@ -142,8 +142,9 @@ const rulesNote = (review: Review) => {
 // longer hold, and the ones the owner said weren't a problem.
 const closedList = (heading: string, findings: ReadonlyArray<ReviewFinding> = []) =>
   findings.length === 0 ? [] : [`#### ${heading}`, "", ...findings.map((finding) => `- **${finding.priority}** ${asText(finding.title)}`), ""];
-const uncountedLine = (review: Review) =>
-  review.uncounted === undefined ? [] : [`${review.uncounted} more open ${review.uncounted === 1 ? "finding" : "findings"} from earlier reviews ${review.uncounted === 1 ? "isn't" : "aren't"} counted here: a review takes at most ${MAX_EARLIER}, the highest priority and newest first.`, ""];
+// Open findings past the most a reviewer is given are carried and counted, but nobody checked them this time.
+const uncheckedLine = (review: Review) =>
+  review.unchecked === undefined ? [] : [`${review.unchecked} of the open ${review.unchecked === 1 ? "finding" : "findings"} from earlier reviews ${review.unchecked === 1 ? "wasn't" : "weren't"} checked again: a review is given at most ${MAX_EARLIER}, the highest priority and newest first.`, ""];
 
 // `withCode` leaves the excerpt out, for a finding that wouldn't fit with it.
 const detail = (site: string, review: Review, finding: ReviewFinding, withCode: boolean) => {
@@ -185,7 +186,7 @@ export function reviewComment(review: Review, site = "https://github.com") {
     ...(review.verdict === null ? [] : [asText(review.verdict), ""]),
     ...closedList("No longer holding", review.fixed),
     ...closedList("Dismissed by the owner", review.dismissed),
-    ...uncountedLine(review),
+    ...uncheckedLine(review),
     ...rulesNote(review),
   ];
   const foot = ["", `<sub>Reviewed commit <code>${review.headSha.slice(0, 7)}</code>. ${FOOTER}.</sub>`];

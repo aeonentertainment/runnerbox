@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { openSession, pairWithCode } from "@runnerbox/client-runtime";
-import { ALL_SCOPES, type AuthScope, DEFAULT_REVIEW_LIMITS, DEFAULT_REVIEW_RULES, type GitHubEvent, type Review, type ReviewRules } from "@runnerbox/contracts";
+import { ALL_SCOPES, type AuthScope, DEFAULT_REVIEW_LIMITS, DEFAULT_REVIEW_RULES, type GitHubEvent, notAProblemRule, type Review, type ReviewRules } from "@runnerbox/contracts";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -455,10 +455,11 @@ test("a finding left on the pull request stays in its summary and status until a
     assert.equal(github.lineReviews.length, 1);
 
     // The next reviewer misses it: it's still open on its lines, so it's still the summary's, and
-    // the confidence it gave counts it.
-    handIn({ findings: [], score: 5 });
+    // the confidence it gave counts it. Its verdict, which didn't, is left out.
+    handIn({ findings: [], score: 5, verdict: "Safe to merge." });
     const missed = await posted();
     assert.match(missed.summary, /^### Fix 1 before merging\n/);
+    assert.deepEqual([missed.review.verdict, missed.summary.includes("Safe to merge")], [null, false]);
     assert.deepEqual([missed.review.findings.map((finding) => finding.title), missed.status?.state, missed.status?.description, github.lineReviews.length], [["A waiting job has no label"], "failure", "Fix 1 before merging, confidence 3 of 5", 1]);
     // It was given the open finding to check, under an id, as material.
     assert.match(provider.inputs[1]?.prompt ?? "", /<earlier_findings untrusted="true">\n<finding id="E1">\nP1 · src\/queue\.ts lines 8-10 · A waiting job has no label\n/);
@@ -493,17 +494,29 @@ test("a finding carried from an earlier review is never left on lines, which are
   }
 });
 
-test("a finding the owner said isn't a problem stops being carried, and the check passes", async () => {
+test("a finding the owner said isn't a problem on its own pull request stops being carried, and is open again once the rule goes", async () => {
   const { provider, session, handIn, posted, close } = await reviewedInTurn();
   try {
     await posted();
-    // The rule "Not a problem" drafts for it, kept as it was drafted.
-    await session(ALL_SCOPES, (client) => client["reviews.remember"]({ repo: "owner/name", text: `"A waiting job has no label" in src/queue.ts isn't a problem; don't report it.` }));
     handIn({ findings: [] });
+    const text = notAProblemRule({ title: "A waiting job has no label", path: "src/queue.ts" });
+    // The same words kept from another pull request are only told to the reviewer.
+    await session(ALL_SCOPES, (client) => client["reviews.remember"]({ repo: "owner/name", text, from: { number: 8 } }));
+    const elsewhere = await posted();
+    assert.deepEqual([elsewhere.review.findings.length, elsewhere.review.dismissed, elsewhere.status?.state], [1, undefined, "failure"]);
+
+    // Kept as drafted from this one, it dismisses the finding, whatever the reviewer says.
+    const memory = await session(ALL_SCOPES, (client) => client["reviews.remember"]({ repo: "owner/name", text, from: { number: 7 } }));
     const after = await posted();
     assert.deepEqual([after.review.findings, after.review.dismissed?.map((finding) => finding.title), after.status?.state], [[], ["A waiting job has no label"], "success"]);
     assert.match(after.summary, /^### No problems left\n[\s\S]*#### Dismissed by the owner\n\n- \*\*P1\*\* A waiting job has no label\n/);
-    assert.doesNotMatch(provider.inputs[1]?.prompt ?? "", /<earlier_findings/);
+    assert.doesNotMatch(provider.inputs[2]?.prompt ?? "", /<earlier_findings/);
+
+    // Once the owner removes that rule, the finding is open again.
+    const rule = Exit.isSuccess(memory) ? memory.value.flatMap((repo) => repo.rules).find((each) => each.from?.number === 7) : undefined;
+    await session(ALL_SCOPES, (client) => client["reviews.forget"]({ repo: "owner/name", id: rule?.id ?? "" }));
+    const back = await posted();
+    assert.deepEqual([back.review.findings.map((finding) => finding.title), back.status?.state], [["A waiting job has no label"], "failure"]);
   } finally {
     await close();
   }

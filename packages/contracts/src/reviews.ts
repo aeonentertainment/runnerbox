@@ -77,6 +77,10 @@ export const ReviewFinding = Schema.Struct({
 });
 export type ReviewFinding = typeof ReviewFinding.Type;
 
+// The rule "Not a problem" drafts for a finding. Kept word for word from that finding's pull
+// request, it dismisses the finding there, which the server matches against this same sentence.
+export const notAProblemRule = (finding: Pick<ReviewFinding, "path" | "title">) => `"${finding.title}" in ${finding.path} isn't a problem; don't report it.`;
+
 // One step of how a change flows, from one part of the system to another, as the reviewer read it.
 export const ReviewFlowStep = Schema.Struct({ from: Schema.String, to: Schema.String, says: Schema.String });
 export type ReviewFlowStep = typeof ReviewFlowStep.Type;
@@ -118,11 +122,12 @@ export const Review = Schema.Struct({
   findings: Schema.Array(ReviewFinding),
   // Earlier reviews' open findings that this one found fixed, or no longer holding. Left out when none.
   fixed: Schema.optionalKey(Schema.Array(ReviewFinding)),
-  // Earlier reviews' open findings the owner said weren't a problem, which this one stopped carrying.
+  // Earlier findings of this pull request the owner said weren't a problem, with a rule drafted
+  // on it and kept as drafted. Kept here while the rule is, so one whose rule is removed is open again.
   dismissed: Schema.optionalKey(Schema.Array(ReviewFinding)),
-  // How many earlier open findings it left out past the most a reviewer is given, lowest priority
-  // and oldest first. Left out when none.
-  uncounted: Schema.optionalKey(Schema.Int),
+  // How many of its open findings from earlier reviews the reviewer wasn't given to check, past the
+  // most it's given, lowest priority and oldest first. They're still in `findings`. Left out when none.
+  unchecked: Schema.optionalKey(Schema.Int),
   // What the change does, in a few sentences, and how it flows, when the reviewer said. A review
   // from before these, or one whose change has no flow worth drawing, leaves them out.
   summary: Schema.optionalKey(Schema.String),
@@ -265,7 +270,10 @@ export type ReviewInsights = typeof ReviewInsights.Type;
 // What the reviewer of a repository always keeps in mind: rules the owner wrote, or kept from a
 // finding they said wasn't a problem. They're the owner's words, told to every review of it.
 export const MemoryRuleText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500));
-export const MemoryRule = Schema.Struct({ id: Schema.String.check(Schema.isMaxLength(40)), text: MemoryRuleText, addedAt: Schema.String });
+// The pull request a rule was kept from, by "Not a problem" on one of its findings.
+export const MemoryRuleFrom = Schema.Struct({ number: PullNumber });
+export type MemoryRuleFrom = typeof MemoryRuleFrom.Type;
+export const MemoryRule = Schema.Struct({ id: Schema.String.check(Schema.isMaxLength(40)), text: MemoryRuleText, addedAt: Schema.String, from: Schema.optionalKey(MemoryRuleFrom) });
 export type MemoryRule = typeof MemoryRule.Type;
 export const RepoMemory = Schema.Struct({ repo: RepoName, rules: Schema.Array(MemoryRule) });
 export type RepoMemory = typeof RepoMemory.Type;
