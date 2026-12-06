@@ -80,10 +80,11 @@ test("only a session with access:write reads or changes whether the relay may ch
   }
 });
 
-// The five review settings `reviews:configure` reaches. Anything else put under it fails the table below.
-const CONFIGURE_METHODS = ["reviews.setRepo", "reviews.setPost", "reviews.setRules", "reviews.remember", "reviews.forget"];
+// The five review settings `reviews:configure` reaches, and the count of recent pull requests read
+// to pick repositories. Anything else put under it fails the table below.
+const CONFIGURE_METHODS = ["reviews.setRepo", "reviews.setPost", "reviews.setRules", "reviews.remember", "reviews.forget", "reviews.recentPulls"];
 
-test("a session holding reviews:configure and the read scopes may call the five review settings and the read methods, nothing else", () => {
+test("a session holding reviews:configure and the read scopes may call the five review settings, the recent pull requests and the read methods, nothing else", () => {
   const allowedWith = (scopes: ReadonlyArray<AuthScope>) => Object.entries(RPC_SCOPES).filter(([, needs]) => needs.every((scope) => scopes.includes(scope))).map(([method]) => method);
   const allowed = allowedWith(["history:read", "runners:read", "reviews:configure"]);
   assert.deepEqual(allowed.toSorted(), [...allowedWith(MCP_SCOPES), ...CONFIGURE_METHODS].toSorted());
@@ -103,6 +104,7 @@ test("reviews:configure gets past the server's scope check for the five, and a f
         "reviews.setRules": outcome(client["reviews.setRules"]({ rules: DEFAULT_REVIEW_RULES })),
         "reviews.remember": outcome(client["reviews.remember"]({ repo: "owner/name", text: "Generated files are fine." })),
         "reviews.forget": outcome(client["reviews.forget"]({ repo: "owner/name", id: "none" })),
+        "reviews.recentPulls": outcome(client["reviews.recentPulls"]()),
         "reviews.setLimits": outcome(client["reviews.setLimits"]({ limits: DEFAULT_REVIEW_LIMITS })),
       }),
     );
