@@ -27,6 +27,9 @@ export const SubmittedFinding = Schema.Struct({
   rule: Schema.NullOr(Schema.String.check(Schema.isMaxLength(400))),
   // The path of the rule file the rule is quoted from, as the message names it.
   ruleFile: Schema.optionalKey(Schema.NullOr(path)),
+  // The id of the earlier finding the message gave that this one is, reported again because it
+  // changed. Taken only for a finding in the same file, and once.
+  earlier: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(10))),
 });
 const part = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(40));
 export const SubmittedFlowStep = Schema.Struct({ from: part, to: part, says: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80)) });
