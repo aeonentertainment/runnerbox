@@ -1,4 +1,4 @@
-import { DEFAULT_REVIEW_LIMITS, type ReviewRepo, type ReviewsView } from "@runnerbox/contracts";
+import { DEFAULT_REVIEW_LIMITS, type RelayGitHubAccess, type ReviewRepo, type ReviewsView } from "@runnerbox/contracts";
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import type { RootSearch } from "../../lib/search.ts";
@@ -16,9 +16,19 @@ const RulesLink = () => (
   </Link>
 );
 
-// A switch for a session that may change it, and the state in words for one that may not.
-function Control({ checked, canConfigure, label, onChange }: { checked: boolean; canConfigure: boolean; label: string; onChange: (next: boolean) => void }) {
-  return canConfigure ? <Switch checked={checked} onCheckedChange={onChange} aria-label={label} /> : <span className="text-muted-foreground text-xs">{checked ? "On" : "Off"}</span>;
+// A switch for a session that may change it, and the state in words for one that may not. A switch
+// waiting on the server, `pending`, takes nothing more until it answers.
+function Control({ checked, canConfigure, pending, label, onChange }: { checked: boolean; canConfigure: boolean; pending: boolean; label: string; onChange: (next: boolean) => void }) {
+  return canConfigure ? <Switch checked={checked} disabled={pending} aria-busy={pending} onCheckedChange={onChange} aria-label={label} /> : <span className="text-muted-foreground text-xs">{checked ? "On" : "Off"}</span>;
+}
+
+// Who a posted review is under on this machine now, in the words Settings, Reviews used: the
+// owner's GitHub name, or the App with a pass from the linked relay where the relay may check the
+// machine's GitHub access. `relay` is unknown to a session that may not ask, so it says both.
+function postedUnder(account: string | null, relay: RelayGitHubAccess | null) {
+  const owner = account ? `${account}'s GitHub name` : "the owner's GitHub name";
+  if (relay === null) return `under ${owner} or, with a pass from the linked relay, as the GitHub App`;
+  return relay.relayUrl !== null && relay.allowed ? `as the GitHub App with a pass from the linked relay, or under ${owner} when it gives none` : `under ${owner}`;
 }
 
 function Row({ title, description, control }: { title: string; description?: ReactNode; control?: ReactNode }) {
@@ -33,10 +43,31 @@ function Row({ title, description, control }: { title: string; description?: Rea
   );
 }
 
-// One repository: whether it's reviewed and its reviews posted, the limits every review runs
-// under, and the newest review of each of its open pull requests. `posting` is false on a server
-// older than posting reviews.
-export function RepoDetail({ repo, view, posting, onReview, onPost }: { repo: ReviewRepo; view: ReviewsView; posting: boolean; onReview: (review: boolean) => void; onPost: (post: boolean) => void }) {
+// One repository: whether it's reviewed and its reviews posted, and under whose name, the limits
+// every review runs under, and the newest review of each of its open pull requests. `posting` is
+// false on a server older than posting reviews. `pending` and `refused` are its switches' requests,
+// from useRepoChanges.
+export function RepoDetail({
+  repo,
+  view,
+  posting,
+  account,
+  relay,
+  pending,
+  refused,
+  onReview,
+  onPost,
+}: {
+  repo: ReviewRepo;
+  view: ReviewsView;
+  posting: boolean;
+  account: string | null;
+  relay: RelayGitHubAccess | null;
+  pending: { readonly review: boolean; readonly post: boolean };
+  refused: { readonly review: string | null; readonly post: string | null };
+  onReview: (review: boolean) => void;
+  onPost: (post: boolean) => void;
+}) {
   const { canConfigure, rules } = view;
   const limits = view.limits ?? DEFAULT_REVIEW_LIMITS;
   const open = view.pulls.filter((pull) => pull.repo === repo.repo).length;
@@ -49,8 +80,9 @@ export function RepoDetail({ repo, view, posting, onReview, onPost }: { repo: Re
         <div className="min-w-0">
           <h2 className="truncate font-medium text-base">{repo.repo}</h2>
           <p className="text-muted-foreground">{repo.review ? (open === 1 ? "Reviewing. 1 open pull request." : `Reviewing. ${open} open pull requests.`) : "Not reviewed."}</p>
+          {refused.review ? <p className="pt-1 text-destructive">{refused.review}</p> : null}
         </div>
-        <Control checked={repo.review} canConfigure={canConfigure} label={`Review ${repo.repo}`} onChange={onReview} />
+        <Control checked={repo.review} canConfigure={canConfigure} pending={pending.review} label={`Review ${repo.repo}`} onChange={onReview} />
       </header>
       {repo.review ? (
         <section>
@@ -58,10 +90,15 @@ export function RepoDetail({ repo, view, posting, onReview, onPost }: { repo: Re
           {posting ? (
             <Row
               title="Post the review"
-              description={repo.post ? "One comment, rewritten on each push." : "Off. Reviews stay in RunnerBox."}
-              control={<Control checked={repo.post === true} canConfigure={canConfigure} label={`Post reviews on ${repo.repo}`} onChange={onPost} />}
+              description={
+                repo.post
+                  ? `One comment, posted ${postedUnder(account, relay)}, ending with “Posted by RunnerBox”. The next review rewrites it.`
+                  : `Off. Reviews stay in RunnerBox. On, each is posted ${postedUnder(account, relay)}, ending with “Posted by RunnerBox”.`
+              }
+              control={<Control checked={repo.post === true} canConfigure={canConfigure} pending={pending.post} label={`Post reviews on ${repo.repo}`} onChange={onPost} />}
             />
           ) : null}
+          {posting && refused.post ? <p className="text-destructive">{refused.post}</p> : null}
           {rules ? (
             <Row
               title="Line comments and status check"
