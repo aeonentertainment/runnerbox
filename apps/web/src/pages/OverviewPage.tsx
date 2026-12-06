@@ -5,6 +5,7 @@ import { OverviewInbox } from "../components/overview/OverviewInbox.tsx";
 import { OverviewTotals } from "../components/overview/OverviewTotals.tsx";
 import { PullsNow } from "../components/overview/PullsNow.tsx";
 import { RANGE_WORDS } from "../components/rangeWords.ts";
+import { ReviewOffLine } from "../components/overview/ReviewOffLine.tsx";
 import { ReviewsEachDay } from "../components/overview/ReviewsEachDay.tsx";
 import { RepoFilter } from "../components/overview/RepoFilter.tsx";
 import { ReviewTime } from "../components/overview/ReviewTime.tsx";
@@ -48,6 +49,7 @@ export function OverviewPage() {
             {old.length > 0 ? <span>{old.join(", ")}: too old for daily totals. Update from Settings, under About.</span> : null}
           </div>
         ) : null}
+        <ReviewOffLine />
         <OverviewInbox rows={inbox.rows} machines={inbox.machines} />
         <OverviewTotals current={addTotals(current)} compared={comparedPeriods(all, length)} before={words.before} />
         <div className="grid gap-x-12 gap-y-11 @3xl:grid-cols-2">

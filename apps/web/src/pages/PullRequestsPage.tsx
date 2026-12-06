@@ -14,10 +14,10 @@ import type { RootSearch } from "../lib/search.ts";
 import { cn } from "../lib/utils.ts";
 import { loginsAtom } from "../state/github.ts";
 
-// Why there's nothing to list on any machine, and the settings page that fixes it.
+// Why there's nothing to list on any machine, and the page that fixes it.
 function nothingToShow(views: ReadonlyArray<ReviewsView>) {
-  if (views.every((view) => view.app === null)) return { why: "Sign the server in to GitHub to see pull requests here.", fix: "/settings/github" } as const;
-  if (!views.some((view) => view.repos.some((repo) => repo.review))) return { why: "No repository has reviews turned on.", fix: "/settings/reviews" } as const;
+  if (views.every((view) => view.app === null)) return { why: "Sign the server in to GitHub to see pull requests here.", fix: "/settings/github", action: "Open Settings" } as const;
+  if (!views.some((view) => view.repos.some((repo) => repo.review))) return { why: "No repository has reviews turned on.", fix: "/repos", action: "Pick repositories" } as const;
   return null;
 }
 
@@ -64,7 +64,7 @@ export function PullRequestsPage() {
             {blocked.why}{" "}
             {views.some((view) => view.canConfigure) ? (
               <Link to={blocked.fix} search={(previous: RootSearch) => previous} className="text-foreground underline-offset-4 hover:underline">
-                Open Settings
+                {blocked.action}
               </Link>
             ) : null}
           </p>
