@@ -37,7 +37,8 @@ test("rules fire for what finished since the last check, a streak once when it r
   const next = run(26, "failure");
   const third = firedAlerts({ rules: [rule("fails_in_a_row", { threshold: 2 })], runs: [...runs, next], reviews: [], isNew: (key) => key === `run:owner/name:${next.jobId}`, now: Date.parse(at(27)) });
   assert.deepEqual(third, []);
-  // A later review that only carries the P1 an earlier one found doesn't fire again.
+  // A later review that only carries the P1 an earlier one found, or reports it again, doesn't fire again.
   const carried: Review = { ...review, id: "r2", findings: review.findings.map((finding) => ({ ...finding, commit: review.headSha })) };
-  assert.deepEqual(firedAlerts({ rules: [rule("review_p1")], runs: [], reviews: [carried], isNew: () => true, now: Date.parse(at(28)) }), []);
+  const again: Review = { ...review, id: "r3", findings: review.findings.map((finding) => ({ ...finding, title: "y", first: { priority: finding.priority, path: finding.path, title: finding.title } })) };
+  assert.deepEqual(firedAlerts({ rules: [rule("review_p1")], runs: [], reviews: [carried, again], isNew: () => true, now: Date.parse(at(28)) }), []);
 });
