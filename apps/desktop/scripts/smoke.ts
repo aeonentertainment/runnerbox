@@ -83,6 +83,8 @@ try {
     const answer = await send("Runtime.evaluate", { expression: `document.getElementById("root")?.childElementCount ?? 0`, returnByValue: true });
     children = Number(answer?.result?.value ?? 0);
   }
+  // An effect or a lazy chunk can still throw just after the first render, so listen a little longer.
+  if (children > 0 && thrown.length === 0) await sleep(2000);
   close();
   if (thrown.length > 0) throw new Error(`The page threw: ${thrown.join("\n")}`);
   if (children === 0) throw new Error("The page rendered nothing in 30 seconds.");
