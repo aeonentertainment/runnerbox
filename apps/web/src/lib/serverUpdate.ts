@@ -12,6 +12,23 @@ export const releaseRepository = (value: string | undefined) => (value && REPOSI
 export const serverIsBehind = (appVersion: string, serverVersion: string) =>
   semver.valid(appVersion) !== null && appVersion !== "0.0.0" && semver.valid(serverVersion) !== null && semver.lt(serverVersion, appVersion);
 
+const releaseUrl = (repository: string, appVersion: string) => {
+  if (!semver.valid(appVersion)) throw new Error(`${appVersion} isn't a version.`);
+  if (releaseRepository(repository) === null) throw new Error(`${repository} isn't owner/name.`);
+  return `https://github.com/${repository}/releases/download/v${appVersion}`;
+};
+
+// Checks runnerbox.js against the .sha256 beside it. sha256sum is coreutils on Linux; a Mac too
+// old to ship one has shasum, which reads the same file.
+export const CHECK_COMMAND = "sha256sum -c runnerbox.js.sha256 || shasum -a 256 -c runnerbox.js.sha256";
+
+// What gets this app's own release of runnerbox.js onto a machine and checks it, as the README's
+// Install section says. The check is grouped, so a failed download never reaches the fallback.
+export const installCommand = (repository: string, appVersion: string) => {
+  const release = releaseUrl(repository, appVersion);
+  return `curl -fsSL -O ${release}/runnerbox.js -O ${release}/runnerbox.js.sha256 && { ${CHECK_COMMAND}; }`;
+};
+
 // What updates a server to this app's own release, from the repository this app was released
 // from, as deploy/runnerbox-serve.service installs it.
 // It downloads into a temporary directory and checks the sha256 there, so a bad download never
@@ -19,9 +36,7 @@ export const serverIsBehind = (appVersion: string, serverVersion: string) =>
 // the supervisor keeps it, and the swap is a rename. Its own shell, so `set -e` doesn't stay on in
 // the owner's.
 export function serverUpdateCommand(repository: string, appVersion: string) {
-  if (!semver.valid(appVersion)) throw new Error(`${appVersion} isn't a version.`);
-  if (releaseRepository(repository) === null) throw new Error(`${repository} isn't owner/name.`);
-  const release = `https://github.com/${repository}/releases/download/v${appVersion}`;
+  const release = releaseUrl(repository, appVersion);
   return [
     "bash -c 'set -euo pipefail",
     'tmp="$(mktemp -d)"',

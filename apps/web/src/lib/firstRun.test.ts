@@ -1,0 +1,40 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { ClientPlatform } from "@runnerbox/client-runtime";
+import { choosePlatform } from "../platform/choosePlatform.ts";
+import { firstRun } from "./firstRun.ts";
+
+const serve = (body: string, status = 200) => async () => new Response(body, { status, headers: { "content-type": "application/json" } });
+
+test("with no relay, the first run offers the steps and pairing and nothing about an account", async () => {
+  assert.deepEqual(firstRun(await choosePlatform(undefined, serve("not found", 404), true)), { setup: "commands", ssh: false, connect: "none" });
+});
+
+test("a hosted deploy skips the setup steps and has no SSH, and offers no Connect sign-in it can't do", async () => {
+  assert.deepEqual(firstRun(await choosePlatform(undefined, serve("{}"), false)), { setup: "note", ssh: false, connect: "none" });
+  assert.deepEqual(firstRun(await choosePlatform(undefined, serve(JSON.stringify({ relayUrl: "https://relay.example.com" })), false)), {
+    setup: "note",
+    ssh: false,
+    connect: "once-signed-in",
+  });
+});
+
+test("the desktop app offers SSH, and a Connect sign-in", async () => {
+  const connect: NonNullable<ClientPlatform["connect"]> = {
+    status: async () => ({ relayUrl: null, signedIn: false }),
+    signIn: async () => {},
+    signOut: async () => {},
+    environments: async () => ({ environments: [], organizationsUnavailable: false }),
+    owners: async () => ({ userId: "user_example", owners: [] }),
+    requestCredential: async () => assert.fail("not asked"),
+    createProofKey: async () => assert.fail("not asked"),
+    prove: async () => assert.fail("not asked"),
+  };
+  const ssh: NonNullable<ClientPlatform["ssh"]> = {
+    openTunnel: async () => assert.fail("not asked"),
+    closeTunnel: async () => assert.fail("not asked"),
+    fetchPairingCode: async () => assert.fail("not asked"),
+  };
+  const bridge: ClientPlatform = { catalog: { list: async () => [], save: async () => {}, remove: async () => {} }, ssh, connect };
+  assert.deepEqual(firstRun(await choosePlatform(bridge, () => assert.fail("config.json was fetched"), false)), { setup: "commands", ssh: true, connect: "sign-in" });
+});
