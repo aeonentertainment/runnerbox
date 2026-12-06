@@ -41,3 +41,17 @@ test("a finding is counted once, where it was first reported, and addressed once
   ]);
   assert.deepEqual(insights.repos, [{ repo: "owner/name", reviews: 6, findings: 4 }]);
 });
+
+test("a finding the owner dismissed isn't addressed, and back open once its rule goes it's still counted once", () => {
+  const open = finding("Retries forever", 7);
+  const insights = reviewInsights(
+    [
+      review("a1", 1, "2026-11-20T10:00:00Z", [open]),
+      { ...review("a2", 1, "2026-11-21T10:00:00Z", []), dismissed: [open] },
+      review("a3", 1, "2026-11-22T10:00:00Z", [open]),
+    ],
+    Date.parse("2026-11-23T00:00:00Z"),
+    7,
+  );
+  assert.deepEqual(insights.findings.map(({ title, addressed }) => [title, addressed]), [["Retries forever", false]]);
+});

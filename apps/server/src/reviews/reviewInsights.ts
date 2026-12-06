@@ -9,9 +9,13 @@ const dateOf = (time: string | number) => new Date(time).toISOString().slice(0, 
 // to run, and a push moves lines.
 const NEAR_LINES = 5;
 const same = (a: ReviewFinding, b: ReviewFinding) => a.path === b.path && (a.title === b.title || Math.abs(a.startLine - b.startLine) <= NEAR_LINES);
+// A finding the owner dismissed is still there, not addressed, so one whose rule goes and comes back
+// open isn't counted a second time.
+const holds = (review: Review | undefined, finding: ReviewFinding) => review !== undefined && [...review.findings, ...(review.dismissed ?? [])].some((each) => same(finding, each));
 
 // What finished reviews found in the last `days`, with each finding counted in the review that
-// first reported it, and addressed once a later review of the pull request no longer does.
+// first reported it, and addressed once a later review of the pull request no longer holds it,
+// open or dismissed.
 export function reviewInsights(all: ReadonlyArray<Review>, now: number, days: number): ReviewInsights {
   const since = now - days * DAY_MS;
   const done = all.filter((review) => review.state === "done").toSorted((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
@@ -24,9 +28,9 @@ export function reviewInsights(all: ReadonlyArray<Review>, now: number, days: nu
     reviews.forEach((review, index) => {
       const before = reviews[index - 1];
       for (const finding of review.findings) {
-        if (before?.findings.some((earlier) => same(finding, earlier))) continue;
+        if (holds(before, finding)) continue;
         let last = index;
-        while (reviews[last + 1]?.findings.some((later) => same(finding, later))) last += 1;
+        while (holds(reviews[last + 1], finding)) last += 1;
         findings.push({
           priority: finding.priority,
           title: finding.title,

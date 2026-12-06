@@ -34,7 +34,7 @@ import { readBrief, unreadBrief } from "./reviewBrief.ts";
 import { reviewableDiff } from "./reviewableDiff.ts";
 import { findingComment, reviewComment } from "./reviewComment.ts";
 import { anchorOf, commentableLines } from "./diffLines.ts";
-import { earlierOpen, findingKey, openFindings, scoreWith } from "./openFindings.ts";
+import { dismissedOn, earlierOpen, findingKey, openFindings, scoreWith } from "./openFindings.ts";
 import { matchesAny } from "./pathPatterns.ts";
 import { type CommitStatus, DIDNT_FINISH, QUEUED, REVIEWING, settledStatus, tooLarge } from "./pullStatus.ts";
 import { reviewPrompt, reviewSystemPrompt } from "./reviewPrompt.ts";
@@ -374,7 +374,7 @@ const make = Effect.gen(function* () {
   // The pull request's open findings before `review`: those of its newest earlier review that
   // finished, which carried every finding still open then, less the ones `rules` dismiss.
   const openBefore = (review: Review, rules: ReadonlyArray<MemoryRule>) =>
-    store.list(review.repo, review.number).pipe(Effect.map((kept) => earlierOpen(kept.find((each) => each.id !== review.id && each.state === "done"), rules, MAX_EARLIER)));
+    store.list(review.repo, review.number).pipe(Effect.map((kept) => earlierOpen(kept.find((each) => each.id !== review.id && each.state === "done"), dismissedOn(review.number, rules), MAX_EARLIER)));
 
   const work = (run: Run, pull: PullToReview, account: TurnAccount, rules: ReviewRules) =>
     Effect.gen(function* () {
@@ -440,13 +440,12 @@ const make = Effect.gen(function* () {
       if (submitted === null) return yield* Exit.isFailure(turn) ? Effect.failCause(turn.cause) : new ReviewFailed({ why: "The reviewer ended without handing in a review." });
       // The prompt already asks for P1s only; a P2 the reviewer reports anyway is still left out.
       const asked = rules.strictness === "high" ? submitted.findings.filter((finding) => finding.priority === "P1") : submitted.findings;
-      const { findings, fixed, unchecked } = openFindings(earlier, yield* Effect.forEach(asked, (finding) => excerpt(reading, finding)), submitted.fixed ?? []);
-      const { dismissed } = earlier;
+      const { findings, fixed, dismissed, unchecked, dropped } = openFindings(earlier, yield* Effect.forEach(asked, (finding) => excerpt(reading, finding)), submitted.fixed ?? []);
       // A score held below the reviewer's means its verdict didn't count the findings it carried,
       // so the verdict, which could read "safe to merge" beside "Fix 1 before merging", is left out.
       const score = scoreWith(submitted.score, findings);
       const verdict = score < submitted.score ? null : submitted.verdict;
-      yield* keep(run, { state: "done", finishedAt: yield* nowIso, costUsd, filesRead: reading.opened.size, score, impact: submitted.impact, reach: submitted.reach, verdict, findings, ...(fixed.length > 0 ? { fixed } : {}), ...(dismissed.length > 0 ? { dismissed } : {}), ...(unchecked > 0 ? { unchecked } : {}), ...(submitted.summary ? { summary: submitted.summary } : {}), ...(submitted.flow && submitted.flow.length > 0 ? { flow: submitted.flow } : {}) });
+      yield* keep(run, { state: "done", finishedAt: yield* nowIso, costUsd, filesRead: reading.opened.size, score, impact: submitted.impact, reach: submitted.reach, verdict, findings, ...(fixed.length > 0 ? { fixed } : {}), ...(dismissed.length > 0 ? { dismissed } : {}), ...(unchecked > 0 ? { unchecked } : {}), ...(dropped > 0 ? { dropped } : {}), ...(submitted.summary ? { summary: submitted.summary } : {}), ...(submitted.flow && submitted.flow.length > 0 ? { flow: submitted.flow } : {}) });
       // After the review is kept as done, so a comment that can't be posted doesn't cost the review.
       // Uninterruptible, so a stop or the time limit can't land between GitHub taking the comment
       // and its ID being kept, which would leave a second comment for the next review to make.
