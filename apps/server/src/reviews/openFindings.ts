@@ -51,7 +51,8 @@ type Earlier = ReturnType<typeof earlierOpen>;
 // rest are carried unchecked. One it found again is the same finding, kept once, as it reads now,
 // under its first key in `first`, and open whatever `named` says: the one it names in `earlier`
 // when that's in the same file, else one that reads now exactly as it does. Each is taken once.
-// One it found that the owner
+// One raised to P1 from a P2 takes its earlier one's place but no `first`, so it's new to the alert
+// and the lines: a P1 with `first` was always first reported as a P1. One it found that the owner
 // dismissed is dismissed, so a dismissal doesn't rest on the reviewer leaving it out. Past
 // `MAX_OPEN`, the lowest priority and oldest are dropped and counted.
 export function openFindings(earlier: Earlier, found: ReadonlyArray<ReviewFinding & { readonly earlier?: string }>, named: ReadonlyArray<string>) {
@@ -65,7 +66,8 @@ export function openFindings(earlier: Earlier, found: ReadonlyArray<ReviewFindin
     const same = [byId?.path === finding.path ? byId : undefined, reading.get(wordsOf(finding))].find((each) => each !== undefined && !taken.has(each));
     if (same === undefined) return [finding];
     taken.add(same);
-    return [{ ...finding, first: firstOf(same) }];
+    const first = firstOf(same);
+    return [finding.priority === "P1" && first.priority !== "P1" ? finding : { ...finding, first }];
   });
   const gone = new Set(earlier.shown.filter((_, index) => named.includes(earlierId(index))));
   const again = new Set(reported.map(findingKey));
