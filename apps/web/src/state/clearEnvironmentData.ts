@@ -1,5 +1,5 @@
 import { useComposerDraftStore } from "../composerDraftStore.ts";
-import { appAtomRegistry } from "../rpc/atomRegistry.ts";
+import { resetAtoms } from "../rpc/atomRegistry.ts";
 import { usePreferences } from "./preferences.ts";
 import { useServerUpdates } from "./serverUpdates.ts";
 import { useUpdateEverything } from "./updateEverything.ts";
@@ -12,5 +12,5 @@ export function clearEnvironmentData() {
   useComposerDraftStore.setState({ drafts: {}, waiting: {} });
   useServerUpdates.setState({ runs: {} });
   useUpdateEverything.setState({ run: null });
-  appAtomRegistry.reset();
+  resetAtoms();
 }

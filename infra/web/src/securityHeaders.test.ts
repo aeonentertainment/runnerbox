@@ -17,24 +17,26 @@ const rulesOf = (inputs: HostInputs) =>
     return [path, new Map(lines.map((line) => [line.slice(2, line.indexOf(":")), line.slice(line.indexOf(":") + 2)]))];
   }));
 
-test("the page reaches any HTTPS or WSS host and this machine's loopback, runs only its own scripts and, with a relay, Clerk's bot check, starts no worker, and can't be framed", () => {
+test("the page reaches any HTTPS or WSS host and this machine's loopback, runs only its own scripts and, with a relay, Clerk's bot check and timer worker, and can't be framed", () => {
   const directives = directivesOf(withRelay);
   assert.deepEqual(directives.get("connect-src"), ["'self'", "https:", "wss:", "http://127.0.0.1:*", "ws://127.0.0.1:*", "http://localhost:*", "ws://localhost:*"]);
   assert.deepEqual(directives.get("script-src"), ["'self'", "https://challenges.cloudflare.com"]);
   assert.deepEqual(directives.get("frame-src"), ["https://challenges.cloudflare.com"]);
-  assert.deepEqual(directives.get("worker-src"), ["'none'"]);
+  assert.deepEqual(directives.get("img-src"), ["'self'", "data:", "blob:", "https://img.clerk.com"]);
+  assert.deepEqual(directives.get("worker-src"), ["blob:"]);
   assert.deepEqual(directives.get("default-src"), ["'self'"]);
   assert.deepEqual(directives.get("frame-ancestors"), ["'none'"]);
   assert.deepEqual(directives.get("object-src"), ["'none'"]);
   assert.deepEqual(directives.get("base-uri"), ["'none'"]);
 });
 
-test("with no relay, nothing of Clerk's is let in: no Turnstile script or frame, no Clerk images, and no popups kept in touch", () => {
+test("with no relay, nothing of Clerk's is let in: no Turnstile script or frame, no Clerk images, no worker, and no popups kept in touch", () => {
   const directives = directivesOf(pairingOnly);
   assert.deepEqual(directives.get("connect-src"), directivesOf(withRelay).get("connect-src"));
   assert.deepEqual(directives.get("script-src"), ["'self'"]);
   assert.deepEqual(directives.get("frame-src"), ["'none'"]);
   assert.deepEqual(directives.get("img-src"), ["'self'", "data:", "blob:"]);
+  assert.deepEqual(directives.get("worker-src"), ["'none'"]);
   assert.equal(rulesOf(pairingOnly).get("/*")?.get("Cross-Origin-Opener-Policy"), "same-origin");
   assert.equal(rulesOf(withRelay).get("/*")?.get("Cross-Origin-Opener-Policy"), "same-origin-allow-popups");
 });

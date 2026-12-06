@@ -6,7 +6,8 @@ import { decodeHostedConfig } from "./hostedConfig.ts";
 import { hostedSession } from "./hostedSession.ts";
 import { memoryCatalog } from "./memoryCatalog.ts";
 
-export type PlatformChoice = { readonly kind: "desktop" | "hosted" | "dev" | "refused"; readonly platform: ClientPlatform };
+// `relayUrl` is the relay a hosted deploy's `config.json` names, which the page signs in to.
+export type PlatformChoice = { readonly kind: "desktop" | "hosted" | "dev" | "refused"; readonly platform: ClientPlatform; readonly relayUrl?: string };
 
 // The desktop bridge when there is one. Otherwise `config.json` beside the bundle decides: a valid
 // one makes this the hosted app, with Connect when it names a relay, and no such file on the Vite
@@ -21,6 +22,10 @@ export async function choosePlatform(bridge: ClientPlatform | undefined, fetchCo
   const config = decodeHostedConfig(await response.json().catch(() => null));
   return Option.match(config, {
     onNone: () => refused,
-    onSome: ({ relayUrl }) => ({ kind: "hosted", platform: createHostedPlatform({ relayUrl, session: hostedSession, indexedDb: globalThis.indexedDB, openTabs: () => new BroadcastChannel("runnerbox-pairings") }) }),
+    onSome: ({ relayUrl }) => ({
+      kind: "hosted",
+      platform: createHostedPlatform({ relayUrl, session: hostedSession, indexedDb: globalThis.indexedDB, openTabs: () => new BroadcastChannel("runnerbox-pairings") }),
+      ...(relayUrl === undefined ? {} : { relayUrl }),
+    }),
   });
 }

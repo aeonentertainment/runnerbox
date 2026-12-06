@@ -32,7 +32,8 @@ test("an unknown flag is named in one line with the usage, not a stack", () => {
 
 test("a site prepared with no relay says it pairs by address only, and one with a relay doesn't", () => {
   const artifact = join(work, "runnerbox-web.tar.gz");
-  const archive = ustar([{ name: "./", type: "5" }, { name: "./index.html", data: "<!doctype html>" }]);
+  const page = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'self'" />`;
+  const archive = ustar([{ name: "./", type: "5" }, { name: "./index.html", data: page }]);
   writeFileSync(artifact, archive);
   writeFileSync(`${artifact}.sha256`, `${createHash("sha256").update(archive).digest("hex")}  runnerbox-web.tar.gz\n`);
   const pairingOnly = prepare("--artifact", artifact, "--unsigned-local-build", "--out", join(work, "pairing-only"));

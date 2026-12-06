@@ -12,6 +12,9 @@ ignoredBuiltDependencies:
   # Windows installer tooling pulled in by electron-builder; no Windows target is built.
   - electron-winstaller
   - esbuild
+  # clerk-js's dependencies, whose install scripts only print a banner.
+  - browser-tabs-lock
+  - core-js
 # @effect/platform-node 4.1.2 accepts any 4.x of this, and newer ones need a newer effect.
 overrides:
   "@effect/platform-node-shared": 4.1.2
