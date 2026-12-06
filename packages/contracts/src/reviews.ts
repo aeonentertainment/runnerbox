@@ -71,6 +71,9 @@ export const ReviewFinding = Schema.Struct({
   ruleFile: Schema.optionalKey(Schema.String),
   // The lines it points at, as they are at the reviewed commit. Empty when they couldn't be read.
   code: Schema.Array(Schema.Struct({ line: Schema.Int, text: Schema.String })),
+  // The commit an earlier review found it on, when this review carried it open without reporting it
+  // again: its lines and code are that commit's. Left out for a finding the review reported itself.
+  commit: Schema.optionalKey(Schema.String),
 });
 export type ReviewFinding = typeof ReviewFinding.Type;
 
@@ -115,6 +118,11 @@ export const Review = Schema.Struct({
   findings: Schema.Array(ReviewFinding),
   // Earlier reviews' open findings that this one found fixed, or no longer holding. Left out when none.
   fixed: Schema.optionalKey(Schema.Array(ReviewFinding)),
+  // Earlier reviews' open findings the owner said weren't a problem, which this one stopped carrying.
+  dismissed: Schema.optionalKey(Schema.Array(ReviewFinding)),
+  // How many earlier open findings it left out past the most a reviewer is given, lowest priority
+  // and oldest first. Left out when none.
+  uncounted: Schema.optionalKey(Schema.Int),
   // What the change does, in a few sentences, and how it flows, when the reviewer said. A review
   // from before these, or one whose change has no flow worth drawing, leaves them out.
   summary: Schema.optionalKey(Schema.String),

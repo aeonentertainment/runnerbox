@@ -1,4 +1,5 @@
 import type { Review, ReviewFinding, ReviewFlowStep } from "@runnerbox/contracts";
+import { MAX_EARLIER } from "../mcp/reviewTool.ts";
 
 // The comment a finished review leaves on its pull request, as Markdown. It's posted under the
 // owner's own name, so nothing the reviewer wrote may act there: its words are data from a model
@@ -78,8 +79,8 @@ const isLine = (line: number) => Number.isSafeInteger(line) && line >= 1 && line
 const range = (finding: ReviewFinding, join: string, prefix = "") =>
   isLine(finding.startLine) ? `${prefix}${finding.startLine}${isLine(finding.endLine) && finding.endLine > finding.startLine ? `${join}${prefix}${finding.endLine}` : ""}` : "";
 
-// The reviewed lines on GitHub, at the commit that was reviewed, so the link stays right after
-// later pushes. The path is the reviewer's word, so it becomes a link only when it names a file
+// The reviewed lines on GitHub, at the commit they were found on, so the link stays right after
+// later pushes: the review's own, or an earlier review's for a finding it carried. The path is the reviewer's word, so it becomes a link only when it names a file
 // plainly, each part of it percent-encoded so nothing in it can end the link or leave the commit.
 const linesUrl = (site: string, review: Review, finding: ReviewFinding) => {
   // A path with half of a character pair in it can't be encoded at all.
@@ -88,7 +89,7 @@ const linesUrl = (site: string, review: Review, finding: ReviewFinding) => {
   if (parts.some((part) => part === "" || part === "." || part === ".." || /[\u0000-\u001f\u007f]/.test(part))) return null;
   const path = parts.map((part) => encodeURIComponent(part).replace(/[!'()*~]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`)).join("/");
   const fragment = range(finding, "-", "L");
-  return `${site}/${review.repo}/blob/${review.headSha}/${path}${fragment ? `#${fragment}` : ""}`;
+  return `${site}/${review.repo}/blob/${finding.commit ?? review.headSha}/${path}${fragment ? `#${fragment}` : ""}`;
 };
 
 // A part or a message in the diagram, kept to letters, digits, spaces and a little punctuation, so
@@ -115,7 +116,7 @@ const headline = (review: Review) => {
   const p2 = review.findings.length - p1;
   if (p1 > 0) return `Fix ${p1} before merging`;
   if (p2 > 0) return p2 === 1 ? "1 thing to consider" : `${p2} things to consider`;
-  return review.fixed !== undefined && review.fixed.length > 0 ? "No problems left" : "No problems found";
+  return (review.fixed?.length ?? 0) + (review.dismissed?.length ?? 0) > 0 ? "No problems left" : "No problems found";
 };
 
 // A rule finding is labelled as one beside its priority, so it reads apart from a bug's.
@@ -137,9 +138,12 @@ const rulesNote = (review: Review) => {
   return [asText(note.length > MAX_NOTE_CHARS ? `${note.slice(0, MAX_NOTE_CHARS)}…` : note), ""];
 };
 
-// The earlier findings this review found no longer hold, which may still sit on their lines.
-const fixedList = (review: Review) =>
-  review.fixed === undefined || review.fixed.length === 0 ? [] : ["#### No longer holding", "", ...review.fixed.map((finding) => `- **${finding.priority}** ${asText(finding.title)}`), ""];
+// Earlier findings this review closed, which may still sit on their lines: the ones it found no
+// longer hold, and the ones the owner said weren't a problem.
+const closedList = (heading: string, findings: ReadonlyArray<ReviewFinding> = []) =>
+  findings.length === 0 ? [] : [`#### ${heading}`, "", ...findings.map((finding) => `- **${finding.priority}** ${asText(finding.title)}`), ""];
+const uncountedLine = (review: Review) =>
+  review.uncounted === undefined ? [] : [`${review.uncounted} more open ${review.uncounted === 1 ? "finding" : "findings"} from earlier reviews ${review.uncounted === 1 ? "isn't" : "aren't"} counted here: a review takes at most ${MAX_EARLIER}, the highest priority and newest first.`, ""];
 
 // `withCode` leaves the excerpt out, for a finding that wouldn't fit with it.
 const detail = (site: string, review: Review, finding: ReviewFinding, withCode: boolean) => {
@@ -179,7 +183,9 @@ export function reviewComment(review: Review, site = "https://github.com") {
     ...(review.flow && review.flow.length > 0 ? ["#### How it flows", "", flowDiagram(review.flow), ""] : []),
     ...(review.reach === null ? [] : [asText(review.reach), ""]),
     ...(review.verdict === null ? [] : [asText(review.verdict), ""]),
-    ...fixedList(review),
+    ...closedList("No longer holding", review.fixed),
+    ...closedList("Dismissed by the owner", review.dismissed),
+    ...uncountedLine(review),
     ...rulesNote(review),
   ];
   const foot = ["", `<sub>Reviewed commit <code>${review.headSha.slice(0, 7)}</code>. ${FOOTER}.</sub>`];

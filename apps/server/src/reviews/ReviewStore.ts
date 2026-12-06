@@ -18,8 +18,14 @@ import { repoDirectory } from "./repoDirectory.ts";
 
 const PullFile = Schema.Struct({ v: Schema.Literal(1), reviews: Schema.Array(Review) });
 const decodeFile = Schema.decodeUnknownEffect(Schema.fromJsonString(PullFile));
-// Older reviews of a pull request are dropped past this many.
+// Older reviews of a pull request are dropped past this many, all but its newest finished one,
+// which holds the findings still open on it, so reviews that fail or stop can't push them out.
 const KEPT_PER_PULL = 20;
+const pruned = (reviews: ReadonlyArray<Review>) => {
+  const newest = reviews.slice(0, KEPT_PER_PULL);
+  const finished = reviews.find((review) => review.state === "done");
+  return finished === undefined || newest.includes(finished) ? newest : [...newest.slice(0, KEPT_PER_PULL - 1), finished];
+};
 
 export class ReviewStore extends Context.Service<
   ReviewStore,
@@ -91,7 +97,7 @@ const make = Effect.gen(function* () {
     lock.withPermits(1)(
       Effect.gen(function* () {
         const others = (yield* read(review.repo, review.number)).filter((each) => each.id !== review.id);
-        const reviews = [review, ...others].toSorted((a, b) => b.startedAt.localeCompare(a.startedAt)).slice(0, KEPT_PER_PULL);
+        const reviews = pruned([review, ...others].toSorted((a, b) => b.startedAt.localeCompare(a.startedAt)));
         const dir = yield* dirOf(review.repo);
         yield* fs.makeDirectory(dir, { recursive: true, mode: 0o700 }).pipe(
           Effect.andThen(writeFileAtomic(fs, join(dir, `${review.number}.json`), `${JSON.stringify({ v: 1, reviews })}\n`)),

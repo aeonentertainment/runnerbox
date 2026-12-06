@@ -14,6 +14,8 @@ const path = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(400))
 const glob = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)).annotate({ description: "Only paths matching this, such as `src/**/*.ts`. `**` crosses directories." });
 const line = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 10_000_000 }));
 const sentence = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(400));
+// The most earlier findings a reviewer is given, so it can name every one of them in `fixed`.
+export const MAX_EARLIER = 100;
 
 export const SubmittedFinding = Schema.Struct({
   priority: ReviewPriority,
@@ -37,7 +39,7 @@ export const SubmittedReview = Schema.Struct({
   flow: Schema.optionalKey(Schema.Array(SubmittedFlowStep).check(Schema.isMaxLength(8))),
   findings: Schema.Array(SubmittedFinding).check(Schema.isMaxLength(20)),
   // The ids of the earlier findings the message gave that no longer hold at the head commit.
-  fixed: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMaxLength(10))).check(Schema.isMaxLength(100))),
+  fixed: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMaxLength(10))).check(Schema.isMaxLength(MAX_EARLIER))),
 });
 export type SubmittedReview = typeof SubmittedReview.Type;
 
