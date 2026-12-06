@@ -77,9 +77,20 @@ export const ReviewFinding = Schema.Struct({
 });
 export type ReviewFinding = typeof ReviewFinding.Type;
 
+// The longest rule the owner can keep (MemoryRuleText).
+const MAX_RULE_TEXT = 500;
+
 // The rule "Not a problem" drafts for a finding. Kept word for word from that finding's pull
 // request, it dismisses the finding there, which the server matches against this same sentence.
-export const notAProblemRule = (finding: Pick<ReviewFinding, "path" | "title">) => `"${finding.title}" in ${finding.path} isn't a problem; don't report it.`;
+// It names the priority, so a rule drafted on a P2 never dismisses a P1 of the same title and path.
+// A title past 80 characters, and then a path too long for the rest to fit in a rule, are cut,
+// keeping the path's end, so the sentence always fits and both sides cut it the same way.
+export const notAProblemRule = (finding: Pick<ReviewFinding, "priority" | "path" | "title">) => {
+  const sentence = (title: string, path: string) => `"${title}" (${finding.priority}) in ${path} isn't a problem; don't report it.`;
+  const title = finding.title.length > 80 ? `${finding.title.slice(0, 79)}…` : finding.title;
+  const room = MAX_RULE_TEXT - sentence(title, "").length;
+  return sentence(title, finding.path.length > room ? `…${finding.path.slice(-(room - 1))}` : finding.path);
+};
 
 // One step of how a change flows, from one part of the system to another, as the reviewer read it.
 export const ReviewFlowStep = Schema.Struct({ from: Schema.String, to: Schema.String, says: Schema.String });
@@ -128,6 +139,9 @@ export const Review = Schema.Struct({
   // How many of its open findings from earlier reviews the reviewer wasn't given to check, past the
   // most it's given, lowest priority and oldest first. They're still in `findings`. Left out when none.
   unchecked: Schema.optionalKey(Schema.Int),
+  // How many open findings from earlier reviews it dropped, past the most a review keeps, lowest
+  // priority and oldest first. They're no longer in `findings` or counted. Left out when none.
+  dropped: Schema.optionalKey(Schema.Int),
   // What the change does, in a few sentences, and how it flows, when the reviewer said. A review
   // from before these, or one whose change has no flow worth drawing, leaves them out.
   summary: Schema.optionalKey(Schema.String),
@@ -269,7 +283,7 @@ export type ReviewInsights = typeof ReviewInsights.Type;
 
 // What the reviewer of a repository always keeps in mind: rules the owner wrote, or kept from a
 // finding they said wasn't a problem. They're the owner's words, told to every review of it.
-export const MemoryRuleText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500));
+export const MemoryRuleText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_RULE_TEXT));
 // The pull request a rule was kept from, by "Not a problem" on one of its findings.
 export const MemoryRuleFrom = Schema.Struct({ number: PullNumber });
 export type MemoryRuleFrom = typeof MemoryRuleFrom.Type;

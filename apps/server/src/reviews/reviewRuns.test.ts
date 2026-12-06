@@ -16,6 +16,7 @@ import * as Stream from "effect/Stream";
 import { type FakeStep, makeFakeProvider } from "../testing/FakeProvider.ts";
 import { mcpSession } from "../testing/mcpClient.ts";
 import { TEST_APP, USER_TOKEN, writeGitHubSession } from "../testing/githubSession.ts";
+import { firedAlerts } from "../alerts/firedAlerts.ts";
 import { makeReviewFixture, REVIEW_SCRIPT } from "../testing/reviewFixture.ts";
 import { startStandInRelay } from "../testing/standInRelay.ts";
 import { startTestServer } from "../testing/testServer.ts";
@@ -499,7 +500,7 @@ test("a finding the owner said isn't a problem on its own pull request stops bei
   try {
     await posted();
     handIn({ findings: [] });
-    const text = notAProblemRule({ title: "A waiting job has no label", path: "src/queue.ts" });
+    const text = notAProblemRule({ priority: "P1", title: "A waiting job has no label", path: "src/queue.ts" });
     // The same words kept from another pull request are only told to the reviewer.
     await session(ALL_SCOPES, (client) => client["reviews.remember"]({ repo: "owner/name", text, from: { number: 8 } }));
     const elsewhere = await posted();
@@ -511,6 +512,14 @@ test("a finding the owner said isn't a problem on its own pull request stops bei
     assert.deepEqual([after.review.findings, after.review.dismissed?.map((finding) => finding.title), after.status?.state], [[], ["A waiting job has no label"], "success"]);
     assert.match(after.summary, /^### No problems left\n[\s\S]*#### Dismissed by the owner\n\n- \*\*P1\*\* A waiting job has no label\n/);
     assert.doesNotMatch(provider.inputs[2]?.prompt ?? "", /<earlier_findings/);
+
+    // Reported again in the same words, it stays dismissed: the check passes and no alert fires.
+    handIn({});
+    const again = await posted();
+    assert.deepEqual([again.review.findings, again.review.dismissed?.length, again.status?.state, again.summary.includes("Fix 1")], [[], 1, "success", false]);
+    const p1Alert = { id: "p1", kind: "review_p1", enabled: true, repo: null, branch: null, job: null, threshold: null } as const;
+    assert.deepEqual(firedAlerts({ rules: [p1Alert], runs: [], reviews: [again.review], isNew: () => true, now: Date.now() }), []);
+    handIn({ findings: [] });
 
     // Once the owner removes that rule, the finding is open again.
     const rule = Exit.isSuccess(memory) ? memory.value.flatMap((repo) => repo.rules).find((each) => each.from?.number === 7) : undefined;

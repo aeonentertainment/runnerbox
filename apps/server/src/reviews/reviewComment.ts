@@ -1,5 +1,6 @@
 import type { Review, ReviewFinding, ReviewFlowStep } from "@runnerbox/contracts";
 import { MAX_EARLIER } from "../mcp/reviewTool.ts";
+import { MAX_OPEN } from "./openFindings.ts";
 
 // The comment a finished review leaves on its pull request, as Markdown. It's posted under the
 // owner's own name, so nothing the reviewer wrote may act there: its words are data from a model
@@ -146,6 +147,10 @@ const closedList = (heading: string, findings: ReadonlyArray<ReviewFinding> = []
 const uncheckedLine = (review: Review) =>
   review.unchecked === undefined ? [] : [`${review.unchecked} of the open ${review.unchecked === 1 ? "finding" : "findings"} from earlier reviews ${review.unchecked === 1 ? "wasn't" : "weren't"} checked again: a review is given at most ${MAX_EARLIER}, the highest priority and newest first.`, ""];
 
+// Open findings past the most a review keeps are dropped from it, so they're in neither the headline nor the status.
+const droppedLine = (review: Review) =>
+  review.dropped === undefined ? [] : [`${review.dropped} more open ${review.dropped === 1 ? "finding" : "findings"} from earlier reviews ${review.dropped === 1 ? "was" : "were"} dropped and ${review.dropped === 1 ? "isn't" : "aren't"} counted here or in the status: a review keeps at most ${MAX_OPEN}, the highest priority and newest first.`, ""];
+
 // `withCode` leaves the excerpt out, for a finding that wouldn't fit with it.
 const detail = (site: string, review: Review, finding: ReviewFinding, withCode: boolean) => {
   const url = linesUrl(site, review, finding);
@@ -187,6 +192,7 @@ export function reviewComment(review: Review, site = "https://github.com") {
     ...closedList("No longer holding", review.fixed),
     ...closedList("Dismissed by the owner", review.dismissed),
     ...uncheckedLine(review),
+    ...droppedLine(review),
     ...rulesNote(review),
   ];
   const foot = ["", `<sub>Reviewed commit <code>${review.headSha.slice(0, 7)}</code>. ${FOOTER}.</sub>`];
