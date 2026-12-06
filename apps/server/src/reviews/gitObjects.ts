@@ -117,7 +117,7 @@ export type Named = { readonly entries: ReadonlyArray<{ readonly path: string; r
 // Every entry of `commit` whose own name is one of `names`, at any depth, each with whether it's a
 // plain file rather than a link or a submodule. git walks the tree and hands over only those, so a
 // large repository costs a walk, not a listing of every file; past `maxBytes` of them the rest is
-// cut, and `cut` says so. Each name is the server's own and is matched as written.
+// cut, and `cut` says so. Each name is the server's own, matched as a glob, so it holds no `*`, `?` or `[`.
 export async function entriesNamed(dir: string, commit: string, names: ReadonlyArray<string>, signal?: AbortSignal, maxBytes = MAX_NAMED_BYTES): Promise<GitResult<Named>> {
   if (!COMMIT_ID.test(commit)) return failed("That isn't a commit.");
   // As a diff from the empty tree, since `ls-tree` takes no patterns. Every entry reads as added.

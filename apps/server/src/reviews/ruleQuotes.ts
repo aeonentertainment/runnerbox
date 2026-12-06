@@ -16,6 +16,8 @@ const BREAK = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/;
 const FENCE = /^\s*(`{3,}|~{3,})/;
 const TABLE_ROW = /^\s*\|/;
 const LINK_DEFINITION = /^ {0,3}\[[^\]]+\]:\s/;
+const INDENTED = /^(?: {0,3}\t| {4})/;
+const HTML_BLOCK = /^ {0,3}<[a-z/!?]/i;
 
 // A rule as a reader sees it: one line, without its list marker, bold, backticks, link targets or
 // autolinks.
@@ -30,27 +32,39 @@ const shown = (lines: ReadonlyArray<string>) =>
     .trim();
 
 // A rule file's rules: each list item and each paragraph, with its wrapped lines joined. Headings,
-// fenced code, HTML comments, tables and link definitions aren't rules, and a link's target isn't
-// part of one.
+// fenced and indented code, HTML comments and blocks, tables and link definitions aren't rules, and
+// a link's target isn't part of one.
 export function rulesIn(text: string) {
   const rules: Array<{ readonly item: boolean; readonly lines: string[] }> = [];
   let current: { readonly item: boolean; readonly lines: string[] } | null = null;
   let fence: string | null = null;
+  let html = false;
+  // An indented block after a list item, even past a blank line, is part of the item, not code.
+  let inList = false;
   for (const raw of text.replace(/<!--[\s\S]*?(?:-->|$)/g, " ").split("\n")) {
     const line = raw.replace(/\r$/, "").replace(/^ {0,3}(?:> ?)+/, "");
     if (fence !== null) {
       if (line.trim().startsWith(fence) && /^[`~]+$/.test(line.trim())) fence = null;
       continue;
     }
+    // An HTML block runs to the next blank line.
+    if (html || HTML_BLOCK.test(line)) {
+      html = line.trim() !== "";
+      current = null;
+      continue;
+    }
+    if (current === null && !inList && INDENTED.test(line)) continue;
     const opens = FENCE.exec(line)?.[1];
     if (opens !== undefined) fence = opens;
     // A paragraph underlined is a heading, not a rule.
     if (UNDERLINE.test(line) && current !== null && !current.item) rules.pop();
+    if (HEADING.test(line) || BREAK.test(line)) inList = false;
     if (opens !== undefined || line.trim() === "" || HEADING.test(line) || UNDERLINE.test(line) || BREAK.test(line) || TABLE_ROW.test(line) || LINK_DEFINITION.test(line)) {
       current = null;
       continue;
     }
     const item = LIST_ITEM.test(line);
+    if (current === null) inList = item || (inList && /^\s/.test(line));
     if (current === null || item) {
       current = { item, lines: [] };
       rules.push(current);
@@ -60,8 +74,11 @@ export function rulesIn(text: string) {
   return rules.map(({ lines }) => shown(lines)).filter((rule) => rule !== "");
 }
 
-// A rule's sentences, each ended by a full stop, question or exclamation mark and a space.
-const sentencesOf = (rule: string) => rule.split(/(?<=[.!?]["'’”)\]]*)\s+/);
+// A rule's sentences, each ended by a full stop, question or exclamation mark and a space, before a
+// capital or a digit. Never after an abbreviation, whose split would leave a part that says the
+// opposite: "Do not, e.g. for speed, disable it" holds no sentence "for speed, disable it".
+const SENTENCE_BREAK = /(?<=[.!?]["'’”)\]]*)(?<!\b(?:[Ee]\.g|[Ii]\.e|[Ee]tc|[Vv]s|[Cc]f)\.["'’”)\]]*)\s+(?=["'‘“(\[]*[\p{Lu}\p{N}])/u;
+const sentencesOf = (rule: string) => rule.split(SENTENCE_BREAK);
 
 // Its words in one form, so a rule quoted without its markup or line breaks, or with other quote
 // marks or accents composed differently, still reads the same.
