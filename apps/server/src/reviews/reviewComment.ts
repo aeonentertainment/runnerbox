@@ -118,17 +118,23 @@ const headline = (review: Review) => {
   return "No problems found";
 };
 
+// A rule finding is labelled as one beside its priority, so it reads apart from a bug's.
+const label = (finding: ReviewFinding) => (finding.rule === null ? finding.priority : `${finding.priority} · Rule`);
+// The rule it breaks and, when known, the file it's from, both the repository's text.
+const ruleLine = (finding: ReviewFinding) =>
+  finding.rule === null ? [] : [`Rule it breaks${finding.ruleFile === undefined ? "" : `, from ${asText(finding.ruleFile)}`}: ${asText(finding.rule)}`, ""];
+
 // `withCode` leaves the excerpt out, for a finding that wouldn't fit with it.
 const detail = (site: string, review: Review, finding: ReviewFinding, withCode: boolean) => {
   const url = linesUrl(site, review, finding);
   const where = asText(`${finding.path}${range(finding, "-") ? `:${range(finding, "-")}` : ""}`);
   return [
-    `<details><summary><b>${finding.priority}</b> ${asHtml(finding.title)}</summary>`,
+    `<details><summary><b>${label(finding)}</b> ${asHtml(finding.title)}</summary>`,
     "",
     url === null ? where : `[${where}](${url})`,
     "",
     ...finding.body.split(/\n{2,}/).flatMap((paragraph) => (clean(paragraph) === "" ? [] : [asText(paragraph), ""])),
-    ...(finding.rule === null ? [] : [`Rule it breaks: ${asText(finding.rule)}`, ""]),
+    ...ruleLine(finding),
     ...(!withCode || finding.code.length === 0 ? [] : [fenced(finding.code.map((line) => line.text)), ""]),
     "</details>",
   ].join("\n");
@@ -137,10 +143,10 @@ const detail = (site: string, review: Review, finding: ReviewFinding, withCode: 
 // One finding, left on the lines it points at, with the same care as the summary.
 export function findingComment(finding: ReviewFinding) {
   return [
-    `**${finding.priority}** ${asText(finding.title)}`,
+    `**${label(finding)}** ${asText(finding.title)}`,
     "",
     ...finding.body.split(/\n{2,}/).flatMap((paragraph) => (clean(paragraph) === "" ? [] : [asText(paragraph), ""])),
-    ...(finding.rule === null ? [] : [`Rule it breaks: ${asText(finding.rule)}`, ""]),
+    ...ruleLine(finding),
     `<sub>${FOOTER}.</sub>`,
   ].join("\n");
 }

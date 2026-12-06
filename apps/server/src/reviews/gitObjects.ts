@@ -103,6 +103,17 @@ export async function listDirectory(dir: string, commit: string, path: string, s
 }
 
 // One file's text at one commit, its first `maxChars` characters, and whether it had more.
+// Which of `paths` are plain files in `commit`, in the order given, asked of git once. Each path is
+// read as written, never as a pattern.
+export async function filesAmong(dir: string, commit: string, paths: ReadonlyArray<string>, signal?: AbortSignal): Promise<GitResult<ReadonlyArray<string>>> {
+  if (!COMMIT_ID.test(commit) || paths.some((path) => path === "" || path.includes("\0"))) return failed("That isn't a path in the repository.");
+  if (paths.length === 0) return fine([]);
+  const listed = await git(dir, ["ls-tree", "-z", "--full-tree", commit, "--", ...paths], { signal, env: { GIT_LITERAL_PATHSPECS: "1" }, maxBytes: MAX_LIST_BYTES });
+  if (listed.code !== 0) return failed("Couldn't list the files in this commit.");
+  const found = new Set(listed.stdout.split("\0").flatMap((entry) => /^100\d{3} blob [0-9a-f]+\t(.+)$/s.exec(entry)?.[1] ?? []));
+  return fine(paths.filter((path) => found.has(path)));
+}
+
 export async function readText(dir: string, commit: string, path: string, maxChars: number, signal?: AbortSignal): Promise<GitResult<{ readonly text: string; readonly cut: boolean }>> {
   if (!COMMIT_ID.test(commit) || path.includes("\0")) return failed("That isn't a path in the repository.");
   const shown = await git(dir, ["cat-file", "blob", `${commit}:${path}`], { signal });
