@@ -1,0 +1,40 @@
+name: desktop-smoke
+
+# Builds the Linux desktop app and launches it once under a virtual display, failing if its page
+# throws or renders nothing. The app's page is served from runnerbox://, which isn't a secure
+# context; every test and browser check runs in one that is, so only this launch catches a page
+# that breaks there, as the blank window after #278 did.
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/desktop-smoke.yml"
+      - "apps/web/**"
+      - "apps/desktop/**"
+      - "packages/**"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - "tsconfig*.json"
+
+permissions:
+  contents: read
+
+jobs:
+  launch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @runnerbox/desktop ensure:electron
+      - run: pnpm desktop:dist --linux
+      - name: Launch the app once, with a profile of its own
+        working-directory: apps/desktop
+        run: xvfb-run --auto-servernum node scripts/smoke.ts release/linux-unpacked/runnerbox
