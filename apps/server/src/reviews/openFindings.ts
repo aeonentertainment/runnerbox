@@ -5,8 +5,14 @@ import { earlierId } from "./reviewPrompt.ts";
 // request's record without bound.
 export const MAX_OPEN = 500;
 
-// A finding as the pull request's record of findings left on its lines knows it.
-export const findingKey = (finding: Pick<ReviewFinding, "priority" | "path" | "title">) => `${finding.priority}\n${finding.path}\n${finding.title}`;
+// The priority, path and title a finding was first reported under, which name it however a later
+// review words it.
+const firstOf = (finding: Pick<ReviewFinding, "first" | "priority" | "path" | "title">) => finding.first ?? { priority: finding.priority, path: finding.path, title: finding.title };
+// How a finding reads now.
+const wordsOf = (finding: Pick<ReviewFinding, "priority" | "path" | "title">) => `${finding.priority}\n${finding.path}\n${finding.title}`;
+
+// Which finding it is, as the pull request's record of findings left on its lines knows it.
+export const findingKey = (finding: Pick<ReviewFinding, "first" | "priority" | "path" | "title">) => wordsOf(firstOf(finding));
 
 // Whether the owner dismissed a finding on pull request `number`: a rule "Not a problem" drafted on
 // it is kept as drafted (`notAProblemRule`). Anywhere else a rule is only told to the reviewer.
@@ -42,21 +48,35 @@ type Earlier = ReturnType<typeof earlierOpen>;
 
 // A review's open findings: the earlier ones, open before it, that the reviewer didn't name in
 // `named` as no longer holding, then what it found. It can name only the ones it was `shown`; the
-// rest are carried unchecked. One it found again under the same key is the same finding, kept once,
-// as it reads now, and open whatever `named` says. One it found that the owner dismissed is
-// dismissed, so a dismissal doesn't rest on the reviewer leaving it out. Past `MAX_OPEN`, the lowest
-// priority and oldest are dropped and counted.
-export function openFindings(earlier: Earlier, found: ReadonlyArray<ReviewFinding>, named: ReadonlyArray<string>) {
-  const reported = found.filter((finding) => !earlier.dismisses(finding));
+// rest are carried unchecked. One it found again is the same finding, kept once, as it reads now,
+// under its first key in `first`, and open whatever `named` says: the one it names in `earlier`
+// when that's in the same file, else one that reads now exactly as it does. Each is taken once.
+// One it found that the owner
+// dismissed is dismissed, so a dismissal doesn't rest on the reviewer leaving it out. Past
+// `MAX_OPEN`, the lowest priority and oldest are dropped and counted.
+export function openFindings(earlier: Earlier, found: ReadonlyArray<ReviewFinding & { readonly earlier?: string }>, named: ReadonlyArray<string>) {
+  const submitted = found.map(({ earlier: was, ...finding }) => ({ was, finding }));
+  const ids = new Map(earlier.shown.map((finding, index) => [earlierId(index), finding]));
+  const reading = new Map(earlier.open.map((finding) => [wordsOf(finding), finding]));
+  const taken = new Set<ReviewFinding>();
+  const reported = submitted.flatMap(({ was, finding }) => {
+    if (earlier.dismisses(finding)) return [];
+    const byId = was === undefined ? undefined : ids.get(was);
+    const same = [byId?.path === finding.path ? byId : undefined, reading.get(wordsOf(finding))].find((each) => each !== undefined && !taken.has(each));
+    if (same === undefined) return [finding];
+    taken.add(same);
+    return [{ ...finding, first: firstOf(same) }];
+  });
   const gone = new Set(earlier.shown.filter((_, index) => named.includes(earlierId(index))));
   const again = new Set(reported.map(findingKey));
-  const fixed = earlier.open.filter((finding) => gone.has(finding) && !again.has(findingKey(finding)));
-  const all = [...earlier.open.filter((finding) => !gone.has(finding) && !again.has(findingKey(finding))), ...reported];
+  const closed = (finding: ReviewFinding) => taken.has(finding) || again.has(findingKey(finding));
+  const fixed = earlier.open.filter((finding) => gone.has(finding) && !closed(finding));
+  const all = [...earlier.open.filter((finding) => !gone.has(finding) && !closed(finding)), ...reported];
   const findings = best(all, MAX_OPEN);
   const carried = new Set<ReviewFinding>(earlier.open);
   const shown = new Set<ReviewFinding>(earlier.shown);
   const unchecked = findings.filter((finding) => carried.has(finding) && !shown.has(finding)).length;
-  const dismissed = onceEach([...earlier.dismissed, ...found.filter(earlier.dismisses)]);
+  const dismissed = onceEach([...earlier.dismissed, ...submitted.map(({ finding }) => finding).filter(earlier.dismisses)]);
   return { findings, fixed, dismissed, unchecked, dropped: all.length - findings.length };
 }
 
