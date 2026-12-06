@@ -12,10 +12,14 @@ const PAIRINGS = "pairings";
 // carry a working pairing; only the token alone is worth nothing.
 type Pairing = { readonly environmentId: string; readonly environment: SavedEnvironment; readonly key: ProofKey };
 
+// A CryptoKey, checked only when a record is read. Every platform imports this module, and a page
+// that isn't a secure context, as the desktop app's isn't, has no `CryptoKey` to name at import.
+const isCryptoKey = (value: unknown): value is CryptoKey => typeof CryptoKey === "function" && value instanceof CryptoKey;
+
 // What a record must hold to be used. The environment is read on its own, so a record whose key
 // is bad still lists its environment, which then says to pair again.
 const StoredKey = Schema.Struct({
-  privateKey: Schema.instanceOf(CryptoKey),
+  privateKey: Schema.declare(isCryptoKey),
   publicJwk: Schema.Struct({ kty: Schema.String, crv: Schema.String, x: Schema.String, y: Schema.String }),
   thumbprint: Schema.String,
 });
