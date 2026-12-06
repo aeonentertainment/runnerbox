@@ -35,6 +35,38 @@ const stored = async (storage: IDBFactory) => (await hostedCatalog(storage).cata
 // Lets a message on the channel arrive.
 const delivered = () => new Promise((resolve) => setTimeout(resolve, 20));
 
+// Rewrites the kept record's private key straight in IndexedDB, as a script with the page's origin could.
+const replaceKeptKey = (storage: IDBFactory, privateKey: unknown) =>
+  new Promise<void>((resolve, reject) => {
+    const opened = storage.open("runnerbox", 1);
+    opened.onerror = () => reject(opened.error);
+    opened.onsuccess = () => {
+      const store = opened.result.transaction("pairings", "readwrite").objectStore("pairings");
+      const read = store.get("env-1");
+      read.onsuccess = () => {
+        const record = read.result;
+        const written = store.put({ ...record, key: { ...record.key, privateKey } });
+        written.onsuccess = () => resolve();
+        written.onerror = () => reject(written.error);
+      };
+    };
+  });
+
+test("a kept key that isn't a CryptoKey isn't used, so the pairing says to pair again", async () => {
+  const storage = new IDBFactory();
+  const tab = hostedCatalog(storage);
+  const environment = await paired(tab, "token-a");
+  await tab.catalog.save(environment);
+  const request = { method: "GET", url: "https://env.example.com/api/environment" };
+  const reloaded = hostedCatalog(storage);
+  await reloaded.catalog.list();
+  assert.ok(await reloaded.pairingKeys.prove(environment.proofKeyId!, request), "a kept CryptoKey signs after a reload");
+  await replaceKeptKey(storage, { kty: "EC", crv: "P-256", d: "exported" });
+  const tampered = hostedCatalog(storage);
+  assert.deepEqual((await tampered.catalog.list()).map((saved) => saved.environmentId), ["env-1"]);
+  await assert.rejects(tampered.pairingKeys.prove(environment.proofKeyId!, request), /key is gone/);
+});
+
 test("a save from what a tab still holds is refused once another tab forgot the pairing, and the tab drops it", async () => {
   const { a, b, storage } = twoTabs(false);
   const environment = await paired(a, "token-a");
