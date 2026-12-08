@@ -44,15 +44,17 @@ export const contentSecurityPolicy = (inputs: HostInputs) => policyOf(Object.ent
 // The same policy for the page's `<meta>` tag, where browsers ignore `frame-ancestors` and say so.
 export const metaContentSecurityPolicy = (inputs: HostInputs) => policyOf(Object.entries(directives(inputs)).filter(([name]) => name !== "frame-ancestors"));
 
-// Cloudflare's `_headers` file for the site: every response gets the security headers; the page
-// and `config.json` are checked again on every load, so a new deploy or relay URL takes effect at
-// once; and Vite's hashed assets, whose names change with their content, are kept for a year.
+// Cloudflare's `_headers` file for the site. Every response gets the security headers and is
+// checked again on every load, so a new deploy or relay URL takes effect at once, and `no-transform`
+// keeps the edge from rewriting the page, as Cloudflare's Web Analytics does to add a script the CSP
+// then blocks. Rules match the requested path, so this reaches the single-page fallback's deep links.
+// Vite's hashed assets, whose names change with their content, are kept for a year instead:
+// Cloudflare appends a header a second matching rule sets, so that rule detaches the first one.
 export function headersFile(inputs: HostInputs) {
-  const fresh = { "Cache-Control": "no-cache" };
-  const rules: ReadonlyArray<readonly [string, Record<string, string>]> = [
-    [
-      "/*",
-      {
+  const rules: ReadonlyArray<{ path: string; detach?: ReadonlyArray<string>; headers: Record<string, string> }> = [
+    {
+      path: "/*",
+      headers: {
         "Content-Security-Policy": contentSecurityPolicy(inputs),
         "Strict-Transport-Security": "max-age=31536000",
         "X-Content-Type-Options": "nosniff",
@@ -61,12 +63,12 @@ export function headersFile(inputs: HostInputs) {
         "Cross-Origin-Opener-Policy": inputs.relayUrl === undefined ? "same-origin" : "same-origin-allow-popups",
         "Cross-Origin-Resource-Policy": "same-origin",
         "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), hid=(), bluetooth=()",
+        "Cache-Control": "no-cache, no-transform",
       },
-    ],
-    ["/", fresh],
-    ["/index.html", fresh],
-    ["/config.json", fresh],
-    ["/assets/*", { "Cache-Control": "public, max-age=31536000, immutable" }],
+    },
+    { path: "/assets/*", detach: ["Cache-Control"], headers: { "Cache-Control": "public, max-age=31536000, immutable" } },
   ];
-  return rules.map(([path, headers]) => [path, ...Object.entries(headers).map(([name, value]) => `  ${name}: ${value}`)].join("\n")).join("\n") + "\n";
+  return rules
+    .map(({ path, detach = [], headers }) => [path, ...detach.map((name) => `  ! ${name}`), ...Object.entries(headers).map(([name, value]) => `  ${name}: ${value}`)].join("\n"))
+    .join("\n") + "\n";
 }
