@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { openSession, pairWithCode } from "@runnerbox/client-runtime";
 import { createProof, createProofKey } from "@runnerbox/connect/dpop";
 import { ALL_SCOPES, RUNNERS_QUESTION, type ThreadEvent } from "@runnerbox/contracts";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";
@@ -34,6 +35,29 @@ const newThread = (client: Client) =>
 const untilTurnEnds = (events: Stream.Stream<ThreadEvent, unknown>) =>
   events.pipe(Stream.takeUntil((event) => event._tag === "TurnEnded"), Stream.runCollect, Effect.map((chunk) => [...chunk]));
 
+// Watches the thread in the background until its turn ends, and returns once the server has sent
+// its snapshot, so the watcher is subscribed before whatever comes next. `snapshot: false` leaves
+// the snapshot out of what's collected.
+const watchTurn = (client: Client, id: string, { snapshot = true } = {}) =>
+  Effect.gen(function* () {
+    const subscribed = yield* Deferred.make<void>();
+    const watching = yield* client["threads.subscribe"]({ id }).pipe(
+      Stream.tap(() => Deferred.succeed(subscribed, undefined)),
+      Stream.drop(snapshot ? 0 : 1),
+      untilTurnEnds,
+      Effect.forkChild,
+    );
+    yield* Deferred.await(subscribed);
+    return watching;
+  });
+
+// Once the thread's running turn has logged a whole text, as a fake provider's text step ends.
+const untilTextLogged = (client: Client, id: string) =>
+  client["threads.subscribe"]({ id }).pipe(
+    Stream.takeUntil((event) => event._tag === "AgentText" || (event._tag === "Snapshot" && event.detail.items.some((item) => item._tag === "AgentText"))),
+    Stream.runDrain,
+  );
+
 const withServer = async <A>(turns: ReadonlyArray<ReadonlyArray<FakeStep>>, use: (server: Server, fake: ReturnType<typeof makeFakeProvider>) => Promise<A>) => {
   const fake = makeFakeProvider({ turns });
   const server = await startTestServer({ provider: fake });
@@ -51,8 +75,7 @@ test("a turn streams text as it arrives, logs each item in order, and starts fro
       Effect.gen(function* () {
         const { item, thread } = yield* newThread(client);
         // Subscribed before the turn starts, so the stream holds the whole turn.
-        const collecting = yield* untilTurnEnds(client["threads.subscribe"]({ id: thread.id })).pipe(Effect.forkChild);
-        yield* Effect.sleep(50);
+        const collecting = yield* watchTurn(client, thread.id);
         yield* client["threads.startTurn"]({ id: thread.id, text: "Is this really the machine?" });
         return { item, events: yield* Fiber.join(collecting) };
       }),
@@ -80,17 +103,15 @@ test("interrupting a turn stops it, keeps the text already streamed, and frees t
     const { events, second } = await withClient(server, token, (client) =>
       Effect.gen(function* () {
         const { thread } = yield* newThread(client);
-        const collecting = yield* untilTurnEnds(client["threads.subscribe"]({ id: thread.id })).pipe(Effect.forkChild);
-        yield* Effect.sleep(50);
+        const collecting = yield* watchTurn(client, thread.id);
         yield* client["threads.startTurn"]({ id: thread.id, text: "Why is it slow?" });
         // Can't start a second turn while one runs.
         const busy = yield* Effect.flip(client["threads.startTurn"]({ id: thread.id, text: "Again?" }));
         assert.equal(busy._tag === "ThreadError" && busy.reason, "turn_running");
-        yield* Effect.sleep(100);
+        yield* untilTextLogged(client, thread.id);
         yield* client["threads.interrupt"]({ id: thread.id });
         const events = yield* Fiber.join(collecting);
-        const listening = yield* untilTurnEnds(client["threads.subscribe"]({ id: thread.id }).pipe(Stream.drop(1))).pipe(Effect.forkChild);
-        yield* Effect.sleep(50);
+        const listening = yield* watchTurn(client, thread.id, { snapshot: false });
         yield* client["threads.startTurn"]({ id: thread.id, text: "Try again." });
         const second = yield* Fiber.join(listening);
         return { events, second };
@@ -111,7 +132,7 @@ test("a thread survives a server restart: the cut-off turn reads as interrupted 
     Effect.gen(function* () {
       const { thread } = yield* newThread(client);
       yield* client["threads.startTurn"]({ id: thread.id, text: "First question" });
-      yield* Effect.sleep(50);
+      yield* untilTextLogged(client, thread.id);
       return thread.id;
     }),
   );
@@ -123,8 +144,7 @@ test("a thread survives a server restart: the cut-off turn reads as interrupted 
     const { detail, after } = await withClient(second, token, (client) =>
       Effect.gen(function* () {
         const detail = yield* client["threads.read"]({ id: threadId });
-        const listening = yield* untilTurnEnds(client["threads.subscribe"]({ id: threadId }).pipe(Stream.drop(1))).pipe(Effect.forkChild);
-        yield* Effect.sleep(50);
+        const listening = yield* watchTurn(client, threadId, { snapshot: false });
         yield* client["threads.startTurn"]({ id: threadId, text: "Second question" });
         return { detail, after: yield* Fiber.join(listening) };
       }),
@@ -173,8 +193,7 @@ test("an agent can only call runnerbox's tools, with a token that ends with its 
     await withClient(server, token, (client) =>
       Effect.gen(function* () {
         const { thread } = yield* newThread(client);
-        const listening = yield* untilTurnEnds(client["threads.subscribe"]({ id: thread.id })).pipe(Effect.forkChild);
-        yield* Effect.sleep(50);
+        const listening = yield* watchTurn(client, thread.id);
         yield* client["threads.startTurn"]({ id: thread.id, text: "Run this." });
         yield* Fiber.join(listening);
       }),
@@ -211,8 +230,7 @@ test("a chat starts from no subject, and is found again as the chat's thread", (
     const { thread, found, events } = await withClient(server, token, (client) =>
       Effect.gen(function* () {
         const thread = yield* client["threads.createChat"]();
-        const collecting = yield* untilTurnEnds(client["threads.subscribe"]({ id: thread.id })).pipe(Effect.forkChild);
-        yield* Effect.sleep(50);
+        const collecting = yield* watchTurn(client, thread.id);
         yield* client["threads.startTurn"]({ id: thread.id, text: "How many jobs ran today?" });
         const events = yield* Fiber.join(collecting);
         return { thread, events, found: yield* client["threads.list"]({ subject: { _tag: "general" } }) };
@@ -233,8 +251,7 @@ test("a thread on a run starts from that attempt's steps, attempts and verdict",
         const run = runs.find((candidate) => candidate.verdict === "infra");
         assert.ok(run, "the fixtures have a failure on the machine");
         const thread = yield* client["threads.create"]({ subject: { _tag: "run", repo: run.repo, jobId: run.jobId }, days: 14 });
-        const listening = yield* untilTurnEnds(client["threads.subscribe"]({ id: thread.id })).pipe(Effect.forkChild);
-        yield* Effect.sleep(50);
+        const listening = yield* watchTurn(client, thread.id);
         yield* client["threads.startTurn"]({ id: thread.id, text: "Why?" });
         yield* Fiber.join(listening);
         return { run, thread };
@@ -254,8 +271,7 @@ test("a thread on an install's runners starts from what the Runners page shows, 
       Effect.gen(function* () {
         const page = yield* client["runners.explain"]({ days: 7 });
         const thread = yield* client["threads.create"]({ subject: { _tag: "runners", install: "example" }, days: 7 });
-        const listening = yield* untilTurnEnds(client["threads.subscribe"]({ id: thread.id })).pipe(Effect.forkChild);
-        yield* Effect.sleep(50);
+        const listening = yield* watchTurn(client, thread.id);
         yield* client["threads.startTurn"]({ id: thread.id, text: RUNNERS_QUESTION });
         yield* Fiber.join(listening);
         return { page, thread };
@@ -277,8 +293,7 @@ test("a turn runs on the model and effort the composer picked, over the account'
         const { thread } = yield* newThread(client);
         const turn = (text: string, model?: string, effort?: string) =>
           Effect.gen(function* () {
-            const listening = yield* untilTurnEnds(client["threads.subscribe"]({ id: thread.id }).pipe(Stream.drop(1))).pipe(Effect.forkChild);
-            yield* Effect.sleep(50);
+            const listening = yield* watchTurn(client, thread.id, { snapshot: false });
             yield* client["threads.startTurn"]({ id: thread.id, text, accountId: account.id, ...(model ? { model } : {}), ...(effort ? { effort } : {}) });
             yield* Fiber.join(listening);
           });
@@ -309,7 +324,7 @@ test("after a restart, a thread's first watcher gets the line saying the turn wa
     Effect.gen(function* () {
       const { thread } = yield* newThread(client);
       yield* client["threads.startTurn"]({ id: thread.id, text: "First question" });
-      yield* Effect.sleep(50);
+      yield* untilTextLogged(client, thread.id);
       return thread.id;
     }),
   );
@@ -321,8 +336,17 @@ test("after a restart, a thread's first watcher gets the line saying the turn wa
   const second = await startTestServer({ stateDir: first.stateDir, provider: makeFakeProvider({ turns: [] }) });
   try {
     // The first look at the thread since the restart is the one that logs the cut-off turn's end.
+    // Watched for 300ms once that end is seen, however long the server takes to show it.
     const events = await withClient(second, token, (client) =>
-      client["threads.subscribe"]({ id: threadId }).pipe(Stream.interruptWhen(Effect.sleep(300)), Stream.runCollect, Effect.map((chunk) => [...chunk])),
+      Effect.gen(function* () {
+        const cutOff = yield* Deferred.make<void>();
+        return yield* client["threads.subscribe"]({ id: threadId }).pipe(
+          Stream.tap((event) => (event._tag === "TurnEnded" || (event._tag === "Snapshot" && event.detail.items.some((item) => item._tag === "TurnEnded")) ? Deferred.succeed(cutOff, undefined) : Effect.void)),
+          Stream.interruptWhen(Deferred.await(cutOff).pipe(Effect.timeout("5 seconds"), Effect.ignore, Effect.andThen(Effect.sleep(300)))),
+          Stream.runCollect,
+          Effect.map((chunk) => [...chunk]),
+        );
+      }),
     );
     const snapshot = events[0];
     assert.equal(snapshot?._tag, "Snapshot");

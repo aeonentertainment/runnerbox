@@ -142,12 +142,14 @@ async function start(steps: ReadonlyArray<FakeStep>, files: Parameters<typeof ma
     return Effect.runPromise(Effect.scoped(Effect.flatMap(openSession(server.baseUrl, token), ({ client }) => Effect.exit(use(client)))));
   };
   await session(ALL_SCOPES, (client) => client["reviews.setRepo"]({ repo: "owner/name", review: true }));
-  // The newest review of pull request 7, once it's no longer waiting or running.
+  // The newest review of pull request 7, once it has ended and the server has let it go. A review
+  // reads as done before it's posted, and until it's let go the next pass or start is turned away.
   const ended = async (): Promise<Review> => {
     for (let tries = 0; tries < 200; tries += 1) {
+      const held = await server.reviewing("owner/name", 7);
       const read = await session(["history:read"], (client) => client["reviews.read"]({ repo: "owner/name", number: 7 }));
       const newest = Exit.isSuccess(read) ? read.value.reviews[0] : undefined;
-      if (newest !== undefined && newest.state !== "queued" && newest.state !== "running") return newest;
+      if (!held && newest !== undefined && newest.state !== "queued" && newest.state !== "running") return newest;
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
     throw new Error("The review never ended.");

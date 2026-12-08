@@ -33,10 +33,10 @@ const notAProblem = (finding: ReviewFinding): MemoryRule => ({ id: "r", text: no
 
 test("a finding the owner dismissed stays dismissed when the reviewer reports it again", () => {
   const earlier = earlierOpen(done("a", [open]), dismissedOn(7, [notAProblem(open)]), MAX_EARLIER);
-  const { findings, dismissed } = openFindings(earlier, [open], []);
+  const { findings, dismissed } = openFindings(earlier, [{ ...open, earlier: undefined }], []);
   assert.deepEqual([findings, dismissed.map((each) => each.title)], [[], [open.title]]);
   // Reported again in the words it was dismissed in at the first review, with nothing earlier, too.
-  assert.deepEqual(openFindings(earlierOpen(undefined, dismissedOn(7, [notAProblem(open)]), MAX_EARLIER), [open], []).findings, []);
+  assert.deepEqual(openFindings(earlierOpen(undefined, dismissedOn(7, [notAProblem(open)]), MAX_EARLIER), [{ ...open, earlier: undefined }], []).findings, []);
 });
 
 test("a rule drafted on a P2 doesn't dismiss a P1 of the same title and path", () => {
@@ -56,7 +56,7 @@ test("the rule drafted from the longest finding a reviewer can hand in, or longe
 
 test("past the most open findings a review keeps, the P2s go before the P1s and the oldest first, and the summary says how many", () => {
   const last = done("a", [finding("Oldest, a P1", "src/a.ts"), ...Array.from({ length: MAX_OPEN + 9 }, (_, index) => finding(`Finding ${index + 1}`, "src/a.ts", "P2"))]);
-  const { findings, dropped } = openFindings(earlierOpen(last, () => false, MAX_EARLIER), [finding("New", "src/a.ts", "P2")], []);
+  const { findings, dropped } = openFindings(earlierOpen(last, () => false, MAX_EARLIER), [{ ...finding("New", "src/a.ts", "P2"), earlier: undefined }], []);
   assert.deepEqual([findings.length, dropped, findings[0]?.title, findings[1]?.title, findings.at(-1)?.title], [MAX_OPEN, 11, "Oldest, a P1", "Finding 12", "New"]);
   const review = { ...done("b", findings), dropped };
   assert.match(reviewComment(review), /^### Fix 1 before merging\n[\s\S]*11 more open findings from earlier reviews were dropped and aren't counted here or in the status/);
