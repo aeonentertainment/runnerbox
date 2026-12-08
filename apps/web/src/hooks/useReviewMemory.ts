@@ -1,3 +1,4 @@
+import type { MemoryRuleFrom } from "@runnerbox/contracts";
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
@@ -12,7 +13,8 @@ export function useReviewMemory(environmentId: string) {
   return {
     available: useAtomValue(capabilitiesAtom(environmentId)).reviewMemory,
     memory,
-    remember: (repo: string, text: string) => runtime.run(environmentId, (client) => client["reviews.remember"]({ repo, text })).then(show),
+    // `from` is the pull request a rule is kept from by "Not a problem".
+    remember: (repo: string, text: string, from?: MemoryRuleFrom) => runtime.run(environmentId, (client) => client["reviews.remember"]({ repo, text, ...(from === undefined ? {} : { from }) })).then(show),
     forget: (repo: string, id: string) => runtime.run(environmentId, (client) => client["reviews.forget"]({ repo, id })).then(show),
   };
 }

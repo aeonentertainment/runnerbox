@@ -96,7 +96,7 @@ export function PullReview({ pull, environmentId, view, start, stop }: Props) {
             <FindingBlock
               key={`${finding.path}:${finding.startLine}:${finding.title}`}
               finding={finding}
-              action={view.canConfigure ? <NotAProblem environmentId={environmentId} repo={review.repo} finding={finding} /> : null}
+              action={view.canConfigure ? <NotAProblem environmentId={environmentId} review={review} finding={finding} /> : null}
             />
           ))
         : null}

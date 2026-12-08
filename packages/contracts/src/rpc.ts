@@ -27,7 +27,7 @@ import { ApplyWhen, Proposal, ProposalError, ProposalList } from "./proposals.ts
 import { MonitorError, MonitorSettings, MonitorStatus } from "./monitors.ts";
 import { MoveCiError, MoveCiView, RunnerLabel, RunnerVariable } from "./moveCi.ts";
 import { RecentPulls } from "./recentPulls.ts";
-import { MemoryRuleText, PullNumber, PullReviews, RepoMemory, Review, ReviewError, ReviewInsights, ReviewLimits, ReviewRules, ReviewsView } from "./reviews.ts";
+import { MemoryRuleFrom, MemoryRuleText, PullNumber, PullReviews, RepoMemory, Review, ReviewError, ReviewInsights, ReviewLimits, ReviewRules, ReviewsView } from "./reviews.ts";
 import { ReleaseCheck, ReleaseVersion, ServerUpdateError, UpdateProgress, UpdateStatus } from "./update.ts";
 import { CreateThread, MAX_REFERENCES, MessageText, ThreadReference, ProviderStatus, ReproduceCheck, ReproduceError, ReproduceNetwork, ThreadDetail, ThreadError, ThreadEvent, ThreadSubject, ThreadSummary } from "./threads.ts";
 
@@ -392,7 +392,7 @@ export const RunnerboxRpcGroup = RpcGroup.make(
   Rpc.make(RPC_METHODS.reviewsSetLimits, { payload: { limits: ReviewLimits }, success: ReviewsView, error: ReviewFailure }),
   // A pull request's reviews as the server keeps them, each saying whether it was posted on the pull request.
   Rpc.make(RPC_METHODS.reviewsMemory, { success: Schema.Array(RepoMemory), error: ReviewFailure }),
-  Rpc.make(RPC_METHODS.reviewsRemember, { payload: { repo: RepoName, text: MemoryRuleText }, success: Schema.Array(RepoMemory), error: ReviewFailure }),
+  Rpc.make(RPC_METHODS.reviewsRemember, { payload: { repo: RepoName, text: MemoryRuleText, from: Schema.optionalKey(MemoryRuleFrom) }, success: Schema.Array(RepoMemory), error: ReviewFailure }),
   Rpc.make(RPC_METHODS.reviewsForget, { payload: { repo: RepoName, id: Schema.String.check(Schema.isMaxLength(40)) }, success: Schema.Array(RepoMemory), error: ReviewFailure }),
   Rpc.make(RPC_METHODS.reviewsRead, { payload: { repo: RepoName, number: PullNumber }, success: PullReviews, error: ReviewFailure }),
   Rpc.make(RPC_METHODS.reviewsInsights, { payload: { days: Days }, success: ReviewInsights, error: ReviewFailure }),

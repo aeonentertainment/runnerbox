@@ -57,3 +57,21 @@ test("a review that ends while its file is being read reads as it was, never as 
     await rm(stateDir, { recursive: true, force: true });
   }
 });
+
+test("reviews that fail past the most kept never push out a pull request's newest finished one, which holds its open findings", async () => {
+  const stateDir = await mkdtemp(join(tmpdir(), "runnerbox-review-store-"));
+  try {
+    const kept = await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ReviewStore.ReviewStore.pipe(Effect.provide(ReviewStore.layer.pipe(Layer.provide(ServerPaths.layer(stateDir)))));
+        const at = (minute: number) => `2026-01-01T10:${String(minute).padStart(2, "0")}:00Z`;
+        yield* store.put({ ...running, id: "done", state: "done", startedAt: at(0) });
+        for (let minute = 1; minute <= 25; minute += 1) yield* store.put({ ...running, id: `failed-${minute}`, state: "failed", startedAt: at(minute) });
+        return yield* store.list(running.repo, running.number);
+      }).pipe(Effect.provide(NodeServices.layer)),
+    );
+    assert.deepEqual([kept.length, kept[0]?.id, kept.at(-1)?.id], [20, "failed-25", "done"]);
+  } finally {
+    await rm(stateDir, { recursive: true, force: true });
+  }
+});

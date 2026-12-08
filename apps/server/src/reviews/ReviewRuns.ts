@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { BUILT_IN_ACCOUNT_ID, type PullReviews, type Review, ReviewError, type ReviewFinding, type ReviewRules } from "@runnerbox/contracts";
+import { BUILT_IN_ACCOUNT_ID, type MemoryRule, type PullReviews, type Review, ReviewError, type ReviewFinding, type ReviewRules } from "@runnerbox/contracts";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -20,7 +20,7 @@ import * as EnvironmentIdentity from "../environment/EnvironmentIdentity.ts";
 import * as ServerPaths from "../config/ServerPaths.ts";
 import * as GitHub from "../github/GitHub.ts";
 import { GITHUB_REQUEST_TIMEOUT_MS, type GitHubReply, githubRequest } from "../github/githubRequest.ts";
-import type { SubmittedReview } from "../mcp/reviewTool.ts";
+import { MAX_EARLIER, type SubmittedReview } from "../mcp/reviewTool.ts";
 import { QueueConfig } from "../runners/QueueConfig.ts";
 import { Drivers } from "../threads/provider/Drivers.ts";
 import type { TurnAccount } from "../threads/provider/ProviderAdapter.ts";
@@ -37,6 +37,7 @@ import { readRuleFiles, unreadRuleFiles } from "./ruleFiles.ts";
 import { quotedRule } from "./ruleQuotes.ts";
 import { findingComment, reviewComment } from "./reviewComment.ts";
 import { anchorOf, commentableLines } from "./diffLines.ts";
+import { dismissedOn, earlierOpen, findingKey, openFindings, scoreWith } from "./openFindings.ts";
 import { matchesAny } from "./pathPatterns.ts";
 import { type CommitStatus, DIDNT_FINISH, QUEUED, REVIEWING, settledStatus, tooLarge } from "./pullStatus.ts";
 import { reviewPrompt, reviewSystemPrompt } from "./reviewPrompt.ts";
@@ -47,8 +48,10 @@ import * as ReviewStatus from "./ReviewStatus.ts";
 
 // Runs a review: fetches the pull request's head and base commits into a bare repository on this
 // machine, gives a Claude turn the diff, the repository's brief and the rule files covering the
-// change, both from the base (reviewBrief.ts, ruleFiles.ts), and tools that read the head commit,
-// and keeps what it hands in. The
+// change, both from the base (reviewBrief.ts, ruleFiles.ts), the findings earlier reviews left
+// open and tools that read the head commit, and keeps what it hands in, with every open finding it
+// didn't say no longer holds and the owner didn't dismiss, so its summary and status agree with
+// the findings left on the pull request's lines. The
 // agent gets no checkout, no shell and none of runnerbox's other tools. A finished review is posted
 // on the pull request as one comment, on a repository the owner turned that on for, as the App or
 // under the owner's sign-in as PostingCredential.ts decides; the agent never writes to GitHub
@@ -242,13 +245,14 @@ const make = Effect.gen(function* () {
     });
 
   // Leaves each finding on the lines it points at, as one GitHub review, when the diff shows them.
-  // A finding in `earlier`, the ones already left on this pull request's lines, isn't left again.
+  // A finding in `earlier`, the ones already left on this pull request's lines, isn't left again,
+  // nor one carried from an earlier review, whose lines are that review's commit's, not this one's.
   const postInline = Effect.fn("ReviewRuns.postInline")(function* (run: Run, poster: Poster, lines: ReturnType<typeof commentableLines>, earlier: ReadonlySet<string>) {
     const { repo, number, headSha, findings } = run.review;
     const placed = yield* Effect.try(() =>
       findings.flatMap((finding) => {
-        const key = `${finding.priority}\n${finding.path}\n${finding.title}`;
-        const anchor = earlier.has(key) ? null : anchorOf(finding, lines.get(finding.path));
+        const key = findingKey(finding);
+        const anchor = earlier.has(key) || finding.commit !== undefined ? null : anchorOf(finding, lines.get(finding.path));
         if (anchor === null) return [];
         const where = "start_line" in anchor ? { ...anchor, start_side: "RIGHT" } : anchor;
         return [{ key, comment: { path: finding.path, side: "RIGHT", ...where, body: findingComment(finding) } }];
@@ -371,6 +375,11 @@ const make = Effect.gen(function* () {
     );
   };
 
+  // The pull request's open findings before `review`: those of its newest earlier review that
+  // finished, which carried every finding still open then, less the ones `rules` dismiss.
+  const openBefore = (review: Review, rules: ReadonlyArray<MemoryRule>) =>
+    store.list(review.repo, review.number).pipe(Effect.map((kept) => earlierOpen(kept.find((each) => each.id !== review.id && each.state === "done"), dismissedOn(review.number, rules), MAX_EARLIER)));
+
   const work = (run: Run, pull: PullToReview, account: TurnAccount, rules: ReviewRules) =>
     Effect.gen(function* () {
       yield* keep(run, { state: "running" });
@@ -408,11 +417,17 @@ const make = Effect.gen(function* () {
         Effect.sync(() => readings.set(grant.session.id, reading)),
         () => Effect.sync(() => readings.delete(grant.session.id)),
       );
+      const remembered = yield* memory.rulesOf(pull.repo);
+      const earlier = yield* openBefore(run.review, remembered);
       let costUsd: number | null = null;
       const turn = yield* claude
         .runTurn({
-          systemPrompt: reviewSystemPrompt(rules, yield* memory.rulesOf(pull.repo), { brief: brief !== null && brief.files.length > 0, rules: ruleFiles !== null && ruleFiles.files.length > 0 }),
-          prompt: reviewPrompt(pull, shown.diff, brief, ruleFiles),
+          systemPrompt: reviewSystemPrompt(
+            rules,
+            remembered.map((rule) => rule.text),
+            { brief: brief !== null && brief.files.length > 0, rules: ruleFiles !== null && ruleFiles.files.length > 0, earlier: earlier.shown.length > 0 },
+          ),
+          prompt: reviewPrompt(pull, shown.diff, brief, ruleFiles, earlier.shown),
           images: [],
           mcp: { url: `${yield* endpoint.baseUrl}/mcp`, token: grant.token },
           reproduce: false,
@@ -443,8 +458,12 @@ const make = Effect.gen(function* () {
         const quoted = finding.rule === null || ruleFile === undefined || ruleFile === null ? null : quotedRule(ruleFiles?.files ?? [], ruleFile, finding.rule);
         return quoted === null ? { ...finding, rule: null } : { ...finding, rule: quoted.rule, ruleFile: quoted.path };
       });
-      const findings = yield* Effect.forEach(grounded, (finding) => excerpt(reading, finding));
-      yield* keep(run, { state: "done", finishedAt: yield* nowIso, costUsd, filesRead: reading.opened.size, score: submitted.score, impact: submitted.impact, reach: submitted.reach, verdict: submitted.verdict, findings, ...(submitted.summary ? { summary: submitted.summary } : {}), ...(submitted.flow && submitted.flow.length > 0 ? { flow: submitted.flow } : {}) });
+      const { findings, fixed, dismissed, unchecked, dropped } = openFindings(earlier, yield* Effect.forEach(grounded, (finding) => excerpt(reading, finding)), submitted.fixed ?? []);
+      // A score held below the reviewer's means its verdict didn't count the findings it carried,
+      // so the verdict, which could read "safe to merge" beside "Fix 1 before merging", is left out.
+      const score = scoreWith(submitted.score, findings);
+      const verdict = score < submitted.score ? null : submitted.verdict;
+      yield* keep(run, { state: "done", finishedAt: yield* nowIso, costUsd, filesRead: reading.opened.size, score, impact: submitted.impact, reach: submitted.reach, verdict, findings, ...(fixed.length > 0 ? { fixed } : {}), ...(dismissed.length > 0 ? { dismissed } : {}), ...(unchecked > 0 ? { unchecked } : {}), ...(dropped > 0 ? { dropped } : {}), ...(submitted.summary ? { summary: submitted.summary } : {}), ...(submitted.flow && submitted.flow.length > 0 ? { flow: submitted.flow } : {}) });
       // After the review is kept as done, so a comment that can't be posted doesn't cost the review.
       // Uninterruptible, so a stop or the time limit can't land between GitHub taking the comment
       // and its ID being kept, which would leave a second comment for the next review to make.
