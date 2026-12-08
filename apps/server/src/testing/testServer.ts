@@ -14,6 +14,7 @@ import * as ListeningPorts from "../config/ListeningPorts.ts";
 import * as GitHubEvents from "../github/GitHubEvents.ts";
 import * as GitHubEventSubscriptions from "../github/GitHubEventSubscriptions.ts";
 import * as Monitors from "../monitors/Monitors.ts";
+import * as ReviewRuns from "../reviews/ReviewRuns.ts";
 import * as ReviewWatch from "../reviews/ReviewWatch.ts";
 import * as QueueConfig from "../runners/QueueConfig.ts";
 import { layerApp, type UpdateWiring } from "../server.ts";
@@ -61,6 +62,7 @@ export async function startTestServer(
   const githubSubscriptions = Context.get(context, GitHubEventSubscriptions.GitHubEventSubscriptions);
   const monitors = Context.get(context, Monitors.Monitors);
   const reviewWatch = Context.get(context, ReviewWatch.ReviewWatch);
+  const reviewRuns = Context.get(context, ReviewRuns.ReviewRuns);
   return {
     baseUrl: `http://127.0.0.1:${port}`,
     port,
@@ -75,6 +77,9 @@ export async function startTestServer(
     checkMonitors: () => Effect.runPromise(monitors.check),
     // Runs the pass that reviews unasked now, instead of waiting for the next minute.
     checkReviews: () => Effect.runPromise(reviewWatch.check),
+    // Whether the server still holds a review of the pull request: queued, running, or posting a
+    // review already kept as done. Until it lets go, a pass or a start turns the next one away.
+    reviewing: (repo: string, number: number) => Effect.runPromise(reviewRuns.running(repo, number)),
     auth,
     stateDir,
     now,

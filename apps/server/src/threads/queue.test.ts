@@ -26,6 +26,14 @@ const newThread = (client: Client) =>
     assert.ok(item);
     return yield* client["threads.create"]({ subject: { _tag: "inbox", itemId: item.id }, days: 14 });
   });
+// Once the thread has logged `count` turn ends, with those its snapshot already holds.
+const untilTurnsEnd = (client: Client, id: string, count: number) =>
+  client["threads.subscribe"]({ id }).pipe(
+    Stream.map((event) => (event._tag === "Snapshot" ? event.detail.items.filter((item) => item._tag === "TurnEnded").length : event._tag === "TurnEnded" ? 1 : 0)),
+    Stream.scan(() => 0, (ended, more) => ended + more),
+    Stream.takeUntil((ended) => ended >= count),
+    Stream.runDrain,
+  );
 const tagsOf = (events: ReadonlyArray<ThreadEvent>) => events.map((event) => event._tag).filter((tag) => tag !== "AgentTextDelta");
 
 test("a question asked while a turn runs waits, blocks any other start, and goes once that turn ends", async () => {
@@ -35,13 +43,16 @@ test("a question asked while a turn runs waits, blocks any other start, and goes
     const result = await withClient(server, await token(server), (client) =>
       Effect.gen(function* () {
         const thread = yield* newThread(client);
+        // The questions go only once the stream is open, so it holds everything they publish.
+        const subscribed = yield* Deferred.make<void>();
         const watching = yield* client["threads.subscribe"]({ id: thread.id }).pipe(
+          Stream.tap((event) => (event._tag === "Snapshot" ? Deferred.succeed(subscribed, undefined) : Effect.void)),
           Stream.filter((event) => event._tag !== "AgentTextDelta"),
           Stream.takeUntil((event) => event._tag === "TurnEnded" && event.turnId !== first.turnId),
           Stream.runCollect,
           Effect.forkChild,
         );
-        yield* Effect.sleep(50);
+        yield* Deferred.await(subscribed);
         const first = yield* client["threads.queueTurn"]({ id: thread.id, text: "Why?" });
         const waiting = yield* client["threads.queueTurn"]({ id: thread.id, text: "And the slot?" });
         const full = yield* Effect.flip(client["threads.queueTurn"]({ id: thread.id, text: "Third?" }));
@@ -121,7 +132,8 @@ test("a question waiting behind a monitor's look runs as the owner's, and isn't 
         const queued = yield* client["threads.queueTurn"]({ id: threadId, text: "Is it the VM?" });
         assert.equal(queued.turnId, null, "it waits behind the look");
         yield* Effect.promise(() => looking);
-        yield* Effect.sleep(800);
+        // The look's turn, then the owner's.
+        yield* untilTurnsEnd(client, threadId, 2);
         return { items: (yield* client["threads.read"]({ id: threadId })).items, status: yield* client["monitors.status"]() };
       }),
     );
@@ -188,7 +200,8 @@ test("turning monitors off stops the look, and the owner's question waiting behi
         yield* client["threads.queueTurn"]({ id: threadId, text: "Is it the VM?" });
         yield* client["monitors.save"]({ enabled: false, dailyLimit: 5, accountId: null, model: null });
         yield* Effect.promise(() => looking);
-        yield* Effect.sleep(800);
+        // The look's turn, then the owner's.
+        yield* untilTurnsEnd(client, threadId, 2);
         return (yield* client["threads.read"]({ id: threadId })).items;
       }),
     );
