@@ -84,7 +84,7 @@ That prepares a pairing-only site, and says so. With a relay, add `--relay https
 It unpacks into `site`, which must not exist yet, and removes what it made if anything fails. It then writes two files beside the bundle:
 
 - `config.json`, naming the relay, or `{}` with none. The app reads it on load, and stops rather than guess if it's missing or not as expected.
-- `_headers`, with the page's Content Security Policy and other headers. The page may connect to itself, any HTTPS or WSS host, since it pairs with servers at addresses people type, and this machine's loopback. That covers Clerk's Frontend API. It runs only its own scripts and, with a relay, Cloudflare Turnstile (Clerk's bot check, in a frame too) and Clerk's images from `img.clerk.com`. It starts no worker but, with a relay, the one Clerk makes from a `blob:` for its session timers. It can't be framed.
+- `_headers`, with the page's Content Security Policy and other headers. The page may connect to itself, any HTTPS or WSS host, since it pairs with servers at addresses people type, and this machine's loopback. That covers Clerk's Frontend API. It runs only its own scripts and, with a relay, Cloudflare Turnstile (Clerk's bot check, in a frame too) and Clerk's images from `img.clerk.com`. It starts no worker but, with a relay, the one Clerk makes from a `blob:` for its session timers. It can't be framed. Pages are marked `no-transform`, so the host's edge doesn't rewrite them (Cloudflare's Web Analytics, for one, otherwise adds a script the policy then blocks).
 
 With a relay, it also writes the same policy into `index.html`'s own `<meta>` tag, which as built is the desktop app's and would block Clerk, since a browser enforces both.
 
@@ -110,9 +110,10 @@ To update, download the next release, prepare it into a new directory (or delete
 
 ```bash
 curl -sI https://app.example.com/ | grep -i -e content-security-policy -e x-content-type-options -e referrer-policy
-curl -si https://app.example.com/config.json    # application/json, Cache-Control: no-cache, and {} (or {"relayUrl":"https://relay.example.com"} with a relay)
+curl -si https://app.example.com/config.json    # application/json, Cache-Control: no-cache, no-transform, and {} (or {"relayUrl":"https://relay.example.com"} with a relay)
 curl -s https://app.example.com/_headers | head -c 60   # the app's index.html, never the headers file
 curl -s https://app.example.com/settings | head -c 60   # the app's index.html
+curl -sI https://app.example.com/settings | grep -i cache-control   # no-cache, no-transform, as on every page
 # With a relay only:
 curl -si -X OPTIONS https://relay.example.com/v1/environments \
   -H 'Origin: https://app.example.com' -H 'Access-Control-Request-Method: GET' \
@@ -128,21 +129,22 @@ In a browser, with the developer tools open:
 
 ### Untested until a first deploy
 
-None of this has run against Cloudflare or Clerk. Tick these off on the first deploy:
+A first deploy has run with a relay, and ticked what it showed. The rest is still to check:
 
-- [ ] `_headers` applies to the single-page fallback's responses (`/settings`), not only to files.
-- [ ] `_headers` itself is never served.
-- [ ] A deep link the single-page fallback serves (`/settings`) gets no `Cache-Control` from `_headers`, only Cloudflare's default: check that default makes the browser check again.
-- [ ] The custom-domain route creates the DNS record and certificate.
+- [x] `_headers` applies to the single-page fallback's responses (`/settings`), not only to files. The CSP was on `/settings`.
+- [x] `_headers` itself is never served. `/_headers` answered with the page.
+- [x] A deep link the single-page fallback serves (`/settings`) gets no `Cache-Control` from `_headers`, only Cloudflare's default: check that default makes the browser check again. It got `public, max-age=0, must-revalidate`, which does, from a release that set `Cache-Control` on `/` and `/index.html` only. `_headers` now sets its own on every page, deep links included: see the next item.
+- [ ] A deep link (`/settings`) gets `Cache-Control: no-cache, no-transform`, and with Web Analytics on for the zone, the page has no script from `static.cloudflareinsights.com`.
+- [x] The custom-domain route creates the DNS record and certificate. It did, and refuses while the hostname has any record, as step 6 says.
 - [ ] `preview_urls = false` leaves no preview URL.
 - [ ] Clerk accepts the app's origin, and, on another domain, `allowed_origins` is set as step 3 says.
-- [ ] The JWT template's default lifetime is 60 seconds.
+- [x] The JWT template's default lifetime is 60 seconds. It was.
 - [ ] A bundled clerk-js loads nothing from elsewhere.
 - [ ] Turnstile and `img.clerk.com` are the only third-party sources the sign-in uses.
 - [ ] Signing in with an email code, and with each social provider the instance offers, finishes on the page it started on. A provider comes back to the page at `#/sso-callback`, which opens the sign-in again to finish.
 - [ ] Signing up, where the instance allows it, shows Turnstile and finishes.
 - [ ] Signing in as a member of an organization: the row names the active organization, and the organization's machines are listed.
-- [ ] The release workflow's `web` job, with its GNU tar flags, has never run: check the first nightly carries `runnerbox-web.tar.gz` and its `.sha256` and `.sig`.
+- [x] The release workflow's `web` job, with its GNU tar flags, runs: the first nightly carried `runnerbox-web.tar.gz` with its `.sha256` and `.sig`.
 
 ### Unchecked in a real browser until a first deploy
 
@@ -214,6 +216,7 @@ Before the page sends a token, the server must prove the key pinned at pairing, 
 | `prepare.ts` says `release-keys.json` has no keys | Releases from this repository aren't signed yet. Only a bundle you built and checked yourself should go out with `--unsigned-local-build`. |
 | The relay answers the page with no `access-control-allow-origin` | `WEB_APP_ORIGINS` doesn't name the page's origin exactly, or the relay wasn't deployed again after it was set. |
 | `wrangler deploy` fails on the route | The hostname already has a DNS record, or its zone isn't in the account. |
+| The console shows a blocked script from `static.cloudflareinsights.com` | The site was prepared by an older release, or another edge feature that rewrites HTML is on for the hostname. Prepare the site again from a release with `no-transform` in its `_headers`, or turn that feature off for the hostname. |
 | "Use the server's address alone: https://, or http:// to 127.0.0.1 or localhost on this machine, with nothing after the host." | The page pairs only with `https://`, or `http://` to `127.0.0.1` or `localhost`, with no user name or password and nothing after the host. So `serve` must answer at the root of its address, and a proxy can't put it under a path. Put `serve` behind HTTPS, as above. |
 | Add environment can't reach the server | The address doesn't answer from this browser, or its certificate isn't trusted. Open `<address>/.well-known/runnerbox/environment` in the same browser: it should show the server's descriptor. |
 | The Connect row says the relay's sign-in settings don't match it | The relay's `RELAY_ISSUER` isn't the `--relay` address the site was prepared with, or `CLERK_PUBLISHABLE_KEY` belongs to another Clerk instance than `CLERK_FRONTEND_API`. Fix the relay's settings, or prepare the site again with the right `--relay`. |
