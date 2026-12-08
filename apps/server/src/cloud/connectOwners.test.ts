@@ -38,7 +38,9 @@ const MEMBER_SCOPES = ["history:read", "runners:read"];
 const ADMIN_SCOPES = ["history:read", "runners:read", "reviews:configure"];
 
 // GitHub with the App installed for two accounts: `owner` on owner/name, `someone` on someone/else.
+// A search finds one pull request on each repository it names, and `searched` keeps its query.
 async function fakeGitHub() {
+  const searched: string[] = [];
   const server = createServer((request, response) => {
     const path = request.url ?? "";
     const json = (status: number, body: unknown) => void response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
@@ -47,11 +49,17 @@ async function fakeGitHub() {
     if (path.startsWith("/user/installations/11/repositories?")) return json(200, { total_count: 1, repositories: [{ full_name: "owner/name" }] });
     if (path.startsWith("/user/installations/12/repositories?")) return json(200, { total_count: 1, repositories: [{ full_name: "someone/else" }] });
     if (path.includes("/pulls?")) return json(200, []);
+    if (path.startsWith("/search/issues?")) {
+      const query = new URL(path, "http://127.0.0.1").searchParams.get("q") ?? "";
+      searched.push(query);
+      const items = [...query.matchAll(/repo:(\S+)/g)].map((match) => ({ repository_url: `http://127.0.0.1/repos/${match[1]}` }));
+      return json(200, { total_count: items.length, incomplete_results: false, items });
+    }
     return json(404, {});
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
-  return { apiBase: `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`, close: () => new Promise((resolve) => server.close(resolve)) };
+  return { apiBase: `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`, searched, close: () => new Promise((resolve) => server.close(resolve)) };
 }
 
 type Client = Effect.Success<ReturnType<typeof openSession>>["client"];
@@ -190,6 +198,20 @@ test("through Connect, every review write that names a repository needs its acco
     assert.match(await org.over(admin, setRules), /Rules apply to every repository with reviews on/);
     assert.equal(await asOwner((client) => client["reviews.setRepo"]({ repo: "someone/else", review: false })), "ok");
     assert.equal(await org.over(admin, setRules), "ok");
+  } finally {
+    await org.setPolicy(OPEN);
+  }
+});
+
+test("through Connect, recent pull requests are counted only on the accounts the owner approved", async () => {
+  await org.setPolicy({ membersOnly: false, githubAccounts: ["owner"] });
+  try {
+    const admin = await org.connect({ sub: "user_admin", owner: ORG, role: "admin" });
+    let answer: unknown = null;
+    const asked = await org.over(admin, (client) => client["reviews.recentPulls"]().pipe(Effect.tap((recent) => Effect.sync(() => void (answer = recent)))));
+    assert.equal(asked, "ok");
+    assert.deepEqual(answer, [{ repo: "owner/name", opened: 1 }]);
+    assert.ok(github.searched.length > 0 && github.searched.every((query) => !query.includes("someone")));
   } finally {
     await org.setPolicy(OPEN);
   }

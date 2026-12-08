@@ -8,7 +8,7 @@ import { useStore } from "zustand";
 import { PageBar } from "../components/PageBar.tsx";
 import { PageBody } from "../components/PageBody.tsx";
 import { RepoDetail } from "../components/repos/RepoDetail.tsx";
-import { RepoFirstVisit } from "../components/repos/RepoFirstVisit.tsx";
+import { RepoFirstVisitAsk } from "../components/repos/RepoFirstVisitAsk.tsx";
 import { RepoList } from "../components/repos/RepoList.tsx";
 import { useActiveEnvironment } from "../hooks/useEnvironment.ts";
 import { useRepoChanges } from "../hooks/useRepoChanges.ts";
@@ -137,7 +137,7 @@ export function RepositoriesPage() {
           )}
         </div>
       </div>
-      {firstVisit === "ask" && view.canConfigure ? <RepoFirstVisit repos={view.repos} app={app} onReview={(repo) => setRepo(repo, true)} onClose={() => setAsked("settled")} /> : null}
+      {firstVisit === "ask" && view.canConfigure ? <RepoFirstVisitAsk environmentId={environmentId} repos={view.repos} app={app} onReview={(repo) => setRepo(repo, true)} onClose={() => setAsked("settled")} /> : null}
     </>
   );
 }

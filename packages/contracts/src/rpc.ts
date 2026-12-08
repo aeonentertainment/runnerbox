@@ -26,6 +26,7 @@ import { Provider, ProviderAccount, SaveProviderAccount } from "./providers.ts";
 import { ApplyWhen, Proposal, ProposalError, ProposalList } from "./proposals.ts";
 import { MonitorError, MonitorSettings, MonitorStatus } from "./monitors.ts";
 import { MoveCiError, MoveCiView, RunnerLabel, RunnerVariable } from "./moveCi.ts";
+import { RecentPulls } from "./recentPulls.ts";
 import { MemoryRuleText, PullNumber, PullReviews, RepoMemory, Review, ReviewError, ReviewInsights, ReviewLimits, ReviewRules, ReviewsView } from "./reviews.ts";
 import { ReleaseCheck, ReleaseVersion, ServerUpdateError, UpdateProgress, UpdateStatus } from "./update.ts";
 import { CreateThread, MAX_REFERENCES, MessageText, ThreadReference, ProviderStatus, ReproduceCheck, ReproduceError, ReproduceNetwork, ThreadDetail, ThreadError, ThreadEvent, ThreadSubject, ThreadSummary } from "./threads.ts";
@@ -173,6 +174,7 @@ export const RPC_METHODS = {
   reviewsRemember: "reviews.remember",
   reviewsForget: "reviews.forget",
   reviewsInsights: "reviews.insights",
+  reviewsRecentPulls: "reviews.recentPulls",
   reviewsStart: "reviews.start",
   reviewsStop: "reviews.stop",
 } as const;
@@ -394,6 +396,10 @@ export const RunnerboxRpcGroup = RpcGroup.make(
   Rpc.make(RPC_METHODS.reviewsForget, { payload: { repo: RepoName, id: Schema.String.check(Schema.isMaxLength(40)) }, success: Schema.Array(RepoMemory), error: ReviewFailure }),
   Rpc.make(RPC_METHODS.reviewsRead, { payload: { repo: RepoName, number: PullNumber }, success: PullReviews, error: ReviewFailure }),
   Rpc.make(RPC_METHODS.reviewsInsights, { payload: { days: Days }, success: ReviewInsights, error: ReviewFailure }),
+  // Each installed repository's pull requests opened in the last 30 days, while none has reviews on
+  // (an empty list otherwise), or null when the server had no answer within its limit. Through
+  // Connect, only the accounts the owner approved.
+  Rpc.make(RPC_METHODS.reviewsRecentPulls, { success: Schema.NullOr(RecentPulls), error: ReviewFailure }),
   // Starts a review of the pull request's newest commit and returns at once; the review fills in as it runs.
   Rpc.make(RPC_METHODS.reviewsStart, { payload: { repo: RepoName, number: PullNumber }, success: Review, error: ReviewFailure }),
   Rpc.make(RPC_METHODS.reviewsStop, { payload: { repo: RepoName, number: PullNumber }, success: Review, error: ReviewFailure }),
@@ -561,6 +567,8 @@ export const RPC_SCOPES = {
   [RPC_METHODS.reviewsRemember]: REVIEWS_CONFIGURE,
   [RPC_METHODS.reviewsForget]: REVIEWS_CONFIGURE,
   [RPC_METHODS.reviewsInsights]: HISTORY,
+  // Read only to pick which repositories to turn on, so it takes what turning one on takes.
+  [RPC_METHODS.reviewsRecentPulls]: REVIEWS_CONFIGURE,
   // A review is an agent turn on the owner's account, so it takes what starting a thread's turn takes.
   [RPC_METHODS.reviewsStart]: THREADS,
   [RPC_METHODS.reviewsStop]: THREADS,

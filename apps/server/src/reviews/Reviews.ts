@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { DEFAULT_REVIEW_LIMITS, DEFAULT_REVIEW_RULES, type GitHubError, type PullRequest, type Review, ReviewError, type ReviewInsights, ReviewLimits, ReviewRules, type ReviewSummary, type ReviewsView } from "@runnerbox/contracts";
+import { DEFAULT_REVIEW_LIMITS, DEFAULT_REVIEW_RULES, type GitHubError, noneReviewed, type RecentPulls, type PullRequest, type Review, ReviewError, type ReviewInsights, ReviewLimits, ReviewRules, type ReviewSummary, type ReviewsView } from "@runnerbox/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -16,10 +16,12 @@ import { writeFileAtomic } from "../config/atomicWrite.ts";
 import * as ServerPaths from "../config/ServerPaths.ts";
 import * as GitHub from "../github/GitHub.ts";
 import { createGitHubReader } from "../github/githubReader.ts";
+import { githubRequest } from "../github/githubRequest.ts";
 import { QueueConfig } from "../runners/QueueConfig.ts";
 import { type ListedPull, ruleSkipOf, skipOf } from "./autoReview.ts";
 import * as PullChecks from "./PullChecks.ts";
 import { pullsOf } from "./pullRequests.ts";
+import { makeRecentPulls } from "./recentPulls.ts";
 import { reviewInsights } from "./reviewInsights.ts";
 import { DEFAULT_REVIEW_MODEL, offersReviewModel, REVIEW_MODELS } from "./reviewModels.ts";
 import * as ReviewStore from "./ReviewStore.ts";
@@ -89,6 +91,10 @@ export class Reviews extends Context.Service<
     // repository, and a repository whose list may be cut short is left out. For the inbox, which
     // counts the pull requests a failing check blocks.
     readonly heads: Effect.Effect<ReadonlyMap<string, ReadonlyArray<string>> | null, ReviewError>;
+    // Each repository's pull requests opened in the last 30 days, while none the App can see has
+    // reviews on (empty otherwise), for picking which to turn on; through Connect, only approved accounts.
+    // Null when no answer came within the ask's limit.
+    readonly recentPulls: (caller: Caller) => Effect.Effect<RecentPulls | null, ReviewError>;
     // What finished reviews found over the last `days`, from the reviews kept here.
     readonly insights: (days: number) => Effect.Effect<ReviewInsights, ReviewError>;
     // Counts up when the view may have changed here: a setting saved, or a look that read GitHub.
@@ -106,6 +112,7 @@ const make = Effect.gen(function* () {
   const checks = yield* PullChecks.PullChecks;
   const cloud = yield* CloudLink.CloudLink;
   const reader = createGitHubReader(apiBase);
+  const askRecent = yield* makeRecentPulls((path, token, signal) => githubRequest(apiBase, "GET", path, token, undefined, signal));
   const path = join(serverDir, "reviews.json");
   const unreadable = () => new ReviewError({ reason: "unreadable" });
   const lock = yield* Semaphore.make(1);
@@ -311,11 +318,24 @@ const make = Effect.gen(function* () {
     return new Map(listedOn.filter(([, heads]) => heads.length < PULLS_PAGE * PULL_PAGES));
   });
 
+  const recentPulls = Effect.fn("Reviews.recentPulls")(function* (caller: Caller) {
+    return yield* askRecent(
+      Effect.gen(function* () {
+        const reached = yield* reach;
+        if (reached === null) return yield* new ReviewError({ reason: "not_connected" });
+        const on = new Set((yield* read).repos);
+        if (!noneReviewed(reached.repos.map((repo) => ({ review: on.has(repo) })))) return { repos: [], token: reached.token };
+        const accounts = viaConnect(caller) ? yield* approvedAccounts : null;
+        return { repos: accounts === null ? reached.repos : reached.repos.filter((repo) => inAccounts(accounts, repo)), token: reached.token };
+      }),
+    );
+  });
+
   const insights = Effect.fn("Reviews.insights")(function* (days: number) {
     return reviewInsights(yield* store.all, yield* Clock.currentTimeMillis, days);
   });
 
-  return Reviews.of({ status, approved, setRepo, setPost, setModel, setRules, setLimits, settings, insights, open, heads, changed: SubscriptionRef.changes(changed) });
+  return Reviews.of({ status, approved, setRepo, setPost, setModel, setRules, setLimits, settings, recentPulls, insights, open, heads, changed: SubscriptionRef.changes(changed) });
 });
 
 export const layer = Layer.effect(Reviews, make);

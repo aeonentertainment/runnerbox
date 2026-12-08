@@ -25,8 +25,8 @@ const TIMING = { pollMs: 50, slowMs: 300, maxBackoffMs: 400, idleMs: 200, checkM
 // signed-in user's token.
 async function fakeGitHub() {
   // `installationsDown` answers 502 where the installations are listed, and `listed` counts those requests.
-  // `pullsAsked` counts the requests for owner/name's open pull requests.
-  const script = { installationsDown: false, listed: 0, pullsAsked: 0 };
+  // `pullsAsked` counts the requests for owner/name's open pull requests, and `searched` keeps each search's query.
+  const script = { installationsDown: false, listed: 0, pullsAsked: 0, searched: [] as string[] };
   const pull = { number: 7, title: "Fix the\u0007 widget\nagain", draft: false, user: { login: "someone" }, head: { ref: "fix/widget", sha: "a".repeat(40), repo: { full_name: "owner/name" } }, base: { ref: "main" }, created_at: "2026-11-14T10:00:00Z", updated_at: "2026-11-15T10:00:00Z" };
   const server = createServer((request, response) => {
     const path = request.url ?? "";
@@ -37,6 +37,11 @@ async function fakeGitHub() {
       return script.installationsDown ? json(502, {}) : json(200, { installations: [{ id: 11, repository_selection: "selected", account: { login: "owner" } }] });
     }
     if (path.startsWith("/user/installations/11/repositories?")) return json(200, { total_count: 2, repositories: [{ full_name: "owner/name" }, { full_name: "owner/other" }] });
+    // Two pull requests opened lately on owner/name, whatever was asked.
+    if (path.startsWith("/search/issues?")) {
+      script.searched.push(new URL(path, "http://127.0.0.1").searchParams.get("q") ?? "");
+      return json(200, { total_count: 2, incomplete_results: false, items: [{ repository_url: "http://127.0.0.1/repos/owner/name" }, { repository_url: "http://127.0.0.1/repos/owner/name" }] });
+    }
     if (path.startsWith("/repos/owner/name/pulls?")) {
       script.pullsAsked += 1;
       return json(200, [pull]);
@@ -79,6 +84,35 @@ test("a signed-in server lists the repositories the App is installed on, and rea
     const again = await session(["history:read"], (client) => client["reviews.status"]());
     assert.ok(Exit.isSuccess(again) && again.value.pulls.length === 1);
     assert.equal(github.script.pullsAsked, 1);
+  } finally {
+    await close();
+  }
+});
+
+test("recent pull requests are counted only when asked, for a session that may turn review on, while none the App can see has it", async () => {
+  // A name left in reviews.json from a repository the App no longer sees doesn't count as on.
+  const { github, session, close } = await start(true, (stateDir) => writeFile(join(stateDir, ".server", "reviews.json"), JSON.stringify({ v: 1, repos: ["owner/gone"] })));
+  try {
+    const status = await session(ALL_SCOPES, (client) => client["reviews.status"]());
+    assert.ok(Exit.isSuccess(status));
+    assert.deepEqual(github.script.searched, []);
+
+    const reader = await session(["history:read", "runners:read"], (client) => client["reviews.recentPulls"]());
+    assert.ok(Exit.isFailure(reader));
+    assert.match(Cause.pretty(reader.cause), /AuthorizationError/);
+    assert.deepEqual(github.script.searched, []);
+
+    const answer = await session(["history:read", "reviews:configure"], (client) => client["reviews.recentPulls"]());
+    assert.ok(Exit.isSuccess(answer));
+    assert.deepEqual(answer.value, [{ repo: "owner/name", opened: 2 }, { repo: "owner/other", opened: 0 }]);
+    assert.equal(github.script.searched.length, 1);
+    assert.match(github.script.searched[0] ?? "", /^is:pull-request created:>=\d{4}-\d{2}-\d{2} repo:owner\/name repo:owner\/other$/);
+
+    await session(ALL_SCOPES, (client) => client["reviews.setRepo"]({ repo: "owner/name", review: true }));
+    const once = await session(ALL_SCOPES, (client) => client["reviews.recentPulls"]());
+    assert.ok(Exit.isSuccess(once));
+    assert.deepEqual(once.value, []);
+    assert.equal(github.script.searched.length, 1);
   } finally {
     await close();
   }
