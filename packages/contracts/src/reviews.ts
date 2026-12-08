@@ -64,8 +64,11 @@ export const ReviewFinding = Schema.Struct({
   startLine: Schema.Int,
   endLine: Schema.Int,
   body: Schema.String,
-  // The line of the repository's AGENTS.md or CLAUDE.md it breaks, quoted.
+  // The rule of the repository's AGENTS.md or CLAUDE.md it breaks, in the server's text of it, and
+  // that file's path, as read at the base commit. A finding with a rule is a rule finding, not a
+  // bug's. One from before rule files were read at the base leaves the path out.
   rule: Schema.NullOr(Schema.String),
+  ruleFile: Schema.optionalKey(Schema.String),
   // The lines it points at, as they are at the reviewed commit. Empty when they couldn't be read.
   code: Schema.Array(Schema.Struct({ line: Schema.Int, text: Schema.String })),
 });
@@ -115,6 +118,10 @@ export const Review = Schema.Struct({
   // The repository's own brief it was told: the files of `.runnerbox/review/` used, read at the
   // base commit, and what was cut or left out, in the server's words. Left out when the repository has none.
   brief: Schema.optionalKey(Schema.Struct({ commit: Schema.String, files: Schema.Array(Schema.String), cut: Schema.Array(Schema.String) })),
+  // The AGENTS.md and CLAUDE.md files it checked the change against, by path, read at the base
+  // commit, and what was cut or left out, in the server's words. Left out when the repository has
+  // none and nothing was left out.
+  ruleFiles: Schema.optionalKey(Schema.Struct({ commit: Schema.String, files: Schema.Array(Schema.String), cut: Schema.Array(Schema.String) })),
   // The comment it was posted as on the pull request, when it was.
   comment: Schema.optionalKey(Schema.Struct({ id: Schema.Int, url: Schema.String })),
   // The findings it left on their lines, by priority, path and title, so a later review of the

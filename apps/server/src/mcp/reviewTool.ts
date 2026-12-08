@@ -23,6 +23,8 @@ export const SubmittedFinding = Schema.Struct({
   endLine: line,
   body: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1200)),
   rule: Schema.NullOr(Schema.String.check(Schema.isMaxLength(400))),
+  // The path of the rule file the rule is quoted from, as the message names it.
+  ruleFile: Schema.optionalKey(Schema.NullOr(path)),
 });
 const part = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(40));
 export const SubmittedFlowStep = Schema.Struct({ from: part, to: part, says: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80)) });
