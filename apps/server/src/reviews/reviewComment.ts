@@ -118,17 +118,36 @@ const headline = (review: Review) => {
   return "No problems found";
 };
 
+// A rule finding is labelled as one beside its priority, so it reads apart from a bug's.
+const label = (finding: ReviewFinding) => (finding.rule === null ? finding.priority : `${finding.priority} · Rule`);
+// The rule it breaks and, when known, the file it's from, both the repository's text.
+const ruleLine = (finding: ReviewFinding) =>
+  finding.rule === null ? [] : [`Rule it breaks${finding.ruleFile === undefined ? "" : `, from ${asText(finding.ruleFile)}`}: ${asText(finding.rule)}`, ""];
+
+// The first few of what was cut or left out of the rule files, in the server's own words, so a
+// reader of the pull request knows which rules weren't all checked. Nothing when nothing was:
+// a repository without rule files has nothing to say. Bounded, since a path in it can be any length.
+const NOTED_CUTS = 3;
+const MAX_NOTE_CHARS = 1000;
+const rulesNote = (review: Review) => {
+  const cut = review.ruleFiles?.cut ?? [];
+  if (cut.length === 0) return [];
+  const more = cut.length - NOTED_CUTS;
+  const note = `Rule files: ${cut.slice(0, NOTED_CUTS).join(" ")}${more > 0 ? ` And ${more} more.` : ""}`;
+  return [asText(note.length > MAX_NOTE_CHARS ? `${note.slice(0, MAX_NOTE_CHARS)}…` : note), ""];
+};
+
 // `withCode` leaves the excerpt out, for a finding that wouldn't fit with it.
 const detail = (site: string, review: Review, finding: ReviewFinding, withCode: boolean) => {
   const url = linesUrl(site, review, finding);
   const where = asText(`${finding.path}${range(finding, "-") ? `:${range(finding, "-")}` : ""}`);
   return [
-    `<details><summary><b>${finding.priority}</b> ${asHtml(finding.title)}</summary>`,
+    `<details><summary><b>${label(finding)}</b> ${asHtml(finding.title)}</summary>`,
     "",
     url === null ? where : `[${where}](${url})`,
     "",
     ...finding.body.split(/\n{2,}/).flatMap((paragraph) => (clean(paragraph) === "" ? [] : [asText(paragraph), ""])),
-    ...(finding.rule === null ? [] : [`Rule it breaks: ${asText(finding.rule)}`, ""]),
+    ...ruleLine(finding),
     ...(!withCode || finding.code.length === 0 ? [] : [fenced(finding.code.map((line) => line.text)), ""]),
     "</details>",
   ].join("\n");
@@ -137,10 +156,10 @@ const detail = (site: string, review: Review, finding: ReviewFinding, withCode: 
 // One finding, left on the lines it points at, with the same care as the summary.
 export function findingComment(finding: ReviewFinding) {
   return [
-    `**${finding.priority}** ${asText(finding.title)}`,
+    `**${label(finding)}** ${asText(finding.title)}`,
     "",
     ...finding.body.split(/\n{2,}/).flatMap((paragraph) => (clean(paragraph) === "" ? [] : [asText(paragraph), ""])),
-    ...(finding.rule === null ? [] : [`Rule it breaks: ${asText(finding.rule)}`, ""]),
+    ...ruleLine(finding),
     `<sub>${FOOTER}.</sub>`,
   ].join("\n");
 }
@@ -156,6 +175,7 @@ export function reviewComment(review: Review, site = "https://github.com") {
     ...(review.flow && review.flow.length > 0 ? ["#### How it flows", "", flowDiagram(review.flow), ""] : []),
     ...(review.reach === null ? [] : [asText(review.reach), ""]),
     ...(review.verdict === null ? [] : [asText(review.verdict), ""]),
+    ...rulesNote(review),
   ];
   const foot = ["", `<sub>Reviewed commit <code>${review.headSha.slice(0, 7)}</code>. ${FOOTER}.</sub>`];
   const details: string[] = [];

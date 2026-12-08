@@ -38,13 +38,19 @@ const git = (cwd: string, args: ReadonlyArray<string>, options: GitOptions = {})
     // Node still starts a process for a signal that has already fired, and kills it a moment
     // later, so a slow machine could let that git run. A stopped review starts none.
     if (options.signal?.aborted) return resolve({ code: -1, stdout: "", stderr: "" });
-    execFile("git", args, { cwd, env: { ...baseEnv(), ...options.env }, timeout: options.timeoutMs ?? READ_TIMEOUT_MS, maxBuffer: options.maxBytes ?? MAX_FILE_BYTES, encoding: "utf8", ...(options.signal ? { signal: options.signal } : {}) }, (error, stdout, stderr) => {
-      if (error === null) return resolve({ code: 0, stdout, stderr });
-      if (error.code === "ENOENT") return resolve({ code: "missing", stdout, stderr });
-      if (error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return resolve({ code: "too_big", stdout, stderr });
-      if (error.killed) return resolve({ code: "timeout", stdout, stderr });
-      resolve({ code: typeof error.code === "number" ? error.code : -1, stdout, stderr });
-    });
+    // Node throws, rather than calling back, when git can't be started at all, as for arguments
+    // longer than the system takes. That's a failed run like any other, never a thrown one.
+    try {
+      execFile("git", args, { cwd, env: { ...baseEnv(), ...options.env }, timeout: options.timeoutMs ?? READ_TIMEOUT_MS, maxBuffer: options.maxBytes ?? MAX_FILE_BYTES, encoding: "utf8", ...(options.signal ? { signal: options.signal } : {}) }, (error, stdout, stderr) => {
+        if (error === null) return resolve({ code: 0, stdout, stderr });
+        if (error.code === "ENOENT") return resolve({ code: "missing", stdout, stderr });
+        if (error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return resolve({ code: "too_big", stdout, stderr });
+        if (error.killed) return resolve({ code: "timeout", stdout, stderr });
+        resolve({ code: typeof error.code === "number" ? error.code : -1, stdout, stderr });
+      });
+    } catch {
+      resolve({ code: -1, stdout: "", stderr: "" });
+    }
   });
 
 // Brings one commit of each ID into the bare repository at `dir`, without history. The token goes to
@@ -100,6 +106,33 @@ export async function listDirectory(dir: string, commit: string, path: string, s
     const match = /^100\d{3} blob [0-9a-f]+\t(.+)$/s.exec(entry);
     return match?.[1] === undefined ? [] : [match[1].slice(path.length + 1)];
   }));
+}
+
+// git's tree with nothing in it, which every repository has without storing it.
+const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+export const MAX_NAMED_BYTES = 1024 * 1024;
+
+export type Named = { readonly entries: ReadonlyArray<{ readonly path: string; readonly file: boolean }>; readonly cut: boolean };
+
+// Every entry of `commit` whose own name is one of `names`, at any depth, each with whether it's a
+// plain file rather than a link or a submodule. git walks the tree and hands over only those, so a
+// large repository costs a walk, not a listing of every file; past `maxBytes` of them the rest is
+// cut, and `cut` says so. Each name is the server's own, matched as a glob, so it holds no `*`, `?` or `[`.
+export async function entriesNamed(dir: string, commit: string, names: ReadonlyArray<string>, signal?: AbortSignal, maxBytes = MAX_NAMED_BYTES): Promise<GitResult<Named>> {
+  if (!COMMIT_ID.test(commit)) return failed("That isn't a commit.");
+  // As a diff from the empty tree, since `ls-tree` takes no patterns. Every entry reads as added.
+  const listed = await git(dir, ["diff-tree", "-r", "-z", "--no-renames", EMPTY_TREE, commit, "--", ...names.map((name) => `:(glob)**/${name}`)], { signal, maxBytes });
+  if (listed.code !== 0 && listed.code !== "too_big") return failed("Couldn't list the files in this commit.");
+  // `:000000 <mode> <id> <id> A` and the path, each ended by a NUL. The last field may be cut short
+  // or be an empty one after the last NUL, so it's never used.
+  const fields = listed.stdout.split("\0").slice(0, -1);
+  const entries = fields.flatMap((field, at) => {
+    const mode = /^:000000 (\d{6}) 0+ [0-9a-f]+ A$/.exec(field)?.[1];
+    const path = fields[at + 1];
+    if (mode === undefined || path === undefined || !names.includes(path.slice(path.lastIndexOf("/") + 1))) return [];
+    return [{ path, file: mode.startsWith("100") }];
+  });
+  return fine({ entries, cut: listed.code === "too_big" });
 }
 
 // One file's text at one commit, its first `maxChars` characters, and whether it had more.
