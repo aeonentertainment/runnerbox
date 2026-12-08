@@ -3,7 +3,9 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
@@ -44,8 +46,21 @@ async function start(options: { readonly prepare?: (relay: Relay) => void; reado
   const startedAt = Date.now();
   let offset = 0;
   relay.script.now = () => Date.now() + offset;
+  // How many minute-long sleeps are under way: the loop's wait between passes, never a pass's own timeout.
+  let parked = 0;
+  const countParked = (fake: Clock.Clock): Clock.Clock => ({
+    ...fake,
+    sleep: (duration) => (Duration.toMillis(duration) === 60_000 ? Effect.sync(() => void (parked += 1)).pipe(Effect.andThen(fake.sleep(duration)), Effect.ensuring(Effect.sync(() => void (parked -= 1)))) : fake.sleep(duration)),
+  });
   // The fake clock starts at the real time, so the relay can check a proof's times against its own.
-  const clock = Layer.effectContext(Layer.build(TestClock.layer()).pipe(Effect.tap((context) => TestClock.setTime(startedAt).pipe(Effect.provide(context)))));
+  const clock = Layer.effectContext(
+    Layer.build(TestClock.layer()).pipe(
+      Effect.tap((context) => TestClock.setTime(startedAt).pipe(Effect.provide(context))),
+      Effect.map((context) => Context.add(context, Clock.Clock, countParked(Context.get(context, Clock.Clock)))),
+    ),
+  );
+  // Until the loop waits for its next pass, so the last one has finished and moving the clock wakes it.
+  const betweenPasses = () => until(() => parked > 0);
   const queue = QueueConfig.layerTest({ apiBase: options.github === true ? relay.url : "http://127.0.0.1:9", loginBase: "http://127.0.0.1:9", reportEnvPath: "/nonexistent/report.env", app: TEST_APP, timing: { pollMs: 50, slowMs: 200, maxBackoffMs: 400, idleMs: 200, checkMs: 20 } });
   const core = layerCore({ stateDir, host: "127.0.0.1", port: 1, provider: makeFakeProvider({ turns: [], available: false }).layer, queue });
   const scope = Effect.runSync(Scope.make());
@@ -62,11 +77,13 @@ async function start(options: { readonly prepare?: (relay: Relay) => void; reado
     coversInstallation: (installationId: number) => run(subscriptions.coversInstallation(installationId)),
     // Asks how many jobs wait for these kinds, as a runner pool in `up` does over the registrar socket.
     pool: (wants: ReadonlyArray<DemandWant>) => serveDemand(stateDir, wants.map((want, index) => ({ name: `kind-${index}`, want })))(),
-    // Moves both clocks on, then lets a pass that woke finish talking to the relay.
+    betweenPasses,
+    // Moves both clocks on once the loop is waiting, then waits for any pass that woke to finish.
     later: async (minutes: number) => {
+      await betweenPasses();
       offset += minutes * 60_000;
       await run(TestClock.adjust(`${minutes * 60_000} millis`));
-      await settle();
+      await betweenPasses();
     },
     // Shuts the services down, as stopping `serve` does, and leaves the relay up.
     stop: () => Effect.runPromise(Scope.close(scope, Exit.void)),
@@ -85,6 +102,7 @@ test("the reviewed repositories are subscribed with the user's token, renewed wi
     await until(() => relay.subscribed.length === 1);
     assert.deepEqual(relay.subscribed[0], { githubToken: USER_TOKEN, repositories: ["owner/name", "owner/other"] });
     assert.deepEqual(relay.asked.slice(0, 2), ["GET /v1/config", "POST /v1/github/subscriptions"], "the App is checked before the token goes");
+    await subject.betweenPasses();
     assert.equal(await subject.covers("Owner/Name"), true);
 
     await subject.later(11 * 60);
@@ -142,7 +160,7 @@ test("a relay that offers another App, or no events, never gets the token, and a
     relay.script.redirectTo = `${relay.url}/elsewhere`;
     await subject.later(6 * 60 + 1);
     await until(() => subject.posts() === 1);
-    await settle();
+    await subject.betweenPasses();
     assert.ok(!relay.asked.some((asked) => asked.includes("/elsewhere")));
     assert.equal(relay.bodies.filter((body) => body.includes(USER_TOKEN)).length, 1, "the token went in the one request to the relay that offered the App");
   } finally {
@@ -177,7 +195,7 @@ test("a partial refusal subscribes the rest, and past 20 repositories only the f
   try {
     await until(() => subject.relay.subscribed.length === 1);
     assert.deepEqual(subject.relay.subscribed[0]?.repositories, many.slice(0, 20));
-    await settle();
+    await subject.betweenPasses();
     assert.equal(await subject.covers("owner/repo-02"), true);
     assert.equal(await subject.covers("owner/repo-03"), false, "refused");
     assert.equal(await subject.covers("owner/repo-21"), false, "never asked for");
@@ -256,7 +274,7 @@ test("the accounts a runner pool serves get runner events for their installation
       ["GET /user/installations?per_page=100&page=1", "GET /user/installations?per_page=100&page=2"],
       "which installation an account is comes from GitHub, page by page until a short one",
     );
-    await settle();
+    await subject.betweenPasses();
     assert.equal(await subject.coversInstallation(100), true);
     assert.equal(await subject.coversInstallation(200), false, "refused: not its org's admin");
     assert.equal(await subject.coversInstallation(300), false, "no pool serves it");
@@ -281,7 +299,7 @@ test("a pass that fails partway keeps the installations it subscribed before it 
     await subject.pool([{ label: "example-linux", org: "owner" }, { label: "example-linux", org: "other-org" }]);
     await subject.later(1);
     await until(() => relay.runnersAsked.length === 2);
-    await settle();
+    await subject.betweenPasses();
     assert.equal(await subject.coversInstallation(100), true, "taken before the pass failed");
     assert.equal(await subject.coversInstallation(200), false);
   } finally {

@@ -199,6 +199,10 @@ export function runServerCommand(args: string[]) {
     const code = yield* store.createPairingCode(ALL_SCOPES);
     console.log(`Pairing code: ${code.code} (expires ${code.expiresAt})`);
   });
+  // A stop to the process group reaches a supervised server twice, directly and from the supervisor.
+  // runMain lets go of the signal once the server has stopped, before the process is gone, and the
+  // second landing then killed it by signal, so a clean stop exited 143. These keep it handled.
+  for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => undefined);
   NodeRuntime.runMain(Layer.launch(layerServer({ host: values.host, port, stateDir: dir, ...(values.label ? { label: values.label } : {}) }, announce)));
 }
 
