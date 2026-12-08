@@ -133,3 +133,21 @@ test("a refusal's code reads from the error, and from its message alone after IP
   }
   assert.equal(refusalCode(new Error("The server didn't answer.")), null);
 });
+
+test("the relay's config is refused past 16 KB, and a relay that never finishes answering times out", async () => {
+  const { relay, close } = await fakeRelay({ "GET /v1/config": { padding: "x".repeat(17 * 1024) } });
+  try {
+    await assert.rejects(relay.config(), (error) => error instanceof RelayError && error.code === "answer_too_large");
+  } finally {
+    close();
+  }
+  // Headers, then silence.
+  const hanging = createServer((_request, response) => response.writeHead(200, { "content-type": "application/json" }).write("{"));
+  await new Promise<void>((resolve) => hanging.listen(0, "127.0.0.1", resolve));
+  try {
+    await assert.rejects(relayClient(`http://127.0.0.1:${(hanging.address() as AddressInfo).port}`).config(50), { name: "TimeoutError" });
+  } finally {
+    hanging.closeAllConnections();
+    hanging.close();
+  }
+});

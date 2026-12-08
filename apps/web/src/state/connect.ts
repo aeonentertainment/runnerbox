@@ -6,10 +6,11 @@ import { runtime } from "../runtime.ts";
 // desktop app's bridge or the hosted page's own sign-in. A plain browser has neither, and reads
 // them as never answering.
 
-// Whether this device is signed in to a relay, and which.
+// Whether this device is signed in to a relay, and which. A failure keeps its own error, whose
+// message the Connect row shows.
 export const connectStatusAtom = Atom.make(() => {
   const connect = runtime.connect;
-  return connect === undefined ? Effect.never : Effect.tryPromise(() => connect.status());
+  return connect === undefined ? Effect.never : Effect.tryPromise({ try: () => connect.status(), catch: (cause) => cause });
 });
 
 // Asks the signed-in account's relay, again with every new sign-in status.

@@ -1,6 +1,6 @@
 // The Clerk session the hosted app signs in with. The platform is chosen before React and Clerk
-// start, so it reads the session through here, and the sign-in shell sets it once Clerk has
-// loaded and clears it on sign-out.
+// start, so it reads the session through here, and `clerkBridge.ts` sets it while Clerk has an
+// active session and clears it when that session ends.
 export type HostedSession = {
   // A short-lived Clerk JWT for the relay, or null while signed out.
   readonly getToken: () => Promise<string | null>;

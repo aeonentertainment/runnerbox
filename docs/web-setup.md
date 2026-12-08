@@ -7,7 +7,7 @@ The hosted web app is the same UI as the desktop app, served from a hostname of 
 
 Nothing in this repo deploys it. Nightly and stable releases carry the bundle as `runnerbox-web.tar.gz` with its `.sha256` and, once the repository signs releases, its `.sig`; these are the steps to host it on Cloudflare (Workers static assets, no Worker code), in order. Every value that looks like `example.com`, `example.net` or `<...>` is a placeholder for your own.
 
-With a relay, the page can't sign anyone in yet: the sign-in shell, Clerk in the page, comes in a later release. Until then such a deploy shows the app signed out, which is enough to check the hosting and headers.
+With a relay, signing in stays optional: the first-run page and Settings, Environments offer Sign in under Runnerbox Connect, which opens Clerk's own sign-in in the page. Clerk's script and its UI are bundled with the app, and the page loads them only when `config.json` names a relay whose `/v1/config` gives a publishable key. A pairing-only site never loads them.
 
 ## What you need
 
@@ -84,7 +84,9 @@ That prepares a pairing-only site, and says so. With a relay, add `--relay https
 It unpacks into `site`, which must not exist yet, and removes what it made if anything fails. It then writes two files beside the bundle:
 
 - `config.json`, naming the relay, or `{}` with none. The app reads it on load, and stops rather than guess if it's missing or not as expected.
-- `_headers`, with the page's Content Security Policy and other headers. The page may connect to itself, any HTTPS or WSS host, since it pairs with servers at addresses people type, and this machine's loopback. It runs only its own scripts and, with a relay, Cloudflare Turnstile (Clerk's bot check), starts no worker, and can't be framed.
+- `_headers`, with the page's Content Security Policy and other headers. The page may connect to itself, any HTTPS or WSS host, since it pairs with servers at addresses people type, and this machine's loopback. That covers Clerk's Frontend API. It runs only its own scripts and, with a relay, Cloudflare Turnstile (Clerk's bot check, in a frame too) and Clerk's images from `img.clerk.com`. It starts no worker but, with a relay, the one Clerk makes from a `blob:` for its session timers. It can't be framed.
+
+With a relay, it also writes the same policy into `index.html`'s own `<meta>` tag, which as built is the desktop app's and would block Clerk, since a browser enforces both.
 
 A bundle you built yourself has no signature. `--unsigned-local-build`, in place of `--version`, skips that check and says so. Nothing then vouches for who built it.
 
@@ -119,9 +121,9 @@ curl -si -X OPTIONS https://relay.example.com/v1/environments \
 
 In a browser, with the developer tools open:
 
-- **Pairing only:** the app loads with no environments, Settings, Environments has no Runnerbox Connect, and the console shows no Content Security Policy violation.
-- **With a relay, signed out:** the app loads with no environments, Settings, Environments shows Runnerbox Connect signed out, and the console shows no Content Security Policy violation.
-- **Signed in, no machines** (once the sign-in shell ships): signing in lists no environments and offers nothing to pair; machines are linked with `runnerbox link` on each machine.
+- **Pairing only:** the app loads with no environments, Settings, Environments has no Runnerbox Connect, the network panel shows no request for Clerk, and the console shows no Content Security Policy violation.
+- **With a relay, signed out:** the app loads with no environments, Settings, Environments shows Runnerbox Connect with Sign in, and the console shows no Content Security Policy violation. Sign in opens Clerk's sign-in under it.
+- **Signed in, no machines:** signing in lists no environments and offers nothing to pair; machines are linked with `runnerbox link` on each machine. With Clerk Organizations on, the row names the organization active in Clerk. The list still holds the person's own machines and every organization's they belong to: the relay reads memberships from Clerk, not the active organization.
 - **Signed in, with machines:** each linked machine is listed and connects through its tunnel. Its pages show history and runners, with no composer, triage, access or update controls, which Connect never grants. On an admin's session, review settings (Code Review, Repositories, and Settings, Reviews) can be changed for repositories in the GitHub accounts the machine's owner approved, unless the machine was linked with `--members-only`; on a member's it's read-only. Signing out empties the list.
 
 ### Untested until a first deploy
@@ -135,8 +137,11 @@ None of this has run against Cloudflare or Clerk. Tick these off on the first de
 - [ ] `preview_urls = false` leaves no preview URL.
 - [ ] Clerk accepts the app's origin, and, on another domain, `allowed_origins` is set as step 3 says.
 - [ ] The JWT template's default lifetime is 60 seconds.
-- [ ] A bundled clerk-js loads nothing from elsewhere (once the sign-in shell ships).
+- [ ] A bundled clerk-js loads nothing from elsewhere.
 - [ ] Turnstile and `img.clerk.com` are the only third-party sources the sign-in uses.
+- [ ] Signing in with an email code, and with each social provider the instance offers, finishes on the page it started on. A provider comes back to the page at `#/sso-callback`, which opens the sign-in again to finish.
+- [ ] Signing up, where the instance allows it, shows Turnstile and finishes.
+- [ ] Signing in as a member of an organization: the row names the active organization, and the organization's machines are listed.
 - [ ] The release workflow's `web` job, with its GNU tar flags, has never run: check the first nightly carries `runnerbox-web.tar.gz` and its `.sha256` and `.sig`.
 
 ### Unchecked in a real browser until a first deploy
@@ -154,7 +159,7 @@ Pairing in the page has run only against a stand-in for the browser's storage, a
 - [ ] **A revoked pairing.** Revoke the page's session under the server's Access, from the desktop app: the page says "This pairing ended: it was revoked, or went 30 days unused. Pair again." Pairing again connects.
 - [ ] **A used or expired code.** Pair with a code already used, or one older than 15 minutes: "That pairing code is wrong, used or expired."
 - [ ] **Plain HTTP to another host.** Type `http://` and a host other than `127.0.0.1` or `localhost`: "Use the server's address alone: https://, or http:// to 127.0.0.1 or localhost on this machine, with nothing after the host."
-- [ ] **Sign-out, with a relay** (not runnable until the sign-in shell ships). Signed in to Connect, with one machine paired by address and one linked: signing out takes away the linked one and keeps the paired one, still connected.
+- [ ] **Sign-out, with a relay.** Signed in to Connect, with one machine paired by address and one linked: signing out takes away the linked one and keeps the paired one, still connected.
 - [ ] **No relay at all.** On a pairing-only site: no Clerk request in the network panel, no Runnerbox Connect anywhere in Settings, and the Slack row says alerts need a linked server.
 
 ## Pairing from the page
@@ -174,7 +179,7 @@ Pairing needs no account. The page keeps each pairing in the browser's IndexedDB
 - Forgetting a pairing in one tab tells the others, which stop using it at once.
 - A pairing ends after 30 days unused, or when it's revoked under the server's Access; the page then says to pair again.
 
-Signing out of Connect, on a site with a relay (once the sign-in shell ships), forgets the linked machines and keeps the paired ones.
+Signing out of Connect, on a site with a relay, forgets the linked machines and keeps the paired ones. So does a session Clerk ends on its own, as when it expires or another tab signs out. If Clerk doesn't answer the sign-out, the row says this browser is still signed in to Clerk and offers Sign out again; until one gets through, a reload signs it back in.
 
 ## Putting serve behind HTTPS
 
@@ -211,4 +216,6 @@ Before the page sends a token, the server must prove the key pinned at pairing, 
 | `wrangler deploy` fails on the route | The hostname already has a DNS record, or its zone isn't in the account. |
 | "Use the server's address alone: https://, or http:// to 127.0.0.1 or localhost on this machine, with nothing after the host." | The page pairs only with `https://`, or `http://` to `127.0.0.1` or `localhost`, with no user name or password and nothing after the host. So `serve` must answer at the root of its address, and a proxy can't put it under a path. Put `serve` behind HTTPS, as above. |
 | Add environment can't reach the server | The address doesn't answer from this browser, or its certificate isn't trusted. Open `<address>/.well-known/runnerbox/environment` in the same browser: it should show the server's descriptor. |
+| The Connect row says the relay's sign-in settings don't match it | The relay's `RELAY_ISSUER` isn't the `--relay` address the site was prepared with, or `CLERK_PUBLISHABLE_KEY` belongs to another Clerk instance than `CLERK_FRONTEND_API`. Fix the relay's settings, or prepare the site again with the right `--relay`. |
+| The Connect row says the relay didn't answer | `/v1/config` took more than 10 seconds or didn't arrive. Check the relay is up, then press Try again. |
 | A pairing is gone after a while | The browser cleared the site's storage, as Safari does after seven days without a visit, or the pairing went 30 days unused. Pair again. |

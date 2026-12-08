@@ -3,8 +3,9 @@ import { dirname, join } from "node:path";
 import { type ReleaseKey, verifyRelease } from "../../../apps/server/src/update/supervisor/signature.ts";
 import { checkedSha256 } from "../../../scripts/release-checksum.ts";
 import type { HostInputs } from "./hostInputs.ts";
+import { withPagePolicy } from "./pagePolicy.ts";
 import { readArchive } from "./readArchive.ts";
-import { headersFile } from "./securityHeaders.ts";
+import { headersFile, metaContentSecurityPolicy } from "./securityHeaders.ts";
 import { siteEntries } from "./siteEntries.ts";
 
 // Whose archive this is: a release, checked against the keys in release-keys.json at its tag, or
@@ -12,7 +13,8 @@ import { siteEntries } from "./siteEntries.ts";
 export type Provenance = { readonly version: string; readonly keys: ReadonlyArray<ReleaseKey> } | "unsigned-local-build";
 
 // Turns a release's `runnerbox-web.tar.gz` into a directory ready for `wrangler deploy`: the bundle
-// as built, plus `config.json` naming the relay, if any, and `_headers` with the CSP. Before unpacking it
+// as built, plus `config.json` naming the relay, if any, and `_headers` with the CSP. With a relay,
+// index.html's own policy becomes the header's, so Clerk's sign-in isn't blocked by it. Before unpacking it
 // checks the archive's sha256 and the release's signature over it, and reads every entry, refusing
 // anything but plain files the bundle should hold. It writes into a directory it creates, and
 // removes it again if anything fails.
@@ -37,7 +39,8 @@ export function prepareSite({ artifact, out, inputs, provenance }: { readonly ar
       if (entry.kind === "directory") mkdirSync(path, { recursive: true });
       else {
         mkdirSync(dirname(path), { recursive: true });
-        writeFileSync(path, entry.data, { flag: "wx", mode: 0o644 });
+        const data = entry.name === "index.html" && inputs.relayUrl !== undefined ? withPagePolicy(entry.data.toString("utf8"), metaContentSecurityPolicy(inputs)) : entry.data;
+        writeFileSync(path, data, { flag: "wx", mode: 0o644 });
       }
     }
     writeFileSync(join(out, "config.json"), `${JSON.stringify(inputs.relayUrl === undefined ? {} : { relayUrl: inputs.relayUrl })}\n`, { flag: "wx" });

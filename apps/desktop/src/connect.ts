@@ -69,12 +69,13 @@ export function createConnect(directory: string, cipher: TokenCipher, openBrowse
       return { relayUrl: saved?.relayUrl ?? null, signedIn: saved !== null };
     },
     async signIn(relayUrl: string) {
-      // A relay that doesn't answer at all (fetch's TypeError) is said in words a person can act
-      // on; one that answers with a refusal keeps the relay's own message.
+      // A relay that can't be reached (fetch's TypeError) or doesn't answer in time (the config's
+      // TimeoutError) is said in words a person can act on; one that refuses keeps its own message.
       const config = await relayClient(relayUrl)
         .config()
         .catch((error: unknown) => {
-          throw error instanceof TypeError ? new Error(`Couldn't reach ${new URL(relayUrl).host}. Check your connection, or use another relay.`) : error;
+          const unanswered = error instanceof TypeError || (error instanceof Error && error.name === "TimeoutError");
+          throw unanswered ? new Error(`Couldn't reach ${new URL(relayUrl).host}. Check your connection, or use another relay.`) : error;
         });
       const tokens = await loopbackAuthorize({ endpoints: clerkEndpoints(config.clerkFrontendApi), clientId: config.desktopClientId, openBrowser });
       await store({ relayUrl, tokens });

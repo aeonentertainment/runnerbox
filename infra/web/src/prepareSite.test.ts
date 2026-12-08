@@ -9,7 +9,7 @@ import { releaseMessage } from "../../../apps/server/src/update/supervisor/signa
 import { readHostInputs } from "./hostInputs.ts";
 import { prepareSite } from "./prepareSite.ts";
 import { readArchive } from "./readArchive.ts";
-import { headersFile } from "./securityHeaders.ts";
+import { contentSecurityPolicy, headersFile } from "./securityHeaders.ts";
 import { siteEntries } from "./siteEntries.ts";
 import { type TestEntry, ustar } from "./testing/ustar.ts";
 
@@ -37,9 +37,12 @@ function release(entries: ReadonlyArray<TestEntry>, signWith = key.privateKey, m
   writeFileSync(`${artifact}.sig`, `${sign(null, Buffer.from(message(sha256)), signWith).toString("base64")}\n`);
   return artifact;
 }
+// The app's own page, with the desktop app's policy in its meta tag.
+const PAGE = readFileSync(new URL("../../../apps/web/index.html", import.meta.url), "utf8");
+const metaPolicy = (html: string) => /<meta http-equiv="Content-Security-Policy" content="([^"]*)"/.exec(html)?.[1];
 const bundle: ReadonlyArray<TestEntry> = [
   { name: "./", type: "5" },
-  { name: "./index.html", data: "<!doctype html>" },
+  { name: "./index.html", data: PAGE },
   { name: "./assets/", type: "5" },
   { name: "./assets/index-abc.js", data: "console.log(1)" },
 ];
@@ -55,12 +58,21 @@ test("a signed release becomes a directory with the bundle as built, the relay's
   assert.equal(readFileSync(join(out, "assets/index-abc.js"), "utf8"), "console.log(1)");
 });
 
+test("with a relay, the page's own policy becomes the header's, less what a meta tag can't say, and nothing else on the page changes", () => {
+  const out = fresh();
+  prepareSite({ artifact: release(bundle), out, inputs, provenance: signed });
+  const page = readFileSync(join(out, "index.html"), "utf8");
+  assert.equal(metaPolicy(page), contentSecurityPolicy(inputs).replace("; frame-ancestors 'none'", ""));
+  assert.equal(page, PAGE.replace(`content="${metaPolicy(PAGE)}"`, `content="${metaPolicy(page)}"`));
+});
+
 test("with no relay named, config.json names none and the headers let in nothing of Clerk's", () => {
   const out = fresh();
   const pairingOnly = readHostInputs({ relayUrl: undefined });
   prepareSite({ artifact: release(bundle), out, inputs: pairingOnly, provenance: signed });
   assert.deepEqual(JSON.parse(readFileSync(join(out, "config.json"), "utf8")), {});
   assert.equal(readFileSync(join(out, "_headers"), "utf8"), headersFile(pairingOnly));
+  assert.equal(readFileSync(join(out, "index.html"), "utf8"), PAGE);
 });
 
 test("an archive that isn't the release's is refused before anything is written: a wrong sha256, another key, runnerbox.js's signature, or no keys at all", () => {
