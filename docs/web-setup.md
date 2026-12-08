@@ -134,7 +134,7 @@ A first deploy has run with a relay, and ticked what it showed. The rest is stil
 - [x] `_headers` applies to the single-page fallback's responses (`/settings`), not only to files. The CSP was on `/settings`.
 - [x] `_headers` itself is never served. `/_headers` answered with the page.
 - [x] A deep link the single-page fallback serves (`/settings`) gets no `Cache-Control` from `_headers`, only Cloudflare's default: check that default makes the browser check again. It got `public, max-age=0, must-revalidate`, which does, from a release that set `Cache-Control` on `/` and `/index.html` only. `_headers` now sets its own on every page, deep links included: see the next item.
-- [ ] A deep link (`/settings`) gets `Cache-Control: no-cache, no-transform`, and with Web Analytics on for the zone, the page has no script from `static.cloudflareinsights.com`.
+- [x] A deep link (`/settings`) gets `Cache-Control: no-cache, no-transform`, and with Web Analytics on for the zone, the page has no script from `static.cloudflareinsights.com`. A second deploy with these rules showed both, in Chromium, with no policy violation in the console; an asset kept `public, max-age=31536000, immutable`.
 - [x] The custom-domain route creates the DNS record and certificate. It did, and refuses while the hostname has any record, as step 6 says.
 - [ ] `preview_urls = false` leaves no preview URL.
 - [ ] Clerk accepts the app's origin, and, on another domain, `allowed_origins` is set as step 3 says.
