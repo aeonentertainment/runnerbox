@@ -54,8 +54,9 @@ type Earlier = ReturnType<typeof earlierOpen>;
 // One raised to P1 from a P2 takes its earlier one's place but no `first`, so it's new to the alert
 // and the lines: a P1 with `first` was always first reported as a P1. One it found that the owner
 // dismissed is dismissed, so a dismissal doesn't rest on the reviewer leaving it out. Past
-// `MAX_OPEN`, the lowest priority and oldest are dropped and counted.
-export function openFindings(earlier: Earlier, found: ReadonlyArray<ReviewFinding & { readonly earlier?: string }>, named: ReadonlyArray<string>) {
+// `MAX_OPEN`, the lowest priority and oldest are dropped and counted. Each found one's `earlier` is
+// required, undefined when it names none, so a step on the way that drops it fails typecheck.
+export function openFindings(earlier: Earlier, found: ReadonlyArray<ReviewFinding & { readonly earlier: string | undefined }>, named: ReadonlyArray<string>) {
   const submitted = found.map(({ earlier: was, ...finding }) => ({ was, finding }));
   const ids = new Map(earlier.shown.map((finding, index) => [earlierId(index), finding]));
   const reading = new Map(earlier.open.map((finding) => [wordsOf(finding), finding]));

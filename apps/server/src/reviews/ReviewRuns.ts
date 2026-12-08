@@ -368,7 +368,8 @@ const make = Effect.gen(function* () {
   });
 
   // The lines a finding points at, as the owner will see them. A path or range the agent got wrong leaves it without.
-  const excerpt = (reading: Reading, finding: Omit<ReviewFinding, "code">) => {
+  // Generic so whatever else the finding carries, such as the earlier id it names, reaches `openFindings`.
+  const excerpt = <Finding extends Omit<ReviewFinding, "code">>(reading: Reading, finding: Finding) => {
     const [from, to] = finding.startLine <= finding.endLine ? [finding.startLine, finding.endLine] : [finding.endLine, finding.startLine];
     return Effect.promise((signal) => readLines(reading.dir, reading.commit, finding.path, from, Math.min(to, from + EXCERPT_LINES - 1), signal)).pipe(
       Effect.map((read) => ({ ...finding, startLine: from, endLine: to, code: read.ok ? read.value.lines : [] })),
@@ -454,9 +455,10 @@ const make = Effect.gen(function* () {
       // rule file read at the base, and it keeps the server's text of that rule and file, never the
       // reviewer's. One that quotes anything else, or a file it wasn't given, is kept as an ordinary
       // finding, so a real defect is never lost for the rule it named.
-      const grounded = asked.map(({ ruleFile, ...finding }): Omit<ReviewFinding, "code"> => {
+      // `earlier` is named, not spread, so a change here that drops it fails at `openFindings`.
+      const grounded = asked.map(({ ruleFile, earlier: was, ...finding }) => {
         const quoted = finding.rule === null || ruleFile === undefined || ruleFile === null ? null : quotedRule(ruleFiles?.files ?? [], ruleFile, finding.rule);
-        return quoted === null ? { ...finding, rule: null } : { ...finding, rule: quoted.rule, ruleFile: quoted.path };
+        return quoted === null ? { ...finding, earlier: was, rule: null } : { ...finding, earlier: was, rule: quoted.rule, ruleFile: quoted.path };
       });
       const { findings, fixed, dismissed, unchecked, dropped } = openFindings(earlier, yield* Effect.forEach(grounded, (finding) => excerpt(reading, finding)), submitted.fixed ?? []);
       // A score held below the reviewer's means its verdict didn't count the findings it carried,
