@@ -1,9 +1,11 @@
+import { fileParts, plusPathOf } from "./diffPaths.ts";
+
 // The lines of each file GitHub lets a review comment sit on: those its diff shows on the new side,
 // added or unchanged, by hunk, since a comment over several lines must stay inside one hunk.
 export function commentableLines(diff: string) {
   const files = new Map<string, Array<ReadonlySet<number>>>();
-  for (const part of diff.split(/^(?=diff --git )/m)) {
-    const path = /^\+\+\+ b\/(.+)$/m.exec(part)?.[1];
+  for (const part of fileParts(diff)) {
+    const path = plusPathOf(part);
     if (path === undefined) continue;
     const hunks: Array<Set<number>> = [];
     let line = 0;

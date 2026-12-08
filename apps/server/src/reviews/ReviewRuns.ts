@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { BUILT_IN_ACCOUNT_ID, type PullReviews, type Review, ReviewError, type ReviewRules } from "@runnerbox/contracts";
+import { BUILT_IN_ACCOUNT_ID, type PullReviews, type Review, ReviewError, type ReviewFinding, type ReviewRules } from "@runnerbox/contracts";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -32,6 +32,9 @@ import * as PullSummaries from "./PullSummaries.ts";
 import { repoDirectory } from "./repoDirectory.ts";
 import { readBrief, unreadBrief } from "./reviewBrief.ts";
 import { reviewableDiff } from "./reviewableDiff.ts";
+import { changedPaths } from "./diffPaths.ts";
+import { readRuleFiles, unreadRuleFiles } from "./ruleFiles.ts";
+import { quotedRule } from "./ruleQuotes.ts";
 import { findingComment, reviewComment } from "./reviewComment.ts";
 import { anchorOf, commentableLines } from "./diffLines.ts";
 import { matchesAny } from "./pathPatterns.ts";
@@ -43,8 +46,9 @@ import * as ReviewStore from "./ReviewStore.ts";
 import * as ReviewStatus from "./ReviewStatus.ts";
 
 // Runs a review: fetches the pull request's head and base commits into a bare repository on this
-// machine, gives a Claude turn the diff, the repository's brief from the base (reviewBrief.ts) and
-// tools that read the head commit, and keeps what it hands in. The
+// machine, gives a Claude turn the diff, the repository's brief and the rule files covering the
+// change, both from the base (reviewBrief.ts, ruleFiles.ts), and tools that read the head commit,
+// and keeps what it hands in. The
 // agent gets no checkout, no shell and none of runnerbox's other tools. A finished review is posted
 // on the pull request as one comment, on a repository the owner turned that on for, as the App or
 // under the owner's sign-in as PostingCredential.ts decides; the agent never writes to GitHub
@@ -360,7 +364,7 @@ const make = Effect.gen(function* () {
   });
 
   // The lines a finding points at, as the owner will see them. A path or range the agent got wrong leaves it without.
-  const excerpt = (reading: Reading, finding: SubmittedReview["findings"][number]) => {
+  const excerpt = (reading: Reading, finding: Omit<ReviewFinding, "code">) => {
     const [from, to] = finding.startLine <= finding.endLine ? [finding.startLine, finding.endLine] : [finding.endLine, finding.startLine];
     return Effect.promise((signal) => readLines(reading.dir, reading.commit, finding.path, from, Math.min(to, from + EXCERPT_LINES - 1), signal)).pipe(
       Effect.map((read) => ({ ...finding, startLine: from, endLine: to, code: read.ok ? read.value.lines : [] })),
@@ -392,6 +396,12 @@ const make = Effect.gen(function* () {
       if (diff.kind === "error") return yield* new ReviewFailed({ why: `Couldn't get the diff from GitHub: ${diff.message}.` });
       const shown = reviewableDiff(diff.diff, matchesAny(rules.ignoreFiles));
       if (shown.changedLines > maxChangedLines || shown.diff.length > Math.min(maxChangedLines * DIFF_CHARS_PER_LINE, MAX_DIFF_CHARS)) return yield* new ReviewFailed({ why: tooLarge(maxChangedLines) });
+      // Read at the base like the brief, for the files the reviewer is shown changing. Whatever
+      // goes wrong reading them, the review goes on without them and says so.
+      const ruleFiles = base.ok
+        ? yield* Effect.tryPromise((signal) => readRuleFiles(dir, pull.baseSha, changedPaths(shown.diff), signal)).pipe(Effect.orElseSucceed(() => unreadRuleFiles(pull.baseSha, "Couldn't read the rule files at the base commit.")))
+        : unreadRuleFiles(pull.baseSha, "Couldn't fetch the base commit.");
+      if (ruleFiles !== null) yield* keep(run, { ruleFiles: { commit: ruleFiles.commit, files: ruleFiles.files.map((file) => file.path), cut: ruleFiles.cut } });
       const grant = yield* Effect.acquireRelease(auth.mintMcpToken("review", { ttlMs: TOKEN_TTL_MS }), ({ session }) => auth.revoke(session.id).pipe(Effect.ignore));
       const reading: Reading = { dir, commit: pull.headSha, opened: new Set(), submitted: null };
       yield* Effect.acquireRelease(
@@ -401,8 +411,8 @@ const make = Effect.gen(function* () {
       let costUsd: number | null = null;
       const turn = yield* claude
         .runTurn({
-          systemPrompt: reviewSystemPrompt(rules, yield* memory.rulesOf(pull.repo), brief !== null && brief.files.length > 0),
-          prompt: reviewPrompt(pull, shown.diff, brief),
+          systemPrompt: reviewSystemPrompt(rules, yield* memory.rulesOf(pull.repo), { brief: brief !== null && brief.files.length > 0, rules: ruleFiles !== null && ruleFiles.files.length > 0 }),
+          prompt: reviewPrompt(pull, shown.diff, brief, ruleFiles),
           images: [],
           mcp: { url: `${yield* endpoint.baseUrl}/mcp`, token: grant.token },
           reproduce: false,
@@ -425,7 +435,15 @@ const make = Effect.gen(function* () {
       if (submitted === null) return yield* Exit.isFailure(turn) ? Effect.failCause(turn.cause) : new ReviewFailed({ why: "The reviewer ended without handing in a review." });
       // The prompt already asks for P1s only; a P2 the reviewer reports anyway is still left out.
       const asked = rules.strictness === "high" ? submitted.findings.filter((finding) => finding.priority === "P1") : submitted.findings;
-      const findings = yield* Effect.forEach(asked, (finding) => excerpt(reading, finding));
+      // A finding is a rule's only when its rule is a whole rule, or a whole sentence of one, from a
+      // rule file read at the base, and it keeps the server's text of that rule and file, never the
+      // reviewer's. One that quotes anything else, or a file it wasn't given, is kept as an ordinary
+      // finding, so a real defect is never lost for the rule it named.
+      const grounded = asked.map(({ ruleFile, ...finding }): Omit<ReviewFinding, "code"> => {
+        const quoted = finding.rule === null || ruleFile === undefined || ruleFile === null ? null : quotedRule(ruleFiles?.files ?? [], ruleFile, finding.rule);
+        return quoted === null ? { ...finding, rule: null } : { ...finding, rule: quoted.rule, ruleFile: quoted.path };
+      });
+      const findings = yield* Effect.forEach(grounded, (finding) => excerpt(reading, finding));
       yield* keep(run, { state: "done", finishedAt: yield* nowIso, costUsd, filesRead: reading.opened.size, score: submitted.score, impact: submitted.impact, reach: submitted.reach, verdict: submitted.verdict, findings, ...(submitted.summary ? { summary: submitted.summary } : {}), ...(submitted.flow && submitted.flow.length > 0 ? { flow: submitted.flow } : {}) });
       // After the review is kept as done, so a comment that can't be posted doesn't cost the review.
       // Uninterruptible, so a stop or the time limit can't land between GitHub taking the comment
