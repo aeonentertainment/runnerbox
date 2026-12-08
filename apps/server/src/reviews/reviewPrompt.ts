@@ -106,26 +106,30 @@ export function reviewSystemPrompt(
   return extra.length === 0 ? base : `${base}\n\nFrom the owner\n${extra.map((part) => `- ${part}`).join("\n")}`;
 }
 
-// The one message of a review's turn. The title, description and diff are whatever the pull
-// request's author wrote, so each is in a tag marked untrusted that nothing inside can close.
-const fenced = (tag: string, text: string) => `<${tag} untrusted="true">\n${text.replaceAll(`</${tag}`, `<\\/${tag}`)}\n</${tag}>`;
-// The brief is fenced the same way, file by file, so nothing in a file can close its tag or the brief's.
+// The one message of a review's turn. Its tags fence what someone other than the owner wrote: the
+// title, description and diff from the pull request's author, the brief and rule files from whoever
+// can push to the base, and an earlier reviewer's findings.
+const TAGS = ["title", "description", "diff", "repository_brief", "repository_rules", "file", "earlier_findings", "finding"] as const;
+type Tag = (typeof TAGS)[number];
+const anyTag = new RegExp(`<\\s*(\\/?)\\s*(${TAGS.join("|")})\\b`, "gi");
+// A backslash after the bracket of any opening or closing form of any of those tags, however it's
+// cased or spaced, so fenced text can neither close its own tag nor pass as one the server wrote.
+const inert = (text: string) => text.replace(anyTag, "<\\$1$2");
+const fenced = (tag: Tag, text: string) => `<${tag} untrusted="true">\n${inert(text)}\n</${tag}>`;
+// The brief is fenced file by file.
 const briefFenced = (brief: Brief) =>
-  `<repository_brief commit="${brief.commit}">\n${brief.files.map((file) => `<file name="${file.name}">\n${file.text.replace(/<\/(repository_brief|file)/gi, "<\\/$1")}\n</file>`).join("\n")}\n</repository_brief>\n\n`;
+  `<repository_brief commit="${brief.commit}">\n${brief.files.map((file) => `<file name="${file.name}">\n${inert(file.text)}\n</file>`).join("\n")}\n</repository_brief>\n\n`;
 // A rule file's path can hold any character but NUL, so in its tag's attribute quotes, angle
 // brackets, ampersands and control characters are character references.
 export const asAttribute = (text: string) => text.replace(/[&"<>\p{Cc}]/gu, (character) => `&#${character.codePointAt(0)};`);
 // The rule files are fenced the same way, file by file.
 const rulesFenced = (rules: RuleFiles) =>
-  `<repository_rules commit="${rules.commit}">\n${rules.files.map((file) => `<file path="${asAttribute(file.path)}">\n${file.text.replace(/<\/(repository_rules|file)/gi, "<\\/$1")}\n</file>`).join("\n")}\n</repository_rules>\n\n`;
-// The open findings, each under the id the reviewer names it by. They're an earlier reviewer's
-// words about code anyone could have written, so they're fenced like the rest.
+  `<repository_rules commit="${rules.commit}">\n${rules.files.map((file) => `<file path="${asAttribute(file.path)}">\n${inert(file.text)}\n</file>`).join("\n")}\n</repository_rules>\n\n`;
+// The open findings, each under the id the reviewer names it by, so no finding's words can pass as
+// another's id.
 export const earlierId = (index: number) => `E${index + 1}`;
 const earlierFenced = (earlier: ReadonlyArray<ReviewFinding>) => {
   const lines = (finding: ReviewFinding) => (finding.endLine > finding.startLine ? `lines ${finding.startLine}-${finding.endLine}` : `line ${finding.startLine}`);
-  // No tag of the reviewer's can open or close one of these, so no finding can pass as another's id,
-  // however it's cased or spaced inside its brackets.
-  const inert = (text: string) => text.replace(/<\s*(\/?)\s*(earlier_findings|finding)/gi, "<\\$1$2");
   const each = earlier.map((finding, index) => `<finding id="${earlierId(index)}">\n${inert(`${finding.priority} · ${finding.path} ${lines(finding)} · ${finding.title}\n${finding.body}`)}\n</finding>`);
   return `<earlier_findings untrusted="true">\n${each.join("\n")}\n</earlier_findings>\n\n`;
 };
