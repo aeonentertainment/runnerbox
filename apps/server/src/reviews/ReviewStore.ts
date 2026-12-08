@@ -37,6 +37,7 @@ export class ReviewStore extends Context.Service<
     // Adds the review, or replaces the one with its ID.
     readonly put: (review: Review) => Effect.Effect<void, ReviewError>;
     // Marks a review as one a fiber in this process is working on, until the effect it wraps ends.
+    // Marks may overlap: it counts as worked on until the last one ends.
     readonly live: <A, E, R>(id: string, work: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
     // Counts up after each put, as a review is queued, starts, ends or stops, now and as it changes.
     readonly changed: Stream.Stream<number>;
@@ -48,7 +49,8 @@ const make = Effect.gen(function* () {
   const { serverDir } = yield* ServerPaths.ServerPaths;
   const unreadable = () => new ReviewError({ reason: "unreadable" });
   const lock = yield* Semaphore.make(1);
-  const working = new Set<string>();
+  // How many marks each review being worked on here holds.
+  const working = new Map<string, number>();
   const puts = yield* SubscriptionRef.make(0);
   const dirOf = (repo: string) => repoDirectory(join(serverDir, "reviews"), repo);
 
@@ -75,7 +77,7 @@ const make = Effect.gen(function* () {
 
   const list = (repo: string, number: number) =>
     Effect.suspend(() => {
-      const worked = new Set(working);
+      const worked = new Set(working.keys());
       return read(repo, number).pipe(Effect.map((reviews) => reviews.map((review) => settled(review, worked))));
     });
 
@@ -109,9 +111,14 @@ const make = Effect.gen(function* () {
 
   const live = <A, E, R>(id: string, work: Effect.Effect<A, E, R>) =>
     Effect.acquireUseRelease(
-      Effect.sync(() => working.add(id)),
+      Effect.sync(() => working.set(id, (working.get(id) ?? 0) + 1)),
       () => work,
-      () => Effect.sync(() => working.delete(id)),
+      () =>
+        Effect.sync(() => {
+          const left = (working.get(id) ?? 1) - 1;
+          if (left === 0) working.delete(id);
+          else working.set(id, left);
+        }),
     );
 
   return ReviewStore.of({ list, all, put, live, changed: SubscriptionRef.changes(puts) });

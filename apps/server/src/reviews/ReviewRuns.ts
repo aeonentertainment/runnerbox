@@ -530,14 +530,21 @@ const make = Effect.gen(function* () {
           findings: [],
           problem: null,
         };
-        yield* store.put(review);
         const run: Run = { review, stopped: false, checked: null };
-        // One review runs at a time, so one that starts while another is here waits, and its check says so.
-        const queue = runs.size > 0 && statusOn(settings, repo) ? setStatus(run, reached.token, QUEUED).pipe(Effect.ignore) : Effect.void;
-        runs.set(key, run);
-        // Forked into the service's scope, so stopping the server interrupts it. Started at once, so the
-        // store counts it as worked on before anyone can read it back, and never as cut short by a restart.
-        run.fiber = yield* store.live(review.id, queue.pipe(Effect.andThen(oneAtATime.withPermits(1)(work(run, pull, { label: account.label, model: settings.model, apiKey: account.apiKey, home: account.home }, settings.rules)))).pipe(Effect.onExit((exit) => ended(run, exit)))).pipe(Effect.forkIn(scope, { startImmediately: true }));
+        // Marked as worked on before it's written, and held until its work has marked it too, so a
+        // read in between never takes a queued review for one a restart cut short.
+        yield* store.live(
+          review.id,
+          Effect.gen(function* () {
+            yield* store.put(review);
+            // One review runs at a time, so one that starts while another is here waits, and its check says so.
+            const queue = runs.size > 0 && statusOn(settings, repo) ? setStatus(run, reached.token, QUEUED).pipe(Effect.ignore) : Effect.void;
+            runs.set(key, run);
+            // Forked into the service's scope, so stopping the server interrupts it. Started at once, so
+            // its own mark is in place before the one around it ends.
+            run.fiber = yield* store.live(review.id, queue.pipe(Effect.andThen(oneAtATime.withPermits(1)(work(run, pull, { label: account.label, model: settings.model, apiKey: account.apiKey, home: account.home }, settings.rules)))).pipe(Effect.onExit((exit) => ended(run, exit)))).pipe(Effect.forkIn(scope, { startImmediately: true }));
+          }),
+        );
         return review;
       }),
     );
