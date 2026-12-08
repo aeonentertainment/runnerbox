@@ -531,6 +531,63 @@ test("a finding the owner said isn't a problem on its own pull request stops bei
   }
 });
 
+test("a finding raised from P2 to P1 alerts and is left on its lines as a P1 once, and not again when the next review repeats it", async () => {
+  const { github, handIn, posted, close } = await reviewedInTurn();
+  const [first] = REVIEW_SCRIPT[3].input.findings;
+  const p1Alert = { id: "p1", kind: "review_p1", enabled: true, repo: null, branch: null, job: null, threshold: null } as const;
+  const alerts = (review: Review) => firedAlerts({ rules: [p1Alert], runs: [], reviews: [review], isNew: () => true, now: Date.now() }).length;
+  const posts = () => github.lineReviews.flatMap((each) => each.comments.map((comment) => String(comment.body).split("\n")[0]));
+  try {
+    handIn({ findings: [{ ...first, priority: "P2" }] });
+    await posted();
+    handIn({ findings: [{ ...first, earlier: "E1" }] });
+    for (const at of ["raised", "repeated"]) {
+      const { review, status } = await posted();
+      assert.deepEqual([at, review.findings.map((finding) => finding.priority), status?.state, alerts(review), posts()], [at, ["P1"], "failure", at === "raised" ? 1 : 0, [`**P2** ${first.title}`, `**P1** ${first.title}`]]);
+    }
+  } finally {
+    await close();
+  }
+});
+
+test("a later review that words an open finding differently, naming it, keeps it as the one finding and doesn't leave it on its lines again", async () => {
+  const steps: FakeStep[] = [...REVIEW_SCRIPT];
+  const { github, session, ended, close } = await start(steps);
+  const [first] = REVIEW_SCRIPT[3].input.findings;
+  const reworded = (title: string, line: number, named: { earlier?: string } = { earlier: "E1" }) => {
+    const finding = { ...first, title, body: "Every job still waiting has no runner, so label() throws on it.", startLine: line, endLine: line, ...named };
+    steps.splice(0, steps.length, ...REVIEW_SCRIPT.map((step): FakeStep => (step.tool === "submit_review" ? { ...step, input: { ...step.input, findings: [finding] } } : step)));
+  };
+  const posted = async () => {
+    const before = github.statuses.length;
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    const review = await ended();
+    await until(() => github.statuses.length >= before + 2);
+    return { review, summary: github.comments.at(-1)?.body ?? "" };
+  };
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    await posted();
+    assert.equal(github.lineReviews.length, 1);
+    for (const [title, line] of [["Labels crash for waiting jobs", 9], ["Waiting jobs break the label", 10]] as const) {
+      reworded(title, line);
+      const { review, summary } = await posted();
+      // As it reads now, under the key it was first left on its lines with.
+      assert.deepEqual(review.findings.map((finding) => [finding.first?.title, finding.title, finding.startLine]), [["A waiting job has no label", title, line]]);
+      assert.match(summary, /^### Fix 1 before merging\n/);
+      assert.equal(github.lineReviews.length, 1);
+    }
+    // Reported once more in the words it was last given under, without its id, it's still that finding.
+    reworded("Waiting jobs break the label", 11, {});
+    const { review, summary } = await posted();
+    assert.deepEqual(review.findings.map((finding) => [finding.first?.title, finding.title]), [["A waiting job has no label", "Waiting jobs break the label"]]);
+    assert.match(summary, /^### Fix 1 before merging\n/);
+    assert.equal(github.lineReviews.length, 1);
+  } finally {
+    await close();
+  }
+});
+
 test("on a repository that posts, every head ends with a status: a review's own, or one saying why it wasn't reviewed, and turning the status off settles what it left pending", async () => {
   const { code, github, server, session, ended, close } = await start(REVIEW_SCRIPT);
   // The statuses set since the last look, as [commit, state, description].

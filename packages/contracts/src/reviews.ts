@@ -57,6 +57,10 @@ export const ReviewPriority = Schema.Literals(["P1", "P2"]);
 
 // One defect the reviewer verified. P1 should be fixed before merging; P2 is real but narrow.
 export const ReviewFinding = Schema.Struct({
+  // The priority, path and title it was first reported under, which name it across a pull request's
+  // reviews, set when a later review reports it again, in any words. Left out until then, when its
+  // own name it.
+  first: Schema.optionalKey(Schema.Struct({ priority: ReviewPriority, path: Schema.String, title: Schema.String })),
   priority: ReviewPriority,
   // The symptom as a person would see it, in a few words.
   title: Schema.String,
@@ -156,8 +160,8 @@ export const Review = Schema.Struct({
   ruleFiles: Schema.optionalKey(Schema.Struct({ commit: Schema.String, files: Schema.Array(Schema.String), cut: Schema.Array(Schema.String) })),
   // The comment it was posted as on the pull request, when it was.
   comment: Schema.optionalKey(Schema.Struct({ id: Schema.Int, url: Schema.String })),
-  // The findings it left on their lines, by priority, path and title, so a later review of the
-  // same pull request doesn't leave the same one again.
+  // The findings it left on their lines, by the priority, path and title each was first reported
+  // under, so a later review of the same pull request doesn't leave the same one again.
   postedInline: Schema.optionalKey(Schema.Array(Schema.String)),
   // Why its status check couldn't be set on the reviewed commit, when posting is on.
   statusProblem: Schema.optionalKey(Schema.String),
