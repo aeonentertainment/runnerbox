@@ -8,7 +8,7 @@ Nothing in this repo deploys it. You deploy your own, by hand, as below. [docs/c
 
 - Who a user is. It accepts only Clerk-signed JWT access tokens issued to its own two OAuth clients, the CLI and the desktop app. If you run the hosted web app, it also accepts that app's Clerk session tokens, on the routes the app calls only.
 - Which organizations a person belongs to, if you give it Clerk's secret key. It asks Clerk's Backend API on every request that names an organization, and on every list. See [organizations](#organizations-optional).
-- Links. Each link is one owner and one environment, pinned to the environment's Ed25519 key, kept in D1. An owner is a person or an organization, and holds at most 4.
+- Links. Each link is one owner and one environment, pinned to the environment's Ed25519 key, kept in D1. An owner is a person or an organization, and holds at most 3.
 - Tunnels. For each link it creates one Cloudflare Tunnel and one proxied DNS record, `rbx-<16 hex>.<TUNNEL_BASE_DOMAIN>`, routed only to a loopback port on that machine. It hands the connector token to the machine, once.
 - Connecting. When an app connects, the relay signs a mint request, the environment answers with a one-time credential bound to the app's key, and the relay checks the environment's signature before passing it on. It never holds an environment session.
 - Idle tunnels. A cron trigger every five minutes can delete tunnels whose machine has gone away, if you turn it on.

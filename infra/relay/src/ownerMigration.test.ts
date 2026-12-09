@@ -24,7 +24,7 @@ test("rows from before owners become the person's own links, keep their tunnel h
     `INSERT INTO links (user_id, environment_id, label, environment_public_key, http_base_url, linked_at) VALUES ('${USER}', '${environmentId}', 'example', ${quote(key)}, '${TUNNEL_TARGET}', '2026-01-01T00:00:00.000Z');`;
   const seeded = [
     linkRow(ENVIRONMENT, environment.publicKey),
-    ...[1, 2, 3].map((index) => linkRow(`other-${index}`, "key")),
+    ...Array.from({ length: MAX_LINKS_PER_OWNER - 1 }, (_, index) => linkRow(`other-${index + 1}`, "key")),
     `INSERT INTO allocations (user_id, environment_id, hostname, http_base_url, tunnel_id, dns_record_id, origin_host, origin_port, state, generation, updated_at, recovery_registered_at)
      VALUES ('${USER}', '${ENVIRONMENT}', '${hostnameFor(USER, ENVIRONMENT)}', '${TUNNEL_TARGET}', 'tunnel-old', 'dns-old', '127.0.0.1', 4518, 'ready', 3, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');`,
     `INSERT INTO slack_destinations (user_id, team_id, team_name, channel, webhook_encrypted, token_encrypted, connected_at) VALUES ('${USER}', 'T1', 'team', '#alerts', 'sealed', 'sealed', '2026-01-01T00:00:00.000Z');`,
@@ -63,7 +63,7 @@ test("rows from before owners become the person's own links, keep their tunnel h
 
   const migrated = await store.link({ ownerId: USER, environmentId: ENVIRONMENT });
   assert.deepEqual([migrated?.owner_kind, migrated?.linked_by, migrated?.environment_public_key], ["user", USER, environment.publicKey]);
-  assert.equal(((await call("GET", "/v1/environments")).body as unknown as unknown[]).length, 4);
+  assert.equal(((await call("GET", "/v1/environments")).body as unknown as unknown[]).length, MAX_LINKS_PER_OWNER);
   assert.equal((await store.slackDestination(USER))?.channel, "#alerts");
   assert.deepEqual((await store.subscribers("pull_requests", 42, 10)).map((row) => row.owner_id), [USER]);
 
@@ -72,9 +72,9 @@ test("rows from before owners become the person's own links, keep their tunnel h
   assert.deepEqual(tunnels.calls, [`provision tunnel-old ${hostnameFor(USER, ENVIRONMENT)} -> 127.0.0.1:4518`]);
   assert.equal((await store.allocation({ ownerId: USER, environmentId: ENVIRONMENT }))?.hostname, hostnameFor(USER, ENVIRONMENT));
 
-  // The four carried-over links are still the person's whole allowance.
-  const fifth = await call("POST", "/v1/link", { proof: await linkProof(await generateSigningKeyPair(), "55555555-2222-3333-4444-555555555555") });
-  assert.deepEqual([fifth.status, fifth.body.error], [403, "link_limit_reached"]);
+  // The carried-over links are still the person's whole allowance.
+  const oneMore = await call("POST", "/v1/link", { proof: await linkProof(await generateSigningKeyPair(), "55555555-2222-3333-4444-555555555555") });
+  assert.deepEqual([oneMore.status, oneMore.body.error], [403, "link_limit_reached"]);
 });
 
 test("the link cap is per owner, and concurrent claims can't pass it", async () => {
