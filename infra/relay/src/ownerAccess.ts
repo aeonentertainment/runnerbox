@@ -14,8 +14,8 @@ export type Access = { owner: Owner; role: ConnectRole };
 // Lookups count against the Clerk instance's one Backend API limit (1,000 requests in 10 seconds on
 // production), which everyone shares. Each person gets a fair part, and the relay as a whole stays
 // well under it, so a crowd of accounts makes organizations unavailable rather than Clerk refusing
-// the relay and whatever else uses the instance. Nothing is cached: a removed member is refused on
-// the very next call.
+// the relay and whatever else uses the instance. Plan lookups (linkCaps.ts) share the relay's part.
+// Nothing is cached: a removed member is refused on the very next call.
 export const MEMBERSHIP_LOOKUPS_PER_MEMBER_PER_MINUTE = 120;
 export const MEMBERSHIP_LOOKUPS_PER_10_SECONDS = 300;
 

@@ -57,3 +57,29 @@ test("the web app's sign-in is on only with all three bindings, and a partial se
     clerk.close();
   }
 });
+
+test("a malformed PLAN_LINK_LIMITS, or plans without Clerk's secret key, stops the relay instead of being ignored", async () => {
+  const signing = await generateSigningKeyPair();
+  const base: Env = {
+    DB: sqliteD1(),
+    RELAY_ISSUER: ISSUER,
+    RELAY_SIGNING_PRIVATE_KEY: signing.privateKey,
+    RELAY_SIGNING_PUBLIC_KEY: signing.publicKey,
+    CLERK_FRONTEND_API: "clerk.example.com",
+    CLERK_CLI_CLIENT_ID: "cli",
+    CLERK_DESKTOP_CLIENT_ID: "desktop",
+    CLOUDFLARE_ACCOUNT_ID: "account",
+    CLOUDFLARE_ZONE_ID: "zone",
+    CLOUDFLARE_API_TOKEN: "unused",
+    TUNNEL_BASE_DOMAIN: "example.net",
+    CLERK_SECRET_KEY: "sk_test_example",
+  };
+  const config = async (env: Env) => worker.fetch(new Request(`${ISSUER}/v1/config`), env, { waitUntil: () => {} });
+  assert.equal((await config({ ...base, PLAN_LINK_LIMITS: " user:plus=5 , org:team=25 " })).status, 200);
+  assert.equal((await config({ ...base, PLAN_LINK_LIMITS: " " })).status, 200);
+  for (const malformed of ["plus=5", "user:plus", "user:plus=five", "team:plus=5", "user:plus=-1", "user:plus=5,", "user:plus=5,user:plus=6", "user:a b=5"]) {
+    await assert.rejects(config({ ...base, PLAN_LINK_LIMITS: malformed }), /PLAN_LINK_LIMITS/, malformed);
+  }
+  const { CLERK_SECRET_KEY: _, ...withoutKey } = base;
+  await assert.rejects(config({ ...withoutKey, PLAN_LINK_LIMITS: "user:plus=5" }), /CLERK_SECRET_KEY/);
+});

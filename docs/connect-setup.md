@@ -137,7 +137,7 @@ The answer holds `client_id`. It also holds a `client_secret`, even for a public
 
 ### Who can sign up
 
-Every link creates a tunnel and a DNS record in your Cloudflare account. The relay caps an account at 3 links, and each organization at 3 more if you turn them on ([Organizations](#organizations-optional)). With open sign-ups, anyone who finds your Clerk sign-in can create an account and up to 3 tunnels and DNS records with it, as many times as they make accounts. The relay doesn't rate limit sign-ups. What it does limit: new links (20 a day per owner, since each one costs Cloudflare API calls, and 10 failed ones in 10 minutes), membership lookups (120 a minute per person, 300 every 10 seconds for the whole relay), bot passes (30 a minute per owner, 10 per repository), GitHub event subscriptions (10 a minute per machine), GitHub webhook events, and alerts (30 an hour per owner).
+Every link creates a tunnel and a DNS record in your Cloudflare account. The relay caps an account at 3 links, and each organization at 3 more if you turn them on ([Organizations](#organizations-optional)), unless you or a paid plan raise it ([Link limits](#link-limits)). With open sign-ups, anyone who finds your Clerk sign-in can create an account and up to 3 tunnels and DNS records with it, as many times as they make accounts. The relay doesn't rate limit sign-ups. What it does limit: new links (20 a day per owner, since each one costs Cloudflare API calls, and 10 failed ones in 10 minutes), membership lookups (120 a minute per person, 300 every 10 seconds for the whole relay, shared with plan lookups at 10 a minute per owner), bot passes (30 a minute per owner, 10 per repository), GitHub event subscriptions (10 a minute per machine), GitHub webhook events, and alerts (30 an hour per owner).
 
 So decide who can link at all, and restrict sign-ups in Clerk to match: an allowlist of addresses or domains, or invitations only (Restricted mode). For a relay only you and your team use, that's the right default. To check what's set, read the instance's public environment from its Frontend API:
 
@@ -181,7 +181,7 @@ On each machine running `runnerbox serve`:
 
 A link stays pinned to the key the machine linked with (`.server/environment-key.json` under its state directory). If that key is lost, the machine can't unlink or relink until you delete its row: `wrangler d1 execute runnerbox-relay --remote --command "DELETE FROM links WHERE environment_id = '<id>'"`.
 
-An account can link at most 3 machines. A fourth is refused with `link_limit_reached` until one of the others is unlinked. An account, or an organization, can also link at most 20 times a day, linking the same machine again included; past that, `link` gets `link_rate_limited` until the next day (UTC). Only links that got their tunnel count. Links that failed at Cloudflare have their own limit, 10 in 10 minutes, past which `link` gets `link_failures_limited`. A link gets `provisioning_interrupted` when, while the relay was still setting up its tunnel, the machine was unlinked or another link of the same machine started; the relay deletes what it made for the first, so link again.
+An account can link at most 3 machines, unless you raise its cap ([Link limits](#link-limits)). A fourth is refused with `link_limit_reached`, naming the cap, until one of the others is unlinked. Linking a machine the account already holds never counts. An account, or an organization, can also link at most 20 times a day, linking the same machine again included; past that, `link` gets `link_rate_limited` until the next day (UTC). Only links that got their tunnel count. Links that failed at Cloudflare have their own limit, 10 in 10 minutes, past which `link` gets `link_failures_limited`. A link gets `provisioning_interrupted` when, while the relay was still setting up its tunnel, the machine was unlinked or another link of the same machine started; the relay deletes what it made for the first, so link again.
 
 `node runnerbox.js link-status` shows the link, and `node runnerbox.js unlink` removes it and its tunnel. Unlinking needs no sign-in. A running `serve` notices a link made, removed or replaced from another shell within a few seconds and ends the Connect sessions it no longer admits; restart it to start the tunnel for a new link.
 
@@ -254,6 +254,34 @@ pnpm dlx clerk@<version> api /users/<user id> -X PATCH --app <app id> --instance
 
 Drop `--dry-run` to send it. `create_organizations_limit` sets a number instead.
 
+## Link limits
+
+Each owner, a person or an organization, holds 3 links. Linking a machine the owner already holds, under its pinned key, never counts, so a machine relinks even when its owner is over the cap. A refusal is 403 `{"error": "link_limit_reached", "maxLinks": 3}`, with the cap that applied.
+
+### One owner's cap
+
+A row in `link_limits` is that owner's exact cap, in place of 3 and of any paid plan, and Clerk isn't asked for an owner that has one. 0 stops new links. Machines already linked keep relinking. No route reads or writes it; from `infra/relay`:
+
+```bash
+wrangler d1 execute runnerbox-relay --remote --command "INSERT OR REPLACE INTO link_limits (owner_id, max_links) VALUES ('<user_ or org_ id>', 10)"
+wrangler d1 execute runnerbox-relay --remote --command "DELETE FROM link_limits WHERE owner_id = '<user_ or org_ id>'"
+```
+
+### Paid plans (optional)
+
+With Clerk Billing selling plans, `PLAN_LINK_LIMITS` in `wrangler.toml`'s `[vars]` says how many links each plan holds, people's and organizations' apart, by the plan's slug (its key in the Clerk dashboard). It needs `CLERK_SECRET_KEY` ([The secret key](#the-secret-key)).
+
+```toml
+PLAN_LINK_LIMITS = "user:<plan slug>=10,org:<plan slug>=25"
+```
+
+Deploy again after changing it. A value the relay can't read stops it: every request fails, and `wrangler tail` shows which entry. Unset, every owner has 3 and Clerk is never asked about plans.
+
+- Clerk is asked only when a new link would pass an owner's 3, with `GET /v1/users/{id}/billing/subscription` for a person or `GET /v1/organizations/{id}/billing/subscription` for an organization. A person's plans raise only their own cap, an organization's only its own.
+- A plan counts while its subscription item is `active`, or `canceled` until the period it was paid for ends. `past_due` doesn't: a failed payment holds new links to 3 until it's paid, while machines already linked keep relinking. The highest number among the owner's plans is the cap.
+- If Clerk doesn't answer within 5 seconds, fails, or answers something unexpected, the cap stays 3 and the Worker logs `planLookupFailed` with a short reason. Each owner gets 10 lookups a minute, within the relay's 300 every 10 seconds that membership lookups also use.
+- A link made under a plan stays after the plan ends, until it's unlinked; the next new link is refused.
+
 ## What it costs
 
 Per linked environment the relay makes one Cloudflare Tunnel, one proxied DNS record and a few D1 rows; each app connection is a few Worker requests and D1 queries. Check current prices before you rely on these:
@@ -305,7 +333,7 @@ The local tests fake Clerk and Cloudflare, so these only show once deployed:
 | `link` fails with `not_signed_in` | The relay refused the Clerk token. Check that the instance issues JWT access tokens (step 3), and that `CLERK_FRONTEND_API` and both client IDs in `wrangler.toml` match the production instance. |
 | The browser sign-in fails at Clerk's redirect | The redirect URI doesn't match. It must be `http://127.0.0.1/callback`, and Clerk must accept any port on it. |
 | `link` fails with `tunnel_provisioning_failed` | Cloudflare refused a call. Check the token's two policies and run the checks in step 2. Check that `CLOUDFLARE_ZONE_ID` is the tunnel zone's and that it's in `CLOUDFLARE_ACCOUNT_ID`'s account. |
-| `link` fails with `link_limit_reached` | The account, or the organization, already has 3 links. Unlink one first. |
+| `link` fails with `link_limit_reached` | The account, or the organization, already holds as many links as its cap, which the answer's `maxLinks` names. Unlink one first, or see [Link limits](#link-limits). If a paid plan should have raised it, check the Worker's logs for `planLookupFailed`. |
 | `link` fails with `link_rate_limited` | The account, or the organization, linked 20 times today. Try again after midnight UTC. |
 | `link` fails with `link_failures_limited` | 10 links failed at Cloudflare in the last 10 minutes. Check the Worker's logs and Cloudflare's status, then try again. |
 | `link` fails with `teardown_pending` | The machine was unlinked and Cloudflare hasn't deleted its old tunnel yet. The relay tries again after 5 minutes, then backs off; link again after that. If it still fails after an hour, Cloudflare is refusing the delete: see the next row. |

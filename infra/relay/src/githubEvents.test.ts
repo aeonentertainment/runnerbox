@@ -5,7 +5,8 @@ import { CONNECT_TYP, environmentAudience, GitHubEventPayload, type GitHubSubscr
 import * as Schema from "effect/Schema";
 import { MAX_INSTALLATIONS, PULL_REQUEST_EVENTS_PER_MINUTE, SUBSCRIBES_PER_MINUTE } from "./githubEvents.ts";
 import type { DeliveryCounts } from "./githubForward.ts";
-import { createRelay, MAX_LINKS_PER_OWNER } from "./relay.ts";
+import { MAX_LINKS_PER_OWNER } from "./linkCaps.ts";
+import { createRelay } from "./relay.ts";
 import { createStore } from "./store.ts";
 import { fakeGitHub, type FakeWorld } from "./testing/fakeGitHub.ts";
 import { fakeIdentity, fakeTunnels } from "./testing/fakes.ts";

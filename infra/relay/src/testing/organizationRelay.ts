@@ -2,6 +2,9 @@ import { createHash } from "node:crypto";
 import { generateSigningKeyPair, signJwt } from "@runnerbox/connect/jwt";
 import { CONNECT_TYP, environmentAudience, ORGANIZATIONS_HEADER } from "@runnerbox/contracts";
 import type { IdentityVerifier } from "../identity.ts";
+import type { Subscriptions } from "../clerkSubscriptions.ts";
+import type { PlanCaps } from "../linkCaps.ts";
+import { planLinkLimits } from "../planLimits.ts";
 import { createRelay } from "../relay.ts";
 import { createStore, type D1Like } from "../store.ts";
 import { fakeClerk } from "./fakeClerk.ts";
@@ -23,10 +26,16 @@ export const hostnameFor = (ownerId: string, environmentId: string) => `rbx-${cr
 
 export type Body = Record<string, unknown> & { error?: string };
 
+const planCaps = (value: string | undefined, subscriptions: Subscriptions): PlanCaps | undefined => {
+  const limits = planLinkLimits(value);
+  return limits && { limits, subscriptions };
+};
+
 // Everyone signs in with `token-<name>` as `user_<name>`.
 const people = fakeIdentity(new Proxy<Record<string, string>>({}, { get: (_, token) => (typeof token === "string" && token.startsWith("token-") ? `user_${token.slice(6)}` : undefined) }));
 
-export async function setUp(options: { clerk?: boolean; webhook?: boolean; identity?: IdentityVerifier; now?: () => number; db?: D1Like } = {}) {
+// `plans` is PLAN_LINK_LIMITS as the operator writes it.
+export async function setUp(options: { clerk?: boolean; webhook?: boolean; plans?: string; identity?: IdentityVerifier; now?: () => number; db?: D1Like } = {}) {
   const now = options.now ?? Date.now;
   const keys = await generateSigningKeyPair();
   const store = createStore(options.db ?? sqliteD1(), now);
@@ -40,6 +49,7 @@ export async function setUp(options: { clerk?: boolean; webhook?: boolean; ident
     config: { issuer: ISSUER, signingPrivateKey: keys.privateKey, signingPublicKey: keys.publicKey, clerkFrontendApi: "clerk.example.com", cliClientId: "cli", desktopClientId: "desktop", tunnelBaseDomain: "example.net", requireHttps: false, cleanupMode: "off" },
     memberships: options.clerk === false ? undefined : clerk.memberships,
     clerkWebhook: options.clerk === false || options.webhook === false ? undefined : { secret: WEBHOOK_SECRET, clerk: clerk.objects },
+    plans: planCaps(options.plans, clerk.subscriptions),
     slack: { clientId: "client", clientSecret: "secret", signingSecret: "signing", sealingKey },
     store,
     identity: options.identity ?? people,

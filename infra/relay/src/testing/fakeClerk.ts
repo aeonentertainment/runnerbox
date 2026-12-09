@@ -1,17 +1,37 @@
 import type { ConnectRole } from "@runnerbox/contracts";
 import { clerkObjects } from "../clerkObjects.ts";
+import { clerkSubscriptions } from "../clerkSubscriptions.ts";
 import { clerkMemberships } from "../membership.ts";
 
-// Clerk's Backend API for organization memberships, and for whether a person or organization
-// exists, as tables a test changes between calls, read by the relay's real clients. It answers in
-// Clerk's shape, a page at a time, only to the secret key, and can be taken down or made to fail.
-// `lookups` counts what the relay asked.
+// Clerk's Backend API for organization memberships, for whether a person or organization exists,
+// and for the Billing plans each holds, as tables a test changes between calls, read by the relay's
+// real clients. It answers in Clerk's shape, a page at a time, only to the secret key, and can be
+// taken down or made to fail. `lookups` counts what the relay asked; `billingLookups` counts plan
+// lookups alone, and `billing` breaks only those.
 export function fakeClerk(secretKey = "sk_test_example") {
   const apiBase = "https://api.clerk.example.com";
   const names = new Map<string, string>();
   const members = new Map<string, Map<string, ConnectRole>>();
   const gone = new Set<string>();
-  const state = { down: false, status: 200, lookups: 0 };
+  // Subscription items by path, `users/<id>` or `organizations/<id>`.
+  const subscriptions = new Map<string, Array<{ slug: string; status: string }>>();
+  const state: { down: boolean; status: number; lookups: number; billingLookups: number; billing: "ok" | "down" | "hang" | "nonsense" | "error" } = {
+    down: false,
+    status: 200,
+    lookups: 0,
+    billingLookups: 0,
+    billing: "ok",
+  };
+
+  const billing = (path: string, signal: AbortSignal | null | undefined): Promise<Response> => {
+    state.billingLookups++;
+    if (state.billing === "down") return Promise.reject(new TypeError("fetch failed"));
+    if (state.billing === "error") return Promise.resolve(Response.json({ errors: [{ code: "internal_clerk_error" }] }, { status: 500 }));
+    if (state.billing === "nonsense") return Promise.resolve(Response.json({ subscription_items: "pro" }));
+    if (state.billing === "hang") return new Promise((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason)));
+    const items = (subscriptions.get(path) ?? []).map(({ slug, status }, index) => ({ object: "commerce_subscription_item", id: `csubi_${index}`, status, plan: { object: "commerce_plan", slug } }));
+    return Promise.resolve(Response.json({ object: "commerce_subscription", id: "csub_1", status: "active", subscription_items: items }));
+  };
 
   const fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     state.lookups++;
@@ -19,6 +39,8 @@ export function fakeClerk(secretKey = "sk_test_example") {
     if (state.status !== 200) return Response.json({ errors: [{ code: "internal_clerk_error" }] }, { status: state.status });
     if (new Headers(init?.headers).get("authorization") !== `Bearer ${secretKey}`) return Response.json({ errors: [{ code: "authentication_invalid" }] }, { status: 401 });
     const url = new URL(input instanceof Request ? input.url : input);
+    const billed = /^\/v1\/((?:users|organizations)\/[^/]+)\/billing\/subscription$/.exec(url.pathname)?.[1];
+    if (billed) return billing(decodeURIComponent(billed), init?.signal);
     const object = /^\/v1\/(organizations|users)\/([^/]+)$/.exec(url.pathname);
     if (object) {
       const id = decodeURIComponent(object[2]!);
@@ -40,7 +62,12 @@ export function fakeClerk(secretKey = "sk_test_example") {
   return {
     memberships: clerkMemberships({ secretKey, fetch, apiBase }),
     objects: clerkObjects({ secretKey, fetch, apiBase }),
+    subscriptions: clerkSubscriptions({ secretKey, fetch, apiBase, timeoutMs: 50 }),
     state,
+    // The plans a person or organization is subscribed to, each with its item's status.
+    subscribe(owner: { kind: "user" | "org"; id: string }, items: Array<{ slug: string; status: string }>) {
+      subscriptions.set(`${owner.kind === "org" ? "organizations" : "users"}/${owner.id}`, items);
+    },
     // Adds the person, or changes their role.
     set(userId: string, orgId: string, role: ConnectRole, name = "Example") {
       names.set(orgId, name);
