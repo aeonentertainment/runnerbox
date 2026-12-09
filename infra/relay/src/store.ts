@@ -212,14 +212,18 @@ export function createStore(db: D1Like, now: () => number) {
         await db.prepare("DELETE FROM removed_links WHERE owner_id = ? AND environment_id = ?").bind(link.owner_id, link.environment_id).run();
         return "claimed";
       }
-      // Which count refused it is read after the statement, so a concurrent link or unlink can
-      // name the other; the statement alone decided, and each answer is true of the moment read.
+      // The statement decided; which count refused it is read after, in one query, when a
+      // concurrent link or unlink may have moved either. The ceiling is named only while that read
+      // shows the relay full and the owner under its cap, and the owner's cap otherwise.
       const refused = await db
-        .prepare("SELECT (SELECT environment_public_key FROM links WHERE owner_id = ?1 AND environment_id = ?2) AS key, (SELECT COUNT(*) FROM links WHERE owner_id = ?1) AS held")
+        .prepare(
+          "SELECT (SELECT environment_public_key FROM links WHERE owner_id = ?1 AND environment_id = ?2) AS key, (SELECT COUNT(*) FROM links WHERE owner_id = ?1) AS held, (SELECT COUNT(*) FROM links) AS total",
+        )
         .bind(link.owner_id, link.environment_id)
-        .first<{ key: string | null; held: number }>();
+        .first<{ key: string | null; held: number; total: number }>();
       if (refused?.key && refused.key !== link.environment_public_key) return "key_mismatch";
-      return ceiling !== null && (refused?.held ?? 0) < maxLinks ? "ceiling_reached" : "limit_reached";
+      const full = ceiling !== null && refused !== null && refused.held < maxLinks && refused.total >= ceiling;
+      return full ? "ceiling_reached" : "limit_reached";
     },
     // Every link the relay holds, for every owner.
     countLinks: async () => (await db.prepare("SELECT COUNT(*) AS total FROM links").first<{ total: number }>())?.total ?? 0,

@@ -8,17 +8,20 @@
 export function freeLinkCeiling(value: string | undefined): number | undefined {
   const trimmed = (value ?? "").trim();
   if (trimmed === "") return undefined;
-  if (!/^[1-9]\d{0,8}$/.test(trimmed)) throw new Error(`FREE_LINK_CEILING: "${trimmed}" isn't a whole number above 0.`);
-  return Number(trimmed);
+  if (!/^[1-9]\d*$/.test(trimmed)) throw new Error(`FREE_LINK_CEILING: "${trimmed}" isn't a whole number above 0.`);
+  const ceiling = Number(trimmed);
+  if (!Number.isSafeInteger(ceiling)) throw new Error(`FREE_LINK_CEILING: "${trimmed}" is too large to count exactly.`);
+  return ceiling;
 }
 
 // The sweep's report, so the operator sees the total near the ceiling before free owners are refused.
-export type LinkTotals = { total: number; ceiling: number | null; nearCeiling: boolean };
+// `total` is null when the count failed, so a failed count never stops the sweep's real work.
+export type LinkTotals = { total: number | null; ceiling: number | null; nearCeiling: boolean };
 
 const NEAR_PERCENT = 80;
 
-export const linkTotals = (total: number, ceiling: number | undefined): LinkTotals => ({
+export const linkTotals = (total: number | null, ceiling: number | undefined): LinkTotals => ({
   total,
   ceiling: ceiling ?? null,
-  nearCeiling: ceiling !== undefined && total * 100 >= ceiling * NEAR_PERCENT,
+  nearCeiling: total !== null && ceiling !== undefined && total * 100 >= ceiling * NEAR_PERCENT,
 });

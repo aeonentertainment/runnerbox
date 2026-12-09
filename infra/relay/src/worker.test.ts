@@ -85,7 +85,7 @@ test("a malformed PLAN_LINK_LIMITS, or plans without Clerk's secret key, stops t
   await assert.rejects(config({ ...withoutKey, PLAN_LINK_LIMITS: "user:plus=5" }), /CLERK_SECRET_KEY/);
 });
 
-test("FREE_LINK_CEILING is a whole number above 0, or unset; anything else stops the relay", async () => {
+test("FREE_LINK_CEILING is a whole number above 0, or unset; anything else stops the relay", async (t) => {
   const signing = await generateSigningKeyPair();
   const base: Env = {
     DB: sqliteD1(),
@@ -101,8 +101,14 @@ test("FREE_LINK_CEILING is a whole number above 0, or unset; anything else stops
     TUNNEL_BASE_DOMAIN: "example.net",
   };
   const config = async (env: Env) => worker.fetch(new Request(`${ISSUER}/v1/config`), env, { waitUntil: () => {} });
-  for (const value of [" 500 ", " "]) assert.equal((await config({ ...base, FREE_LINK_CEILING: value })).status, 200, value);
+  for (const value of [" 500 ", " ", "1000000000"]) assert.equal((await config({ ...base, FREE_LINK_CEILING: value })).status, 200, value);
   for (const malformed of ["0", "-1", "2.5", "many", "1e3", "05"]) {
-    await assert.rejects(config({ ...base, FREE_LINK_CEILING: malformed }), /FREE_LINK_CEILING/, malformed);
+    await assert.rejects(config({ ...base, FREE_LINK_CEILING: malformed }), /FREE_LINK_CEILING: .* isn't a whole number above 0/, malformed);
   }
+  await assert.rejects(config({ ...base, FREE_LINK_CEILING: "9".repeat(20) }), /FREE_LINK_CEILING: .* is too large/);
+
+  // The value set on the Worker is the one the relay holds links to; its sweep reports it.
+  const logged = t.mock.method(console, "log", () => {});
+  await worker.scheduled(null, { ...base, FREE_LINK_CEILING: "7" });
+  assert.deepEqual(JSON.parse(String(logged.mock.calls[0]?.arguments[0])).sweep.links, { total: 0, ceiling: 7, nearCeiling: false });
 });

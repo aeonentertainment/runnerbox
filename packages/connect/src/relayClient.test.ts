@@ -101,13 +101,13 @@ test("a relay's owners and organization links are read, leaving out any whose ow
 });
 
 test("a link refused until the relay is ready again says what to do, and any other refusal keeps its code alone", async () => {
-  const { relay, close } = await fakeRelay({ "POST /v1/link": { error: "teardown_pending" }, "POST /v1/link/challenge": { error: "link_limit_reached" } }, 409);
+  const { relay, close } = await fakeRelay({ "POST /v1/link": { error: "teardown_pending" }, "POST /v1/link/challenge": { error: "not_a_member" } }, 409);
   try {
     const pending = await relay.link("token", "proof").catch((error: unknown) => error);
     assert.ok(pending instanceof RelayError);
     assert.equal(pending.message, "The relay refused the request: teardown_pending (409). This machine's last link is still being removed from Cloudflare. Try again in a few minutes.");
     const other = await relay.linkChallenge("token").catch((error: unknown) => error);
-    assert.equal(other instanceof Error && other.message, "The relay refused the request: link_limit_reached (409).");
+    assert.equal(other instanceof Error && other.message, "The relay refused the request: not_a_member (409).");
   } finally {
     close();
   }
@@ -127,7 +127,7 @@ test("a list the relay says lacks the user's organizations reads as such", async
 });
 
 test("a refusal's code reads from the error, and from its message alone after IPC, hint and all", () => {
-  for (const refused of [new RelayError(403, "not_a_member"), new RelayError(409, "teardown_pending"), new RelayError(409, "provisioning_interrupted")]) {
+  for (const refused of [new RelayError(403, "not_a_member"), new RelayError(409, "teardown_pending"), new RelayError(409, "provisioning_interrupted"), new RelayError(403, "free_link_ceiling_reached")]) {
     assert.equal(refusalCode(refused), refused.code);
     assert.equal(refusalCode(new Error(refused.message)), refused.code);
   }

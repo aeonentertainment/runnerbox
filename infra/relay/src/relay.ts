@@ -639,9 +639,10 @@ export function createRelay(deps: RelayDeps) {
   return {
     releaseAllocation: (allocation: Allocation) => releaseAllocation(teardown, allocation),
     // Pending teardowns run whatever the cleanup mode: the relay already decided to delete those.
-    // The link total is the operator's warning before the free link ceiling refuses anyone.
+    // The link total is the operator's warning before the free link ceiling refuses anyone. It's
+    // only a report, so a failed count reads as unknown instead of skipping the reclaim and retries.
     sweep: async () => {
-      const links = linkTotals(await store.countLinks(), deps.freeLinkCeiling);
+      const links = linkTotals(await store.countLinks().catch(() => null), deps.freeLinkCeiling);
       if (links.nearCeiling) console.warn(JSON.stringify({ nearFreeLinkCeiling: { total: links.total, ceiling: links.ceiling } }));
       return {
         ...(await sweepIdleTunnels({ store, tunnels, mode: config.cleanupMode, tunnelBaseDomain: config.tunnelBaseDomain, now })),

@@ -29,7 +29,7 @@ It doesn't proxy app traffic, read job history, or hold any credential for an en
 - [`src/linkCaps.ts`](src/linkCaps.ts): how many links an owner may hold. [`src/planLimits.ts`](src/planLimits.ts) reads `PLAN_LINK_LIMITS`, [`src/freeLinkCeiling.ts`](src/freeLinkCeiling.ts) reads `FREE_LINK_CEILING` and reports the total to the sweep, and [`src/clerkSubscriptions.ts`](src/clerkSubscriptions.ts) asks Clerk Billing which plans an owner holds.
 - [`src/clerkWebhook.ts`](src/clerkWebhook.ts), [`src/svixSignature.ts`](src/svixSignature.ts) and [`src/clerkObjects.ts`](src/clerkObjects.ts): Clerk's webhook, its Svix signature, and asking Clerk whether an organization or person is gone. [`src/removedLink.ts`](src/removedLink.ts): the 410 a machine gets after its link was removed without it.
 - [`src/store.ts`](src/store.ts): every D1 query. [`migrations/`](migrations) holds the schema; keep a schema change and its migration together.
-- [`src/testing/`](src/testing): fakes for Clerk (sign-ins and the Backend API), Cloudflare and linked machines, and D1 on `node:sqlite` with the real migrations.
+- [`src/testing/`](src/testing): fakes for Clerk (sign-ins and the Backend API), Cloudflare and linked machines, D1 on `node:sqlite` with the real migrations, and a D1 that holds concurrent links' statements so their races show.
 
 What crosses the wire between relay, server and clients is in [`packages/contracts/src/connect.ts`](../../packages/contracts/src/connect.ts). Signed proofs, DPoP, the OAuth sign-in and the client the server and app use to call the relay are in [`packages/connect`](../../packages/connect). The server's side of a link is in [`apps/server/src/cloud`](../../apps/server/src/cloud).
 

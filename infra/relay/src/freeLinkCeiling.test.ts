@@ -3,6 +3,9 @@ import { test } from "node:test";
 import { FREE_LINK_CEILING_REACHED, LinkLimitAnswer } from "@runnerbox/contracts";
 import * as Schema from "effect/Schema";
 import { MAX_LINKS_PER_OWNER, PLAN_LOOKUPS_PER_OWNER_PER_MINUTE } from "./linkCaps.ts";
+import { LINKS_PER_OWNER_PER_DAY } from "./relay.ts";
+import { createStore, type D1Like } from "./store.ts";
+import { interleavedD1, racingD1 } from "./testing/interleavedD1.ts";
 import { setUp } from "./testing/organizationRelay.ts";
 import { sqliteD1 } from "./testing/sqliteD1.ts";
 
@@ -14,9 +17,9 @@ const CEILING = 10;
 const ALICE = { kind: "user", id: "user_alice" } as const;
 const isLinkLimit = Schema.is(LinkLimitAnswer);
 
-async function relay(options: { ceiling?: number } = { ceiling: CEILING }) {
-  const db = sqliteD1();
-  const relay = await setUp({ ...options, plans: "user:plus=5", db });
+async function relay(options: { ceiling?: number; db?: D1Like } = { ceiling: CEILING }) {
+  const { db = sqliteD1(), ...rest } = options;
+  const relay = await setUp({ ...rest, plans: "user:plus=5", db });
   // Other owners' links, made straight in the store, until the relay holds `total`.
   const fillTo = async (total: number) => {
     for (let held = await relay.store.countLinks(); held < total; held++) {
@@ -32,7 +35,8 @@ async function relay(options: { ceiling?: number } = { ceiling: CEILING }) {
     return body.error;
   };
   const override = (ownerId: string, maxLinks: number) => db.prepare("INSERT INTO link_limits (owner_id, max_links) VALUES (?, ?)").bind(ownerId, maxLinks).run();
-  return { ...relay, fillTo, linkNew, override };
+  const unfill = (held: number) => relay.store.deleteLink({ ownerId: `user_filler_${held}`, environmentId: `filler-${held}` });
+  return { ...relay, fillTo, unfill, linkNew, override };
 }
 
 test("below the ceiling a free owner links as before, and the link that reaches it is the last", async () => {
@@ -81,10 +85,41 @@ test("at the ceiling a free owner under its cap asks Clerk at most as often as o
   assert.equal(clerk.state.billingLookups, PLAN_LOOKUPS_PER_OWNER_PER_MINUTE);
 });
 
+test("a ceiling refusal gives the day's link slot back", async () => {
+  const { fillTo, unfill, linkNew } = await relay();
+  await fillTo(CEILING);
+  for (let index = 0; index < LINKS_PER_OWNER_PER_DAY; index++) assert.equal(await linkNew("carol", `env-${index}`), FREE_LINK_CEILING_REACHED.error);
+  await unfill(0);
+  assert.equal(await linkNew("carol", "env-room"), "linked");
+});
+
+test("a refusal names the ceiling only if the relay is still full when it's read", async () => {
+  const base = sqliteD1();
+  // Once armed, Carol unlinks one of hers between the refused claim and the read naming its reason.
+  let armed = false;
+  let unlinkNext = false;
+  const db = interleavedD1(base, async (sql) => {
+    if (unlinkNext) await base.prepare("DELETE FROM links WHERE owner_id = 'user_carol' AND environment_id = 'env-0'").run();
+    unlinkNext = armed && sql.includes("INSERT INTO links");
+  });
+  const store = createStore(db, Date.now);
+  const claim = (ownerId: string, environmentId: string) =>
+    store.claimLink({ owner_id: ownerId, owner_kind: "user", linked_by: ownerId, environment_id: environmentId, label: "example", environment_public_key: "key", http_base_url: "https://example.net" }, MAX_LINKS_PER_OWNER, CEILING);
+  for (let index = 0; index < MAX_LINKS_PER_OWNER; index++) assert.equal(await claim("user_carol", `env-${index}`), "claimed");
+  for (let index = MAX_LINKS_PER_OWNER; index < CEILING; index++) assert.equal(await claim(`user_filler_${index}`, "filler"), "claimed");
+  armed = true;
+  // Refused at her cap with the relay full; read after, she's under it and the relay isn't full.
+  assert.equal(await claim("user_carol", "env-next"), "limit_reached");
+});
+
 test("concurrent new links by free owners one short of the ceiling: exactly one is made", async () => {
-  const { fillTo, linkNew, store } = await relay();
+  const people = ["alice", "bob", "carol", "dave", "erin"];
+  let racing = false;
+  const { fillTo, linkNew, store } = await relay({ ceiling: CEILING, db: racingD1(sqliteD1(), people.length, () => racing) });
   await fillTo(CEILING - 1);
-  const outcomes = await Promise.all(["alice", "bob", "carol", "dave", "erin"].map((person) => linkNew(person, `env-${person}`)));
+  racing = true;
+  const outcomes = await Promise.all(people.map((person) => linkNew(person, `env-${person}`)));
+  racing = false;
   assert.deepEqual(outcomes.toSorted(), [...Array(4).fill(FREE_LINK_CEILING_REACHED.error), "linked"]);
   assert.equal(await store.countLinks(), CEILING);
 });
@@ -108,4 +143,14 @@ test("the sweep reports the total and the ceiling, and warns from 80% of it", as
 
   const { relay: unbounded } = await relay({});
   assert.deepEqual((await unbounded.sweep()).links, { total: 0, ceiling: null, nearCeiling: false });
+});
+
+test("a count that fails leaves the total unknown and the sweep's work done", async () => {
+  const db = interleavedD1(sqliteD1(), async (sql) => {
+    if (sql.startsWith("SELECT COUNT(*) AS total FROM links")) throw new Error("D1 unavailable");
+  });
+  const { relay: ceilinged } = await relay({ ceiling: CEILING, db });
+  const swept = await ceilinged.sweep();
+  assert.deepEqual(swept.links, { total: null, ceiling: CEILING, nearCeiling: false });
+  assert.equal(swept.teardowns.due, 0);
 });
