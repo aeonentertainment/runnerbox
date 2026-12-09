@@ -13,6 +13,7 @@ import { connectionSettled, reviewSettingsSeen, reviewUnapprovedRepo } from "@ru
 import { startTestServer } from "@runnerbox/server/src/testing/testServer.ts";
 import * as Effect from "effect/Effect";
 import { createConnect } from "./connect.ts";
+import { isHttpsPage } from "./httpsPage.ts";
 import { KeychainUnavailable } from "./sealSecret.ts";
 
 test("a sign-in that can't be saved without a keychain isn't held either", async () => {
@@ -38,6 +39,50 @@ test("a sign-in that can't be saved without a keychain isn't held either", async
     assert.equal(await readFile(join(directory, "connect.json"), "utf8").catch(() => "missing"), "missing");
   } finally {
     stub.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("main hands only an https page with no username or password to the system browser", () => {
+  assert.equal(isHttpsPage("https://app.example.com/settings/connections"), true);
+  for (const url of ["http://app.example.com/plans", "https://user:pass@app.example.com/plans", "https://user@app.example.com/plans", "javascript:alert(1)", "file:///etc/passwd", "runnerbox://app/", "not a url"]) {
+    assert.equal(isHttpsPage(url), false, url);
+  }
+});
+
+test("plans open at the page the signed-in relay's config names at the press, and nowhere when it names none or a bad one", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "runnerbox-connect-"));
+  let plansUrl: string | undefined;
+  const relay = createServer((request, response) => {
+    const base = `http://127.0.0.1:${(relay.address() as AddressInfo).port}`;
+    if (request.url !== "/v1/config") return void response.writeHead(404).end();
+    response.setHeader("content-type", "application/json");
+    response.end(JSON.stringify({ relayIssuer: base, clerkFrontendApi: base, cliClientId: "cli", desktopClientId: "desktop", ...(plansUrl === undefined ? {} : { plansUrl }) }));
+  });
+  await new Promise<void>((resolve) => relay.listen(0, "127.0.0.1", resolve));
+  try {
+    const relayUrl = `http://127.0.0.1:${(relay.address() as AddressInfo).port}`;
+    const tokens = JSON.stringify({ accessToken: "clerk_access", refreshToken: null, expiresAt: Date.now() + 3_600_000 });
+    await writeFile(join(directory, "connect.json"), JSON.stringify({ relayUrl, tokens, encrypted: false }));
+    const opened: string[] = [];
+    const connect = createConnect(directory, { available: () => false, encrypt: (text) => text, decrypt: (text) => text }, (url) => opened.push(url));
+
+    plansUrl = "https://app.example.com/settings/connections";
+    await connect.openPlans();
+    // Each press reads the config again, so the page is the relay's as it is then.
+    plansUrl = "https://app.example.com/plans";
+    await connect.openPlans();
+    assert.deepEqual(opened, ["https://app.example.com/settings/connections", "https://app.example.com/plans"]);
+
+    plansUrl = undefined;
+    await assert.rejects(connect.openPlans(), /doesn't name a page for plans/);
+    for (const bad of ["http://app.example.com/plans", "https://user:pass@app.example.com/plans"]) {
+      plansUrl = bad;
+      await assert.rejects(connect.openPlans());
+    }
+    assert.equal(opened.length, 2);
+  } finally {
+    relay.close();
     await rm(directory, { recursive: true, force: true });
   }
 });

@@ -10,6 +10,7 @@ import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Schema from "effect/Schema";
 import { createCatalog, type TokenCipher } from "./catalog.ts";
 import { createConnect } from "./connect.ts";
+import { isHttpsPage } from "./httpsPage.ts";
 import { CHANNELS } from "./ipc/channels.ts";
 import { createTunnels } from "./ssh/tunnels.ts";
 import { DesktopUpdates, layer as desktopUpdatesLayer } from "./updates/DesktopUpdates.ts";
@@ -41,9 +42,10 @@ const cipher: TokenCipher = {
   decrypt: (text) => safeStorage.decryptString(Buffer.from(text, "base64")),
 };
 const catalog = createCatalog(app.getPath("userData"), cipher);
-// Sign-in opens the system browser, which holds the user's Clerk session; only https URLs leave.
+// Sign-in opens the system browser, which holds the user's Clerk session, as do Slack's install
+// screen and the relay's plans page; only https pages leave.
 const connect = createConnect(app.getPath("userData"), cipher, (url) => {
-  if (url.startsWith("https://")) void shell.openExternal(url);
+  if (isHttpsPage(url)) void shell.openExternal(url);
 });
 const isRelayUrl = Schema.is(Schema.String.check(Schema.isPattern(/^https:\/\/[^\s/]+(\/.*)?$/)));
 const decodeRelayUrl = (value: unknown) => {
