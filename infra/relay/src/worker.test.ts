@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 import { generateSigningKeyPair } from "@runnerbox/connect/jwt";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
+import { MAX_LINKS_PER_OWNER } from "./linkCaps.ts";
 import { sqliteD1 } from "./testing/sqliteD1.ts";
 import worker, { type Env } from "./worker.ts";
 
@@ -77,7 +78,7 @@ test("a malformed PLAN_LINK_LIMITS, or plans without Clerk's secret key, stops t
   const config = async (env: Env) => worker.fetch(new Request(`${ISSUER}/v1/config`), env, { waitUntil: () => {} });
   assert.equal((await config({ ...base, PLAN_LINK_LIMITS: " user:plus=5 , org:team=25 " })).status, 200);
   assert.equal((await config({ ...base, PLAN_LINK_LIMITS: " " })).status, 200);
-  for (const malformed of ["plus=5", "user:plus", "user:plus=five", "team:plus=5", "user:plus=-1", "user:plus=5,", "user:plus=5,user:plus=6", "user:a b=5"]) {
+  for (const malformed of ["plus=5", "user:plus", "user:plus=five", "team:plus=5", "user:plus=-1", "user:plus=5,", "user:plus=5,user:plus=6", "user:a b=5", `user:plus=${MAX_LINKS_PER_OWNER}`]) {
     await assert.rejects(config({ ...base, PLAN_LINK_LIMITS: malformed }), /PLAN_LINK_LIMITS/, malformed);
   }
   const { CLERK_SECRET_KEY: _, ...withoutKey } = base;

@@ -275,11 +275,11 @@ With Clerk Billing selling plans, `PLAN_LINK_LIMITS` in `wrangler.toml`'s `[vars
 PLAN_LINK_LIMITS = "user:<plan slug>=10,org:<plan slug>=25"
 ```
 
-Deploy again after changing it. A value the relay can't read stops it: every request fails, and `wrangler tail` shows which entry. Unset, every owner has 3 and Clerk is never asked about plans.
+Deploy again after changing it. Each number must be above 3. A value the relay can't read, or plans without `CLERK_SECRET_KEY`, stops every request and the scheduled cleanup until it's fixed; the reason is in the Worker's logs (`wrangler tail`). Unset, every owner has 3 and Clerk is never asked about plans.
 
 - Clerk is asked only when a new link would pass an owner's 3, with `GET /v1/users/{id}/billing/subscription` for a person or `GET /v1/organizations/{id}/billing/subscription` for an organization. A person's plans raise only their own cap, an organization's only its own.
-- A plan counts while its subscription item is `active`, or `canceled` until the period it was paid for ends. `past_due` doesn't: a failed payment holds new links to 3 until it's paid, while machines already linked keep relinking. The highest number among the owner's plans is the cap.
-- If Clerk doesn't answer within 5 seconds, fails, or answers something unexpected, the cap stays 3 and the Worker logs `planLookupFailed` with a short reason. Each owner gets 10 lookups a minute, within the relay's 300 every 10 seconds that membership lookups also use.
+- A plan counts while its subscription item is `active`, or `canceled` until the period it was paid for ends. `past_due` doesn't: a failed payment holds new links to 3 until it's paid, while machines already linked keep relinking. A free trial doesn't count either, since links made in it would outlast it. The highest number among the owner's plans is the cap.
+- If Clerk doesn't answer within 5 seconds, fails, or answers something unexpected, the cap stays 3 and the Worker logs `planLookupFailed` with a short reason. Every owner at its cap, subscribed or not, costs one lookup per refused link, up to 10 a minute per owner, within the relay's 300 every 10 seconds that membership lookups also use. Owners at the cap can spend those 300, and organizations are then unavailable until they refill.
 - A link made under a plan stays after the plan ends, until it's unlinked; the next new link is refused.
 
 ## What it costs

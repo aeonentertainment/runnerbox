@@ -25,7 +25,8 @@ export function linkCaps(deps: { store: RelayStore; plans: PlanCaps | undefined 
   const { store, plans } = deps;
 
   // The most links any plan the owner holds gives, or 0. Lookups share the relay's Clerk budget
-  // with membership lookups, so a crowd at the cap can't spend it.
+  // with membership lookups, which keeps the relay under Clerk's instance limit; a crowd of owners
+  // at the cap can spend it, and organizations are unavailable until it refills (ownerAccess.ts).
   async function planCap(owner: Owner, limits: ReadonlyMap<string, number>, subscriptions: Subscriptions) {
     if (!(await store.countWithin(`plan-lookup:${owner.id}`, 60_000, PLAN_LOOKUPS_PER_OWNER_PER_MINUTE))) return 0;
     if (!(await store.countWithin("membership-all", 10_000, MEMBERSHIP_LOOKUPS_PER_10_SECONDS))) return 0;

@@ -3,7 +3,8 @@ import { test } from "node:test";
 import { generateSigningKeyPair } from "@runnerbox/connect/jwt";
 import { LinkLimitAnswer } from "@runnerbox/contracts";
 import * as Schema from "effect/Schema";
-import { MAX_LINKS_PER_OWNER } from "./linkCaps.ts";
+import { MAX_LINKS_PER_OWNER, PLAN_LOOKUPS_PER_OWNER_PER_MINUTE } from "./linkCaps.ts";
+import { MEMBERSHIP_LOOKUPS_PER_10_SECONDS } from "./ownerAccess.ts";
 import { ORG, org, setUp } from "./testing/organizationRelay.ts";
 import { sqliteD1 } from "./testing/sqliteD1.ts";
 
@@ -31,7 +32,7 @@ async function relay(options: { plans?: string } = { plans: PLANS }) {
     return body.maxLinks;
   };
   const override = (ownerId: string, maxLinks: number) => db.prepare("INSERT INTO link_limits (owner_id, max_links) VALUES (?, ?)").bind(ownerId, maxLinks).run();
-  return { ...relay, seed, linkNew, override };
+  return { ...relay, db, seed, linkNew, override };
 }
 
 test("under the free cap a link never asks Clerk, whatever plans exist", async () => {
@@ -57,11 +58,45 @@ test("at the cap a paid plan raises it to the plan's number, for its own kind of
   assert.deepEqual([await linkNew("env-c"), await linkNew("env-d"), await linkNew("env-e")], ["linked", "linked", 5]);
   assert.equal(await linkNew("env-f", org), MAX_LINKS_PER_OWNER);
 
-  // Alice's plan doesn't reach the organization she administers.
-  clerk.subscribe(org, []);
+  // Alice's plan doesn't reach the organization she administers, on its free plan.
+  clerk.subscribe(org, [{ slug: "free_org", status: "active", isDefault: true }]);
   assert.equal(await linkNew("env-g", org), MAX_LINKS_PER_OWNER);
   clerk.subscribe(org, [{ slug: "team", status: "active" }]);
   assert.deepEqual([await linkNew("env-h", org), await linkNew("env-i", org), await linkNew("env-j", org), await linkNew("env-k", org)], ["linked", "linked", "linked", 6]);
+});
+
+test("a free trial doesn't raise the cap, since its links would outlast it", async () => {
+  const { clerk, seed, linkNew } = await relay();
+  await seed(ALICE, MAX_LINKS_PER_OWNER);
+  clerk.subscribe(ALICE, [{ slug: "plus", status: "active", freeTrial: true }]);
+  assert.equal(await linkNew("env-trial"), MAX_LINKS_PER_OWNER);
+  clerk.subscribe(ALICE, [{ slug: "plus", status: "active", freeTrial: false }]);
+  assert.equal(await linkNew("env-paid"), "linked");
+});
+
+test("an owner at the cap asks Clerk at most 10 times a minute, then is refused without asking", async () => {
+  const { clerk, seed, linkNew } = await relay();
+  // Never subscribed: Clerk answers with the free plan, and every refused link would ask again.
+  await seed(ALICE, MAX_LINKS_PER_OWNER);
+  for (let index = 0; index <= PLAN_LOOKUPS_PER_OWNER_PER_MINUTE; index++) assert.equal(await linkNew(`env-${index}`), MAX_LINKS_PER_OWNER);
+  assert.equal(clerk.state.billingLookups, PLAN_LOOKUPS_PER_OWNER_PER_MINUTE);
+});
+
+test("once the relay's shared Clerk budget is spent, a link past the free cap is refused without asking", async () => {
+  const { clerk, seed, linkNew, store } = await relay();
+  await seed(ALICE, MAX_LINKS_PER_OWNER);
+  clerk.subscribe(ALICE, [{ slug: "plus", status: "active" }]);
+  for (let index = 0; index < MEMBERSHIP_LOOKUPS_PER_10_SECONDS; index++) await store.countWithin("membership-all", 10_000, MEMBERSHIP_LOOKUPS_PER_10_SECONDS);
+  assert.equal(await linkNew("env-a"), MAX_LINKS_PER_OWNER);
+  assert.equal(clerk.state.billingLookups, 0);
+});
+
+test("an override is a whole number, zero or more: text, a fraction, a negative and NULL are refused", async () => {
+  const { override, db } = await relay();
+  for (const value of ["abc", 2.5, -1, null]) {
+    await assert.rejects(db.prepare("INSERT INTO link_limits (owner_id, max_links) VALUES (?, ?)").bind(ALICE.id, value).run(), /constraint/i, String(value));
+  }
+  await override(ALICE.id, 0);
 });
 
 test("when Clerk fails, hangs or answers nonsense, a link past the free cap is refused at it, never a 5xx", async () => {
