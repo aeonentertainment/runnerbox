@@ -34,6 +34,16 @@ export const linkedEnvironmentsAtom = whileSignedIn(async (connect, relayUrl) =>
 // The account and its organizations, for each link's owner's name and the account's role there.
 export const connectOwnersAtom = whileSignedIn((connect) => connect.owners());
 
+// How many links an owner holds against its cap, the person's own for null, or null from an older
+// relay. Asked when a meter first shows and with every new sign-in status, never on a timer: the
+// relay shares a small allowance per owner among all its members.
+export const linkUsageAtom = Atom.family((organizationId: string | null) =>
+  whileSignedIn((connect) => connect.linkUsage?.(organizationId === null ? undefined : { kind: "org", id: organizationId }) ?? Promise.resolve(null)),
+);
+
+// Where the relay sells plans, on the desktop app. The hosted page offers Clerk's Billing instead.
+export const plansUrlAtom = whileSignedIn((connect) => connect.plansUrl?.() ?? Promise.resolve(null));
+
 // Where the signed-in account's alerts go beyond the app.
 export const alertDestinationsAtom = Atom.make((get) => {
   const connect = runtime.connect;

@@ -35,6 +35,7 @@ function hostedConnect(relayUrl: string, session: HostedSession): NonNullable<Cl
     },
     environments: async () => relay.linked(await token()),
     owners: async () => relay.owners(await token()),
+    linkUsage: async (owner) => relay.linkUsage(await token(), owner),
     alertDestinations: async () => relay.alertDestinations(await token()),
     async disconnectSlack() {
       await relay.disconnectSlack(await token());

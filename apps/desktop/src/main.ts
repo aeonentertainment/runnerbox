@@ -143,6 +143,18 @@ function registerIpc() {
     fromApp(event);
     return connect.owners();
   });
+  ipcMain.handle(CHANNELS.connectLinkUsage, (event, owner: unknown) => {
+    fromApp(event);
+    return connect.linkUsage(decodeOwner(owner));
+  });
+  ipcMain.handle(CHANNELS.connectPlansUrl, (event) => {
+    fromApp(event);
+    return connect.plansUrl();
+  });
+  ipcMain.handle(CHANNELS.connectOpenPlans, (event) => {
+    fromApp(event);
+    return connect.openPlans();
+  });
   ipcMain.handle(CHANNELS.connectRequestCredential, (event, environmentId: unknown, thumbprint: unknown, owner: unknown) => {
     fromApp(event);
     return connect.requestCredential(decodeId(environmentId), decodeId(thumbprint), decodeOwner(owner));

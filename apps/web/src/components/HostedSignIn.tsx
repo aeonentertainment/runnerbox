@@ -1,7 +1,8 @@
 import { useRouter } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { useStore } from "zustand";
-import { hostedSignIn, type LoadedClerk } from "../platform/hostedSignIn.ts";
+import { hostedSignIn } from "../platform/hostedSignIn.ts";
+import { ClerkMount } from "./ClerkMount.tsx";
 import { Button } from "./ui/button.tsx";
 
 // Clerk's steps live in the URL's hash (#/factor-one, #/sso-callback), so a page that comes back
@@ -49,7 +50,7 @@ export function HostedSignIn() {
   if (open && state.phase === "ready") {
     return (
       <div className="flex flex-col items-start gap-1">
-        <ClerkSignIn mount={state.mountSignIn} />
+        <ClerkMount mount={state.mountSignIn} className="w-full" />
         <Button
           variant="link"
           size="sm"
@@ -71,10 +72,4 @@ export function HostedSignIn() {
       </Button>
     </div>
   );
-}
-
-function ClerkSignIn({ mount }: { mount: LoadedClerk["mountSignIn"] }) {
-  const node = useRef<HTMLDivElement>(null);
-  useEffect(() => (node.current ? mount(node.current) : undefined), [mount]);
-  return <div ref={node} className="w-full" />;
 }

@@ -6,7 +6,7 @@ Optional. A relay set up as in [connect-setup.md](connect-setup.md) holds 3 link
 - The relay asks Clerk for an owner's plans only when a new link would pass the free cap. Owners under it never wait on Clerk.
 - A lapsed plan never takes a linked machine away. It only stops new links past the free cap.
 - Billing is optional. A relay without `PLAN_LINK_LIMITS` behaves as before and never asks Clerk about plans.
-- The relay tells a signed-in client how many links an owner holds and the cap a new one would be held to (`GET /v1/link-usage`), for the person's own account or an organization they belong to, and, with `PLANS_URL`, where plans are sold. That's for a meter and an upgrade pointer; the apps don't show either yet.
+- The relay tells a signed-in client how many links an owner holds and the cap a new one would be held to (`GET /v1/link-usage`), for the person's own account or an organization they belong to, and, with `PLANS_URL`, where plans are sold. The apps show it as a meter per owner, and point an owner at its cap to plans ([6. Where people pay](#6-where-people-pay)).
 
 [Link limits](connect-setup.md#link-limits) says what each relay setting does and how it fails. This guide doesn't repeat it.
 
@@ -136,15 +136,20 @@ wrangler deploy
 
 ## 6. Where people pay
 
-Clerk's checkout runs only in a web page. A plan page belongs in the hosted web app ([web-setup.md](web-setup.md)), and it isn't built yet.
+Signed in, Settings, Environments shows how many environments each owner has linked against its cap: the person's own account, each organization in the list, and, on the hosted page, the organization active in Clerk. An owner at its cap gets an alert that says to unlink one, or, when a plan would raise the cap, to choose one.
 
-Once you have a page of your own that sells the plans, name it in `[vars]` and deploy again:
+Where the plans are depends on the app:
+
+- **The hosted web app** ([web-setup.md](web-setup.md)) uses Clerk's own windows. The plans button opens the account window on its Billing tab for the person's own plan, and the organization window on its Billing tab for the organization active in Clerk, only for someone Clerk lets manage its billing. Clerk's checkout runs there, with Stripe. The section's header also has Clerk's organization switcher and an Account button.
+- **The desktop app** opens `PLANS_URL` in the system browser, when the relay names one.
+
+If you run the hosted app, point `PLANS_URL` at its Settings, Environments page, where the plans buttons are, in `[vars]`, and deploy again:
 
 ```toml
-PLANS_URL = "https://example.com/plans"
+PLANS_URL = "https://app.example.com/settings/connections"
 ```
 
-`/v1/config` then names it as `plansUrl`, so a client can point an owner at its cap there. It must be an https URL with no username or password; anything else stops every request and the scheduled cleanup, as a bad `PLAN_LINK_LIMITS` does. Unset, `/v1/config` names none.
+`/v1/config` then names it as `plansUrl`, so the desktop app can point an owner at its cap there. It must be an https URL with no username or password; anything else stops every request and the scheduled cleanup, as a bad `PLAN_LINK_LIMITS` does. Unset, `/v1/config` names none.
 
 `GET /v1/link-usage` answers for the person's own account, or with `?org=<id>` for an organization they belong to: `used`, the links it holds; `limit`, the cap a new link would be held to, or `null` when Clerk didn't answer just then; and `plansUpTo`, the most a plan for that kind of owner gives, only when that's above `limit` and the owner has no `link_limits` row. With `PLAN_LINK_LIMITS` set, a request costs one plan lookup, on budgets apart from the ones links use: 6 a minute per owner, shared by its members, and 100 every 10 seconds in all. A person's own usage spends nothing a link needs. An organization's also costs a membership lookup, as every organization route does, and that comes from the 300 every 10 seconds a link's plan lookup uses, at most 120 a minute per person. Clients should ask when a page opens, not on a timer: a member asking over and over blanks the meter for the organization's other members for up to a minute, though never their links.
 
@@ -153,7 +158,7 @@ PLANS_URL = "https://example.com/plans"
 On the development instance, with a relay pointed at it:
 
 1. Sign in as a test user and link three machines. A fourth gets `link_limit_reached` with `"maxLinks": 3`.
-2. Put the user on `plus`. Until runnerbox has a plan page, do it from the Clerk dashboard: Billing, Subscription activity, the user, then Change plan on their subscription item. Paying through a checkout uses one of [Stripe's test cards](https://docs.stripe.com/testing).
+2. Put the user on `plus`: in the hosted app, Settings, Environments, See plans, then pay with one of [Stripe's test cards](https://docs.stripe.com/testing). Without the hosted app, do it from the Clerk dashboard: Billing, Subscription activity, the user, then Change plan on their subscription item.
 3. Link the fourth machine again. It links, and the cap is now 10.
 4. Cancel the plan. Until the period it was paid for ends, it still counts. After that, Clerk ends it: every linked machine stays and relinks, and a new one past 3 is refused with `link_limit_reached`.
 

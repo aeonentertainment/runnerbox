@@ -63,6 +63,12 @@ export function createConnect(directory: string, cipher: TokenCipher, openBrowse
     return { relayUrl: saved.relayUrl, token: tokens.accessToken };
   }
 
+  // Where the signed-in relay sells plans, from its config, or null.
+  async function plansUrl() {
+    const saved = await load();
+    return saved === null ? null : ((await relayClient(saved.relayUrl).config()).plansUrl ?? null);
+  }
+
   return {
     async status() {
       const saved = await load();
@@ -88,6 +94,18 @@ export function createConnect(directory: string, cipher: TokenCipher, openBrowse
     async owners() {
       const { relayUrl, token } = await accessToken();
       return relayClient(relayUrl).owners(token);
+    },
+    async linkUsage(owner?: OrgOwner) {
+      const { relayUrl, token } = await accessToken();
+      return relayClient(relayUrl).linkUsage(token, owner);
+    },
+    plansUrl,
+    // Opens the plans page the signed-in relay names, read here, so the renderer never names a page
+    // for main to open.
+    async openPlans() {
+      const url = await plansUrl();
+      if (url === null) throw new Error("This relay doesn't name a page for plans.");
+      openBrowser(url);
     },
     // Proof keys live here, in main: they can't be exported, and the renderer has no WebCrypto.
     async createProofKey() {

@@ -1,13 +1,22 @@
 import type { RelayConfig } from "@runnerbox/contracts";
 import { createStore } from "zustand/vanilla";
 import type { PlatformChoice } from "./choosePlatform.ts";
-import { type BridgedClerk, bridgeClerkSession, type SignOutProgress } from "./clerkBridge.ts";
+import { type ActiveOrganization, type BridgedClerk, bridgeClerkSession, type SignOutProgress } from "./clerkBridge.ts";
 import { setHostedSession } from "./hostedSession.ts";
 import { webSignInSettings } from "./webSignInSettings.ts";
 
-// Clerk once loaded, its sign-in mounted into a node until the returned function unmounts it, and
-// the page the tab is on, where a sign-out leaves it.
-export type LoadedClerk = { readonly clerk: BridgedClerk; readonly mountSignIn: (node: HTMLDivElement) => () => void; readonly page: () => string };
+// Clerk once loaded; its sign-in and organization switcher, each mounted into a node until the
+// returned function unmounts it; its account window, on its Billing tab for "billing", and the
+// active organization's window on its Billing tab; and the page the tab is on, where a sign-out
+// leaves it.
+export type LoadedClerk = {
+  readonly clerk: BridgedClerk;
+  readonly mountSignIn: (node: HTMLDivElement) => () => void;
+  readonly mountOrganizationSwitcher: (node: HTMLDivElement) => () => void;
+  readonly openAccount: (tab?: "billing") => void;
+  readonly openOrganizationBilling: () => void;
+  readonly page: () => string;
+};
 
 // The hosted page's sign-in to Runnerbox Connect. Off wherever there's no relay to sign in to: the
 // desktop app, the dev server and a pairing-only deploy. Unavailable when the relay takes no
@@ -21,7 +30,10 @@ export type HostedSignIn =
   | {
       readonly phase: "ready";
       readonly mountSignIn: LoadedClerk["mountSignIn"];
-      readonly organization: string | null;
+      readonly mountOrganizationSwitcher: LoadedClerk["mountOrganizationSwitcher"];
+      readonly openAccount: LoadedClerk["openAccount"];
+      readonly openOrganizationBilling: LoadedClerk["openOrganizationBilling"];
+      readonly organization: ActiveOrganization | null;
       readonly signOut: SignOutProgress;
       readonly retrySignOut: () => Promise<void>;
     };
@@ -53,9 +65,9 @@ export async function startHostedSignIn(
   try {
     const settings = webSignInSettings(await deps.readConfig(relayUrl), relayUrl);
     if (typeof settings === "string") return hostedSignIn.setState({ phase: "unavailable", reason: settings }, true);
-    const { clerk, mountSignIn, page } = await deps.loadClerk(settings.publishableKey);
+    const { clerk, page, ...ui } = await deps.loadClerk(settings.publishableKey);
     // The bridge reports the organization as it starts, so the page is ready before it.
-    hostedSignIn.setState({ phase: "ready", mountSignIn, organization: null, signOut: "idle", retrySignOut: () => signOut() }, true);
+    hostedSignIn.setState({ phase: "ready", ...ui, organization: null, signOut: "idle", retrySignOut: () => signOut() }, true);
     const signOut = bridgeClerkSession({
       clerk,
       template: settings.template,
