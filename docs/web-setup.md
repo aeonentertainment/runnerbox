@@ -84,7 +84,7 @@ That prepares a pairing-only site, and says so. With a relay, add `--relay https
 It unpacks into `site`, which must not exist yet, and removes what it made if anything fails. It then writes two files beside the bundle:
 
 - `config.json`, naming the relay, or `{}` with none. The app reads it on load, and stops rather than guess if it's missing or not as expected.
-- `_headers`, with the page's Content Security Policy and other headers. The page may connect to itself, any HTTPS or WSS host, since it pairs with servers at addresses people type, and this machine's loopback. That covers Clerk's Frontend API. It runs only its own scripts and, with a relay, Cloudflare Turnstile (Clerk's bot check, in a frame too) and Clerk's images from `img.clerk.com`. It starts no worker but, with a relay, the one Clerk makes from a `blob:` for its session timers. It can't be framed. Pages are marked `no-transform`, so the host's edge doesn't rewrite them (Cloudflare's Web Analytics, for one, otherwise adds a script the policy then blocks).
+- `_headers`, with the page's Content Security Policy and other headers. The page may connect to itself, any HTTPS or WSS host, since it pairs with servers at addresses people type, and this machine's loopback. That covers Clerk's Frontend API. It runs only its own scripts and, with a relay, Cloudflare Turnstile (Clerk's bot check, in a frame too), Stripe.js and its frames (Clerk Billing's checkout, from `js.stripe.com`, its subdomains and, for 3-D Secure, `hooks.stripe.com`) and Clerk's images from `img.clerk.com`. It starts no worker but, with a relay, the one Clerk makes from a `blob:` for its session timers. It can't be framed. Pages are marked `no-transform`, so the host's edge doesn't rewrite them (Cloudflare's Web Analytics, for one, otherwise adds a script the policy then blocks).
 
 With a relay, it also writes the same policy into `index.html`'s own `<meta>` tag, which as built is the desktop app's and would block Clerk, since a browser enforces both.
 
@@ -143,6 +143,7 @@ A first deploy has run with a relay, and ticked what it showed. The rest is stil
 - [ ] Turnstile and `img.clerk.com` are the only third-party sources the sign-in uses.
 - [ ] Signing in with an email code, and with each social provider the instance offers, finishes on the page it started on. A provider comes back to the page at `#/sso-callback`, which opens the sign-in again to finish.
 - [ ] Signing up, where the instance allows it, shows Turnstile and finishes.
+- [ ] With Clerk Billing on, a checkout with Stripe's test cards finishes, one that asks for 3-D Secure included, with no policy violation, and loads nothing from outside but Stripe's hosts and the Frontend API.
 - [ ] Signing in as a member of an organization: the row names the active organization, and the organization's machines are listed.
 - [x] The release workflow's `web` job, with its GNU tar flags, runs: the first nightly carried `runnerbox-web.tar.gz` with its `.sha256` and `.sig`.
 
