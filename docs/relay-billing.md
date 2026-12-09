@@ -54,31 +54,38 @@ Pull the instance's billing settings into a file:
 clerk config pull --keys billing --app <app id> --instance dev --output billing.json
 ```
 
-Add your paid plans to `billing.plans`, one for people and one for organizations, beside the free plans already there:
+`billing.plans` is an object with one entry per plan, keyed by its slug. Add your paid plans, one for people and one for organizations, beside the free plans already there:
 
 ```json
 {
-  "slug": "plus",
-  "name": "Plus",
-  "payer_type": "user",
-  "amount": 500,
-  "annual_monthly_amount": 400,
-  "currency": "usd",
-  "is_recurring": true
-},
-{
-  "slug": "crew",
-  "name": "Crew",
-  "payer_type": "org",
-  "amount": 2000,
-  "annual_monthly_amount": 1600,
-  "currency": "usd",
-  "is_recurring": true,
-  "features": "<the free organization plan's features, copied as they are: step 4>"
+  "billing": {
+    "plans": {
+      "plus": {
+        "name": "Plus",
+        "payer_type": "user",
+        "amount": 500,
+        "annual_monthly_amount": 400,
+        "currency": "usd",
+        "is_recurring": true,
+        "publicly_visible": true,
+        "features": []
+      },
+      "crew": {
+        "name": "Crew",
+        "payer_type": "org",
+        "amount": 2000,
+        "annual_monthly_amount": 1600,
+        "currency": "usd",
+        "is_recurring": true,
+        "publicly_visible": true,
+        "features": ["<each feature of the free organization plan: step 4>"]
+      }
+    }
+  }
 }
 ```
 
-The free plans in the pulled file show how your instance writes a plan. Where they differ from this example, follow them; `clerk config schema --keys billing --app <app id>` lists every field. Then preview the change, and apply it:
+A patch merges into what's there, so a file holding only the new plans, as above, is enough. The free plans in the pulled file show how your instance writes a plan. Where they differ from this example, follow them; `clerk config schema --keys billing --app <app id>` lists every field. Then preview the change, and apply it:
 
 ```bash
 clerk config patch --file billing.json --app <app id> --instance dev --dry-run
@@ -99,7 +106,7 @@ For each paid organization plan, attach every feature the free organization plan
 
 ```bash
 clerk config pull --keys billing --app <app id> --instance dev --output billing.json
-jq '.billing.plans[] | select(.payer_type == "org") | {slug, features}' billing.json
+jq '.billing.plans | to_entries[] | select(.value.payer_type == "org") | {slug: .key, features: .value.features}' billing.json
 ```
 
 Every paid plan should list at least the free plan's features. In the dashboard, the same list is in each plan's Features section.
