@@ -10,6 +10,7 @@ import { LINK_FAILURES_PER_WINDOW, LINKS_PER_OWNER_PER_DAY } from "./relay.ts";
 import { seal } from "./sealed.ts";
 import { REMOVED_LINKS_PER_OWNER } from "./store.ts";
 import { stubClerk } from "./testing/clerkJwks.ts";
+import { racingD1 } from "./testing/interleavedD1.ts";
 import { hostnameFor, ISSUER, ORG, org, sealingKey, setUp, TUNNEL } from "./testing/organizationRelay.ts";
 import { sqliteD1 } from "./testing/sqliteD1.ts";
 
@@ -173,7 +174,8 @@ test("only an organization's admins link to it, and the machine's signed owner m
 });
 
 test("the link cap is per owner, and concurrent links can't pass it", async () => {
-  const { call, linkProof, machines, environments } = await setUp();
+  let racing = false;
+  const { call, linkProof, machines, environments } = await setUp({ db: racingD1(sqliteD1(), MAX_LINKS_PER_OWNER + 2, () => racing) });
   const prepared = await Promise.all(
     Array.from({ length: MAX_LINKS_PER_OWNER + 2 }, async (_, index) => {
       const environmentId = `env-${index}`;
@@ -182,7 +184,9 @@ test("the link cap is per owner, and concurrent links can't pass it", async () =
       return linkProof(key, environmentId, challenge, org);
     }),
   );
+  racing = true;
   const outcomes = await Promise.all(prepared.map(async (proof) => (await call("token-alice", "POST", "/v1/link", { proof })).body.error ?? "linked"));
+  racing = false;
   assert.deepEqual(outcomes.toSorted(), ["link_limit_reached", "link_limit_reached", ...Array(MAX_LINKS_PER_OWNER).fill("linked")]);
   // Alice's own allowance is her own.
   const own = await Promise.all(

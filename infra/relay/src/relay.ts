@@ -8,6 +8,7 @@ import {
   HealthResponsePayload,
   LinkChallengeRequest,
   LinkProofPayload,
+  FREE_LINK_CEILING_REACHED,
   LINK_LIMIT_REACHED,
   LinkLimitAnswer,
   OrgOwner,
@@ -32,6 +33,7 @@ import { isBrowserRoute } from "./browserRoutes.ts";
 import { corsFor } from "./cors.ts";
 import { json, Refusal } from "./http.ts";
 import type { IdentityVerifier } from "./identity.ts";
+import { linkTotals } from "./freeLinkCeiling.ts";
 import { type PlanCaps, linkCaps } from "./linkCaps.ts";
 import type { Memberships } from "./membership.ts";
 import { grantFits } from "./mintGrant.ts";
@@ -80,6 +82,8 @@ export type RelayDeps = {
   clerkWebhook?: ClerkWebhookConfig | undefined;
   // Unset unless the operator names paid plans; every owner then has the free cap. See linkCaps.ts.
   plans?: PlanCaps | undefined;
+  // Unset unless the operator sets FREE_LINK_CEILING; the total is then unbounded. See freeLinkCeiling.ts.
+  freeLinkCeiling?: number | undefined;
   // Work that outlives the response, such as forwarding an event. The Worker hands it to waitUntil.
   background?: (task: Promise<DeliveryCounts>) => void;
   store: RelayStore;
@@ -135,7 +139,7 @@ export function createRelay(deps: RelayDeps) {
 
   const sign = (typ: string, payload: Record<string, unknown>) => signJwt({ privateKey: config.signingPrivateKey, typ, payload });
   const access = ownerAccess({ memberships: deps.memberships, store });
-  const caps = linkCaps({ store, plans: deps.plans });
+  const caps = linkCaps({ store, plans: deps.plans, freeLinkCeiling: deps.freeLinkCeiling });
   const teardown = { store, tunnels };
 
   // A browser sign-in counts only on the routes the hosted web app calls; see browserRoutes.ts.
@@ -333,6 +337,7 @@ export function createRelay(deps: RelayDeps) {
           http_base_url: httpBaseUrl,
         });
         if (claim.outcome === "key_mismatch") throw new Refusal(409, "environment_key_mismatch");
+        if (claim.outcome === "ceiling_reached") throw new Refusal(FREE_LINK_CEILING_REACHED.status, FREE_LINK_CEILING_REACHED.error);
         if (claim.outcome === "limit_reached") {
           throw new Refusal(LINK_LIMIT_REACHED.status, LINK_LIMIT_REACHED.error, encodeLinkLimit({ error: LINK_LIMIT_REACHED.error, maxLinks: claim.maxLinks }));
         }
@@ -634,10 +639,17 @@ export function createRelay(deps: RelayDeps) {
   return {
     releaseAllocation: (allocation: Allocation) => releaseAllocation(teardown, allocation),
     // Pending teardowns run whatever the cleanup mode: the relay already decided to delete those.
-    sweep: async () => ({
-      ...(await sweepIdleTunnels({ store, tunnels, mode: config.cleanupMode, tunnelBaseDomain: config.tunnelBaseDomain, now })),
-      teardowns: await retryTeardowns(teardown),
-    }),
+    // The link total is the operator's warning before the free link ceiling refuses anyone. It's
+    // only a report, so a failed count reads as unknown instead of skipping the reclaim and retries.
+    sweep: async () => {
+      const links = linkTotals(await store.countLinks().catch(() => null), deps.freeLinkCeiling);
+      if (links.nearCeiling) console.warn(JSON.stringify({ nearFreeLinkCeiling: { total: links.total, ceiling: links.ceiling } }));
+      return {
+        ...(await sweepIdleTunnels({ store, tunnels, mode: config.cleanupMode, tunnelBaseDomain: config.tunnelBaseDomain, now })),
+        teardowns: await retryTeardowns(teardown),
+        links,
+      };
+    },
     async fetch(request: Request) {
       if (!cors) return dispatch(request);
       return cors.preflight(request) ?? cors.answer(request, await dispatch(request));

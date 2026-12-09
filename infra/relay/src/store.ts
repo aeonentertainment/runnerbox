@@ -191,32 +191,42 @@ export function createStore(db: D1Like, now: () => number) {
     // Creates the link, or updates one made with the same key, in one statement. A link under
     // another key, including one a concurrent request made a moment ago, is a key mismatch, so only
     // one key can ever win and the loser can stop before touching the allocation. Only a new link
-    // is counted against `maxLinks`, in the same statement, so concurrent requests can't pass it. A
-    // link that already exists is updated whatever the count, so an owner left over a lowered cap
-    // still relinks the machines they hold, and it keeps who first linked it.
-    claimLink: async (link: Omit<Link, "linked_at">, maxLinks: number): Promise<"claimed" | "key_mismatch" | "limit_reached"> => {
+    // is counted against `maxLinks`, and against `ceiling` links in all when given, in the same
+    // statement, so concurrent requests can't pass either. A link that already exists is updated
+    // whatever the counts, so an owner left over a lowered cap still relinks the machines they
+    // hold, and it keeps who first linked it.
+    claimLink: async (link: Omit<Link, "linked_at">, maxLinks: number, ceiling: number | null = null): Promise<"claimed" | "key_mismatch" | "limit_reached" | "ceiling_reached"> => {
       const { meta } = await db
         .prepare(
           `INSERT INTO links (owner_id, environment_id, label, environment_public_key, http_base_url, linked_at, owner_kind, linked_by)
            SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?8, ?9
            WHERE EXISTS (SELECT 1 FROM links WHERE owner_id = ?1 AND environment_id = ?2)
-              OR (SELECT COUNT(*) FROM links WHERE owner_id = ?1) < ?7
+              OR ((SELECT COUNT(*) FROM links WHERE owner_id = ?1) < ?7 AND (?10 IS NULL OR (SELECT COUNT(*) FROM links) < ?10))
            ON CONFLICT (owner_id, environment_id) DO UPDATE SET label = excluded.label, http_base_url = excluded.http_base_url
            WHERE links.environment_public_key = excluded.environment_public_key`,
         )
-        .bind(link.owner_id, link.environment_id, link.label, link.environment_public_key, link.http_base_url, iso(), maxLinks, link.owner_kind, link.linked_by)
+        .bind(link.owner_id, link.environment_id, link.label, link.environment_public_key, link.http_base_url, iso(), maxLinks, link.owner_kind, link.linked_by, ceiling)
         .run();
       if (meta.changes === 1) {
         // A new link replaces any record of an earlier one removed for the same owner and machine.
         await db.prepare("DELETE FROM removed_links WHERE owner_id = ? AND environment_id = ?").bind(link.owner_id, link.environment_id).run();
         return "claimed";
       }
-      const existing = await db
-        .prepare("SELECT environment_public_key FROM links WHERE owner_id = ? AND environment_id = ?")
+      // The statement decided; which count refused it is read after, in one query, when a
+      // concurrent link or unlink may have moved either. The ceiling is named only while that read
+      // shows the relay full and the owner under its cap, and the owner's cap otherwise.
+      const refused = await db
+        .prepare(
+          "SELECT (SELECT environment_public_key FROM links WHERE owner_id = ?1 AND environment_id = ?2) AS key, (SELECT COUNT(*) FROM links WHERE owner_id = ?1) AS held, (SELECT COUNT(*) FROM links) AS total",
+        )
         .bind(link.owner_id, link.environment_id)
-        .first<{ environment_public_key: string }>();
-      return existing && existing.environment_public_key !== link.environment_public_key ? "key_mismatch" : "limit_reached";
+        .first<{ key: string | null; held: number; total: number }>();
+      if (refused?.key && refused.key !== link.environment_public_key) return "key_mismatch";
+      const full = ceiling !== null && refused !== null && refused.held < maxLinks && refused.total >= ceiling;
+      return full ? "ceiling_reached" : "limit_reached";
     },
+    // Every link the relay holds, for every owner.
+    countLinks: async () => (await db.prepare("SELECT COUNT(*) AS total FROM links").first<{ total: number }>())?.total ?? 0,
     // The operator's exact cap for this owner, or null; see migrations/0009_link_limits.sql.
     linkLimitOverride: async (ownerId: string) =>
       (await db.prepare("SELECT max_links FROM link_limits WHERE owner_id = ?").bind(ownerId).first<{ max_links: number }>())?.max_links ?? null,

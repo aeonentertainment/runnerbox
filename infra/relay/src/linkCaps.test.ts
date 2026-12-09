@@ -5,6 +5,8 @@ import { LinkLimitAnswer } from "@runnerbox/contracts";
 import * as Schema from "effect/Schema";
 import { MAX_LINKS_PER_OWNER, PLAN_LOOKUPS_PER_OWNER_PER_MINUTE } from "./linkCaps.ts";
 import { MEMBERSHIP_LOOKUPS_PER_10_SECONDS } from "./ownerAccess.ts";
+import type { D1Like } from "./store.ts";
+import { racingD1 } from "./testing/interleavedD1.ts";
 import { ORG, org, setUp } from "./testing/organizationRelay.ts";
 import { sqliteD1 } from "./testing/sqliteD1.ts";
 
@@ -15,9 +17,9 @@ const PLANS = "user:plus=5, org:team=6";
 const ALICE = { kind: "user", id: "user_alice" } as const;
 const isLinkLimit = Schema.is(LinkLimitAnswer);
 
-async function relay(options: { plans?: string } = { plans: PLANS }) {
-  const db = sqliteD1();
-  const relay = await setUp({ ...options, db });
+async function relay(options: { plans?: string; db?: D1Like } = { plans: PLANS }) {
+  const { db = sqliteD1(), ...rest } = options;
+  const relay = await setUp({ ...rest, db });
   // Links the owner already holds, made straight in the store as an earlier cap allowed.
   const seed = async (owner: { kind: "user" | "org"; id: string }, count: number) => {
     for (let index = 0; index < count; index++) {
@@ -146,10 +148,13 @@ test("with no plans configured, Clerk is never asked", async () => {
 });
 
 test("concurrent new links at a raised cap can't pass it", async () => {
-  const { clerk, seed, linkNew, store } = await relay();
+  let racing = false;
+  const { clerk, seed, linkNew, store } = await relay({ plans: PLANS, db: racingD1(sqliteD1(), 6, () => racing) });
   clerk.subscribe(org, [{ slug: "team", status: "active" }]);
   await seed(org, MAX_LINKS_PER_OWNER);
+  racing = true;
   const outcomes = await Promise.all(Array.from({ length: 6 }, (_, index) => linkNew(`env-${index}`, org)));
+  racing = false;
   assert.deepEqual(outcomes.toSorted(), [6, 6, 6, "linked", "linked", "linked"]);
   assert.equal((await store.linksForOwners([ORG])).length, 6);
 });
