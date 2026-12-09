@@ -61,17 +61,16 @@ export function TunnelUsageMeter({
   );
 }
 
-// runnerbox: one owner, named, and its cap in place of T3 Chat's upgrade kinds, with one action.
-/** Shown when an owner is at its cap: unlinking one helps, or a plan where one would raise it. */
+// runnerbox: the words come from `limitAlertText`, for one owner and its cap, in place of T3 Chat's
+// upgrade kinds, with one action.
+/** Shown when an owner is at or past its cap, with a button where pressing for a plan works. */
 export function TunnelLimitAlert({
-  owner,
-  limit,
-  plansUpTo,
+  title,
+  description,
   onPlans,
 }: {
-  readonly owner: string;
-  readonly limit: number;
-  readonly plansUpTo: number | null;
+  readonly title: string;
+  readonly description: string | null;
   readonly onPlans: (() => void) | null;
 }) {
   const action = onPlans ? (
@@ -82,14 +81,8 @@ export function TunnelLimitAlert({
   return (
     <Alert variant="warning">
       <TriangleAlertIcon />
-      <AlertTitle>
-        {owner} is at its cap of {limit} linked environments.
-      </AlertTitle>
-      <AlertDescription>
-        {plansUpTo === null
-          ? "Unlink one to link another."
-          : `Unlink one, or choose a plan with up to ${plansUpTo}.`}
-      </AlertDescription>
+      <AlertTitle>{title}</AlertTitle>
+      {description === null ? null : <AlertDescription>{description}</AlertDescription>}
       {action ? <AlertAction>{action}</AlertAction> : null}
     </Alert>
   );

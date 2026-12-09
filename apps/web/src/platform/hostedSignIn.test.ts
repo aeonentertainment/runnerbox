@@ -28,19 +28,24 @@ const hosted = (config: unknown) => choosePlatform(undefined, serve(config), fal
 // refuses (the sign-out throws), can't be reached while offline (the sign-out resolves, as Clerk's
 // does, with the client still holding the session), or never comes. `restore` stands for Clerk
 // reading the still-live session back from its server. `switchTo` stands for Clerk's organization
-// switcher, with whether the person may manage the new organization's billing.
-function fakeClerk() {
+// switcher, and a change of role, with whether the person may manage that organization's billing.
+// `setStatus` moves the session between active and a task left, such as choosing an organization.
+function fakeClerk(initialStatus = "active") {
   const control: { signOut: "ends" | "refuses" | "offline" | "hangs" } = { signOut: "ends" };
   let restore = () => {};
   const listeners = new Set<() => void>();
+  const notify = () => listeners.forEach((listener) => listener());
   const templates: string[] = [];
   let issued = 0;
   const signOuts: string[] = [];
   let organization: BridgedClerk["organization"] = { id: "org_example", name: "Example Org" };
-  let managesBilling = false;
+  // Each organization the person belongs to, and whether they may manage its billing.
+  const managesBilling = new Map([["org_example", false]]);
+  let status = initialStatus;
   let session: BridgedClerk["session"] = {
-    checkAuthorization: ({ permission }) => permission === "org:sys_billing:manage" && managesBilling,
-    status: "active",
+    get status() {
+      return status;
+    },
     getToken: async ({ template }) => {
       templates.push(template);
       issued += 1;
@@ -55,6 +60,9 @@ function fakeClerk() {
     get organization() {
       return organization;
     },
+    get user() {
+      return session && { organizationMemberships: [...managesBilling].map(([id, manages]) => ({ organization: { id }, permissions: manages ? ["org:sys_billing:manage", "org:sys_memberships:read"] : ["org:sys_memberships:read"] })) };
+    },
     get client() {
       return { signedInSessions };
     },
@@ -65,12 +73,12 @@ function fakeClerk() {
     signOut: async ({ redirectUrl }) => {
       const kept = session;
       session = null;
-      listeners.forEach((listener) => listener());
+      notify();
       if (control.signOut === "hangs") return new Promise<void>(() => {});
       if (control.signOut !== "ends") {
         restore = () => {
           session = kept;
-          listeners.forEach((listener) => listener());
+          notify();
         };
         if (control.signOut === "refuses") throw new Error("Clerk refused the sign-out");
         return;
@@ -82,14 +90,18 @@ function fakeClerk() {
   const end = () => {
     session = null;
     signedInSessions = [];
-    listeners.forEach((listener) => listener());
+    notify();
   };
   const switchTo = (next: BridgedClerk["organization"], billing: boolean) => {
     organization = next;
-    managesBilling = billing;
-    listeners.forEach((listener) => listener());
+    if (next) managesBilling.set(next.id, billing);
+    notify();
   };
-  return { clerk, templates, signOuts, end, control, switchTo, restore: () => restore() };
+  const setStatus = (next: string) => {
+    status = next;
+    notify();
+  };
+  return { clerk, templates, signOuts, end, control, switchTo, setStatus, restore: () => restore() };
 }
 
 const PAGE = "https://app.example.com/settings/connections";
@@ -98,9 +110,14 @@ const loaded = (clerk: BridgedClerk): LoadedClerk => ({
   mountSignIn: () => () => {},
   mountOrganizationSwitcher: () => () => {},
   openAccount: () => {},
-  openOrganizationBilling: () => {},
+  openOrganizationBilling: async () => {},
   page: () => PAGE,
 });
+
+const organizations = () => {
+  const state = hostedSignIn.getState();
+  return state.phase === "ready" ? state.organizations : undefined;
+};
 
 const signOutProgress = () => {
   const state = hostedSignIn.getState();
@@ -162,8 +179,7 @@ test("once Clerk has a session, the relay gets its template token on every call,
   });
   assert.deepEqual(loadedWith, [RELAY.clerkPublishableKey]);
   assert.equal(signedIn, 1);
-  const state = hostedSignIn.getState();
-  assert.deepEqual(state.phase === "ready" ? state.organization : undefined, { id: "org_example", name: "Example Org", managesBilling: false });
+  assert.deepEqual(organizations(), { active: { id: "org_example", name: "Example Org" }, billing: [] });
 
   const connect = choice.platform.connect;
   assert.ok(connect);
@@ -179,13 +195,13 @@ test("once Clerk has a session, the relay gets its template token on every call,
   assert.ok(templates.every((template) => template === "runnerbox-relay"));
 });
 
-test("switching organizations in Clerk shows the new one, with whether the person may manage its billing, and keeps the session", async () => {
+test("switching organizations in Clerk shows the new one, with the ones whose billing the person may manage, and keeps the session", async () => {
   const choice = await hosted({ relayUrl });
   const { clerk, switchTo } = fakeClerk();
   let signedIn = 0;
   const shown: unknown[] = [];
   await startHostedSignIn(choice, { ...never, readConfig: async () => RELAY, loadClerk: async () => loaded(clerk), onSignedIn: () => (signedIn += 1) });
-  const unsubscribe = hostedSignIn.subscribe((state) => shown.push(state.phase === "ready" ? state.organization : undefined));
+  const unsubscribe = hostedSignIn.subscribe(() => shown.push(organizations()));
   try {
     switchTo({ id: "org_other", name: "Other Org" }, true);
     // Clerk tells listeners of changes that aren't a switch too; those show nothing new.
@@ -194,9 +210,31 @@ test("switching organizations in Clerk shows the new one, with whether the perso
   } finally {
     unsubscribe();
   }
-  assert.deepEqual(shown, [{ id: "org_other", name: "Other Org", managesBilling: true }, null]);
+  assert.deepEqual(shown, [
+    { active: { id: "org_other", name: "Other Org" }, billing: ["org_other"] },
+    { active: null, billing: ["org_other"] },
+  ]);
   assert.equal(signedIn, 1);
   assert.equal((await choice.platform.connect!.status()).signedIn, true);
+});
+
+test("a change of role in the active organization shows whether the person may now manage its billing", async () => {
+  const { clerk, switchTo } = fakeClerk();
+  await startHostedSignIn(await hosted({ relayUrl }), { ...never, readConfig: async () => RELAY, loadClerk: async () => loaded(clerk), onSignedIn: () => {} });
+  switchTo({ id: "org_example", name: "Example Org" }, true);
+  assert.deepEqual(organizations(), { active: { id: "org_example", name: "Example Org" }, billing: ["org_example"] });
+  switchTo({ id: "org_example", name: "Example Org" }, false);
+  assert.deepEqual(organizations(), { active: { id: "org_example", name: "Example Org" }, billing: [] });
+});
+
+test("a session with a task left shows no organization until it's active, and a lost one clears them", async () => {
+  const { clerk, setStatus, end } = fakeClerk("pending");
+  await startHostedSignIn(await hosted({ relayUrl }), { ...never, readConfig: async () => RELAY, loadClerk: async () => loaded(clerk), onSignedIn: () => {}, onLost: () => {} });
+  assert.deepEqual(organizations(), { active: null, billing: [] });
+  setStatus("active");
+  assert.deepEqual(organizations(), { active: { id: "org_example", name: "Example Org" }, billing: [] });
+  end();
+  assert.deepEqual(organizations(), { active: null, billing: [] });
 });
 
 test("a session Clerk loses ends the hosted session once, and the relay is asked nothing after", async () => {

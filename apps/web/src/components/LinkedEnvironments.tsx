@@ -8,7 +8,7 @@ import { hostedSignIn } from "../platform/hostedSignIn.ts";
 import { appAtomRegistry } from "../rpc/atomRegistry.ts";
 import { runtime } from "../runtime.ts";
 import { signOut } from "../signOut.ts";
-import { connectStatusAtom, linkedEnvironmentsAtom } from "../state/connect.ts";
+import { connectStatusAtom, linkedEnvironmentsAtom, linkUsageAtom } from "../state/connect.ts";
 import { usePreferences } from "../state/preferences.ts";
 import { ClerkMount } from "./ClerkMount.tsx";
 import { LinkUsageMeters } from "./LinkUsageMeters.tsx";
@@ -29,7 +29,8 @@ export function LinkedEnvironments({ signedInAt }: { signedInAt: string | null }
   // On the hosted page, Clerk's own organization switcher and account window.
   const clerk = useStore(hostedSignIn, (state) => (state.phase === "ready" ? state : null));
   const { ownerName } = useOwnerName();
-  // A new status asks for the linked environments, and each owner's usage, again.
+  // A new status asks for the linked environments again. Each owner's usage stays: only a machine's
+  // `runnerbox link` or `unlink` changes it, never anything here.
   const attempt = (run: () => Promise<unknown>) => {
     setError(null);
     run().then(
@@ -48,7 +49,8 @@ export function LinkedEnvironments({ signedInAt }: { signedInAt: string | null }
         {clerk === null ? null : (
           <>
             <ClerkMount mount={clerk.mountOrganizationSwitcher} />
-            <Button variant="ghost-muted" size="xs" onClick={() => clerk.openAccount()}>Account</Button>
+            {/* The account window's Billing tab may change the person's plan, so their usage is asked again. */}
+            <Button variant="ghost-muted" size="xs" onClick={() => clerk.openAccount("account", () => appAtomRegistry.refresh(linkUsageAtom(null)))}>Account</Button>
           </>
         )}
         <Button variant="ghost-muted" size="xs" onClick={() => attempt(signOut)}>Sign out</Button>

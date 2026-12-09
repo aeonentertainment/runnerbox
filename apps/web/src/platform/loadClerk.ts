@@ -34,9 +34,28 @@ export async function loadClerk(publishableKey: string, history: { push: (to: st
       clerk.mountOrganizationSwitcher(node, { afterCreateOrganizationUrl: here, afterLeaveOrganizationUrl: here });
       return () => clerk.unmountOrganizationSwitcher(node);
     },
-    openAccount: (tab) => clerk.openUserProfile(tab === "billing" ? { __experimental_startPath: "/billing" } : {}),
-    openOrganizationBilling: () => clerk.openOrganizationProfile({ __experimental_startPath: "/organization-billing" }),
+    openAccount: (tab, onClosed) => clerk.openUserProfile({ ...(tab === "billing" ? { __experimental_startPath: "/billing" } : {}), ...closeWatch(onClosed) }),
+    // Clerk's organization window shows the active organization, so the one asked for goes first.
+    openOrganizationBilling: async (organizationId, onClosed) => {
+      if (clerk.organization?.id !== organizationId) await clerk.setActive({ organization: organizationId });
+      clerk.openOrganizationProfile({ __experimental_startPath: "/organization-billing", ...closeWatch(onClosed) });
+    },
     // A sign-out leaves the tab where it was, not on Clerk's default of `/`.
     page: currentPage,
   };
+}
+
+// Clerk's profile windows take no close callback, so each one this app opens renders into a node of
+// its own, which Clerk empties as the window closes. The watch ends there. `getContainer` is in
+// Clerk's `Clerk` interface for these windows, though its class's own types leave it out.
+function closeWatch(onClosed: () => void) {
+  const node = document.body.appendChild(document.createElement("div"));
+  const watch = new MutationObserver(() => {
+    if (node.childElementCount > 0) return;
+    watch.disconnect();
+    node.remove();
+    onClosed();
+  });
+  watch.observe(node, { childList: true });
+  return { getContainer: () => node };
 }

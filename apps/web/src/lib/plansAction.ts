@@ -1,17 +1,16 @@
 import type { LinkUsage } from "@runnerbox/contracts";
-import type { ActiveOrganization } from "../platform/clerkBridge.ts";
 
-// Where the person can reach plans: the hosted page's Clerk, signed in, with its active
-// organization; or, elsewhere, the page the relay names for plans, if any.
-export type PlansPlace = { readonly kind: "clerk"; readonly activeOrganization: ActiveOrganization | null } | { readonly kind: "link"; readonly plansUrl: string | null };
+// Where the person can reach plans: the hosted page's Clerk, with the organizations whose billing
+// they may manage; or, elsewhere, the page the relay names for plans, if any.
+export type PlansPlace = { readonly kind: "clerk"; readonly billing: ReadonlyArray<string> } | { readonly kind: "link"; readonly plansUrl: string | null };
 
-// Which plans action an owner's meter offers, and none unless a plan would raise its cap. Clerk's
-// Billing tab shows the person's own plan, or the active organization's, so an organization gets
-// one only while it's Clerk's active one and the person may manage its billing.
-export function plansAction(usage: Pick<LinkUsage, "owner" | "plansUpTo">, place: PlansPlace): "account" | "organization" | "link" | null {
-  if (usage.plansUpTo === undefined) return null;
+// How an owner's meter leads to a plan: a button to the person's own Billing tab, an
+// organization's, or the relay's plans page; "ask" where a plan would help but only someone who
+// manages the organization's billing may choose it; null where no plan would raise the cap. A cap
+// of 0 is the relay operator's, and no plan raises it.
+export function plansAction(usage: Pick<LinkUsage, "owner" | "limit" | "plansUpTo">, place: PlansPlace): "account" | "organization" | "link" | "ask" | null {
+  if (usage.plansUpTo === undefined || usage.limit === 0) return null;
   if (place.kind === "link") return place.plansUrl === null ? null : "link";
   if (usage.owner.kind === "user") return "account";
-  const active = place.activeOrganization;
-  return active !== null && active.id === usage.owner.id && active.managesBilling ? "organization" : null;
+  return place.billing.includes(usage.owner.id) ? "organization" : "ask";
 }
