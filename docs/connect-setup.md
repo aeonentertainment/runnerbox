@@ -137,7 +137,7 @@ The answer holds `client_id`. It also holds a `client_secret`, even for a public
 
 ### Who can sign up
 
-Every link creates a tunnel and a DNS record in your Cloudflare account. The relay caps an account at 4 links, and each organization at 4 more if you turn them on ([Organizations](#organizations-optional)). With open sign-ups, anyone who finds your Clerk sign-in can create an account and up to 4 tunnels and DNS records with it, as many times as they make accounts. The relay doesn't rate limit sign-ups. What it does limit: new links (20 a day per owner, since each one costs Cloudflare API calls, and 10 failed ones in 10 minutes), membership lookups (120 a minute per person, 300 every 10 seconds for the whole relay), bot passes (30 a minute per owner, 10 per repository), GitHub event subscriptions (10 a minute per machine), GitHub webhook events, and alerts (30 an hour per owner).
+Every link creates a tunnel and a DNS record in your Cloudflare account. The relay caps an account at 3 links, and each organization at 3 more if you turn them on ([Organizations](#organizations-optional)). With open sign-ups, anyone who finds your Clerk sign-in can create an account and up to 3 tunnels and DNS records with it, as many times as they make accounts. The relay doesn't rate limit sign-ups. What it does limit: new links (20 a day per owner, since each one costs Cloudflare API calls, and 10 failed ones in 10 minutes), membership lookups (120 a minute per person, 300 every 10 seconds for the whole relay), bot passes (30 a minute per owner, 10 per repository), GitHub event subscriptions (10 a minute per machine), GitHub webhook events, and alerts (30 an hour per owner).
 
 So decide who can link at all, and restrict sign-ups in Clerk to match: an allowlist of addresses or domains, or invitations only (Restricted mode). For a relay only you and your team use, that's the right default. To check what's set, read the instance's public environment from its Frontend API:
 
@@ -181,7 +181,7 @@ On each machine running `runnerbox serve`:
 
 A link stays pinned to the key the machine linked with (`.server/environment-key.json` under its state directory). If that key is lost, the machine can't unlink or relink until you delete its row: `wrangler d1 execute runnerbox-relay --remote --command "DELETE FROM links WHERE environment_id = '<id>'"`.
 
-An account can link at most 4 machines. A fifth is refused with `link_limit_reached` until one of the others is unlinked. An account, or an organization, can also link at most 20 times a day, linking the same machine again included; past that, `link` gets `link_rate_limited` until the next day (UTC). Only links that got their tunnel count. Links that failed at Cloudflare have their own limit, 10 in 10 minutes, past which `link` gets `link_failures_limited`. A link gets `provisioning_interrupted` when, while the relay was still setting up its tunnel, the machine was unlinked or another link of the same machine started; the relay deletes what it made for the first, so link again.
+An account can link at most 3 machines. A fourth is refused with `link_limit_reached` until one of the others is unlinked. An account, or an organization, can also link at most 20 times a day, linking the same machine again included; past that, `link` gets `link_rate_limited` until the next day (UTC). Only links that got their tunnel count. Links that failed at Cloudflare have their own limit, 10 in 10 minutes, past which `link` gets `link_failures_limited`. A link gets `provisioning_interrupted` when, while the relay was still setting up its tunnel, the machine was unlinked or another link of the same machine started; the relay deletes what it made for the first, so link again.
 
 `node runnerbox.js link-status` shows the link, and `node runnerbox.js unlink` removes it and its tunnel. Unlinking needs no sign-in. A running `serve` notices a link made, removed or replaced from another shell within a few seconds and ends the Connect sessions it no longer admits; restart it to start the tunnel for a new link.
 
@@ -195,7 +195,7 @@ To reach your machines from a browser as well, host the web app: [web-setup.md](
 
 ## Organizations (optional)
 
-A machine can belong to a Clerk organization instead of one person. An admin of the organization links it, and every member reaches it: members read, and admins also change review settings. Each organization holds its own 4 links, apart from each member's own. A relay without the step below keeps every link a person's own.
+A machine can belong to a Clerk organization instead of one person. An admin of the organization links it, and every member reaches it: members read, and admins also change review settings. Each organization holds its own 3 links, apart from each member's own. A relay without the step below keeps every link a person's own.
 
 The relay reads membership from Clerk's Backend API on every request that needs it, never from a token's claims, and keeps no copy. Removing someone from the organization in Clerk refuses their next request. Sessions they opened before that last until they expire, up to an hour, unless the relay takes [Clerk's webhook](#clerks-webhook), which tells the organization's machines to end them.
 
@@ -245,7 +245,7 @@ The relay takes a message only with a valid Svix signature from the last 5 minut
 
 ### Limit who creates organizations
 
-Whoever creates an organization is its admin (`creator_role`), and each organization holds 4 more links: 4 tunnels and DNS records in your Cloudflare account. With open organization creation, one account can make as many as it likes. In the dashboard's Organizations settings, turn off creating organizations for new users, or set a limit per user, and create your organizations yourself. For one user, by API:
+Whoever creates an organization is its admin (`creator_role`), and each organization holds 3 more links: 3 tunnels and DNS records in your Cloudflare account. With open organization creation, one account can make as many as it likes. In the dashboard's Organizations settings, turn off creating organizations for new users, or set a limit per user, and create your organizations yourself. For one user, by API:
 
 ```bash
 echo '{"create_organization_enabled": false}' > no-orgs.json
@@ -305,7 +305,7 @@ The local tests fake Clerk and Cloudflare, so these only show once deployed:
 | `link` fails with `not_signed_in` | The relay refused the Clerk token. Check that the instance issues JWT access tokens (step 3), and that `CLERK_FRONTEND_API` and both client IDs in `wrangler.toml` match the production instance. |
 | The browser sign-in fails at Clerk's redirect | The redirect URI doesn't match. It must be `http://127.0.0.1/callback`, and Clerk must accept any port on it. |
 | `link` fails with `tunnel_provisioning_failed` | Cloudflare refused a call. Check the token's two policies and run the checks in step 2. Check that `CLOUDFLARE_ZONE_ID` is the tunnel zone's and that it's in `CLOUDFLARE_ACCOUNT_ID`'s account. |
-| `link` fails with `link_limit_reached` | The account, or the organization, already has 4 links. Unlink one first. |
+| `link` fails with `link_limit_reached` | The account, or the organization, already has 3 links. Unlink one first. |
 | `link` fails with `link_rate_limited` | The account, or the organization, linked 20 times today. Try again after midnight UTC. |
 | `link` fails with `link_failures_limited` | 10 links failed at Cloudflare in the last 10 minutes. Check the Worker's logs and Cloudflare's status, then try again. |
 | `link` fails with `teardown_pending` | The machine was unlinked and Cloudflare hasn't deleted its old tunnel yet. The relay tries again after 5 minutes, then backs off; link again after that. If it still fails after an hour, Cloudflare is refusing the delete: see the next row. |

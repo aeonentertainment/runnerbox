@@ -31,7 +31,7 @@ export type RemovedLink = { owner_id: string; environment_id: string; environmen
 
 // How long a removed link's machine can still be told so, for a machine that's off for weeks.
 const REMOVED_LINK_MS = 90 * 24 * 60 * 60_000;
-// An owner holds at most 4 links at once, so 16 removals cover any real churn.
+// An owner holds at most 3 links at once, so 16 removals cover any real churn.
 export const REMOVED_LINKS_PER_OWNER = 16;
 
 export type Allocation = {

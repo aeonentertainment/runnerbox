@@ -89,9 +89,9 @@ const PROOF_SECONDS = 120;
 const ENVIRONMENT_TIMEOUT_MS = 10_000;
 // Each link is a tunnel and a DNS record in the operator's Cloudflare account, so an owner (a
 // person or an organization) can hold only a few. T3 Code's relay caps its accounts the same way.
-export const MAX_LINKS_PER_OWNER = 4;
+export const MAX_LINKS_PER_OWNER = 3;
 // Links an owner may make in a day, counting re-links. A person sets up a machine a few times at
-// most, even while fixing one; 20 is five times the link cap, and still bounds a loop of linking
+// most, even while fixing one; 20 is several times the link cap, and still bounds a loop of linking
 // and removing. The day is a fixed window, so a burst across midnight UTC can reach 40. Only links
 // that got their tunnel stay counted.
 export const LINKS_PER_OWNER_PER_DAY = 20;

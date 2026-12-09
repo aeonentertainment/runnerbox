@@ -174,7 +174,7 @@ test("only an organization's admins link to it, and the machine's signed owner m
 test("the link cap is per owner, and concurrent links can't pass it", async () => {
   const { call, linkProof, machines, environments } = await setUp();
   const prepared = await Promise.all(
-    Array.from({ length: 6 }, async (_, index) => {
+    Array.from({ length: MAX_LINKS_PER_OWNER + 2 }, async (_, index) => {
       const environmentId = `env-${index}`;
       const key = await machines.add(environmentId);
       const challenge = (await call("token-alice", "POST", "/v1/link/challenge", { owner: org })).body.challenge;
@@ -194,7 +194,7 @@ test("the link cap is per owner, and concurrent links can't pass it", async () =
   );
   assert.deepEqual(own, Array(MAX_LINKS_PER_OWNER).fill(200));
   // Her own come first, then the organization's.
-  assert.deepEqual((await environments("token-alice")).map((each) => (each.owner as { kind: string }).kind), [...Array(4).fill("user"), ...Array(4).fill("org")]);
+  assert.deepEqual((await environments("token-alice")).map((each) => (each.owner as { kind: string }).kind), [...Array(MAX_LINKS_PER_OWNER).fill("user"), ...Array(MAX_LINKS_PER_OWNER).fill("org")]);
 });
 
 test("a person with no organizations sees what they always did, and their own connect asks for an admin", async () => {
@@ -509,17 +509,17 @@ test("only links that got their tunnel count against the day's limit, and failed
     const challenge = await call("token-dave", "POST", "/v1/link/challenge");
     return call("token-dave", "POST", "/v1/link", { proof: await linkProof(keys.get(environmentId)!, environmentId, challenge.body.challenge) });
   };
-  tunnels.hooks.failProvisions = 4;
-  for (let index = 0; index < 4; index++) {
+  tunnels.hooks.failProvisions = MAX_LINKS_PER_OWNER;
+  for (let index = 0; index < MAX_LINKS_PER_OWNER; index++) {
     const linked = await link("token-dave", `env-${index}`);
     keys.set(`env-${index}`, linked.key);
     assert.equal(linked.body.error, "tunnel_provisioning_failed");
   }
-  for (let index = 0; index < LINKS_PER_OWNER_PER_DAY - 4; index++) assert.equal((await link("token-dave", `env-more-${index}`)).body.error, "link_limit_reached");
+  for (let index = 0; index < LINKS_PER_OWNER_PER_DAY - MAX_LINKS_PER_OWNER; index++) assert.equal((await link("token-dave", `env-more-${index}`)).body.error, "link_limit_reached");
   assert.equal((await relink("env-0")).status, 200, "Cloudflare is back, and nothing refused or failed counted");
 
   tunnels.hooks.failProvisions = 99;
-  for (let index = 4; index < LINK_FAILURES_PER_WINDOW; index++) assert.equal((await relink("env-1")).body.error, "tunnel_provisioning_failed");
+  for (let index = MAX_LINKS_PER_OWNER; index < LINK_FAILURES_PER_WINDOW; index++) assert.equal((await relink("env-1")).body.error, "tunnel_provisioning_failed");
   assert.equal((await relink("env-1")).body.error, "link_failures_limited");
   tunnels.hooks.failProvisions = 0;
   clock += 10 * 60_000;
