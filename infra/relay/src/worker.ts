@@ -1,6 +1,9 @@
 import { clerkIdentity } from "./identity.ts";
 import { clerkMemberships } from "./membership.ts";
 import { clerkObjects } from "./clerkObjects.ts";
+import { clerkSubscriptions } from "./clerkSubscriptions.ts";
+import type { PlanCaps } from "./linkCaps.ts";
+import { planLinkLimits } from "./planLimits.ts";
 import type { CleanupMode } from "./reaper.ts";
 import { createRelay } from "./relay.ts";
 import { createStore, type D1Like } from "./store.ts";
@@ -44,6 +47,9 @@ export type Env = {
   // The signing secret (`whsec_…`) of the Clerk webhook endpoint pointed at /v1/clerk/webhook. With
   // CLERK_SECRET_KEY, it turns the webhook on. See docs/connect-setup.md.
   CLERK_WEBHOOK_SECRET?: string;
+  // Paid plans' link caps, `<user|org>:<plan slug>=<links>` separated by commas; needs
+  // CLERK_SECRET_KEY. Unset: every owner has the free cap. See docs/connect-setup.md.
+  PLAN_LINK_LIMITS?: string;
 };
 
 // The part of the Worker's ExecutionContext the relay uses.
@@ -73,6 +79,15 @@ const webAppOf = (env: Env): WebAppConfig | undefined => {
     : undefined;
 };
 
+// Throws on a malformed PLAN_LINK_LIMITS, or plans without the key to read them, so every request
+// fails and says why rather than the relay quietly holding paid owners to the free cap.
+const plansOf = (env: Env): PlanCaps | undefined => {
+  const limits = planLinkLimits(env.PLAN_LINK_LIMITS);
+  if (!limits) return undefined;
+  if (!env.CLERK_SECRET_KEY) throw new Error("PLAN_LINK_LIMITS needs CLERK_SECRET_KEY: plans are read from Clerk Billing.");
+  return { limits, subscriptions: clerkSubscriptions({ secretKey: env.CLERK_SECRET_KEY, fetch: (input, init) => fetch(input, init) }) };
+};
+
 const cleanupMode = (value: string | undefined): CleanupMode => (value === "dry-run" || value === "enabled" ? value : "off");
 
 function relayFor(env: Env, context?: Context) {
@@ -100,6 +115,7 @@ function relayFor(env: Env, context?: Context) {
         env.CLERK_SECRET_KEY && env.CLERK_WEBHOOK_SECRET
           ? { secret: env.CLERK_WEBHOOK_SECRET, clerk: clerkObjects({ secretKey: env.CLERK_SECRET_KEY, fetch: (input, init) => fetch(input, init) }) }
           : undefined,
+      plans: plansOf(env),
       // Counts only: nothing from the event, and not who it went to.
       background: (task) => context?.waitUntil(task.then((counts) => console.log(JSON.stringify({ githubEvent: counts })))),
       store: createStore(env.DB, now),

@@ -8,6 +8,8 @@ import {
   HealthResponsePayload,
   LinkChallengeRequest,
   LinkProofPayload,
+  LINK_LIMIT_REACHED,
+  LinkLimitAnswer,
   OrgOwner,
   RecoveryProofPayload,
   MintResponse,
@@ -30,6 +32,7 @@ import { isBrowserRoute } from "./browserRoutes.ts";
 import { corsFor } from "./cors.ts";
 import { json, Refusal } from "./http.ts";
 import type { IdentityVerifier } from "./identity.ts";
+import { type PlanCaps, linkCaps } from "./linkCaps.ts";
 import type { Memberships } from "./membership.ts";
 import { grantFits } from "./mintGrant.ts";
 import { ownerAccess } from "./ownerAccess.ts";
@@ -75,6 +78,8 @@ export type RelayDeps = {
   // Unset unless the relay holds Clerk's secret key and the webhook's signing secret; the webhook
   // route then answers 404.
   clerkWebhook?: ClerkWebhookConfig | undefined;
+  // Unset unless the operator names paid plans; every owner then has the free cap. See linkCaps.ts.
+  plans?: PlanCaps | undefined;
   // Work that outlives the response, such as forwarding an event. The Worker hands it to waitUntil.
   background?: (task: Promise<DeliveryCounts>) => void;
   store: RelayStore;
@@ -87,9 +92,6 @@ export type RelayDeps = {
 const CHALLENGE_TYP = "rbx-relay-challenge+jwt";
 const PROOF_SECONDS = 120;
 const ENVIRONMENT_TIMEOUT_MS = 10_000;
-// Each link is a tunnel and a DNS record in the operator's Cloudflare account, so an owner (a
-// person or an organization) can hold only a few. T3 Code's relay caps its accounts the same way.
-export const MAX_LINKS_PER_OWNER = 3;
 // Links an owner may make in a day, counting re-links. A person sets up a machine a few times at
 // most, even while fixing one; 20 is several times the link cap, and still bounds a loop of linking
 // and removing. The day is a fixed window, so a burst across midnight UTC can reach 40. Only links
@@ -119,6 +121,7 @@ const decodeMintResponse = Schema.decodeUnknownSync(MintResponse);
 const decodeMintResponsePayload = Schema.decodeUnknownSync(MintResponsePayload);
 const decodeHealthResponse = Schema.decodeUnknownSync(HealthResponse);
 const decodeHealthResponsePayload = Schema.decodeUnknownSync(HealthResponsePayload);
+const encodeLinkLimit = Schema.encodeSync(LinkLimitAnswer);
 
 async function sha256Hex(text: string) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
@@ -132,6 +135,7 @@ export function createRelay(deps: RelayDeps) {
 
   const sign = (typ: string, payload: Record<string, unknown>) => signJwt({ privateKey: config.signingPrivateKey, typ, payload });
   const access = ownerAccess({ memberships: deps.memberships, store });
+  const caps = linkCaps({ store, plans: deps.plans });
   const teardown = { store, tunnels };
 
   // A browser sign-in counts only on the routes the hosted web app calls; see browserRoutes.ts.
@@ -319,20 +323,19 @@ export function createRelay(deps: RelayDeps) {
         // otherwise link a key of their own and take over the tunnel; only an unlink signed by the
         // pinned key frees the link for another. The claim comes before anything touches the
         // allocation, so a request that loses, even to a concurrent one, gets no tunnel or token.
-        const claim = await store.claimLink(
-          {
-            owner_id: owner.id,
-            owner_kind: owner.kind,
-            linked_by: userId,
-            environment_id: candidate.environmentId,
-            label: candidate.descriptor.label,
-            environment_public_key: candidate.environmentPublicKey,
-            http_base_url: httpBaseUrl,
-          },
-          MAX_LINKS_PER_OWNER,
-        );
-        if (claim === "key_mismatch") throw new Refusal(409, "environment_key_mismatch");
-        if (claim === "limit_reached") throw new Refusal(403, "link_limit_reached");
+        const claim = await caps.claim(owner, {
+          owner_id: owner.id,
+          owner_kind: owner.kind,
+          linked_by: userId,
+          environment_id: candidate.environmentId,
+          label: candidate.descriptor.label,
+          environment_public_key: candidate.environmentPublicKey,
+          http_base_url: httpBaseUrl,
+        });
+        if (claim.outcome === "key_mismatch") throw new Refusal(409, "environment_key_mismatch");
+        if (claim.outcome === "limit_reached") {
+          throw new Refusal(LINK_LIMIT_REACHED.status, LINK_LIMIT_REACHED.error, encodeLinkLimit({ error: LINK_LIMIT_REACHED.error, maxLinks: claim.maxLinks }));
+        }
         // Null only if an unlink claimed the allocation since the check above.
         const allocation = await store.beginAllocation(key, { hostname, httpBaseUrl, originHost: localHttpHost, originPort: localHttpPort });
         if (!allocation) throw new Refusal(409, "teardown_pending");

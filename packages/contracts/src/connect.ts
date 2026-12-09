@@ -171,6 +171,12 @@ export const ReplaceResponse = Schema.Struct({ tunnelId: Schema.String, connecto
 export const LINK_REMOVED = { status: 410, error: "link_removed" } as const;
 export const LinkRemovedAnswer = Schema.Struct({ error: Schema.Literal(LINK_REMOVED.error), unlinkedAt: IsoTime });
 
+// The relay's answer, with HTTP status 403, to a new link past its owner's cap: `maxLinks` is the
+// cap that applied, the free one, a paid plan's or the operator's, so a client can show it. A relay
+// older than paid plans sends only `error`.
+export const LINK_LIMIT_REACHED = { status: 403, error: "link_limit_reached" } as const;
+export const LinkLimitAnswer = Schema.Struct({ error: Schema.Literal(LINK_LIMIT_REACHED.error), maxLinks: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) });
+
 // A relay older than owners sends neither `owner` nor `role`: every link it lists is the signed-in
 // user's own. GET /v1/environments answers LinkedEnvironments, which leaves out an item this build
 // can't read.

@@ -31,7 +31,7 @@ export type RemovedLink = { owner_id: string; environment_id: string; environmen
 
 // How long a removed link's machine can still be told so, for a machine that's off for weeks.
 const REMOVED_LINK_MS = 90 * 24 * 60 * 60_000;
-// An owner holds at most 3 links at once, so 16 removals cover any real churn.
+// An owner holds a few links at once, so 16 removals cover any real churn.
 export const REMOVED_LINKS_PER_OWNER = 16;
 
 export type Allocation = {
@@ -190,15 +190,17 @@ export function createStore(db: D1Like, now: () => number) {
       (await db.prepare("SELECT * FROM links WHERE environment_id = ?").bind(environmentId).all<Link>()).results,
     // Creates the link, or updates one made with the same key, in one statement. A link under
     // another key, including one a concurrent request made a moment ago, is a key mismatch, so only
-    // one key can ever win and the loser can stop before touching the allocation. A new link past
-    // the owner's limit is refused in the same statement, so concurrent requests can't exceed it;
-    // a link that already exists is never counted against itself, and keeps who first linked it.
+    // one key can ever win and the loser can stop before touching the allocation. Only a new link
+    // is counted against `maxLinks`, in the same statement, so concurrent requests can't pass it. A
+    // link that already exists is updated whatever the count, so an owner left over a lowered cap
+    // still relinks the machines they hold, and it keeps who first linked it.
     claimLink: async (link: Omit<Link, "linked_at">, maxLinks: number): Promise<"claimed" | "key_mismatch" | "limit_reached"> => {
       const { meta } = await db
         .prepare(
           `INSERT INTO links (owner_id, environment_id, label, environment_public_key, http_base_url, linked_at, owner_kind, linked_by)
            SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?8, ?9
-           WHERE (SELECT COUNT(*) FROM links WHERE owner_id = ?1 AND environment_id <> ?2) < ?7
+           WHERE EXISTS (SELECT 1 FROM links WHERE owner_id = ?1 AND environment_id = ?2)
+              OR (SELECT COUNT(*) FROM links WHERE owner_id = ?1) < ?7
            ON CONFLICT (owner_id, environment_id) DO UPDATE SET label = excluded.label, http_base_url = excluded.http_base_url
            WHERE links.environment_public_key = excluded.environment_public_key`,
         )
@@ -209,9 +211,15 @@ export function createStore(db: D1Like, now: () => number) {
         await db.prepare("DELETE FROM removed_links WHERE owner_id = ? AND environment_id = ?").bind(link.owner_id, link.environment_id).run();
         return "claimed";
       }
-      const existing = await db.prepare("SELECT 1 FROM links WHERE owner_id = ? AND environment_id = ?").bind(link.owner_id, link.environment_id).first();
-      return existing ? "key_mismatch" : "limit_reached";
+      const existing = await db
+        .prepare("SELECT environment_public_key FROM links WHERE owner_id = ? AND environment_id = ?")
+        .bind(link.owner_id, link.environment_id)
+        .first<{ environment_public_key: string }>();
+      return existing && existing.environment_public_key !== link.environment_public_key ? "key_mismatch" : "limit_reached";
     },
+    // The operator's exact cap for this owner, or null; see migrations/0009_link_limits.sql.
+    linkLimitOverride: async (ownerId: string) =>
+      (await db.prepare("SELECT max_links FROM link_limits WHERE owner_id = ?").bind(ownerId).first<{ max_links: number }>())?.max_links ?? null,
     // The link and its event subscriptions together, so a failure can't leave subscriptions behind.
     deleteLink: ({ ownerId, environmentId }: Key) =>
       db.batch([
