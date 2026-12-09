@@ -7,7 +7,7 @@ import { clerkEndpoints, deviceAuthorize, loopbackAuthorize } from "@runnerbox/c
 import { RelayError, relayClient } from "@runnerbox/connect/relay";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { ALL_SCOPES, AuthScope, GitHubLogin, type OrgOwner, type OwnersResponse } from "@runnerbox/contracts";
+import { ALL_SCOPES, AuthScope, GitHubLogin, type OrgOwner, type OwnersResponse, type RelayConfig } from "@runnerbox/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -16,6 +16,7 @@ import * as AuthStore from "./auth/AuthStore.ts";
 import { pairingLinkFor } from "./auth/pairingLink.ts";
 import * as CloudLink from "./cloud/CloudLink.ts";
 import { organizationNamed } from "./cloud/organizationNamed.ts";
+import { refusalSaid } from "./cloud/refusalSaid.ts";
 import * as ServerPaths from "./config/ServerPaths.ts";
 import * as EnvironmentIdentity from "./environment/EnvironmentIdentity.ts";
 import { SERVER_COMMANDS } from "./commandNames.ts";
@@ -137,13 +138,17 @@ export function runServerCommand(args: string[]) {
       const githubAccounts = values["github-account"] ?? [];
       if (!githubAccounts.every(isGitHubLogin)) return yield* Effect.fail(new Error("--github-account takes a GitHub login, such as example"));
       if ((yield* link.state) !== null) return yield* new CloudLink.AlreadyLinked();
-      const accessToken = yield* Effect.tryPromise(() => signIn(relayUrl, values.device));
-      const { owner, userId } = yield* Effect.tryPromise(() => chooseOwner(relayUrl, accessToken, values.org));
-      const state = yield* link.link({ relayUrl, accessToken, ...(userId === undefined ? {} : { userId }), tunnelPort, relayChecksGitHubAccess: values["relay-checks-github"], ...(owner === undefined ? {} : { owner }), policy: { membersOnly: values["members-only"], githubAccounts } });
-      console.log(`Linked. ${owner === undefined ? "Apps signed in to the same account" : "Members of the organization, signed in to its relay,"} can reach this environment at ${state.httpBaseUrl}.`);
-      console.log("Restart serve to start the tunnel connector.");
+      const config = yield* Effect.tryPromise(() => relayClient(relayUrl).config());
+      const linking = Effect.gen(function* () {
+        const accessToken = yield* Effect.tryPromise(() => signIn(config, values.device));
+        const { owner, userId } = yield* Effect.tryPromise(() => chooseOwner(relayUrl, accessToken, values.org));
+        const state = yield* link.link({ relayUrl, accessToken, ...(userId === undefined ? {} : { userId }), tunnelPort, relayChecksGitHubAccess: values["relay-checks-github"], ...(owner === undefined ? {} : { owner }), policy: { membersOnly: values["members-only"], githubAccounts } });
+        console.log(`Linked. ${owner === undefined ? "Apps signed in to the same account" : "Members of the organization, signed in to its relay,"} can reach this environment at ${state.httpBaseUrl}.`);
+        console.log("Restart serve to start the tunnel connector.");
+      });
+      return yield* linking.pipe(sayRefusals(config.plansUrl));
     });
-    return NodeRuntime.runMain(program.pipe(Effect.provide(layer)));
+    return NodeRuntime.runMain(program.pipe(sayRefusals(undefined), Effect.provide(layer)));
   }
 
   if (command === "codex-login") return codexLogin(join(dir, ".server"), values.device, values["sign-out"]);
@@ -276,9 +281,24 @@ async function pickOwner(listed: OwnersResponse | null, org: string | undefined)
   }
 }
 
+// A refusal from the relay, or a link already there or missing, is an answer, not a crash: it's
+// said in a line, with no stack, and the command exits 1. Any other failure keeps its stack.
+const sayRefusals =
+  (plansUrl: string | undefined) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
+      Effect.catch((error) => {
+        const said = refusalSaid(error, plansUrl);
+        if (said === null) return Effect.fail(error);
+        return Effect.sync(() => {
+          console.error(said);
+          process.exitCode = 1;
+        });
+      }),
+    );
+
 // Signs in to the relay's Clerk app as the CLI's public OAuth client, and returns an access token.
-async function signIn(relayUrl: string, device: boolean) {
-  const config = await relayClient(relayUrl).config();
+async function signIn(config: RelayConfig, device: boolean) {
   const endpoints = clerkEndpoints(config.clerkFrontendApi);
   const tokens = device
     ? await deviceAuthorize({
