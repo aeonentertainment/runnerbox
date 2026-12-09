@@ -12,6 +12,7 @@ import {
   MintResponsePayload,
   NotifyProofPayload,
   RecoveryProofPayload,
+  RelayConfig,
   RevokeProofPayload,
   StatusQuery,
 } from "./connect.ts";
@@ -133,4 +134,12 @@ test("a relay and a server one release older still read what new senders send", 
   assert.equal(Schema.decodeUnknownSync(before.mint)(sent.mint).sub, "user_1");
   assert.equal(Schema.decodeUnknownSync(before.link)(sent.link).cloudUserId, "org_1");
   assert.equal(Schema.decodeUnknownSync(before.connect)(sent.connect).clientProofKeyThumbprint, "t");
+});
+
+test("a relay's plan page is an https URL with no username or password, which could disguise its host", () => {
+  const config = { relayIssuer: "https://relay.example.com", clerkFrontendApi: "clerk.example.com", cliClientId: "cli", desktopClientId: "desktop" };
+  assert.ok(decodes(RelayConfig, { ...config, plansUrl: "https://example.com/plans?from=relay#top" }));
+  for (const plansUrl of ["http://example.com/plans", "https://user@example.com/plans", "https://user:pass@example.com", "https://example.com@evil.example.net/"]) {
+    assert.ok(!decodes(RelayConfig, { ...config, plansUrl }), plansUrl);
+  }
 });

@@ -119,6 +119,9 @@ export const RelayConfig = Schema.Struct({
   // key and the JWT template the page asks Clerk for its token with.
   clerkPublishableKey: Schema.optional(Schema.String),
   webJwtTemplate: Schema.optional(Schema.String),
+  // Only on a relay that sells plans raising the link cap: the https page where they're sold. No
+  // username or password, which can make a link read as a host it doesn't go to.
+  plansUrl: Schema.optional(ShownUrl.check(Schema.isPattern(/^https:\/\/[^/?#@]+(?:[/?#]|$)/))),
 });
 export type RelayConfig = typeof RelayConfig.Type;
 
@@ -202,6 +205,15 @@ export const LinkedEnvironments = shownItems(LinkedEnvironment);
 // because the relay couldn't read their organizations from Clerk just then. A header, since the
 // answer is a bare array and older clients read it as one.
 export const ORGANIZATIONS_HEADER = "runnerbox-organizations";
+
+// GET /v1/link-usage, for the signed-in person's own account, or `?org=<id>` for an organization
+// they belong to (StatusQuery): the links the owner holds and the cap a new one would be held to.
+// `limit` is null when the relay couldn't read the owner's plan just then. `plansUpTo`, the most a
+// plan for that kind of owner gives, comes only when it's above `limit` and the operator hasn't
+// fixed the owner's cap: then a plan would raise it. A relay older than this answers 404.
+const LinkCount = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+export const LinkUsage = Schema.Struct({ owner: Owner, used: LinkCount, limit: Schema.NullOr(LinkCount), plansUpTo: Schema.optionalKey(LinkCount) });
+export type LinkUsage = typeof LinkUsage.Type;
 
 // Without `owner`, the signed-in user's own link. A status check, a GET, names an organization as
 // `?org=<id>` instead (StatusQuery).

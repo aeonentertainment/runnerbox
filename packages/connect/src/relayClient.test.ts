@@ -35,6 +35,7 @@ test("a call given an owner names it to the relay, and one given none sends what
     "GET /v1/alerts/destinations": { slack: null },
     "POST /v1/alerts/slack/connect": { url: "https://slack.com/oauth/v2/authorize" },
     "DELETE /v1/alerts/slack": { ok: true },
+    "GET /v1/link-usage": { owner: org, used: 1, limit: null },
   });
   try {
     await relay.linkChallenge("token");
@@ -49,6 +50,8 @@ test("a call given an owner names it to the relay, and one given none sends what
     await relay.connectSlack("token", org);
     await relay.disconnectSlack("token", org);
     await relay.disconnectSlack("token");
+    await relay.linkUsage("token");
+    assert.deepEqual(await relay.linkUsage("token", org), { owner: org, used: 1, limit: null });
     assert.deepEqual(seen, [
       { method: "POST", url: "/v1/link/challenge", body: undefined },
       { method: "POST", url: "/v1/link/challenge", body: { owner: org } },
@@ -62,6 +65,8 @@ test("a call given an owner names it to the relay, and one given none sends what
       { method: "POST", url: "/v1/alerts/slack/connect?org=org_1", body: undefined },
       { method: "DELETE", url: "/v1/alerts/slack?org=org_1", body: undefined },
       { method: "DELETE", url: "/v1/alerts/slack", body: undefined },
+      { method: "GET", url: "/v1/link-usage", body: undefined },
+      { method: "GET", url: "/v1/link-usage?org=org_1", body: undefined },
     ]);
   } finally {
     close();
@@ -80,6 +85,8 @@ test("a relay older than owners still reads: its links are the user's own, and i
     assert.deepEqual(ownerOrPersonal(link.owner, link.cloudUserId), { kind: "user", id: "user_1" });
     const refused = await relay.owners("token").catch((error: unknown) => error);
     assert.ok(refused instanceof RelayError && refused.status === 404);
+    // No usage to show, rather than an error.
+    assert.equal(await relay.linkUsage("token"), null);
   } finally {
     close();
   }

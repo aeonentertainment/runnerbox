@@ -50,6 +50,11 @@ RELAY_TUNNEL_CLEANUP_MODE = "off"
 # 3 and Clerk is never asked. A malformed value stops the relay. See docs/connect-setup.md.
 # PLAN_LINK_LIMITS = "user:example_plus=10,org:example_team=25"
 
+# Where the plans are sold, optional: an https page that /v1/config names as plansUrl, so clients
+# can point an owner at its cap there. Anything but an https URL with no username or password
+# stops every request and the scheduled sweep.
+# PLANS_URL = "https://example.com/plans"
+
 # A ceiling on free links, optional: once the relay holds this many links in all, paid ones too, no
 # new link is made at the free cap. Relinks and owners with a link_limits row go on, and paid plans
 # while Clerk answers their lookup. Keep it below your account's tunnel limit and the zone's DNS

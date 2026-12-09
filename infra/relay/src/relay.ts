@@ -84,6 +84,8 @@ export type RelayDeps = {
   plans?: PlanCaps | undefined;
   // Unset unless the operator sets FREE_LINK_CEILING; the total is then unbounded. See freeLinkCeiling.ts.
   freeLinkCeiling?: number | undefined;
+  // Unset unless the operator sets PLANS_URL; `/v1/config` then names no plan page. See plansUrl.ts.
+  plansUrl?: string | undefined;
   // Work that outlives the response, such as forwarding an event. The Worker hands it to waitUntil.
   background?: (task: Promise<DeliveryCounts>) => void;
   store: RelayStore;
@@ -236,6 +238,7 @@ export function createRelay(deps: RelayDeps) {
         desktopClientId: config.desktopClientId,
         ...(deps.webApp ? { clerkPublishableKey: deps.webApp.publishableKey, webJwtTemplate: deps.webApp.jwtTemplate } : {}),
         ...(deps.github ? { githubApp: { slug: deps.github.slug, events: deps.github.webhookSecret !== undefined, pass: deps.github.app !== undefined } } : {}),
+        ...(deps.plansUrl ? { plansUrl: deps.plansUrl } : {}),
       }),
 
     // The signed-in user and everyone whose machines they can link or reach, for pickers.
@@ -442,6 +445,16 @@ export function createRelay(deps: RelayDeps) {
       );
       if (!organizationsRead) response.headers.set(ORGANIZATIONS_HEADER, "unavailable");
       return response;
+    },
+
+    // How many links one owner holds, and the cap a new one would be held to, for a meter. One
+    // owner a request, named as a status check names it, so a request costs the same for anyone and
+    // the per-person limits bound what a person spends.
+    "GET /v1/link-usage": async (request) => {
+      const userId = await userOf(request);
+      const { owner } = await access.resolve(userId, orgOf(request), "member");
+      const used = (await store.linksForOwners([owner.id])).length;
+      return json({ owner, used, ...(await caps.limit(owner)) });
     },
 
     // Removes an owner's link without its machine, for an admin of the organization, or for the

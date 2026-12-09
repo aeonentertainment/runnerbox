@@ -6,6 +6,7 @@ Optional. A relay set up as in [connect-setup.md](connect-setup.md) holds 3 link
 - The relay asks Clerk for an owner's plans only when a new link would pass the free cap. Owners under it never wait on Clerk.
 - A lapsed plan never takes a linked machine away. It only stops new links past the free cap.
 - Billing is optional. A relay without `PLAN_LINK_LIMITS` behaves as before and never asks Clerk about plans.
+- The relay tells a signed-in client how many links an owner holds and the cap a new one would be held to (`GET /v1/link-usage`), for the person's own account or an organization they belong to, and, with `PLANS_URL`, where plans are sold. That's for a meter and an upgrade pointer; the apps don't show either yet.
 
 [Link limits](connect-setup.md#link-limits) says what each relay setting does and how it fails. This guide doesn't repeat it.
 
@@ -136,6 +137,16 @@ wrangler deploy
 ## 6. Where people pay
 
 Clerk's checkout runs only in a web page. A plan page belongs in the hosted web app ([web-setup.md](web-setup.md)), and it isn't built yet.
+
+Once you have a page of your own that sells the plans, name it in `[vars]` and deploy again:
+
+```toml
+PLANS_URL = "https://example.com/plans"
+```
+
+`/v1/config` then names it as `plansUrl`, so a client can point an owner at its cap there. It must be an https URL with no username or password; anything else stops every request and the scheduled cleanup, as a bad `PLAN_LINK_LIMITS` does. Unset, `/v1/config` names none.
+
+`GET /v1/link-usage` answers for the person's own account, or with `?org=<id>` for an organization they belong to: `used`, the links it holds; `limit`, the cap a new link would be held to, or `null` when Clerk didn't answer just then; and `plansUpTo`, the most a plan for that kind of owner gives, only when that's above `limit` and the owner has no `link_limits` row. With `PLAN_LINK_LIMITS` set, a request costs one plan lookup, on budgets apart from the ones links use: 6 a minute per owner, shared by its members, and 100 every 10 seconds in all. A person's own usage spends nothing a link needs. An organization's also costs a membership lookup, as every organization route does, and that comes from the 300 every 10 seconds a link's plan lookup uses, at most 120 a minute per person. Clients should ask when a page opens, not on a timer: a member asking over and over blanks the meter for the organization's other members for up to a minute, though never their links.
 
 ## 7. Check it works
 

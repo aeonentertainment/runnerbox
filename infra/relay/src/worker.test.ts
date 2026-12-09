@@ -3,6 +3,8 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 import { generateSigningKeyPair } from "@runnerbox/connect/jwt";
+import { RelayConfig } from "@runnerbox/contracts";
+import * as Schema from "effect/Schema";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { MAX_LINKS_PER_OWNER } from "./linkCaps.ts";
 import { sqliteD1 } from "./testing/sqliteD1.ts";
@@ -111,4 +113,33 @@ test("FREE_LINK_CEILING is a whole number above 0, or unset; anything else stops
   const logged = t.mock.method(console, "log", () => {});
   await worker.scheduled(null, { ...base, FREE_LINK_CEILING: "7" });
   assert.deepEqual(JSON.parse(String(logged.mock.calls[0]?.arguments[0])).sweep.links, { total: 0, ceiling: 7, nearCeiling: false });
+});
+
+test("PLANS_URL is named in /v1/config when it's an https URL with no username or password, absent when unset, and anything else stops the relay", async () => {
+  const signing = await generateSigningKeyPair();
+  const base: Env = {
+    DB: sqliteD1(),
+    RELAY_ISSUER: ISSUER,
+    RELAY_SIGNING_PRIVATE_KEY: signing.privateKey,
+    RELAY_SIGNING_PUBLIC_KEY: signing.publicKey,
+    CLERK_FRONTEND_API: "clerk.example.com",
+    CLERK_CLI_CLIENT_ID: "cli",
+    CLERK_DESKTOP_CLIENT_ID: "desktop",
+    CLOUDFLARE_ACCOUNT_ID: "account",
+    CLOUDFLARE_ZONE_ID: "zone",
+    CLOUDFLARE_API_TOKEN: "unused",
+    TUNNEL_BASE_DOMAIN: "example.net",
+  };
+  const plansUrl = async (value: string | undefined) => {
+    const response = await worker.fetch(new Request(`${ISSUER}/v1/config`), value === undefined ? base : { ...base, PLANS_URL: value }, { waitUntil: () => {} });
+    const config = Schema.decodeUnknownSync(RelayConfig)(await response.json());
+    return config.plansUrl;
+  };
+  assert.equal(await plansUrl(" https://example.com/plans "), "https://example.com/plans");
+  assert.equal(await plansUrl(undefined), undefined);
+  assert.equal(await plansUrl(" "), undefined);
+  for (const malformed of ["http://example.com/plans", "example.com/plans", "javascript:alert(1)", `https://example.com/${"a".repeat(2048)}`]) {
+    await assert.rejects(plansUrl(malformed), /PLANS_URL: .* isn't an https URL/, malformed);
+  }
+  await assert.rejects(plansUrl("https://user:pass@example.com/plans"), /PLANS_URL: .* has a username or password/);
 });
