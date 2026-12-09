@@ -1,13 +1,23 @@
 import type { RelayConfig } from "@runnerbox/contracts";
 import { createStore } from "zustand/vanilla";
 import type { PlatformChoice } from "./choosePlatform.ts";
-import { type BridgedClerk, bridgeClerkSession, type SignOutProgress } from "./clerkBridge.ts";
+import { type BridgedClerk, bridgeClerkSession, type ClerkOrganizations, type SignOutProgress } from "./clerkBridge.ts";
 import { setHostedSession } from "./hostedSession.ts";
 import { webSignInSettings } from "./webSignInSettings.ts";
 
-// Clerk once loaded, its sign-in mounted into a node until the returned function unmounts it, and
-// the page the tab is on, where a sign-out leaves it.
-export type LoadedClerk = { readonly clerk: BridgedClerk; readonly mountSignIn: (node: HTMLDivElement) => () => void; readonly page: () => string };
+// Clerk once loaded; its sign-in and organization switcher, each mounted into a node until the
+// returned function unmounts it; its account window, on its Billing tab for "billing", and an
+// organization's window on its Billing tab, made Clerk's active organization first, each calling
+// `onClosed` once it closes, since a plan may have changed there; and the page the tab is on,
+// where a sign-out leaves it.
+export type LoadedClerk = {
+  readonly clerk: BridgedClerk;
+  readonly mountSignIn: (node: HTMLDivElement) => () => void;
+  readonly mountOrganizationSwitcher: (node: HTMLDivElement) => () => void;
+  readonly openAccount: (tab: "account" | "billing", onClosed: () => void) => void;
+  readonly openOrganizationBilling: (organizationId: string, onClosed: () => void) => Promise<void>;
+  readonly page: () => string;
+};
 
 // The hosted page's sign-in to Runnerbox Connect. Off wherever there's no relay to sign in to: the
 // desktop app, the dev server and a pairing-only deploy. Unavailable when the relay takes no
@@ -21,7 +31,10 @@ export type HostedSignIn =
   | {
       readonly phase: "ready";
       readonly mountSignIn: LoadedClerk["mountSignIn"];
-      readonly organization: string | null;
+      readonly mountOrganizationSwitcher: LoadedClerk["mountOrganizationSwitcher"];
+      readonly openAccount: LoadedClerk["openAccount"];
+      readonly openOrganizationBilling: LoadedClerk["openOrganizationBilling"];
+      readonly organizations: ClerkOrganizations;
       readonly signOut: SignOutProgress;
       readonly retrySignOut: () => Promise<void>;
     };
@@ -30,7 +43,7 @@ export const hostedSignIn = createStore<HostedSignIn>(() => ({ phase: "off" }));
 
 type Ready = Extract<HostedSignIn, { phase: "ready" }>;
 
-const setWhenReady = <K extends "organization" | "signOut">(key: K, value: Ready[K]) =>
+const setWhenReady = <K extends "organizations" | "signOut">(key: K, value: Ready[K]) =>
   hostedSignIn.setState((state) => (state.phase === "ready" && state[key] !== value ? { ...state, [key]: value } : state));
 
 // Loads Clerk into the hosted page, only where `config.json` names a relay, with the publishable key
@@ -53,9 +66,9 @@ export async function startHostedSignIn(
   try {
     const settings = webSignInSettings(await deps.readConfig(relayUrl), relayUrl);
     if (typeof settings === "string") return hostedSignIn.setState({ phase: "unavailable", reason: settings }, true);
-    const { clerk, mountSignIn, page } = await deps.loadClerk(settings.publishableKey);
-    // The bridge reports the organization as it starts, so the page is ready before it.
-    hostedSignIn.setState({ phase: "ready", mountSignIn, organization: null, signOut: "idle", retrySignOut: () => signOut() }, true);
+    const { clerk, page, ...ui } = await deps.loadClerk(settings.publishableKey);
+    // The bridge reports the organizations as it starts, so the page is ready before it.
+    hostedSignIn.setState({ phase: "ready", ...ui, organizations: { active: null, billing: [] }, signOut: "idle", retrySignOut: () => signOut() }, true);
     const signOut = bridgeClerkSession({
       clerk,
       template: settings.template,
@@ -63,7 +76,7 @@ export async function startHostedSignIn(
       setSession: setHostedSession,
       onSignedIn: deps.onSignedIn,
       onLost: deps.onLost,
-      onOrganization: (organization) => setWhenReady("organization", organization),
+      onOrganizations: (organizations) => setWhenReady("organizations", organizations),
       onSignOut: (progress) => setWhenReady("signOut", progress),
     });
   } catch (failure) {

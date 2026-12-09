@@ -115,6 +115,8 @@
     "apps/web/src/theme/t3code.css": {"relation":"copied","upstream":"apps/web/src/index.css"},
     "apps/web/src/timestampFormat.ts": {"relation":"copied"},
     "apps/web/src/components/WorkspacePageHeader.tsx": {"relation":"adapted","note":"no inset for a floating sidebar toggle or native window controls, since the sidebar folds to a rail and the desktop shell keeps its title bar"},
+    "apps/web/src/components/clerk/clerkAppearance.ts": {"relation":"adapted","note":"Clerk's own types instead of @clerk/react's; the window card given only to the account and organization windows, and the inline sign-in kept in the page's colors with no card"},
+    "apps/web/src/components/cloud/TunnelUsage.tsx": {"relation":"adapted","note":"environments, not tunnels; the alert takes its words from limitAlertText, for one owner and its cap, in place of T3 Chat's upgrade kinds"},
     "apps/web/src/components/settings/settingsLayout.tsx": {"relation":"adapted","note":"T3 Code's settings scopes cut"},
     "apps/web/src/lib/snoozePresets.ts": {"relation":"adapted","upstream":"packages/client-runtime/src/state/threadSettled.ts","note":"the snooze presets and custom snooze; the thread rules are the server's"},
     "apps/web/src/components/chat/AssistantCitationChip.tsx": {"relation":"stand-in"},

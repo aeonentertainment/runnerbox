@@ -8,13 +8,16 @@ import { hostedSignIn } from "../platform/hostedSignIn.ts";
 import { appAtomRegistry } from "../rpc/atomRegistry.ts";
 import { runtime } from "../runtime.ts";
 import { signOut } from "../signOut.ts";
-import { connectStatusAtom, linkedEnvironmentsAtom } from "../state/connect.ts";
+import { connectStatusAtom, linkedEnvironmentsAtom, linkUsageAtom } from "../state/connect.ts";
 import { usePreferences } from "../state/preferences.ts";
+import { ClerkMount } from "./ClerkMount.tsx";
+import { LinkUsageMeters } from "./LinkUsageMeters.tsx";
 import { PinConflictNotice } from "./PinConflictNotice.tsx";
 import { Button } from "./ui/button.tsx";
 
 // Signed in to Runnerbox Connect at `signedInAt`: the environments linked to the account, or to an
-// organization it belongs to, each added through its managed tunnel with one click. What a session
+// organization it belongs to, under each owner's usage against its cap, each added through its
+// managed tunnel with one click. What a session
 // bought this way may do is the machine's to say, from the account's role there.
 export function LinkedEnvironments({ signedInAt }: { signedInAt: string | null }) {
   const environments = useStore(runtime.store, (state) => state.environments);
@@ -23,10 +26,11 @@ export function LinkedEnvironments({ signedInAt }: { signedInAt: string | null }
   // The link being added, which can take a while as a saved environment's key is confirmed.
   const [adding, setAdding] = useState<string | null>(null);
   const linked = answerOf(useAtomValue(linkedEnvironmentsAtom));
-  // The hosted page's active organization in Clerk, which Clerk's own sign-in chooses.
-  const organization = useStore(hostedSignIn, (state) => (state.phase === "ready" ? state.organization : null));
+  // On the hosted page, Clerk's own organization switcher and account window.
+  const clerk = useStore(hostedSignIn, (state) => (state.phase === "ready" ? state : null));
   const { ownerName } = useOwnerName();
-  // A new status asks for the linked environments again.
+  // A new status asks for the linked environments again. Each owner's usage stays: only a machine's
+  // `runnerbox link` or `unlink` changes it, never anything here.
   const attempt = (run: () => Promise<unknown>) => {
     setError(null);
     run().then(
@@ -37,13 +41,21 @@ export function LinkedEnvironments({ signedInAt }: { signedInAt: string | null }
 
   return (
     <>
-      <div className="flex items-baseline gap-3 pb-1">
+      <div className="flex items-center gap-3 pb-1">
         <span className="text-muted-foreground">
           Signed in at {signedInAt}
-          {organization === null ? null : `, in ${organization}`}
+          {clerk === null ? null : ", in"}
         </span>
+        {clerk === null ? null : (
+          <>
+            <ClerkMount mount={clerk.mountOrganizationSwitcher} />
+            {/* The account window's Billing tab may change the person's plan, so their usage is asked again. */}
+            <Button variant="ghost-muted" size="xs" onClick={() => clerk.openAccount("account", () => appAtomRegistry.refresh(linkUsageAtom(null)))}>Account</Button>
+          </>
+        )}
         <Button variant="ghost-muted" size="xs" onClick={() => attempt(signOut)}>Sign out</Button>
       </div>
+      {linked.data === undefined ? null : <LinkUsageMeters environments={linked.data.environments} />}
       {linked.data?.environments.length === 0 ? <p className="text-muted-foreground">No environments linked to this account. On a machine, run runnerbox link.</p> : null}
       {linked.data?.organizationsUnavailable ? <p className="text-muted-foreground">Organizations are unavailable right now, so only your own environments are listed.</p> : null}
       <table className="border-collapse">

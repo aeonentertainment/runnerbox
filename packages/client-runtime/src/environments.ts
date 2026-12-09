@@ -1,5 +1,5 @@
 import type { RelayClient } from "@runnerbox/connect/relay";
-import { type AlertDestinations, AuthScopes, type ConnectResponse, ConnectRole, OrgOwner, type OwnersResponse } from "@runnerbox/contracts";
+import { type AlertDestinations, AuthScopes, type ConnectResponse, ConnectRole, type LinkUsage, OrgOwner, type OwnersResponse } from "@runnerbox/contracts";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import type { UpdateChannel, UpdateState } from "./updates.ts";
@@ -120,6 +120,13 @@ export interface ClientPlatform {
     readonly environments: () => ReturnType<RelayClient["linked"]>;
     // The person and the organizations they belong to, with each one's name and their role there.
     readonly owners: () => Promise<OwnersResponse>;
+    // How many links `owner`, or the person's own account when it's absent, holds against its cap;
+    // null from a relay older than this.
+    readonly linkUsage?: (owner?: OrgOwner) => Promise<LinkUsage | null>;
+    // Where the relay sells plans that raise a cap, or null where it names none, and opening that
+    // page in the system browser. The desktop app's; the hosted page shows Clerk's Billing instead.
+    readonly plansUrl?: () => Promise<string | null>;
+    readonly openPlans?: () => Promise<void>;
     // True where the platform keeps no pins between loads (the hosted app): a linked environment
     // must then come with the key the relay pinned, or it isn't added. The desktop keeps the key
     // its first session proves, so it can take one from an older relay that sends none.

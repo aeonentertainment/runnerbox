@@ -3,12 +3,28 @@ import type { HostedSession } from "./hostedSession.ts";
 // What the hosted page uses of a loaded Clerk. The real one fits it, and tests stand in for it.
 // `client` is what Clerk last heard from its server about this browser's sign-ins.
 export type BridgedClerk = {
-  readonly session: { readonly status: string; readonly getToken: (options: { template: string }) => Promise<string | null> } | null | undefined;
-  readonly organization: { readonly name: string } | null | undefined;
+  readonly session:
+    | {
+        readonly status: string;
+        readonly getToken: (options: { template: string }) => Promise<string | null>;
+      }
+    | null
+    | undefined;
+  readonly organization: { readonly id: string; readonly name: string } | null | undefined;
+  readonly user: { readonly organizationMemberships: ReadonlyArray<{ readonly organization: { readonly id: string }; readonly permissions: ReadonlyArray<string> }> } | null | undefined;
   readonly client: { readonly signedInSessions: ReadonlyArray<unknown> } | null | undefined;
   readonly addListener: (listener: () => void) => () => void;
   readonly signOut: (options: { redirectUrl: string }) => Promise<void>;
 };
+
+// Clerk's own permission for an organization's plans and payment, which its Billing tab checks.
+const MANAGE_BILLING = "org:sys_billing:manage";
+
+// What the page shows of the person's organizations in Clerk: the active one, and the ids of those
+// whose plan they may change, each read from their membership there.
+export type ClerkOrganizations = { readonly active: { readonly id: string; readonly name: string } | null; readonly billing: ReadonlyArray<string> };
+
+const NO_ORGANIZATIONS: ClerkOrganizations = { active: null, billing: [] };
 
 // Where the page's own sign-out is: none under way, waiting on Clerk, or not confirmed by it.
 export type SignOutProgress = "idle" | "pending" | "failed";
@@ -41,14 +57,17 @@ export function bridgeClerkSession(input: {
   setSession: (session: HostedSession | null) => void;
   onSignedIn: () => void;
   onLost: () => void;
-  // The active organization's name, or null for the person's own; on every change Clerk reports.
-  onOrganization: (name: string | null) => void;
+  // The person's organizations, each time they change, and none without an active session. Every
+  // relay call names its owner, so switching the active one changes what the page shows, not whom
+  // it acts for.
+  onOrganizations: (organizations: ClerkOrganizations) => void;
   onSignOut: (progress: SignOutProgress) => void;
 }) {
   const { clerk, template, setSession } = input;
   let signedIn = false;
   // Set from the page's sign-out until Clerk confirms it: whatever Clerk reports meanwhile is ignored.
   let leaving = false;
+  let reported: string | undefined;
   const session: HostedSession = {
     getToken: async () => (clerk.session?.status === "active" ? clerk.session.getToken({ template }) : null),
     signOut: async () => {
@@ -70,7 +89,20 @@ export function bridgeClerkSession(input: {
   const sync = () => {
     if (leaving) return;
     const active = clerk.session?.status === "active";
-    input.onOrganization(active ? (clerk.organization?.name ?? null) : null);
+    const { organization, user } = clerk;
+    const current: ClerkOrganizations =
+      active && user
+        ? {
+            active: organization ? { id: organization.id, name: organization.name } : null,
+            billing: user.organizationMemberships.filter((membership) => membership.permissions.includes(MANAGE_BILLING)).map((membership) => membership.organization.id),
+          }
+        : NO_ORGANIZATIONS;
+    // Clerk calls listeners on any change, so only a different organization or permission is passed on.
+    const key = JSON.stringify(current);
+    if (key !== reported) {
+      reported = key;
+      input.onOrganizations(current);
+    }
     if (active === signedIn) return;
     signedIn = active;
     setSession(active ? session : null);
