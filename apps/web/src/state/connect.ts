@@ -13,13 +13,21 @@ export const connectStatusAtom = Atom.make(() => {
   return connect === undefined ? Effect.never : Effect.tryPromise({ try: () => connect.status(), catch: (cause) => cause });
 });
 
-// Asks the signed-in account's relay, again with every new sign-in status.
+// Asks the signed-in account's relay, once with every new sign-in status. A refresh shows the old
+// status while it waits, so that pass asks nothing.
 const whileSignedIn = <A>(ask: (connect: NonNullable<typeof runtime.connect>, relayUrl: string | null) => Promise<A>) =>
   Atom.make((get) => {
     const connect = runtime.connect;
     const status = get(connectStatusAtom);
-    return connect === undefined || status._tag !== "Success" || !status.value.signedIn ? Effect.never : Effect.tryPromise(() => ask(connect, status.value.relayUrl));
+    return connect === undefined || status._tag !== "Success" || status.waiting || !status.value.signedIn ? Effect.never : Effect.tryPromise(() => ask(connect, status.value.relayUrl));
   });
+
+// The relay this device is signed in to, or null. It changes with a sign-in, a sign-out or another
+// relay, and not with a status refresh, since an unchanged value reaches no atom that reads it.
+const signedInRelayAtom = Atom.make((get) => {
+  const status = get(connectStatusAtom);
+  return status._tag === "Success" && status.value.signedIn ? status.value.relayUrl : null;
+});
 
 // The environments linked to the signed-in account: their own and their organizations'. Where the
 // platform follows this list, a route it no longer holds is forgotten as it's read. A forget that
@@ -35,10 +43,18 @@ export const linkedEnvironmentsAtom = whileSignedIn(async (connect, relayUrl) =>
 export const connectOwnersAtom = whileSignedIn((connect) => connect.owners());
 
 // How many links an owner holds against its cap, the person's own for null, or null from an older
-// relay. Asked when a meter first shows and with every new sign-in status, never on a timer: the
-// relay shares a small allowance per owner among all its members.
+// relay. Only `runnerbox link` and `unlink` on a machine change the count, so it's asked once per
+// owner per sign-in, when its meter first shows, and again only by a refresh after a plan may have
+// changed. Kept while no meter shows, so a meter shown again asks nothing: the relay shares a small
+// allowance per owner among all its members.
 export const linkUsageAtom = Atom.family((organizationId: string | null) =>
-  whileSignedIn((connect) => connect.linkUsage?.(organizationId === null ? undefined : { kind: "org", id: organizationId }) ?? Promise.resolve(null)),
+  Atom.keepAlive(
+    Atom.make((get) => {
+      const connect = runtime.connect;
+      const owner = organizationId === null ? undefined : ({ kind: "org", id: organizationId } as const);
+      return get(signedInRelayAtom) === null || connect === undefined ? Effect.never : Effect.tryPromise(() => connect.linkUsage?.(owner) ?? Promise.resolve(null));
+    }),
+  ),
 );
 
 // Where the relay sells plans, on the desktop app. The hosted page offers Clerk's Billing instead.
