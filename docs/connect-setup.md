@@ -269,7 +269,7 @@ wrangler d1 execute runnerbox-relay --remote --command "DELETE FROM link_limits 
 
 ### Paid plans (optional)
 
-With Clerk Billing selling plans, `PLAN_LINK_LIMITS` in `wrangler.toml`'s `[vars]` says how many links each plan holds, people's and organizations' apart, by the plan's slug (its key in the Clerk dashboard). It needs `CLERK_SECRET_KEY` ([The secret key](#the-secret-key)).
+With Clerk Billing selling plans, `PLAN_LINK_LIMITS` in `wrangler.toml`'s `[vars]` says how many links each plan holds, people's and organizations' apart, by the plan's slug (its key in the Clerk dashboard). It needs `CLERK_SECRET_KEY` ([The secret key](#the-secret-key)). [relay-billing.md](relay-billing.md) walks through setting up the plans in Clerk, testing them, and protecting your account once sign-ups are open.
 
 ```toml
 PLAN_LINK_LIMITS = "user:<plan slug>=10,org:<plan slug>=25"
