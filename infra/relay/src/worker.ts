@@ -3,6 +3,7 @@ import { clerkMemberships } from "./membership.ts";
 import { clerkObjects } from "./clerkObjects.ts";
 import { clerkSubscriptions } from "./clerkSubscriptions.ts";
 import type { PlanCaps } from "./linkCaps.ts";
+import { freeLinkCeiling } from "./freeLinkCeiling.ts";
 import { planLinkLimits } from "./planLimits.ts";
 import type { CleanupMode } from "./reaper.ts";
 import { createRelay } from "./relay.ts";
@@ -50,6 +51,9 @@ export type Env = {
   // Paid plans' link caps, `<user|org>:<plan slug>=<links>` separated by commas; needs
   // CLERK_SECRET_KEY. Unset: every owner has the free cap. See docs/connect-setup.md.
   PLAN_LINK_LIMITS?: string;
+  // Links in all past which no new free link is made, a whole number above 0. Unset: no ceiling.
+  // See docs/connect-setup.md.
+  FREE_LINK_CEILING?: string;
 };
 
 // The part of the Worker's ExecutionContext the relay uses.
@@ -116,6 +120,8 @@ function relayFor(env: Env, context?: Context) {
           ? { secret: env.CLERK_WEBHOOK_SECRET, clerk: clerkObjects({ secretKey: env.CLERK_SECRET_KEY, fetch: (input, init) => fetch(input, init) }) }
           : undefined,
       plans: plansOf(env),
+      // Throws on a malformed value, as plansOf does, so the relay never runs with no ceiling by mistake.
+      freeLinkCeiling: freeLinkCeiling(env.FREE_LINK_CEILING),
       // Counts only: nothing from the event, and not who it went to.
       background: (task) => context?.waitUntil(task.then((counts) => console.log(JSON.stringify({ githubEvent: counts })))),
       store: createStore(env.DB, now),

@@ -177,6 +177,11 @@ export const LinkRemovedAnswer = Schema.Struct({ error: Schema.Literal(LINK_REMO
 export const LINK_LIMIT_REACHED = { status: 403, error: "link_limit_reached" } as const;
 export const LinkLimitAnswer = Schema.Struct({ error: Schema.Literal(LINK_LIMIT_REACHED.error), maxLinks: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) });
 
+// The relay's answer, with HTTP status 403 and only `error`, to a new link its owner's own cap
+// allows but the relay doesn't: it holds as many links as its operator allows in all, so no new
+// free link is made. Unlinking a machine of the owner's doesn't help; the operator raises it.
+export const FREE_LINK_CEILING_REACHED = { status: 403, error: "free_link_ceiling_reached" } as const;
+
 // A relay older than owners sends neither `owner` nor `role`: every link it lists is the signed-in
 // user's own. GET /v1/environments answers LinkedEnvironments, which leaves out an item this build
 // can't read.

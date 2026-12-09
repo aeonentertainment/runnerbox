@@ -8,10 +8,10 @@ Nothing in this repo deploys it. You deploy your own, by hand, as below. [docs/c
 
 - Who a user is. It accepts only Clerk-signed JWT access tokens issued to its own two OAuth clients, the CLI and the desktop app. If you run the hosted web app, it also accepts that app's Clerk session tokens, on the routes the app calls only.
 - Which organizations a person belongs to, if you give it Clerk's secret key. It asks Clerk's Backend API on every request that names an organization, and on every list. See [organizations](#organizations-optional).
-- Links. Each link is one owner and one environment, pinned to the environment's Ed25519 key, kept in D1. An owner is a person or an organization, and holds at most 3, unless the operator sets its cap or a paid plan in Clerk Billing raises it. See [link limits](../../docs/connect-setup.md#link-limits).
+- Links. Each link is one owner and one environment, pinned to the environment's Ed25519 key, kept in D1. An owner is a person or an organization, and holds at most 3, unless the operator sets its cap or a paid plan in Clerk Billing raises it. The operator can also stop new free links once the relay holds a number in all. See [link limits](../../docs/connect-setup.md#link-limits).
 - Tunnels. For each link it creates one Cloudflare Tunnel and one proxied DNS record, `rbx-<16 hex>.<TUNNEL_BASE_DOMAIN>`, routed only to a loopback port on that machine. It hands the connector token to the machine, once.
 - Connecting. When an app connects, the relay signs a mint request, the environment answers with a one-time credential bound to the app's key, and the relay checks the environment's signature before passing it on. It never holds an environment session.
-- Idle tunnels. A cron trigger every five minutes can delete tunnels whose machine has gone away, if you turn it on.
+- Idle tunnels. A cron trigger every five minutes can delete tunnels whose machine has gone away, if you turn it on. Each run also logs how many links the relay holds.
 - Alerts to Slack, if you set them up. It keeps each owner's channel webhook sealed and posts the alerts a linked machine sends.
 
 It doesn't proxy app traffic, read job history, or hold any credential for an environment.
@@ -26,7 +26,7 @@ It doesn't proxy app traffic, read job history, or hold any credential for an en
 - [`src/tunnels.ts`](src/tunnels.ts): the Cloudflare API calls for tunnels and DNS records. [`src/provisioning.ts`](src/provisioning.ts): making a link's tunnel and DNS record, and deleting them if an unlink took the link meanwhile. [`src/teardown.ts`](src/teardown.ts): deleting them on unlink, and the sweep's retries.
 - [`src/reaper.ts`](src/reaper.ts): the idle-tunnel sweep.
 - [`src/alerts.ts`](src/alerts.ts) and [`src/sealed.ts`](src/sealed.ts): the Slack routes, and the AES-GCM sealing of what they store.
-- [`src/linkCaps.ts`](src/linkCaps.ts): how many links an owner may hold. [`src/planLimits.ts`](src/planLimits.ts) reads `PLAN_LINK_LIMITS`, and [`src/clerkSubscriptions.ts`](src/clerkSubscriptions.ts) asks Clerk Billing which plans an owner holds.
+- [`src/linkCaps.ts`](src/linkCaps.ts): how many links an owner may hold. [`src/planLimits.ts`](src/planLimits.ts) reads `PLAN_LINK_LIMITS`, [`src/freeLinkCeiling.ts`](src/freeLinkCeiling.ts) reads `FREE_LINK_CEILING` and reports the total to the sweep, and [`src/clerkSubscriptions.ts`](src/clerkSubscriptions.ts) asks Clerk Billing which plans an owner holds.
 - [`src/clerkWebhook.ts`](src/clerkWebhook.ts), [`src/svixSignature.ts`](src/svixSignature.ts) and [`src/clerkObjects.ts`](src/clerkObjects.ts): Clerk's webhook, its Svix signature, and asking Clerk whether an organization or person is gone. [`src/removedLink.ts`](src/removedLink.ts): the 410 a machine gets after its link was removed without it.
 - [`src/store.ts`](src/store.ts): every D1 query. [`migrations/`](migrations) holds the schema; keep a schema change and its migration together.
 - [`src/testing/`](src/testing): fakes for Clerk (sign-ins and the Backend API), Cloudflare and linked machines, and D1 on `node:sqlite` with the real migrations.
@@ -99,6 +99,7 @@ Fill it in:
 | `WEB_APP_ORIGINS` | `[vars]` | Optional. The web app's exact origins, such as `https://app.example.com`, separated by commas. |
 | `CLERK_SECRET_KEY` | `wrangler secret put` | Optional, for [organizations](#organizations-optional). Secret, with full control of the Clerk instance. |
 | `PLAN_LINK_LIMITS` | `[vars]` | Optional, with `CLERK_SECRET_KEY`. Links per paid plan, as `user:<plan slug>=10,org:<plan slug>=25`. See [link limits](../../docs/connect-setup.md#link-limits). |
+| `FREE_LINK_CEILING` | `[vars]` | Optional. Links in all past which no new free link is made. See [link limits](../../docs/connect-setup.md#a-ceiling-on-free-links-optional). |
 | `CLERK_WEBHOOK_SECRET` | `wrangler secret put` | Optional, with `CLERK_SECRET_KEY`. Secret. The signing secret (`whsec_…`) of the Clerk webhook endpoint at `/v1/clerk/webhook`. |
 
 ### 2. D1 database

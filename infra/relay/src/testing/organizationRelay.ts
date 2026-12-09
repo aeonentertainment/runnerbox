@@ -34,8 +34,8 @@ const planCaps = (value: string | undefined, subscriptions: Subscriptions): Plan
 // Everyone signs in with `token-<name>` as `user_<name>`.
 const people = fakeIdentity(new Proxy<Record<string, string>>({}, { get: (_, token) => (typeof token === "string" && token.startsWith("token-") ? `user_${token.slice(6)}` : undefined) }));
 
-// `plans` is PLAN_LINK_LIMITS as the operator writes it.
-export async function setUp(options: { clerk?: boolean; webhook?: boolean; plans?: string; identity?: IdentityVerifier; now?: () => number; db?: D1Like } = {}) {
+// `plans` is PLAN_LINK_LIMITS as the operator writes it, and `ceiling` FREE_LINK_CEILING as read.
+export async function setUp(options: { clerk?: boolean; webhook?: boolean; plans?: string; ceiling?: number; identity?: IdentityVerifier; now?: () => number; db?: D1Like } = {}) {
   const now = options.now ?? Date.now;
   const keys = await generateSigningKeyPair();
   const store = createStore(options.db ?? sqliteD1(), now);
@@ -50,6 +50,7 @@ export async function setUp(options: { clerk?: boolean; webhook?: boolean; plans
     memberships: options.clerk === false ? undefined : clerk.memberships,
     clerkWebhook: options.clerk === false || options.webhook === false ? undefined : { secret: WEBHOOK_SECRET, clerk: clerk.objects },
     plans: planCaps(options.plans, clerk.subscriptions),
+    freeLinkCeiling: options.ceiling,
     slack: { clientId: "client", clientSecret: "secret", signingSecret: "signing", sealingKey },
     store,
     identity: options.identity ?? people,

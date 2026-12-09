@@ -84,3 +84,25 @@ test("a malformed PLAN_LINK_LIMITS, or plans without Clerk's secret key, stops t
   const { CLERK_SECRET_KEY: _, ...withoutKey } = base;
   await assert.rejects(config({ ...withoutKey, PLAN_LINK_LIMITS: "user:plus=5" }), /CLERK_SECRET_KEY/);
 });
+
+test("FREE_LINK_CEILING is a whole number above 0, or unset; anything else stops the relay", async () => {
+  const signing = await generateSigningKeyPair();
+  const base: Env = {
+    DB: sqliteD1(),
+    RELAY_ISSUER: ISSUER,
+    RELAY_SIGNING_PRIVATE_KEY: signing.privateKey,
+    RELAY_SIGNING_PUBLIC_KEY: signing.publicKey,
+    CLERK_FRONTEND_API: "clerk.example.com",
+    CLERK_CLI_CLIENT_ID: "cli",
+    CLERK_DESKTOP_CLIENT_ID: "desktop",
+    CLOUDFLARE_ACCOUNT_ID: "account",
+    CLOUDFLARE_ZONE_ID: "zone",
+    CLOUDFLARE_API_TOKEN: "unused",
+    TUNNEL_BASE_DOMAIN: "example.net",
+  };
+  const config = async (env: Env) => worker.fetch(new Request(`${ISSUER}/v1/config`), env, { waitUntil: () => {} });
+  for (const value of [" 500 ", " "]) assert.equal((await config({ ...base, FREE_LINK_CEILING: value })).status, 200, value);
+  for (const malformed of ["0", "-1", "2.5", "many", "1e3", "05"]) {
+    await assert.rejects(config({ ...base, FREE_LINK_CEILING: malformed }), /FREE_LINK_CEILING/, malformed);
+  }
+});
