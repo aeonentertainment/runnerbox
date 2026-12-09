@@ -80,6 +80,8 @@ test("a relay older than owners still reads: its links are the user's own, and i
     assert.deepEqual(ownerOrPersonal(link.owner, link.cloudUserId), { kind: "user", id: "user_1" });
     const refused = await relay.owners("token").catch((error: unknown) => error);
     assert.ok(refused instanceof RelayError && refused.status === 404);
+    // No usage to show, rather than an error.
+    assert.equal(await relay.linkUsage("token"), null);
   } finally {
     close();
   }
@@ -91,10 +93,12 @@ test("a relay's owners and organization links are read, leaving out any whose ow
   const { relay, close } = await fakeRelay({
     "GET /v1/owners": { userId: "user_1", owners: [personal, { ...member, role: "owner" }, member] },
     "GET /v1/environments": [{ ...listed, environmentId: "env0", owner: { kind: "team", id: "team_1" }, role: "member" }, { ...listed, owner: org, role: "member" }],
+    "GET /v1/link-usage": { owners: [{ owner: { kind: "team", id: "team_1" }, used: 1, limit: 3 }, { owner: org, used: 1, limit: null }] },
   });
   try {
     assert.deepEqual(await relay.owners("token"), { userId: "user_1", owners: [personal, member] });
     assert.deepEqual(await relay.environments("token"), [{ ...listed, owner: org, role: "member" }]);
+    assert.deepEqual(await relay.linkUsage("token"), { owners: [{ owner: org, used: 1, limit: null }] });
   } finally {
     close();
   }

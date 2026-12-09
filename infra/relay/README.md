@@ -19,14 +19,14 @@ It doesn't proxy app traffic, read job history, or hold any credential for an en
 ## Code map
 
 - [`src/worker.ts`](src/worker.ts): the Worker entry. Reads the bindings and builds the relay. Nothing in it is specific to one deployment.
-- [`src/relay.ts`](src/relay.ts): every HTTP route (`/v1/config`, owners, linking, unlinking, recovery, connect, status) and the checks each one makes.
+- [`src/relay.ts`](src/relay.ts): every HTTP route (`/v1/config`, owners, linking, link usage, unlinking, recovery, connect, status) and the checks each one makes.
 - [`src/identity.ts`](src/identity.ts): checks Clerk access tokens against the instance's JWKS.
 - [`src/membership.ts`](src/membership.ts) and [`src/ownerAccess.ts`](src/ownerAccess.ts): asks Clerk's Backend API for a person's organizations, and decides whose machines a request may act on, as what. [`src/mintGrant.ts`](src/mintGrant.ts): checks what a machine says it granted.
 - [`src/browserRoutes.ts`](src/browserRoutes.ts) and [`src/webApp.ts`](src/webApp.ts): the routes the hosted web app may call, and its settings. [`src/cors.ts`](src/cors.ts): the CORS headers on those routes.
 - [`src/tunnels.ts`](src/tunnels.ts): the Cloudflare API calls for tunnels and DNS records. [`src/provisioning.ts`](src/provisioning.ts): making a link's tunnel and DNS record, and deleting them if an unlink took the link meanwhile. [`src/teardown.ts`](src/teardown.ts): deleting them on unlink, and the sweep's retries.
 - [`src/reaper.ts`](src/reaper.ts): the idle-tunnel sweep.
 - [`src/alerts.ts`](src/alerts.ts) and [`src/sealed.ts`](src/sealed.ts): the Slack routes, and the AES-GCM sealing of what they store.
-- [`src/linkCaps.ts`](src/linkCaps.ts): how many links an owner may hold. [`src/planLimits.ts`](src/planLimits.ts) reads `PLAN_LINK_LIMITS`, [`src/freeLinkCeiling.ts`](src/freeLinkCeiling.ts) reads `FREE_LINK_CEILING` and reports the total to the sweep, and [`src/clerkSubscriptions.ts`](src/clerkSubscriptions.ts) asks Clerk Billing which plans an owner holds.
+- [`src/linkCaps.ts`](src/linkCaps.ts): how many links an owner may hold, for a link and for showing it. [`src/planLimits.ts`](src/planLimits.ts) reads `PLAN_LINK_LIMITS`, [`src/plansUrl.ts`](src/plansUrl.ts) reads `PLANS_URL`, [`src/freeLinkCeiling.ts`](src/freeLinkCeiling.ts) reads `FREE_LINK_CEILING` and reports the total to the sweep, and [`src/clerkSubscriptions.ts`](src/clerkSubscriptions.ts) asks Clerk Billing which plans an owner holds.
 - [`src/clerkWebhook.ts`](src/clerkWebhook.ts), [`src/svixSignature.ts`](src/svixSignature.ts) and [`src/clerkObjects.ts`](src/clerkObjects.ts): Clerk's webhook, its Svix signature, and asking Clerk whether an organization or person is gone. [`src/removedLink.ts`](src/removedLink.ts): the 410 a machine gets after its link was removed without it.
 - [`src/store.ts`](src/store.ts): every D1 query. [`migrations/`](migrations) holds the schema; keep a schema change and its migration together.
 - [`src/testing/`](src/testing): fakes for Clerk (sign-ins and the Backend API), Cloudflare and linked machines, D1 on `node:sqlite` with the real migrations, and a D1 that holds concurrent links' statements so their races show.
@@ -100,6 +100,7 @@ Fill it in:
 | `CLERK_SECRET_KEY` | `wrangler secret put` | Optional, for [organizations](#organizations-optional). Secret, with full control of the Clerk instance. |
 | `PLAN_LINK_LIMITS` | `[vars]` | Optional, with `CLERK_SECRET_KEY`. Links per paid plan, as `user:<plan slug>=10,org:<plan slug>=25`. See [link limits](../../docs/connect-setup.md#link-limits). |
 | `FREE_LINK_CEILING` | `[vars]` | Optional. Links in all past which no new free link is made. See [link limits](../../docs/connect-setup.md#a-ceiling-on-free-links-optional). |
+| `PLANS_URL` | `[vars]` | Optional. The https page where plans are sold, which `/v1/config` names. See [paid plans](../../docs/connect-setup.md#paid-plans-optional). |
 | `CLERK_WEBHOOK_SECRET` | `wrangler secret put` | Optional, with `CLERK_SECRET_KEY`. Secret. The signing secret (`whsec_…`) of the Clerk webhook endpoint at `/v1/clerk/webhook`. |
 
 ### 2. D1 database
@@ -222,7 +223,7 @@ The hosted web app is the same UI served from a public origin, such as `https://
    WEB_APP_ORIGINS = "https://app.example.com"
    ```
 
-The relay then accepts a token only if Clerk signed it, its `aud` is the relay's issuer, its `azp` is one of `WEB_APP_ORIGINS`, it lasts at most 5 minutes and its session is active. Clerk sets `azp` to the origin of the page that asked for the token. That token works only on the routes the app calls: `/v1/owners`, `/v1/environments`, connecting, status, reading alert destinations and disconnecting Slack. Link challenges, linking and starting a Slack install refuse it with 403. Connecting Slack stays in the desktop app and CLI: an install's `state` names the person but not the browser that finishes it, so a script on the web origin could finish one in another workspace. Bringing it to the web needs a relay-side page where the person confirms the install. The routes a machine or Slack calls read no Clerk token at all; they need the machine's signature or Slack's.
+The relay then accepts a token only if Clerk signed it, its `aud` is the relay's issuer, its `azp` is one of `WEB_APP_ORIGINS`, it lasts at most 5 minutes and its session is active. Clerk sets `azp` to the origin of the page that asked for the token. That token works only on the routes the app calls: `/v1/owners`, `/v1/environments`, `/v1/link-usage`, connecting, status, reading alert destinations and disconnecting Slack. Link challenges, linking and starting a Slack install refuse it with 403. Connecting Slack stays in the desktop app and CLI: an install's `state` names the person but not the browser that finishes it, so a script on the web origin could finish one in another workspace. Bringing it to the web needs a relay-side page where the person confirms the install. The routes a machine or Slack calls read no Clerk token at all; they need the machine's signature or Slack's.
 
 `WEB_APP_ORIGINS` takes `https` origins, and `http` only on `localhost`, `127.0.0.1` or `[::1]`, for a dev server.
 

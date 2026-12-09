@@ -84,6 +84,8 @@ export type RelayDeps = {
   plans?: PlanCaps | undefined;
   // Unset unless the operator sets FREE_LINK_CEILING; the total is then unbounded. See freeLinkCeiling.ts.
   freeLinkCeiling?: number | undefined;
+  // Unset unless the operator sets PLANS_URL; `/v1/config` then names no plan page. See plansUrl.ts.
+  plansUrl?: string | undefined;
   // Work that outlives the response, such as forwarding an event. The Worker hands it to waitUntil.
   background?: (task: Promise<DeliveryCounts>) => void;
   store: RelayStore;
@@ -236,6 +238,7 @@ export function createRelay(deps: RelayDeps) {
         desktopClientId: config.desktopClientId,
         ...(deps.webApp ? { clerkPublishableKey: deps.webApp.publishableKey, webJwtTemplate: deps.webApp.jwtTemplate } : {}),
         ...(deps.github ? { githubApp: { slug: deps.github.slug, events: deps.github.webhookSecret !== undefined, pass: deps.github.app !== undefined } } : {}),
+        ...(deps.plansUrl ? { plansUrl: deps.plansUrl } : {}),
       }),
 
     // The signed-in user and everyone whose machines they can link or reach, for pickers.
@@ -442,6 +445,17 @@ export function createRelay(deps: RelayDeps) {
       );
       if (!organizationsRead) response.headers.set(ORGANIZATIONS_HEADER, "unavailable");
       return response;
+    },
+
+    // How many links each owner `GET /v1/environments` lists holds, and the cap a new one would be
+    // held to, for a meter. A field says when organizations are missing, as that route's header does.
+    "GET /v1/link-usage": async (request) => {
+      const userId = await userOf(request);
+      const { owners, organizationsRead } = await access.reachableOrOwn(userId);
+      const used = new Map<string, number>();
+      for (const link of await store.linksForOwners(owners.map(({ owner }) => owner.id))) used.set(link.owner_id, (used.get(link.owner_id) ?? 0) + 1);
+      const usage = await Promise.all(owners.map(async ({ owner }) => ({ owner, used: used.get(owner.id) ?? 0, ...(await caps.limit(owner)) })));
+      return json({ owners: usage, ...(organizationsRead ? {} : { organizationsUnavailable: true }) });
     },
 
     // Removes an owner's link without its machine, for an admin of the organization, or for the
