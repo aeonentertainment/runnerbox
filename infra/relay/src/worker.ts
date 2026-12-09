@@ -5,6 +5,7 @@ import { clerkSubscriptions } from "./clerkSubscriptions.ts";
 import type { PlanCaps } from "./linkCaps.ts";
 import { freeLinkCeiling } from "./freeLinkCeiling.ts";
 import { planLinkLimits } from "./planLimits.ts";
+import { plansUrl } from "./plansUrl.ts";
 import type { CleanupMode } from "./reaper.ts";
 import { createRelay } from "./relay.ts";
 import { createStore, type D1Like } from "./store.ts";
@@ -54,6 +55,8 @@ export type Env = {
   // Links in all past which no new free link is made, a whole number above 0. Unset: no ceiling.
   // See docs/connect-setup.md.
   FREE_LINK_CEILING?: string;
+  // The https page where plans are sold, named in /v1/config. Unset: none. See docs/connect-setup.md.
+  PLANS_URL?: string;
 };
 
 // The part of the Worker's ExecutionContext the relay uses.
@@ -122,6 +125,8 @@ function relayFor(env: Env, context?: Context) {
       plans: plansOf(env),
       // Throws on a malformed value, as plansOf does, so the relay never runs with no ceiling by mistake.
       freeLinkCeiling: freeLinkCeiling(env.FREE_LINK_CEILING),
+      // Throws on a value that isn't an https URL, as the two above do.
+      plansUrl: plansUrl(env.PLANS_URL),
       // Counts only: nothing from the event, and not who it went to.
       background: (task) => context?.waitUntil(task.then((counts) => console.log(JSON.stringify({ githubEvent: counts })))),
       store: createStore(env.DB, now),

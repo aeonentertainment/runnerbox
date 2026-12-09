@@ -6,6 +6,7 @@ Optional. A relay set up as in [connect-setup.md](connect-setup.md) holds 3 link
 - The relay asks Clerk for an owner's plans only when a new link would pass the free cap. Owners under it never wait on Clerk.
 - A lapsed plan never takes a linked machine away. It only stops new links past the free cap.
 - Billing is optional. A relay without `PLAN_LINK_LIMITS` behaves as before and never asks Clerk about plans.
+- The relay tells a signed-in client how many links each of its owners holds and the cap a new one would be held to (`GET /v1/link-usage`), and, with `PLANS_URL`, where plans are sold. That's for a meter and an upgrade pointer; the apps don't show either yet.
 
 [Link limits](connect-setup.md#link-limits) says what each relay setting does and how it fails. This guide doesn't repeat it.
 
@@ -136,6 +137,16 @@ wrangler deploy
 ## 6. Where people pay
 
 Clerk's checkout runs only in a web page. A plan page belongs in the hosted web app ([web-setup.md](web-setup.md)), and it isn't built yet.
+
+Once you have a page of your own that sells the plans, name it in `[vars]` and deploy again:
+
+```toml
+PLANS_URL = "https://example.com/plans"
+```
+
+`/v1/config` then names it as `plansUrl`, so a client can point an owner at its cap there. It must be an https URL; anything else stops the relay, as a bad `PLAN_LINK_LIMITS` does. Unset, `/v1/config` names none.
+
+`GET /v1/link-usage` answers each owner the person's machine list covers: `used`, the links it holds; `limit`, the cap a new link would be held to, or `null` when Clerk didn't answer just then; and `plansUpTo`, the most a plan for that kind of owner gives, only when that's above `limit` and the owner has no `link_limits` row. With `PLAN_LINK_LIMITS` set, each owner costs one plan lookup per request, on budgets apart from the ones links use (6 a minute per owner, 100 every 10 seconds in all), so a client asking in a loop can't hold a paying owner's new link to the free cap.
 
 ## 7. Check it works
 
