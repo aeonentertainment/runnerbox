@@ -1,4 +1,4 @@
-import { AlertDestinations, ConnectResponse, GitHubPassResponse, GitHubSubscribeResponse, LinkChallengeResponse, LinkedEnvironments, LinkResponse, LinkUsageAnswer, ORGANIZATIONS_HEADER, type OrgOwner, OwnersResponse, RecoveryResponse, RelayConfig, RelayGitHubDiscovery, ReplaceResponse, StatusResponse } from "@runnerbox/contracts";
+import { AlertDestinations, ConnectResponse, GitHubPassResponse, GitHubSubscribeResponse, LinkChallengeResponse, LinkedEnvironments, LinkResponse, LinkUsage, ORGANIZATIONS_HEADER, type OrgOwner, OwnersResponse, RecoveryResponse, RelayConfig, RelayGitHubDiscovery, ReplaceResponse, StatusResponse } from "@runnerbox/contracts";
 import * as Schema from "effect/Schema";
 import { REFUSAL_HINTS } from "./refusalHints.ts";
 
@@ -105,10 +105,10 @@ export const relayClient = (relayUrl: string) => ({
     const { value, headers } = await exchange(relayUrl, "/v1/environments", LinkedEnvironments, { token });
     return { environments: value, organizationsUnavailable: headers.get(ORGANIZATIONS_HEADER) === "unavailable" };
   },
-  // How many links each of those owners holds and its cap, or null from a relay older than this,
-  // which answers 404: the caller shows no meter rather than an error.
-  linkUsage: (token: string) =>
-    call(relayUrl, "/v1/link-usage", LinkUsageAnswer, { token }).catch((error: unknown) => {
+  // How many links the person's own account, or `owner`, holds and its cap, or null from a relay
+  // older than this, which answers 404: the caller shows no meter rather than an error.
+  linkUsage: (token: string, owner?: OrgOwner) =>
+    call(relayUrl, `/v1/link-usage${orgQuery(owner)}`, LinkUsage, { token }).catch((error: unknown) => {
       if (error instanceof RelayError && error.status === 404) return null;
       throw error;
     }),

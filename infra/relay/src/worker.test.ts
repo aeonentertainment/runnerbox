@@ -115,7 +115,7 @@ test("FREE_LINK_CEILING is a whole number above 0, or unset; anything else stops
   assert.deepEqual(JSON.parse(String(logged.mock.calls[0]?.arguments[0])).sweep.links, { total: 0, ceiling: 7, nearCeiling: false });
 });
 
-test("PLANS_URL is named in /v1/config when it's an https URL, absent when unset, and anything else stops the relay", async () => {
+test("PLANS_URL is named in /v1/config when it's an https URL with no username or password, absent when unset, and anything else stops the relay", async () => {
   const signing = await generateSigningKeyPair();
   const base: Env = {
     DB: sqliteD1(),
@@ -141,4 +141,5 @@ test("PLANS_URL is named in /v1/config when it's an https URL, absent when unset
   for (const malformed of ["http://example.com/plans", "example.com/plans", "javascript:alert(1)", `https://example.com/${"a".repeat(2048)}`]) {
     await assert.rejects(plansUrl(malformed), /PLANS_URL: .* isn't an https URL/, malformed);
   }
+  await assert.rejects(plansUrl("https://user:pass@example.com/plans"), /PLANS_URL: .* has a username or password/);
 });

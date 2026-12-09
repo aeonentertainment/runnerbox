@@ -35,6 +35,7 @@ test("a call given an owner names it to the relay, and one given none sends what
     "GET /v1/alerts/destinations": { slack: null },
     "POST /v1/alerts/slack/connect": { url: "https://slack.com/oauth/v2/authorize" },
     "DELETE /v1/alerts/slack": { ok: true },
+    "GET /v1/link-usage": { owner: org, used: 1, limit: null },
   });
   try {
     await relay.linkChallenge("token");
@@ -49,6 +50,8 @@ test("a call given an owner names it to the relay, and one given none sends what
     await relay.connectSlack("token", org);
     await relay.disconnectSlack("token", org);
     await relay.disconnectSlack("token");
+    await relay.linkUsage("token");
+    assert.deepEqual(await relay.linkUsage("token", org), { owner: org, used: 1, limit: null });
     assert.deepEqual(seen, [
       { method: "POST", url: "/v1/link/challenge", body: undefined },
       { method: "POST", url: "/v1/link/challenge", body: { owner: org } },
@@ -62,6 +65,8 @@ test("a call given an owner names it to the relay, and one given none sends what
       { method: "POST", url: "/v1/alerts/slack/connect?org=org_1", body: undefined },
       { method: "DELETE", url: "/v1/alerts/slack?org=org_1", body: undefined },
       { method: "DELETE", url: "/v1/alerts/slack", body: undefined },
+      { method: "GET", url: "/v1/link-usage", body: undefined },
+      { method: "GET", url: "/v1/link-usage?org=org_1", body: undefined },
     ]);
   } finally {
     close();
@@ -93,12 +98,10 @@ test("a relay's owners and organization links are read, leaving out any whose ow
   const { relay, close } = await fakeRelay({
     "GET /v1/owners": { userId: "user_1", owners: [personal, { ...member, role: "owner" }, member] },
     "GET /v1/environments": [{ ...listed, environmentId: "env0", owner: { kind: "team", id: "team_1" }, role: "member" }, { ...listed, owner: org, role: "member" }],
-    "GET /v1/link-usage": { owners: [{ owner: { kind: "team", id: "team_1" }, used: 1, limit: 3 }, { owner: org, used: 1, limit: null }] },
   });
   try {
     assert.deepEqual(await relay.owners("token"), { userId: "user_1", owners: [personal, member] });
     assert.deepEqual(await relay.environments("token"), [{ ...listed, owner: org, role: "member" }]);
-    assert.deepEqual(await relay.linkUsage("token"), { owners: [{ owner: org, used: 1, limit: null }] });
   } finally {
     close();
   }

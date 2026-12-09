@@ -19,9 +19,10 @@ export const MAX_LINKS_PER_OWNER = 3;
 // A refused link costs its owner nothing, so a loop at the cap could ask Clerk without end. A
 // person upgrading tries a few times; past this the free cap answers without asking.
 export const PLAN_LOOKUPS_PER_OWNER_PER_MINUTE = 10;
-// Lookups that only show a cap draw on budgets of their own, so a client asking in a loop never
-// spends what a claim needs. 6 a minute covers a page refreshing every 10 seconds; 100 every 10
-// seconds keeps them, with the 300 claims and memberships share, well under Clerk's 1,000.
+// Lookups that only show a cap draw on budgets of their own, so showing one never spends a claim's
+// plan lookups. An owner's 6 a minute are shared by every member who looks, which covers a few
+// opening a page, not a page asking on a timer. 100 every 10 seconds keeps them, with the 300 claims
+// and memberships share, well under Clerk's 1,000.
 export const DISPLAY_LOOKUPS_PER_OWNER_PER_MINUTE = 6;
 export const DISPLAY_LOOKUPS_PER_10_SECONDS = 100;
 

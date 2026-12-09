@@ -51,7 +51,8 @@ RELAY_TUNNEL_CLEANUP_MODE = "off"
 # PLAN_LINK_LIMITS = "user:example_plus=10,org:example_team=25"
 
 # Where the plans are sold, optional: an https page that /v1/config names as plansUrl, so clients
-# can point an owner at its cap there. Anything but an https URL stops the relay.
+# can point an owner at its cap there. Anything but an https URL with no username or password
+# stops every request and the scheduled sweep.
 # PLANS_URL = "https://example.com/plans"
 
 # A ceiling on free links, optional: once the relay holds this many links in all, paid ones too, no

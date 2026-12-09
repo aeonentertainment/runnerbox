@@ -447,15 +447,14 @@ export function createRelay(deps: RelayDeps) {
       return response;
     },
 
-    // How many links each owner `GET /v1/environments` lists holds, and the cap a new one would be
-    // held to, for a meter. A field says when organizations are missing, as that route's header does.
+    // How many links one owner holds, and the cap a new one would be held to, for a meter. One
+    // owner a request, named as a status check names it, so a request costs the same for anyone and
+    // the per-person limits bound what a person spends.
     "GET /v1/link-usage": async (request) => {
       const userId = await userOf(request);
-      const { owners, organizationsRead } = await access.reachableOrOwn(userId);
-      const used = new Map<string, number>();
-      for (const link of await store.linksForOwners(owners.map(({ owner }) => owner.id))) used.set(link.owner_id, (used.get(link.owner_id) ?? 0) + 1);
-      const usage = await Promise.all(owners.map(async ({ owner }) => ({ owner, used: used.get(owner.id) ?? 0, ...(await caps.limit(owner)) })));
-      return json({ owners: usage, ...(organizationsRead ? {} : { organizationsUnavailable: true }) });
+      const { owner } = await access.resolve(userId, orgOf(request), "member");
+      const used = (await store.linksForOwners([owner.id])).length;
+      return json({ owner, used, ...(await caps.limit(owner)) });
     },
 
     // Removes an owner's link without its machine, for an admin of the organization, or for the
