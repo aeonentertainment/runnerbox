@@ -10,7 +10,7 @@
   "dependencies": {
     "@runnerbox/connect": "workspace:*",
     "@runnerbox/contracts": "workspace:*",
-    "effect": "4.1.2",
+    "effect": "4.2.1",
     "jose": "6.2.17"
   },
   "devDependencies": {
