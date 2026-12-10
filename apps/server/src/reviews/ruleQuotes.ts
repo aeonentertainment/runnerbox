@@ -1,5 +1,5 @@
 import type { RuleFile } from "./ruleFiles.ts";
-import { asAttribute } from "./reviewPrompt.ts";
+import { asAttribute } from "../prompts/asAttribute.ts";
 
 // Whether a rule finding's quote is a rule the server read at the base, so a rule finding never
 // stands on a rule the reviewer made up, read at the head, stitched together from two, or cut down
