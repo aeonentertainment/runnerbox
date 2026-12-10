@@ -32,8 +32,12 @@ async function until(ready: () => boolean, what: string, timeoutMs = 5000) {
 // A stand-in for GitHub's API: one queued run in owner/name holding a job for the fixtures'
 // example-linux label, a job for another label, and one already running. Each reply has an ETag,
 // a request repeating it gets a 304, and `script` sets the budget headers or a refusal.
+// `quietFor(ms)` says no request has been open or arrived for longer than `ms`.
 async function fakeGitHub() {
   const requests: { path: string; etag: string | undefined; auth: string | undefined }[] = [];
+  let open = 0;
+  let lastAt = Date.now();
+  const quietFor = (ms: number) => open === 0 && Date.now() - lastAt > ms;
   const script = { remaining: 4000, limit: 5000, refuse: null as null | { status: number; retryAfter?: number; body?: string }, forbid: null as string | null, releasesDown: false };
   const jobs = {
     jobs: [
@@ -62,6 +66,12 @@ async function fakeGitHub() {
   const server = createServer((request: IncomingMessage, response: ServerResponse) => {
     const path = request.url ?? "";
     const etag = request.headers["if-none-match"];
+    open += 1;
+    lastAt = Date.now();
+    response.once("close", () => {
+      open -= 1;
+      lastAt = Date.now();
+    });
     requests.push({ path, etag: typeof etag === "string" ? etag : undefined, auth: request.headers.authorization });
     const rate = { "x-ratelimit-remaining": String(script.remaining), "x-ratelimit-limit": String(script.limit), "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 3600) };
     if (script.refuse) {
@@ -79,7 +89,7 @@ async function fakeGitHub() {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   const port = typeof address === "object" && address ? address.port : 0;
-  return { apiBase: `http://127.0.0.1:${port}`, requests, script, close: () => new Promise((resolve) => server.close(resolve)) };
+  return { apiBase: `http://127.0.0.1:${port}`, requests, script, quietFor, close: () => new Promise((resolve) => server.close(resolve)) };
 }
 
 async function reportEnv(name: string, mode = 0o600) {
@@ -134,10 +144,9 @@ test("GitHub is never asked while no one watches, and stops being asked a minute
       "only the synced repos' Actions runs, and the fixed tools' releases",
     );
     await stop(fiber);
-    await sleep(TIMING.idleMs + 150);
-    const settled = github.requests.length;
-    await sleep(300);
-    assert.equal(github.requests.length, settled, "nothing after the idle minute");
+    // A look that began inside the idle window may still be asking when it ends, so this waits for
+    // a silence longer than the poll ever leaves between looks, which a poll still going never gives.
+    await until(() => github.quietFor(TIMING.maxBackoffMs), "nothing after the idle minute");
   } finally {
     await close();
   }
