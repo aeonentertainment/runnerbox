@@ -13,3 +13,7 @@ updates:
     directory: /
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
+    # Tiptap packages share @tiptap/core and @tiptap/pm, so they only work at one version.
+    groups:
+      tiptap:
+        patterns: ["@tiptap/*"]
