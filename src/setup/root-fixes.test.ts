@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
+import { shellQuote } from "../launcher/docker-command.ts";
 import { FIXES, fixFor } from "./fixes.ts";
 import { fixCommand, fixesApply, neededRootFixes, rootFixesScript } from "./root-fixes.ts";
 import type { SetupStep } from "./setup-check.ts";
@@ -29,13 +30,13 @@ const STEPS: SetupStep[] = [
   },
 ];
 
-test("the root script is the header and each needed root fix's fixed lines, once each, in FIXES' order", () => {
+test("the root script is the header and each needed root fix, named then its fixed lines, once each, in FIXES' order", () => {
   const ids = neededRootFixes(STEPS);
   assert.deepEqual(ids, ["mask-sleep", "vm-tools", "linger"]);
   assert.deepEqual(neededRootFixes(STEPS.toReversed()), ids);
   const script = rootFixesScript(ids, "owner");
-  const body = (id: keyof typeof FIXES) => `# ${id}: ${FIXES[id].title}\n${FIXES[id].script("owner")}\n`;
-  assert.equal(script, `set -euo pipefail\n${body("mask-sleep")}${body("vm-tools")}${body("linger")}`);
+  const body = (id: keyof typeof FIXES) => `echo ${shellQuote(`${id}: ${FIXES[id].title}`)}\n${FIXES[id].script("owner")}\n`;
+  assert.equal(script, `#!/bin/bash\nset -euo pipefail\n${body("mask-sleep")}${body("vm-tools")}${body("linger")}`);
   execFileSync("bash", ["-n"], { input: script });
   for (const outside of ["$(reboot)", "touch /pwned", "Missing", "serve-from-release"]) assert.ok(!script.includes(outside), outside);
 });

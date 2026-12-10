@@ -105,11 +105,16 @@ export const fixFor = (id: FixId): SetupFix => ({ id, sudo: isScriptFix(id) ? FI
 export const isScriptFix = (id: string): id is ScriptFixId => Object.hasOwn(FIXES, id);
 export const isFixId = (id: string): id is FixId => isScriptFix(id) || Object.hasOwn(USER_FIXES, id);
 
-export const SCRIPT_HEADER = "set -euo pipefail\n";
+// Bash, since pipefail isn't in every sh: a printed script says so for whoever runs it.
+export const SCRIPT_HEADER = "#!/bin/bash\nset -euo pipefail\n";
+
+// The only usernames a fix puts into a script; anything else is refused before a script is made.
+export const isFixUser = (user: string) => /^[a-z_][a-z0-9_-]{0,31}$/.test(user);
+export const unfitUser = (user: string) => `"${user}" isn't a username setup fixes can use, so run the fixes yourself.`;
 
 // A fix's own lines, without the header, for a username fixes may use.
 export function fixBody(id: ScriptFixId, user: string) {
-  if (!/^[a-z_][a-z0-9_-]{0,31}$/.test(user)) throw new Error(`"${user}" isn't a username setup fixes can use.`);
+  if (!isFixUser(user)) throw new Error(unfitUser(user));
   return `${FIXES[id].script(user)}\n`;
 }
 

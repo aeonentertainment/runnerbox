@@ -111,6 +111,11 @@ async function main() {
     return console.log(values.json ? JSON.stringify({ ready: isReady(steps), steps }) : formatSetup(steps));
   }
 
+  // Fixes are for the user who runs them, such as joining groups; as root they'd change root's own.
+  if (positionals[0] === "setup" && positionals[1] === "fix" && process.getuid?.() === 0) {
+    throw new Error("Run setup fix as the user runnerbox runs as, not as root. It asks sudo for root itself.");
+  }
+
   if (positionals[0] === "setup" && positionals[1] === "fix" && positionals.length === 2 && values.needed) {
     const probe = createLocalProbe();
     const steps = await checkMachine(probe);

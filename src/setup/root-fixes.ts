@@ -16,9 +16,10 @@ export function neededRootFixes(steps: ReadonlyArray<SetupStep>): ScriptFixId[] 
 }
 
 // Every fix in `ids` as one script for a single sudo: the header once, then each fix's fixed lines
-// under a comment naming it. Each fix is safe to run again, so the whole script is too.
+// after an echo naming it, so a fix that stops the script is named above its error. Each fix is
+// safe to run again, so the whole script is too.
 export const rootFixesScript = (ids: ReadonlyArray<ScriptFixId>, user: string) =>
-  SCRIPT_HEADER + ids.map((id) => `# ${id}: ${FIXES[id].title}\n${fixBody(id, user)}`).join("");
+  SCRIPT_HEADER + ids.map((id) => `echo ${shellQuote(`${id}: ${FIXES[id].title}`)}\n${fixBody(id, user)}`).join("");
 
 // What a person pastes on the machine to run a fix, or every needed root fix, with this runnerbox.
 export const fixCommand = (node: string, file: string, fix: FixId | "--needed") => `${shellQuote(node)} ${shellQuote(file)} setup fix ${fix}`;

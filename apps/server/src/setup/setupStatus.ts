@@ -1,5 +1,5 @@
-import type { MachineSetupStatus } from "@runnerbox/contracts";
-import { isFixId, USER_FIXES } from "runnerbox/src/setup/fixes.ts";
+import type { MachineSetupStatus, RootFixes } from "@runnerbox/contracts";
+import { isFixId, isFixUser, unfitUser, USER_FIXES, type ScriptFixId } from "runnerbox/src/setup/fixes.ts";
 import { fixCommand, fixesApply, neededRootFixes, rootFixesScript } from "runnerbox/src/setup/root-fixes.ts";
 import { isReady } from "runnerbox/src/setup/check-machine.ts";
 import type { SetupStep } from "runnerbox/src/setup/setup-check.ts";
@@ -14,17 +14,23 @@ export function setupStatus(steps: SetupStep[], runnerbox: Runnerbox): MachineSe
     const system = steps.flatMap((step) => step.checks).find((check) => check.id === "system");
     return { _tag: "unsupported", detail: system?.detail ?? "Setup checks are written for Ubuntu 24.04 or newer on x86_64." };
   }
-  const root = neededRootFixes(steps);
   const userFixIds = new Set(steps.flatMap((step) => step.checks.flatMap((check) => (check.verdict === "fixable" && check.fix && !check.fix.sudo ? [check.fix.id] : []))));
   return {
     _tag: "checked",
     report: { ready: isReady(steps), steps },
-    rootFixes: root.length === 0 ? null : { command: fixCommand(runnerbox.node, runnerbox.file, "--needed"), script: rootFixesScript(root, runnerbox.user), fixes: root },
+    rootFixes: rootFixes(neededRootFixes(steps), runnerbox),
     userFixes: Object.keys(USER_FIXES)
       .filter(isFixId)
       .filter((id) => userFixIds.has(id))
       .map((id) => ({ id, command: fixCommand(runnerbox.node, runnerbox.file, id) })),
   };
+}
+
+// A username the fixes refuse would only fail the command, so the page says why instead.
+function rootFixes(fixes: ScriptFixId[], runnerbox: Runnerbox): RootFixes | null {
+  if (fixes.length === 0) return null;
+  if (!isFixUser(runnerbox.user)) return { _tag: "unavailable", reason: unfitUser(runnerbox.user), fixes };
+  return { _tag: "command", command: fixCommand(runnerbox.node, runnerbox.file, "--needed"), script: rootFixesScript(fixes, runnerbox.user), fixes };
 }
 
 // A Mac runs jobs on its own OS, so none of the checks, which are for a VM's Ubuntu host, apply.

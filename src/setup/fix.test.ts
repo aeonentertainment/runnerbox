@@ -36,7 +36,7 @@ test("without a terminal, the password reaches sudo on stdin and never its argum
   const { args, stdin } = await sudo.read();
   assert.equal(stdin, "hunter2\n");
   assert.ok(!args.includes("hunter2"));
-  assert.match(args, /^-S\n-p\n\n--\nbash\n-c\nset -euo pipefail\nloginctl enable-linger 'owner'\n/);
+  assert.match(args, /^-S\n-p\n\n--\nbash\n-c\n#!\/bin\/bash\nset -euo pipefail\nloginctl enable-linger 'owner'\n/);
 });
 
 test("an empty first line asks sudo to run without a password, and fails rather than prompt", async () => {
