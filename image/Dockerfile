@@ -1,7 +1,7 @@
 # The minimal image one job runs in, thrown away afterwards. Add your project's tools in your own
 # image: start FROM this one, install as root, and end with USER runner.
 # Dependabot updates the FROM line. Update the runner and Node versions and checksums by hand.
-FROM ubuntu:26.04@sha256:6a06111c3b0a8600feadb270aec771dc239bf407b25625f93f44ab00e11f4d3c
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 ARG RUNNER_VERSION=2.338.2
 ARG RUNNER_SHA256=baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40
 ARG NODE_VERSION=24.22.2
