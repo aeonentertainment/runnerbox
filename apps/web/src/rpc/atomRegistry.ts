@@ -4,7 +4,7 @@ import { createElement, useSyncExternalStore } from "react";
 
 export const appAtomRegistry = AtomRegistry.make();
 
-// A reader subscribes once to its atom's node, and a reset removes every node, so a reader left
+// runnerbox: a reader subscribes once to its atom's node, and a reset removes every node, so a reader left
 // mounted would never hear of a new value. Each reset therefore remounts everything under the
 // provider, and every reader subscribes afresh. React state under it, such as a half-typed form,
 // starts over too: readers across the app hold the registry and its subscriptions, so nothing

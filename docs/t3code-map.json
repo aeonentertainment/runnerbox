@@ -95,7 +95,7 @@
     "apps/web/src/lib/visibleAnimation.ts": {"relation":"copied"},
     "apps/web/src/lib/windowControlsOverlay.ts": {"relation":"copied"},
     "apps/web/src/panelAnimations.ts": {"relation":"copied"},
-    "apps/web/src/rpc/atomRegistry.ts": {"relation":"copied"},
+    "apps/web/src/rpc/atomRegistry.ts": {"relation":"adapted","note":"resetAtoms remounts the readers under the provider, so a sign-out that resets the registry reaches readers left mounted"},
     "apps/web/src/t3tools/contracts/assistantCitations.ts": {"relation":"copied","upstream":"packages/contracts/src/assistantCitations.ts"},
     "apps/web/src/t3tools/contracts/baseSchemas.ts": {"relation":"copied","upstream":"packages/contracts/src/baseSchemas.ts"},
     "apps/web/src/t3tools/contracts/composerContext.ts": {"relation":"copied","upstream":"packages/contracts/src/composerContext.ts"},
