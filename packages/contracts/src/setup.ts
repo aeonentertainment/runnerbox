@@ -29,3 +29,25 @@ export const CpuUser = Schema.Struct({
   cores: Schema.Number,
 });
 export type CpuUser = typeof CpuUser.Type;
+
+// Every fix the check names that needs root, as one command a person runs on the machine:
+// `runnerbox setup fix --needed`, which checks again and runs them under one sudo. `script` is
+// what it would run as root now, built by the server from its own fixed scripts, to read first.
+// `unavailable` is a machine the fixes can't be built for, such as an unusual username, and why.
+export const RootFixes = Schema.Union([
+  Schema.TaggedStruct("command", { command: Schema.String, script: Schema.String, fixes: Schema.Array(Schema.String) }),
+  Schema.TaggedStruct("unavailable", { reason: Schema.String, fixes: Schema.Array(Schema.String) }),
+]);
+export type RootFixes = typeof RootFixes.Type;
+
+// A fix that runs as the owner, without sudo, and the command that runs it.
+export const UserFix = Schema.Struct({ id: Schema.String, command: Schema.String });
+export type UserFix = typeof UserFix.Type;
+
+// The setup check as the app shows it. `unsupported` is a machine the checks and fixes aren't
+// written for, such as a Mac, with the server's words for why.
+export const MachineSetupStatus = Schema.Union([
+  Schema.TaggedStruct("unsupported", { detail: Schema.String }),
+  Schema.TaggedStruct("checked", { report: SetupReport, rootFixes: Schema.NullOr(RootFixes), userFixes: Schema.Array(UserFix) }),
+]);
+export type MachineSetupStatus = typeof MachineSetupStatus.Type;

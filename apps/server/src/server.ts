@@ -113,7 +113,7 @@ export const layerServices = (input: ServicesInput) => Layer.mergeAll(Monitors.l
 // sit on top so a test can run them on a fake clock.
 export const layerCore = (input: ServicesInput) =>
   ServerUpdate.layer((input.updates ?? releaseUpdates).source, (input.updates ?? releaseUpdates).keys).pipe(
-    Layer.provideMerge(Layer.mergeAll(Threads.layer, Providers.layer, ReviewRuns.layer, (input.updates ?? releaseUpdates).supervision)),
+    Layer.provideMerge(Layer.mergeAll(Threads.layer, Providers.layer, ReviewRuns.layer)),
     // Statuses go out with the credential PostingCredential picks, which needs the link and the sign-in.
     Layer.provideMerge(ReviewStatus.layer.pipe(Layer.provideMerge(PostingCredential.layer), Layer.provideMerge(RelayGitHub.layer))),
     Layer.provideMerge(AccountStore.layer),
@@ -125,7 +125,8 @@ export const layerCore = (input: ServicesInput) =>
     Layer.provide(LocalEndpoint.layer(input.host)),
     // The inbox counts the open pull requests a failing check blocks, from the reviews' list.
     Layer.provideMerge(Inbox.layer.pipe(Layer.provideMerge(InboxState.layer))),
-    Layer.provideMerge(MachineSetup.layer),
+    // The setup check's commands name the runnerbox.js the supervisor runs.
+    Layer.provideMerge(MachineSetup.layer.pipe(Layer.provideMerge((input.updates ?? releaseUpdates).supervision))),
     Layer.provideMerge(RegistrarSocket.layer.pipe(Layer.provideMerge(RunnerRegistrar.layer))),
     Layer.provideMerge(Layer.mergeAll(JobHistory.layer, DailyTotals.layer, LauncherLogs.layer, RunnersExplained.layer, DailyHealth.layer, Layer.mergeAll(Reviews.layer.pipe(Layer.provide(PullChecks.layer)), MoveCi.layer, JobLogs.layer, Reruns.layer, RunnerQueue.layer).pipe(Layer.provideMerge(GitHub.layer), Layer.provideMerge(GitHubSignIn.layer)), ReviewBot.layer)),
     // Turning reviews on through Connect reads the link's approved accounts, so it sits below Reviews.

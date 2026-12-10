@@ -1,4 +1,4 @@
-import { CpuUser } from "./setup.ts";
+import { CpuUser, MachineSetupStatus } from "./setup.ts";
 import { FlakyTests } from "./flakyTests.ts";
 import { AlertRule, AlertsError, AlertsView } from "./alerts.ts";
 import { RerunError } from "./jobRerun.ts";
@@ -103,6 +103,7 @@ export const RPC_METHODS = {
   runnersExplain: "runners.explain",
   runnersHealth: "runners.health",
   runnersCpuUse: "runners.cpuUse",
+  runnersSetupCheck: "runners.setupCheck",
   accessSessions: "access.sessions",
   accessCreatePairingCode: "access.createPairingCode",
   accessRevokeSession: "access.revokeSession",
@@ -265,6 +266,8 @@ export const RunnerboxRpcGroup = RpcGroup.make(
   Rpc.make(RPC_METHODS.runnersHealth, { payload: { days: Days }, success: Schema.Array(MachineHealth), error: ReadError }),
   // Who uses this machine's CPU now, read over two seconds.
   Rpc.make(RPC_METHODS.runnersCpuUse, { success: Schema.Array(CpuUser) }),
+  // Whether this machine is ready to host runnerbox's VM, and what fixes it. Takes a few seconds.
+  Rpc.make(RPC_METHODS.runnersSetupCheck, { success: MachineSetupStatus }),
   Rpc.make(RPC_METHODS.accessSessions, { success: Schema.Array(SessionSummary), error: AuthorizationError }),
   Rpc.make(RPC_METHODS.accessCreatePairingCode, {
     payload: { scopes: Schema.Array(AuthScopeSchema) },
@@ -474,6 +477,9 @@ export const RPC_SCOPES = {
   // Jobs failed because of the machine are the job history's verdict.
   [RPC_METHODS.runnersHealth]: ["history:read", "runners:read"],
   [RPC_METHODS.runnersCpuUse]: RUNNERS,
+  // The owner's username, groups, Wi-Fi name and home path: only a device the owner paired by
+  // address or SSH, never a Connect session. Its commands only show; root comes from whoever runs them.
+  [RPC_METHODS.runnersSetupCheck]: ACCESS,
   [RPC_METHODS.accessSessions]: ACCESS,
   [RPC_METHODS.accessCreatePairingCode]: ACCESS,
   [RPC_METHODS.accessRevokeSession]: ACCESS,

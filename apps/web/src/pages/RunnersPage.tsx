@@ -1,5 +1,5 @@
 import { RUNNERS_QUESTION } from "@runnerbox/contracts";
-import { useNavigate, useSearch } from "@tanstack/react-router";
+import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { useStore } from "zustand";
 import { LiveJobDialog } from "../components/job/LiveJobDialog.tsx";
 import { Episodes } from "../components/runners/Episodes.tsx";
@@ -22,6 +22,7 @@ import { baySize } from "../lib/baySize.ts";
 import { useAtomValue } from "@effect/atom-react";
 import { useRunnerMachines } from "../hooks/useRunnerMachines.ts";
 import { type RunnerMachine, runnerQueueEverywhereAtom } from "../state/runnerMachines.ts";
+import { capabilitiesAtom } from "../state/connections.ts";
 import { formatAge } from "../lib/format.ts";
 import { parseSearch, type RootSearch } from "../lib/search.ts";
 import { waitingEverywhere } from "../lib/waitingEverywhere.ts";
@@ -49,9 +50,16 @@ export function RunnersPage() {
     void navigate({ to: ".", search: (previous: RootSearch) => ({ ...previous, machine: machine?.key }) });
   };
   const view = (ask: Ask) => <Runners machines={machines} picked={picked} onPick={pick} ask={ask} />;
+  // The setup check reads the machine the window points at.
+  const canCheckSetup = useAtomValue(capabilitiesAtom(active?.environmentId ?? "")).machineSetup;
   const bar = (
     <PageBar title="Runners">
       {machines.length > 1 ? <MachineFilter machines={machines} picked={picked?.key ?? null} onPick={pick} /> : null}
+      {canCheckSetup ? (
+        <Button variant="ghost-muted" size="xs" render={<Link to="/runners/setup" search={(previous: RootSearch) => previous} />}>
+          Set up
+        </Button>
+      ) : null}
       <RangeMenu />
     </PageBar>
   );
