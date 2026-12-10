@@ -64,7 +64,7 @@ export type Capabilities = {
   readonly alerts: boolean;
   // `history.flakyTests`: tests that failed and then passed when retried.
   readonly flakyTests: boolean;
-  // `runners.setupCheck`: whether the machine is ready to host runnerbox's VM, and what fixes it.
+  // `runners.setupCheck`: whether the machine is ready to host runnerbox's VM, and what fixes it. Owner only.
   readonly machineSetup: boolean;
 };
 

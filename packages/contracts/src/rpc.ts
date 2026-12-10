@@ -477,9 +477,9 @@ export const RPC_SCOPES = {
   // Jobs failed because of the machine are the job history's verdict.
   [RPC_METHODS.runnersHealth]: ["history:read", "runners:read"],
   [RPC_METHODS.runnersCpuUse]: RUNNERS,
-  // The same report MCP's setup_check gives a runners:read token: the system, packages, groups and
-  // the like. Its commands only show; root comes from the person who runs them, never the server.
-  [RPC_METHODS.runnersSetupCheck]: RUNNERS,
+  // The owner's username, groups, Wi-Fi name and home path: only a device the owner paired by
+  // address or SSH, never a Connect session. Its commands only show; root comes from whoever runs them.
+  [RPC_METHODS.runnersSetupCheck]: ACCESS,
   [RPC_METHODS.accessSessions]: ACCESS,
   [RPC_METHODS.accessCreatePairingCode]: ACCESS,
   [RPC_METHODS.accessRevokeSession]: ACCESS,

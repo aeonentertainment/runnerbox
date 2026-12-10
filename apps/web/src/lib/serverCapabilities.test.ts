@@ -16,9 +16,10 @@ test("a server older than the question offers none of the newer controls, and a 
 
 test("a read-only Connect session is offered every view and none of the controls that write", () => {
   const offered = capabilitiesOf(EVERY_METHOD, ["history:read", "runners:read"]);
-  // The agent, its composer and chat, rerunning a job and switching a repository's runner.
-  for (const write of ["threads", "chat", "models", "attachments", "queue", "deleteThread", "moveCiSwitch", "rerun"] as const) assert.equal(offered[write], false, write);
-  for (const view of ["jobResources", "waitingJobs", "speed", "reviews", "moveCi", "whereRan", "reviewInsights", "jobLog", "reviewMemory", "alerts", "flakyTests", "machineSetup"] as const) assert.equal(offered[view], true, view);
+  // The agent, its composer and chat, rerunning a job and switching a repository's runner, and the
+  // setup check, which shows the owner's own account on the machine.
+  for (const write of ["threads", "chat", "models", "attachments", "queue", "deleteThread", "moveCiSwitch", "rerun", "machineSetup"] as const) assert.equal(offered[write], false, write);
+  for (const view of ["jobResources", "waitingJobs", "speed", "reviews", "moveCi", "whereRan", "reviewInsights", "jobLog", "reviewMemory", "alerts", "flakyTests"] as const) assert.equal(offered[view], true, view);
   // These pages show their settings read-only, by the server's own `canConfigure` or the
   // update notice's reason, so they stay.
   for (const readOnly of ["github", "reviewBot", "reviewPosting", "reviewRules", "serverUpdate", "restartRunners"] as const) assert.equal(offered[readOnly], true, readOnly);
