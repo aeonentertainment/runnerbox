@@ -12,7 +12,7 @@
   "dependencies": {
     "@base-ui/react": "1.9.0",
     "@clerk/clerk-js": "6.46.3",
-    "@clerk/ui": "1.44.3",
+    "@clerk/ui": "1.47.2",
     "@effect/atom-react": "4.1.2",
     "@fontsource-variable/inter": "5.3.0",
     "@runnerbox/client-runtime": "workspace:*",
