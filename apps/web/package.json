@@ -35,7 +35,7 @@
     "@tiptap/react": "3.35.1",
     "@tiptap/starter-kit": "3.35.1",
     "class-variance-authority": "0.7.1",
-    "effect": "4.1.2",
+    "effect": "4.2.1",
     "lucide-react": "1.88.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
