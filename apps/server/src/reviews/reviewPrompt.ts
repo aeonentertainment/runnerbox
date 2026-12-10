@@ -2,7 +2,8 @@ import type { ReviewFinding, ReviewRules } from "@runnerbox/contracts";
 import type { PullToReview } from "./pullRequests.ts";
 import type { Brief } from "./reviewBrief.ts";
 import type { RuleFiles } from "./ruleFiles.ts";
-import { messageCode } from "./messageCode.ts";
+import { asAttribute } from "../prompts/asAttribute.ts";
+import { codedMessage } from "../prompts/messageCode.ts";
 
 // What the reviewer is told. The wording was settled by replaying merged pull requests whose bot
 // findings the authors went on to fix: the walk in step 4, and saying how often a defect is there,
@@ -113,10 +114,9 @@ export function reviewSystemPrompt(
 // title, description and diff from the pull request's author, the brief and rule files from whoever
 // can push to the base, and an earlier reviewer's findings. That text goes in as it is: every tag
 // carries a code drawn for this message that occurs nowhere in it, so nothing it holds is a tag.
-export const reviewPrompt = (pull: PullToReview, diff: string, brief: Brief | null = null, rules: RuleFiles | null = null, earlier: ReadonlyArray<ReviewFinding> = []) => {
-  const withCode = (code: string) => {
-    const fence = (name: string, attributes: string, text: string) => `<${name}-${code}${attributes}>\n${text}\n</${name}-${code}>`;
-    return [
+export const reviewPrompt = (pull: PullToReview, diff: string, brief: Brief | null = null, rules: RuleFiles | null = null, earlier: ReadonlyArray<ReviewFinding> = []) =>
+  codedMessage((code, fence) =>
+    [
       `Review this pull request. This message's code is ${code}.`,
       // The brief and the rule files are fenced file by file.
       brief !== null && brief.files.length > 0 ? fence("repository_brief", ` commit="${brief.commit}"`, brief.files.map((file) => fence("file", ` name="${file.name}"`, file.text)).join("\n")) : null,
@@ -128,14 +128,8 @@ export const reviewPrompt = (pull: PullToReview, diff: string, brief: Brief | nu
       fence("diff", ' untrusted="true"', diff),
     ]
       .filter((part) => part !== null)
-      .join("\n\n");
-  };
-  // Drawn against the message as it reads with no code, which holds every text placed in it.
-  return withCode(messageCode(withCode("")));
-};
-// A rule file's path can hold any character but NUL, so in its tag's attribute quotes, angle
-// brackets, ampersands and control characters are character references.
-export const asAttribute = (text: string) => text.replace(/[&"<>\p{Cc}]/gu, (character) => `&#${character.codePointAt(0)};`);
+      .join("\n\n"),
+  );
 export const earlierId = (index: number) => `E${index + 1}`;
 const findingText = (finding: ReviewFinding) => {
   const lines = finding.endLine > finding.startLine ? `lines ${finding.startLine}-${finding.endLine}` : `line ${finding.startLine}`;
