@@ -2,7 +2,8 @@ import type { SetupFix } from "./setup-check.ts";
 import { VM_PACKAGES } from "./vm-packages.ts";
 
 // Every fix `runnerbox setup fix` can run, as fixed scripts compiled into the bundle. The only
-// value put into one is the username, which `fixScript` checks first. Each is safe to run again.
+// value put into one is the username, which `fixBody` checks first. Each is safe to run again,
+// and runs under pipefail, so no pipe may end early: grep reads all of virsh's output, not `-q`.
 export const FIXES = {
   "mask-sleep": {
     title: "Mask sleep, suspend and hibernate",
@@ -34,7 +35,7 @@ echo br_netfilter > /etc/modules-load.d/runnerbox.conf
 modprobe br_netfilter
 echo net.bridge.bridge-nf-call-iptables=1 > /etc/sysctl.d/90-runnerbox.conf
 sysctl -q --system
-usermod -aG libvirt,kvm ${user}
+usermod -aG libvirt,kvm '${user}'
 echo "${user} joins the libvirt and kvm groups from its next login."`,
   },
   "storage-pool": {
@@ -42,13 +43,13 @@ echo "${user} joins the libvirt and kvm groups from its next login."`,
     sudo: true,
     script: () => `virsh -c qemu:///system pool-info default >/dev/null 2>&1 || virsh -c qemu:///system pool-define-as default dir --target /var/lib/libvirt/images
 virsh -c qemu:///system pool-build default 2>/dev/null || true
-virsh -c qemu:///system pool-info default | grep -q '^State: *running' || virsh -c qemu:///system pool-start default
+virsh -c qemu:///system pool-info default | grep '^State: *running' >/dev/null || virsh -c qemu:///system pool-start default
 virsh -c qemu:///system pool-autostart default`,
   },
   linger: {
     title: "Start this user's services at boot",
     sudo: true,
-    script: (user: string) => `loginctl enable-linger ${user}`,
+    script: (user: string) => `loginctl enable-linger '${user}'`,
   },
   "unattended-upgrades": {
     title: "Install security updates by themselves",
@@ -104,8 +105,13 @@ export const fixFor = (id: FixId): SetupFix => ({ id, sudo: isScriptFix(id) ? FI
 export const isScriptFix = (id: string): id is ScriptFixId => Object.hasOwn(FIXES, id);
 export const isFixId = (id: string): id is FixId => isScriptFix(id) || Object.hasOwn(USER_FIXES, id);
 
-// The script a fix runs, with `set -e` so a failed step stops it.
-export function fixScript(id: ScriptFixId, user: string) {
+export const SCRIPT_HEADER = "set -euo pipefail\n";
+
+// A fix's own lines, without the header, for a username fixes may use.
+export function fixBody(id: ScriptFixId, user: string) {
   if (!/^[a-z_][a-z0-9_-]{0,31}$/.test(user)) throw new Error(`"${user}" isn't a username setup fixes can use.`);
-  return `set -eu\n${FIXES[id].script(user)}\n`;
+  return `${FIXES[id].script(user)}\n`;
 }
+
+// The script a fix runs, stopping at its first failed step.
+export const fixScript = (id: ScriptFixId, user: string) => `${SCRIPT_HEADER}${fixBody(id, user)}`;

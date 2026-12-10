@@ -124,6 +124,7 @@ export const layer = (session: Session, answered: ReadonlyArray<string> = Object
         "runners.samples": ({ days, maxPoints }) => launcher.samples(days, maxPoints).pipe(toWire),
         "runners.state": () => runnerState.current.pipe(toWire),
         "runners.cpuUse": () => machine.cpuUse,
+        "runners.setupCheck": () => machine.status,
         "runners.explain": ({ days }) => explained.explain(days).pipe(toWire),
         "runners.health": ({ days }) => health.report(days).pipe(toWire),
         "runners.subscribeState": () => runnerState.changes.pipe(Stream.mapError((error) => new StateReadError({ what: error.what }))),

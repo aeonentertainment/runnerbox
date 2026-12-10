@@ -1,16 +1,14 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
-import { fixScript, type ScriptFixId } from "./fixes.ts";
 
 type Input = Readable & { isTTY?: boolean };
-type Run = { id: ScriptFixId; user: string; input: Input; sudoBinary?: string };
+type Run = { script: string; input: Input; sudoBinary?: string };
 
-// Runs a fix's script as root and returns its exit code. In a terminal, sudo asks for the password
-// itself. Otherwise, as over the app's SSH, the first line of stdin is the password: it goes to
+// Runs a fix's script, or several fixes' as one, as root and returns its exit code. In a
+// terminal, sudo asks for the password itself. Otherwise, as over the app's SSH, the first line of stdin is the password: it goes to
 // `sudo -S` on stdin and nowhere else, and an empty line means sudo needs none.
-export async function runFix({ id, user, input, sudoBinary = "sudo" }: Run) {
-  const script = fixScript(id, user);
+export async function runFix({ script, input, sudoBinary = "sudo" }: Run) {
   if (input.isTTY) return exitCode(spawn(sudoBinary, ["--", "bash", "-c", script], { stdio: "inherit" }));
   const password = await firstLine(input);
   const args = password === "" ? ["-n", "--", "bash", "-c", script] : ["-S", "-p", "", "--", "bash", "-c", script];

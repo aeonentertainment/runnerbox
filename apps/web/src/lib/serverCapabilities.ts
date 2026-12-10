@@ -64,9 +64,11 @@ export type Capabilities = {
   readonly alerts: boolean;
   // `history.flakyTests`: tests that failed and then passed when retried.
   readonly flakyTests: boolean;
+  // `runners.setupCheck`: whether the machine is ready to host runnerbox's VM, and what fixes it.
+  readonly machineSetup: boolean;
 };
 
-export const NO_CAPABILITIES: Capabilities = { threads: false, models: false, attachments: false, references: false, queue: false, deleteThread: false, providers: false, jobResources: false, waitingJobs: false, serverUpdate: false, speed: false, checkRelease: false, restartRunners: false, reviews: false, reviewRuns: false, github: false, moveCi: false, moveCiSwitch: false, whereRan: false, moveCiPush: false, reviewsPush: false, githubPush: false, chat: false, reviewBot: false, reviewPosting: false, reviewRules: false, reviewInsights: false, jobLog: false, reviewMemory: false, rerun: false, alerts: false, flakyTests: false };
+export const NO_CAPABILITIES: Capabilities = { threads: false, models: false, attachments: false, references: false, queue: false, deleteThread: false, providers: false, jobResources: false, waitingJobs: false, serverUpdate: false, speed: false, checkRelease: false, restartRunners: false, reviews: false, reviewRuns: false, github: false, moveCi: false, moveCiSwitch: false, whereRan: false, moveCiPush: false, reviewsPush: false, githubPush: false, chat: false, reviewBot: false, reviewPosting: false, reviewRules: false, reviewInsights: false, jobLog: false, reviewMemory: false, rerun: false, alerts: false, flakyTests: false, machineSetup: false };
 
 // A control is offered when the server answers its method and the session may call it, so a
 // read-only session sees none it would only be refused. `scopes` left out asks what the server
@@ -111,5 +113,6 @@ export function capabilitiesOf(methods: ReadonlyArray<string> | null, scopes: Re
     reviewMemory: has(RPC_METHODS.reviewsMemory),
     rerun: has(RPC_METHODS.historyRerunJob),
     alerts: has(RPC_METHODS.alertsStatus),
+    machineSetup: has(RPC_METHODS.runnersSetupCheck),
   };
 }

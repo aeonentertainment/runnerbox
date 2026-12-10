@@ -12,7 +12,8 @@ import { FIXES, fixScript, isFixId, isScriptFix, USER_FIXES } from "./setup/fixe
 import { switchServeToRelease } from "./setup/serve-release.ts";
 import { formatSetup } from "./setup/format-setup.ts";
 import { runFix } from "./setup/run-fix.ts";
-import { createLocalProbe } from "./setup/probe.ts";
+import { fixesApply, neededRootFixes, rootFixesScript } from "./setup/root-fixes.ts";
+import { createLocalProbe, type Probe } from "./setup/probe.ts";
 import { loadLauncherConfig } from "./launcher/launcher-config.ts";
 import { startRunners } from "./launcher/start-runners.ts";
 import { formatStepComparison, formatSummary } from "./tracking/format-report.ts";
@@ -35,6 +36,7 @@ const USAGE = `Usage:
   runnerbox up --config <file>
   runnerbox setup check [--json]
   runnerbox setup fix <fix> [--print] [--release <version>]
+  runnerbox setup fix --needed [--print]
   runnerbox vm render --config <file> --out <dir>
   runnerbox host render --config <file> --out <dir>
   runnerbox report --repo <owner/name> [options]
@@ -45,6 +47,7 @@ const USAGE = `Usage:
 up: keeps runners waiting for jobs in the VM until stopped.
 setup check: reads whether this machine is ready to host runnerbox's VM, and why not. Changes nothing.
 setup fix: runs one fix that setup check names, as root through sudo. --print shows its script instead.
+  --needed checks first and runs every root fix the check names, under one sudo.
   Without a terminal, the first line of stdin is the sudo password, or empty when sudo needs none.
   serve-from-release needs no sudo: it moves serve from a checkout onto a signed release.
 vm render: writes the VM's cloud-init seed, firewall and a create.sh to run on the host.
@@ -88,6 +91,7 @@ async function main() {
       redact: { type: "boolean", default: false },
       json: { type: "boolean", default: false },
       print: { type: "boolean", default: false },
+      needed: { type: "boolean", default: false },
       release: { type: "string" },
       help: { type: "boolean", default: false },
       version: { type: "boolean", default: false },
@@ -107,6 +111,18 @@ async function main() {
     return console.log(values.json ? JSON.stringify({ ready: isReady(steps), steps }) : formatSetup(steps));
   }
 
+  if (positionals[0] === "setup" && positionals[1] === "fix" && positionals.length === 2 && values.needed) {
+    const probe = createLocalProbe();
+    const steps = await checkMachine(probe);
+    if (!fixesApply(steps)) throw new Error("Setup fixes are written for Ubuntu 24.04 or newer on x86_64, and this machine isn't that.");
+    const ids = neededRootFixes(steps);
+    if (ids.length === 0) return console.log("No fix that needs root is needed now.");
+    const script = rootFixesScript(ids, probe.user);
+    if (values.print) return process.stdout.write(script);
+    console.error(`${ids.join(", ")}, as root.`);
+    return finishFix(await runFix({ script, input: process.stdin }), probe);
+  }
+
   if (positionals[0] === "setup" && positionals[1] === "fix" && positionals.length === 3) {
     const id = positionals[2] ?? "";
     if (!isFixId(id)) throw new Error(`No fix called "${id}". Fixes: ${[...Object.keys(FIXES), ...Object.keys(USER_FIXES)].join(", ")}.`);
@@ -120,12 +136,7 @@ async function main() {
     }
     if (values.print) return process.stdout.write(fixScript(id, probe.user));
     console.error(`${FIXES[id].title}, as root.`);
-    const code = await runFix({ id, user: probe.user, input: process.stdin });
-    if (code !== 0) {
-      process.exitCode = code;
-      return console.error(`The fix stopped with exit code ${code}. Nothing after the failed command ran.`);
-    }
-    return console.log(formatSetup(await checkMachine(probe)));
+    return finishFix(await runFix({ script: fixScript(id, probe.user), input: process.stdin }), probe);
   }
 
   if (positionals[0] === "vm" && positionals[1] === "render" && positionals.length === 2 && values.config && values.out) {
@@ -207,6 +218,15 @@ async function main() {
     throw new Error(`Job "${job}" is in ${workflows.size} workflows. Pick one with --workflow.`);
   }
   console.log(formatStepComparison(compareSteps(records, job, by)));
+}
+
+// After a fix ran as root: why it stopped, or the check as it now reads.
+async function finishFix(code: number, probe: Probe) {
+  if (code !== 0) {
+    process.exitCode = code;
+    return console.error(`The fix stopped with exit code ${code}. Nothing after the failed command ran.`);
+  }
+  return console.log(formatSetup(await checkMachine(probe)));
 }
 
 main().catch((error: unknown) => {

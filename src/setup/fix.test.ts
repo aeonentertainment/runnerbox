@@ -31,16 +31,16 @@ async function fakeSudo() {
 
 test("without a terminal, the password reaches sudo on stdin and never its arguments", async () => {
   const sudo = await fakeSudo();
-  const code = await runFix({ id: "linger", user: "owner", input: Readable.from(["hunter2\nrest\n"]), sudoBinary: sudo.path });
+  const code = await runFix({ script: fixScript("linger", "owner"), input: Readable.from(["hunter2\nrest\n"]), sudoBinary: sudo.path });
   assert.equal(code, 0);
   const { args, stdin } = await sudo.read();
   assert.equal(stdin, "hunter2\n");
   assert.ok(!args.includes("hunter2"));
-  assert.match(args, /^-S\n-p\n\n--\nbash\n-c\nset -eu\nloginctl enable-linger owner\n/);
+  assert.match(args, /^-S\n-p\n\n--\nbash\n-c\nset -euo pipefail\nloginctl enable-linger 'owner'\n/);
 });
 
 test("an empty first line asks sudo to run without a password, and fails rather than prompt", async () => {
   const sudo = await fakeSudo();
-  await runFix({ id: "mask-sleep", user: "owner", input: Readable.from(["\n"]), sudoBinary: sudo.path });
+  await runFix({ script: fixScript("mask-sleep", "owner"), input: Readable.from(["\n"]), sudoBinary: sudo.path });
   assert.match((await sudo.read()).args, /^-n\n--\n/);
 });

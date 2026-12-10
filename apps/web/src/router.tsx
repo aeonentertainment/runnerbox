@@ -11,6 +11,7 @@ import { ReviewInsightsPage } from "./pages/ReviewInsightsPage.tsx";
 import { PullRequestsPage } from "./pages/PullRequestsPage.tsx";
 import { RepositoriesPage } from "./pages/RepositoriesPage.tsx";
 import { RunnersPage } from "./pages/RunnersPage.tsx";
+import { RunnerSetupPage } from "./pages/RunnerSetupPage.tsx";
 import { RunPage } from "./pages/RunPage.tsx";
 import { RunsPage } from "./pages/RunsPage.tsx";
 import { SettingsPage } from "./pages/SettingsPage.tsx";
@@ -60,6 +61,7 @@ const routeTree = rootRoute.addChildren([
   createRoute({ getParentRoute: () => rootRoute, path: "/speed", component: SpeedPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/flaky", component: FlakyTestsPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/runners", component: RunnersPage }),
+  createRoute({ getParentRoute: () => rootRoute, path: "/runners/setup", component: RunnerSetupPage }),
   settingsRoute.addChildren([
     createRoute({ getParentRoute: () => settingsRoute, path: "/", beforeLoad: () => { throw redirect({ to: "/settings/providers", search: true }); } }),
     createRoute({ getParentRoute: () => settingsRoute, path: "/providers", component: ProvidersSettings }),
