@@ -2,6 +2,9 @@ import type { HostInputs } from "./hostInputs.ts";
 
 // Cloudflare Turnstile, the bot check Clerk's sign-in shows.
 const TURNSTILE = "https://challenges.cloudflare.com";
+// Clerk's fraud and bot protection, a script and frames from these hosts, as Clerk's CSP guide lists.
+// It also connects to them on ports other than 443, which `https:` in connect-src already allows.
+const CLERK_PROTECT = "https://*.protect.clerk.com";
 // Stripe.js, which Clerk Billing's checkout loads when it opens, and the frames it starts: card
 // fields on js.stripe.com or its subdomains, and 3-D Secure on hooks.stripe.com. The hosts are
 // Stripe's documented Stripe.js set; its API, api.stripe.com, is among the HTTPS hosts already reached.
@@ -18,8 +21,8 @@ const CLERK_IMAGES = "https://img.clerk.com";
 const PAIRED_SERVERS = ["https:", "wss:", "http://127.0.0.1:*", "ws://127.0.0.1:*", "http://localhost:*", "ws://localhost:*"];
 
 // The page's CSP. Clerk's needs come in only with a relay to sign in to: clerk-js and its UI are
-// bundled rather than loaded from Clerk's CDN, so its outside scripts and frames are Turnstile and
-// Stripe, and its Frontend API is among the HTTPS hosts the page already reaches. Clerk keeps its session
+// bundled rather than loaded from Clerk's CDN, so its outside scripts and frames are Turnstile,
+// Clerk's protection and Stripe, and its Frontend API is among the HTTPS hosts the page already reaches. Clerk keeps its session
 // timers in a worker it makes from a blob, so they still fire in a background tab; that worker is
 // the only one allowed, and only with a relay. Styles stay inline-capable: the UI and Clerk set
 // them at run time.
@@ -27,12 +30,12 @@ function directives({ relayUrl }: HostInputs) {
   const signIn = relayUrl !== undefined;
   return {
     "default-src": ["'self'"],
-    "script-src": ["'self'", ...(signIn ? [TURNSTILE, ...STRIPE_JS] : [])],
+    "script-src": ["'self'", ...(signIn ? [TURNSTILE, CLERK_PROTECT, ...STRIPE_JS] : [])],
     "style-src": ["'self'", "'unsafe-inline'"],
     "img-src": ["'self'", "data:", "blob:", ...(signIn ? [CLERK_IMAGES] : [])],
     "font-src": ["'self'"],
     "connect-src": ["'self'", ...PAIRED_SERVERS],
-    "frame-src": signIn ? [TURNSTILE, ...STRIPE_FRAMES] : ["'none'"],
+    "frame-src": signIn ? [TURNSTILE, CLERK_PROTECT, ...STRIPE_FRAMES] : ["'none'"],
     "worker-src": signIn ? ["blob:"] : ["'none'"],
     "object-src": ["'none'"],
     "base-uri": ["'none'"],

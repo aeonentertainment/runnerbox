@@ -14,11 +14,11 @@ const directivesOf = (inputs: HostInputs) =>
 // What Cloudflare serves at a path under the site's `_headers`.
 const servedAt = (inputs: HostInputs, path: string) => servedHeaders(headersFile(inputs), path);
 
-test("the page reaches any HTTPS or WSS host and this machine's loopback, runs only its own scripts and, with a relay, Clerk's bot check, Stripe's checkout and Clerk's timer worker, and can't be framed", () => {
+test("the page reaches any HTTPS or WSS host and this machine's loopback, runs only its own scripts and, with a relay, Clerk's bot check and fraud protection, Stripe's checkout and Clerk's timer worker, and can't be framed", () => {
   const directives = directivesOf(withRelay);
   assert.deepEqual(directives.get("connect-src"), ["'self'", "https:", "wss:", "http://127.0.0.1:*", "ws://127.0.0.1:*", "http://localhost:*", "ws://localhost:*"]);
-  assert.deepEqual(directives.get("script-src"), ["'self'", "https://challenges.cloudflare.com", "https://js.stripe.com", "https://*.js.stripe.com"]);
-  assert.deepEqual(directives.get("frame-src"), ["https://challenges.cloudflare.com", "https://js.stripe.com", "https://*.js.stripe.com", "https://hooks.stripe.com"]);
+  assert.deepEqual(directives.get("script-src"), ["'self'", "https://challenges.cloudflare.com", "https://*.protect.clerk.com", "https://js.stripe.com", "https://*.js.stripe.com"]);
+  assert.deepEqual(directives.get("frame-src"), ["https://challenges.cloudflare.com", "https://*.protect.clerk.com", "https://js.stripe.com", "https://*.js.stripe.com", "https://hooks.stripe.com"]);
   assert.deepEqual(directives.get("img-src"), ["'self'", "data:", "blob:", "https://img.clerk.com"]);
   assert.deepEqual(directives.get("worker-src"), ["blob:"]);
   assert.deepEqual(directives.get("default-src"), ["'self'"]);
@@ -27,7 +27,7 @@ test("the page reaches any HTTPS or WSS host and this machine's loopback, runs o
   assert.deepEqual(directives.get("base-uri"), ["'none'"]);
 });
 
-test("with no relay, nothing of Clerk's is let in: no Turnstile or Stripe script or frame, no Clerk images, no worker, and no popups kept in touch", () => {
+test("with no relay, nothing of Clerk's is let in: no Turnstile, Clerk protection or Stripe script or frame, no Clerk images, no worker, and no popups kept in touch", () => {
   const directives = directivesOf(pairingOnly);
   assert.deepEqual(directives.get("connect-src"), directivesOf(withRelay).get("connect-src"));
   assert.deepEqual(directives.get("script-src"), ["'self'"]);
