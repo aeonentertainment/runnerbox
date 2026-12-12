@@ -15,6 +15,6 @@
     "@runnerbox/connect": "workspace:*",
     "@runnerbox/contracts": "workspace:*",
     "effect": "4.2.1",
-    "zustand": "5.0.16"
+    "zustand": "5.1.0"
   }
 }
