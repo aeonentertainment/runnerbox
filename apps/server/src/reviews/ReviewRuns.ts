@@ -70,6 +70,11 @@ const REVIEW_LIMIT = "20 minutes";
 // The turn's MCP token is revoked when the review ends. This only bounds one a crash left behind.
 const TOKEN_TTL_MS = 30 * 60_000;
 const EXCERPT_LINES = 40;
+// A turn that ends on its own without handing anything in has nearly always answered in text
+// instead, so it gets one more turn, told so. Turns keep no session: it's a fresh turn, same tools.
+const HAND_IN_AGAIN = "An earlier try at this review ended without calling submit_review, so nothing was kept. Finish by calling submit_review.";
+// How much of what a reviewer last wrote a failed review keeps, so its problem says why.
+const LAST_WORDS_CHARS = 300;
 // GitHub's clock and this machine's may differ by this much, so a summary whose answer was lost is
 // looked for among comments made from this long before its request was sent to this long after the
 // request's own timeout.
@@ -80,6 +85,13 @@ const CLOCK_SLACK_MS = 60_000;
 const LOOK_FOR_LOST_MS = 7 * 24 * 60 * 60_000;
 const LOST_PAGES = 5;
 const PAGE_SIZE = 100;
+
+// Says what the reviewer last wrote, on one line, so a review that failed this way has a reason.
+const handedInNothing = (said: string) => {
+  const words = said.replace(/\s+/g, " ").trim();
+  if (words === "") return "The reviewer ended twice without handing in a review.";
+  return `The reviewer ended twice without handing in a review. It last wrote: ${words.length > LAST_WORDS_CHARS ? `${words.slice(0, LAST_WORDS_CHARS)}…` : words}`;
+};
 
 class ReviewFailed extends Schema.TaggedError<ReviewFailed>()("ReviewFailed", { why: Schema.String }) {}
 export type ToolRefused = { readonly message: string };
@@ -421,34 +433,33 @@ const make = Effect.gen(function* () {
       const remembered = yield* memory.rulesOf(pull.repo);
       const earlier = yield* openBefore(run.review, remembered);
       let costUsd: number | null = null;
-      const turn = yield* claude
-        .runTurn({
-          systemPrompt: reviewSystemPrompt(
-            rules,
-            remembered.map((rule) => rule.text),
-            { brief: brief !== null && brief.files.length > 0, rules: ruleFiles !== null && ruleFiles.files.length > 0, earlier: earlier.shown.length > 0 },
-          ),
-          prompt: reviewPrompt(pull, shown.diff, brief, ruleFiles, earlier.shown),
-          images: [],
-          mcp: { url: `${yield* endpoint.baseUrl}/mcp`, token: grant.token },
-          reproduce: false,
-          propose: false,
-          review: true,
-          effort: null,
-          account,
-        })
-        .pipe(
+      const systemPrompt = reviewSystemPrompt(
+        rules,
+        remembered.map((rule) => rule.text),
+        { brief: brief !== null && brief.files.length > 0, rules: ruleFiles !== null && ruleFiles.files.length > 0, earlier: earlier.shown.length > 0 },
+      );
+      const prompt = reviewPrompt(pull, shown.diff, brief, ruleFiles, earlier.shown);
+      const mcp = { url: `${yield* endpoint.baseUrl}/mcp`, token: grant.token };
+      // How the turn ended, and the last text it wrote.
+      const turn = (message: string) => {
+        let said = "";
+        return claude.runTurn({ systemPrompt, prompt: message, images: [], mcp, reproduce: false, propose: false, review: true, effort: null, account }).pipe(
           Stream.runForEach((event) =>
             Effect.sync(() => {
-              if (event._tag === "Done") costUsd = event.costUsd;
+              if (event._tag === "Done" && event.costUsd !== null) costUsd = (costUsd ?? 0) + event.costUsd;
+              if (event._tag === "Text") said = event.text;
             }),
           ),
           Effect.exit,
+          Effect.map((exit) => ({ exit, said })),
         );
+      };
+      const first = yield* turn(prompt);
+      const last = reading.submitted !== null || Exit.isFailure(first.exit) ? first : yield* turn(`${prompt}\n\n${HAND_IN_AGAIN}`);
       // A review that was handed in is kept however the turn ended after it, such as out of steps on
       // its last call. Only a turn that handed nothing in fails, with its own reason when it has one.
       const submitted = reading.submitted;
-      if (submitted === null) return yield* Exit.isFailure(turn) ? Effect.failCause(turn.cause) : new ReviewFailed({ why: "The reviewer ended without handing in a review." });
+      if (submitted === null) return yield* Exit.isFailure(last.exit) ? Effect.failCause(last.exit.cause) : new ReviewFailed({ why: handedInNothing(last.said) });
       // The prompt already asks for P1s only; a P2 the reviewer reports anyway is still left out.
       const asked = rules.strictness === "high" ? submitted.findings.filter((finding) => finding.priority === "P1") : submitted.findings;
       // A finding is a rule's only when its rule is a whole rule, or a whole sentence of one, from a
