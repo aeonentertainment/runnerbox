@@ -126,7 +126,7 @@ async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
 }
 
 // `relay`, when given, is the stand-in relay the server is linked to, with the owner's consent to its GitHub checks.
-async function start(steps: ReadonlyArray<FakeStep>, files: Parameters<typeof makeReviewFixture>[1] = {}, relay?: Awaited<ReturnType<typeof startStandInRelay>>) {
+async function start(steps: NonNullable<Parameters<typeof makeFakeProvider>[0]["review"]>, files: Parameters<typeof makeReviewFixture>[1] = {}, relay?: Awaited<ReturnType<typeof startStandInRelay>>) {
   const root = await mkdtemp(join(tmpdir(), "runnerbox-review-test-"));
   const code = makeReviewFixture(root, files);
   const github = await fakeGitHub(code);
@@ -1180,13 +1180,28 @@ test("a review that's stopped ends as stopped, and one that hands nothing in say
   } finally {
     await hanging.close();
   }
-  const silent = await start([{ text: "Looks fine to me." }]);
+  const silent = await start([{ text: "Looks\nfine to me." }]);
   try {
     await silent.session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
     const review = await silent.ended();
-    assert.deepEqual([review.state, review.problem], ["failed", "The reviewer ended without handing in a review."]);
+    assert.deepEqual([review.state, review.problem], ["failed", "The reviewer ended twice without handing in a review. It last wrote: Looks fine to me."]);
+    assert.equal(silent.provider.inputs.length, 2);
   } finally {
     await silent.close();
+  }
+});
+
+test("a reviewer that ends without handing in gets one more turn, told so", async () => {
+  const { provider, session, ended, close } = await start((turn) => (turn === 0 ? [{ text: "The change looks safe." }] : REVIEW_SCRIPT));
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    const review = await ended();
+    assert.deepEqual([review.state, review.score, review.problem], ["done", 3, null]);
+    const [first, second] = provider.inputs;
+    assert.ok(first !== undefined && second !== undefined && provider.inputs.length === 2);
+    assert.equal(second.prompt, `${first.prompt}\n\nAn earlier try at this review ended without calling submit_review, so nothing was kept. Finish by calling submit_review.`);
+  } finally {
+    await close();
   }
 });
 
