@@ -16,7 +16,7 @@ import { RunnerQueue } from "../runners/RunnerQueue.ts";
 import * as RegistrarSocket from "./RegistrarSocket.ts";
 import { make, RunnerRegistrar, type RunnerCalls } from "./RunnerRegistrar.ts";
 
-const dir = await mkdtemp(join(tmpdir(), "runnerbox-registrar-"));
+const dir = await mkdtemp(join(tmpdir(), "rbx-"));
 after(() => rm(dir, { recursive: true }));
 
 const signedIn = (token: string | null) =>

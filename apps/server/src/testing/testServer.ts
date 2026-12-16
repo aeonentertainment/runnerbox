@@ -45,7 +45,9 @@ export async function startTestServer(
     prepare?: (stateDir: string) => Promise<void>;
   } = {},
 ) {
-  const stateDir = options.stateDir ?? (await mkdtemp(join(tmpdir(), "runnerbox-server-test-")));
+  // Short, because `serve` listens on a socket in here: macOS caps a socket path at 103 bytes, and
+  // its temp directory uses 49 of them.
+  const stateDir = options.stateDir ?? (await mkdtemp(join(tmpdir(), "rbx-")));
   const now = Date.now();
   if (options.stateDir === undefined && options.fixtures !== false) await writeFixtures(stateDir, now);
   await options.prepare?.(stateDir);

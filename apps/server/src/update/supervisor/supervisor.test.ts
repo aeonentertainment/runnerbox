@@ -87,7 +87,7 @@ const freePort = () =>
 // a terminal send it, so the server gets it twice.
 for (const to of ["the supervisor", "the process group"] as const)
 test(`runnerbox serve answers under its supervisor, and SIGTERM to ${to} stops both`, async () => {
-  const home = await mkdtemp(join(tmpdir(), "runnerbox-supervised-"));
+  const home = await mkdtemp(join(tmpdir(), "rbx-"));
   const port = await freePort();
   const child = spawn(process.execPath, [new URL("../../../../../src/main.ts", import.meta.url).pathname, "serve", "--port", String(port)], {
     env: { ...process.env, XDG_STATE_HOME: home },

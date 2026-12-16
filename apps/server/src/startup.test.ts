@@ -16,7 +16,7 @@ const freePort = () =>
   });
 
 test("serve under a service manager prints and stores no pairing code, so none lands in its log", async () => {
-  const home = await mkdtemp(join(tmpdir(), "runnerbox-startup-"));
+  const home = await mkdtemp(join(tmpdir(), "rbx-"));
   // Piped stdout, as under systemd: not a terminal.
   const child = spawn(process.execPath, [new URL("../../../src/cli.ts", import.meta.url).pathname, "serve", "--port", String(await freePort())], {
     env: { ...process.env, XDG_STATE_HOME: home },

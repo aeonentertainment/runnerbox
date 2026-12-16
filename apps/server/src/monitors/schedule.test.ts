@@ -27,7 +27,7 @@ const ON: MonitorSettings = { enabled: true, dailyLimit: 5, accountId: null, mod
 // reads and writes real files, so only then has it finished and is the clock safe to move. It's
 // counted again as it ends, which the clock does before `advance` returns.
 async function start() {
-  const stateDir = await mkdtemp(join(tmpdir(), "runnerbox-schedule-test-"));
+  const stateDir = await mkdtemp(join(tmpdir(), "rbx-"));
   await writeFixtures(stateDir, Date.now());
   const fake = makeFakeProvider({ turns: [[{ text: "Looked." }], [{ text: "Looked again." }]] });
   let waits = 0;
