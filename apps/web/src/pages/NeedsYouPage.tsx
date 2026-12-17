@@ -2,6 +2,7 @@ import { useNavigate, useParams } from "@tanstack/react-router";
 import { InboxItemView } from "../components/inbox/InboxItemView.tsx";
 import { CustomSnoozeDialogHost } from "../components/inbox/CustomSnoozeDialog.tsx";
 import { InboxList } from "../components/inbox/InboxList.tsx";
+import { ReadyToMerge } from "../components/inbox/ReadyToMerge.tsx";
 import { RecentAlerts } from "../components/inbox/RecentAlerts.tsx";
 import { ListDetail } from "../components/ListDetail.tsx";
 import { ListHeader } from "../components/ListHeader.tsx";
@@ -54,6 +55,7 @@ export function NeedsYouPage() {
             <ListHeader title="Needs you" note={<RangeMenu />} />
             <RecentAlerts />
             <InboxList rows={rows} machines={machines} selectedId={shown?.id} />
+            <ReadyToMerge />
           </>
         }
         detail={
