@@ -42,7 +42,7 @@ export function MonitorsSettings() {
   return (
     <SettingsPageContainer>
       <SettingsIntro>When something new needs you, the agent looks into it on its own and leaves what it found in that item's thread. It only reads.</SettingsIntro>
-      <SettingsSection title="Monitors">
+      <SettingsSection title="Monitors" hideTitle>
         <SettingsRow
           title="Look into new items automatically"
           description={canConfigure ? undefined : "This device can't change monitors."}

@@ -133,6 +133,10 @@ body {
   background: none;
   box-shadow: none;
 }
+/* With no card to sit inside, the rows' own padding lines their words up with the page's name. */
+[data-settings-page-scroll] > * {
+  padding-inline: 0.5rem;
+}
 [data-slot="settings-group"] > * + * {
   border-top: 0;
 }
