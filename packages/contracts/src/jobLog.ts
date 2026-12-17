@@ -13,6 +13,11 @@ export const JobLog = Schema.Struct({
 });
 export type JobLog = typeof JobLog.Type;
 
+// What one failing test in a job's log expected and got, in the log's own words: untrusted text.
+// Null when the log names no test, or doesn't say which value was which.
+export const JobFailure = Schema.Struct({ test: Schema.String, expected: Schema.String, received: Schema.String });
+export type JobFailure = typeof JobFailure.Type;
+
 export class JobLogError extends Schema.TaggedError<JobLogError>()("JobLogError", {
   reason: Schema.Literals(["not_connected", "not_installed", "gone", "github_unreachable"]),
 }) {

@@ -1,9 +1,10 @@
-import { type JobLog, JobLogError } from "@runnerbox/contracts";
+import { type JobFailure, type JobLog, JobLogError } from "@runnerbox/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as GitHub from "../github/GitHub.ts";
 import { QueueConfig } from "../runners/QueueConfig.ts";
+import { failedValues } from "./failedValues.ts";
 import { fetchJobLog } from "./fetchJobLog.ts";
 import { parseJobLog } from "./parseJobLog.ts";
 
@@ -14,6 +15,8 @@ export class JobLogs extends Context.Service<
   {
     // A job's log, read from GitHub now through the server's sign-in. Nothing of it is kept.
     readonly read: (repo: string, jobId: number) => Effect.Effect<JobLog, JobLogError>;
+    // What a failing test in it expected and got, read the same way.
+    readonly failure: (repo: string, jobId: number) => Effect.Effect<JobFailure | null, JobLogError>;
   }
 >()("runnerbox/server/jobLogs/JobLogs") {}
 
@@ -33,7 +36,9 @@ const make = Effect.gen(function* () {
     return { ...log, cut: log.cut || fetched.cut };
   });
 
-  return JobLogs.of({ read });
+  const failure = (repo: string, jobId: number) => read(repo, jobId).pipe(Effect.map(failedValues));
+
+  return JobLogs.of({ read, failure });
 });
 
 export const layer = Layer.effect(JobLogs, make);

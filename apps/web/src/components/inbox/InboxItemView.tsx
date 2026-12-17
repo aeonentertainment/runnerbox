@@ -9,6 +9,7 @@ import { type InboxMachine, monitorsAtom } from "../../state/inbox.ts";
 import { appAtomRegistry } from "../../rpc/atomRegistry.ts";
 import { runtime } from "../../runtime.ts";
 import { ItemEvidence } from "../ItemEvidence.tsx";
+import { FailureValues } from "../job/FailureValues.tsx";
 import { Reading } from "../Reading.tsx";
 import { ThreadColumn } from "../ThreadColumn.tsx";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible.tsx";
@@ -52,6 +53,8 @@ export function InboxItemView({ row, machines, writes, onAway }: { row: ItemRow;
     }
   }, [item.id, unreadOn]);
   const memory = memoryCopy(row);
+  // A failure in a test is worth its values; one the machine caused isn't about them.
+  const failed = item.kind === "failure" && item.verdict !== "infra" ? item.evidence.attempts.find((attempt) => attempt.conclusion === "failure") : undefined;
   const where = rowWhere(row, label);
   return (
     <EnvironmentScope value={environmentId}>
@@ -67,6 +70,7 @@ export function InboxItemView({ row, machines, writes, onAway }: { row: ItemRow;
               <p className="max-w-[68ch] text-[15px] leading-relaxed">
                 {item.happened} {item.why}
               </p>
+              {item.repo && failed ? <FailureValues repo={item.repo} jobId={failed.jobId} /> : null}
               <Reading.Section heading="The fix">{item.action}</Reading.Section>
               {memory ? (
                 <EnvironmentScope value={memory.environmentId}>

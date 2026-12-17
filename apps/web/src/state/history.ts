@@ -56,6 +56,14 @@ export const jobLogAtom = Atom.family(({ environmentId, repo, jobId }: Job) =>
   }).pipe(Atom.setIdleTTL(KEPT)),
 );
 
+// What a failing test in one job expected and got, asked once, when a page about that failure opens.
+export const jobFailureAtom = Atom.family(({ environmentId, repo, jobId }: Job) =>
+  Atom.make((get) => {
+    const connection = get(connectedAtom(environmentId));
+    return connection === null || !get(capabilitiesAtom(environmentId)).jobFailure ? Effect.never : connection.client["history.jobFailure"]({ repo, jobId });
+  }).pipe(Atom.setIdleTTL(KEPT)),
+);
+
 type Totals = { readonly environmentId: string; readonly days: number; readonly repo: string | null };
 
 // A machine's jobs, time and reviews each day over the last `days`, for one repository or all of
