@@ -4,13 +4,10 @@ import type { useThread } from "../../hooks/useThread.ts";
 import type { ItemRow } from "../../lib/inboxRows.ts";
 import { snoozeWakeLabel } from "../../lib/snoozePresets.ts";
 import { useKeys } from "../../hooks/useKeys.ts";
+import { KeyHint } from "../KeyHint.tsx";
 import { Button } from "../ui/button.tsx";
-import { Kbd } from "../ui/kbd.tsx";
 import { toastManager } from "../ui/toast.tsx";
 import { SnoozeMenu } from "./SnoozeMenu.tsx";
-
-// The key that presses a button, where there's a keyboard.
-const Hint = ({ children }: { children: string }) => <Kbd className="-me-1 h-4 min-w-4 bg-current/10 text-[10px] text-current pointer-coarse:hidden">{children}</Kbd>;
 
 const FIRST_QUESTION = "Is this right, and what should I do about it?";
 
@@ -34,7 +31,7 @@ export function InboxActions({ row, writes, thread, onAway }: { row: ItemRow; wr
   const ask = () => void thread.send(FIRST_QUESTION);
   const findOutWhy = askable ? (
     <Button size="sm" disabled={pending} onClick={ask}>
-      Find out why <Hint>F</Hint>
+      Find out why <KeyHint>F</KeyHint>
     </Button>
   ) : null;
   const triage = writes.canTriage(row);
@@ -73,7 +70,7 @@ export function InboxActions({ row, writes, thread, onAway }: { row: ItemRow; wr
       <div className="flex flex-wrap items-center gap-2">
         {approvable ? (
           <Button size="sm" disabled={pending} onClick={approve}>
-            Approve <Hint>F</Hint>
+            Approve <KeyHint>F</KeyHint>
           </Button>
         ) : (
           findOutWhy
@@ -82,7 +79,7 @@ export function InboxActions({ row, writes, thread, onAway }: { row: ItemRow; wr
           <>
             <SnoozeMenu onSnooze={(until) => void act(() => writes.snooze(row, until).then(onAway))} />
             <Button size="sm" variant="ghost-muted" disabled={pending} onClick={settle}>
-              Settle <Hint>E</Hint>
+              Settle <KeyHint>E</KeyHint>
             </Button>
           </>
         ) : null}

@@ -1,4 +1,5 @@
 import type { ReviewsView } from "@runnerbox/contracts";
+import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
@@ -81,5 +82,19 @@ export const pullReviewsAtom = Atom.family((key: PullKey) =>
       Stream.takeUntil((kept) => !going(kept.reviews[0])),
       Stream.retry(Schedule.max([Schedule.spaced("3 seconds"), Schedule.recurs(2)])),
     );
+  }).pipe(Atom.setIdleTTL(KEPT)),
+);
+
+type DiffKey = PullKey & { readonly headSha: string };
+
+// The diff a review of a pull request read, or null where there's none to show: an older server, a
+// session that may not read the code, or one too big to send. A commit's diff never changes, so
+// it's asked once.
+export const reviewDiffAtom = Atom.family(({ environmentId, repo, number, headSha }: DiffKey) =>
+  Atom.make((get) => {
+    const connection = get(connectedAtom(environmentId));
+    if (connection === null) return Effect.never;
+    if (!get(capabilitiesAtom(environmentId)).reviewDiff) return Effect.succeed(null);
+    return connection.client["reviews.diff"]({ repo, number, headSha }).pipe(Effect.map((answer) => answer.diff));
   }).pipe(Atom.setIdleTTL(KEPT)),
 );
