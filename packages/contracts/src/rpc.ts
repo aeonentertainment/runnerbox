@@ -27,7 +27,7 @@ import { ApplyWhen, Proposal, ProposalError, ProposalList } from "./proposals.ts
 import { MonitorError, MonitorSettings, MonitorStatus } from "./monitors.ts";
 import { MoveCiError, MoveCiView, RunnerLabel, RunnerVariable } from "./moveCi.ts";
 import { RecentPulls } from "./recentPulls.ts";
-import { MemoryRuleFrom, MemoryRuleText, PullNumber, PullReviews, RepoMemory, Review, ReviewError, ReviewInsights, ReviewLimits, ReviewRules, ReviewsView } from "./reviews.ts";
+import { MemoryRuleFrom, MemoryRuleText, PullNumber, PullReviews, RepoMemory, Review, ReviewDiff, ReviewedCommit, ReviewError, ReviewInsights, ReviewLimits, ReviewRules, ReviewsView } from "./reviews.ts";
 import { ReleaseCheck, ReleaseVersion, ServerUpdateError, UpdateProgress, UpdateStatus } from "./update.ts";
 import { CreateThread, MAX_REFERENCES, MessageText, ThreadReference, ProviderStatus, ReproduceCheck, ReproduceError, ReproduceNetwork, ThreadDetail, ThreadError, ThreadEvent, ThreadSubject, ThreadSummary } from "./threads.ts";
 
@@ -171,6 +171,7 @@ export const RPC_METHODS = {
   reviewsSetRules: "reviews.setRules",
   reviewsSetLimits: "reviews.setLimits",
   reviewsRead: "reviews.read",
+  reviewsDiff: "reviews.diff",
   reviewsMemory: "reviews.memory",
   reviewsRemember: "reviews.remember",
   reviewsForget: "reviews.forget",
@@ -398,6 +399,8 @@ export const RunnerboxRpcGroup = RpcGroup.make(
   Rpc.make(RPC_METHODS.reviewsRemember, { payload: { repo: RepoName, text: MemoryRuleText, from: Schema.optionalKey(MemoryRuleFrom) }, success: Schema.Array(RepoMemory), error: ReviewFailure }),
   Rpc.make(RPC_METHODS.reviewsForget, { payload: { repo: RepoName, id: Schema.String.check(Schema.isMaxLength(40)) }, success: Schema.Array(RepoMemory), error: ReviewFailure }),
   Rpc.make(RPC_METHODS.reviewsRead, { payload: { repo: RepoName, number: PullNumber }, success: PullReviews, error: ReviewFailure }),
+  // The diff one of the pull request's reviews read, asked of GitHub again through the server's sign-in.
+  Rpc.make(RPC_METHODS.reviewsDiff, { payload: { repo: RepoName, number: PullNumber, headSha: ReviewedCommit }, success: ReviewDiff, error: ReviewFailure }),
   Rpc.make(RPC_METHODS.reviewsInsights, { payload: { days: Days }, success: ReviewInsights, error: ReviewFailure }),
   // Each installed repository's pull requests opened in the last 30 days, while none has reviews on
   // (an empty list otherwise), or null when the server had no answer within its limit. Through
@@ -569,6 +572,9 @@ export const RPC_SCOPES = {
   // How many reviews start unasked (up to 500 a day) is spending, like the model.
   [RPC_METHODS.reviewsSetLimits]: ACCESS,
   [RPC_METHODS.reviewsRead]: HISTORY,
+  // A whole diff is the repository's code, not its history, so it takes what asking the agent about
+  // that code takes: never a Connect session or an MCP token.
+  [RPC_METHODS.reviewsDiff]: THREADS,
   [RPC_METHODS.reviewsMemory]: HISTORY,
   [RPC_METHODS.reviewsRemember]: REVIEWS_CONFIGURE,
   [RPC_METHODS.reviewsForget]: REVIEWS_CONFIGURE,
