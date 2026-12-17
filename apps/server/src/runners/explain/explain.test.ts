@@ -110,8 +110,8 @@ test("eleven times stepping aside in twenty minutes is one episode, and a later 
   ];
   const aside = explain({ events }).episodes.filter((episode) => episode.kind === "stepped_aside");
   assert.deepEqual(aside.map((episode) => episode.sentence), [
-    "docker runners stepped aside once so running jobs had enough memory. Each time it was under a minute.",
-    "For 19 minutes, docker and light runners stepped aside 8 times so running jobs had enough memory. Each time, a runner waited about a minute.",
+    "docker runners paused once so running jobs had enough memory. Each time it was under a minute.",
+    "For 19 minutes, docker and light runners paused 8 times so running jobs had enough memory. Each time, a runner waited about a minute.",
   ]);
   assert.equal(aside[1]?.rows.length, 11);
 });
@@ -142,6 +142,15 @@ test("a kind whose runners keep failing says so up top, and its episode gives th
   assert.ok(!result.episodes[0]?.sentence.includes("125"), "exit codes stay in the raw rows");
   const lane = result.lanes.find((each) => each.kind === "docker");
   assert.equal(lane?.spans.filter((span) => span.state === "failed_start").length, 4, "each failed start is marked on its strip");
+});
+
+test("a finished job's span says which run it was and whether it failed, and a running one's doesn't", () => {
+  const passed = runner("linux", 1, NOW - 50 * MINUTE, 6 * MINUTE);
+  const failed = runner("linux", 1, NOW - 30 * MINUTE, 6 * MINUTE);
+  const jobs = [jobOn(passed, 5 * MINUTE), jobOn(failed, 5 * MINUTE, "failure")];
+  const { lanes } = explain({ install: install({ linux: [slot(1, "busy", { job: "ci / test" }), slot(2, "registered")] }), events: [passed, failed], jobs });
+  const spans = lanes.find((lane) => lane.kind === "linux" && lane.slot === 1)?.spans.filter((span) => span.state === "job");
+  assert.deepEqual(spans?.map((span) => span.run), [{ repo: "owner/name", jobId: jobs[0]?.jobId, failed: false }, { repo: "owner/name", jobId: jobs[1]?.jobId, failed: true }, undefined]);
 });
 
 test("the pause after every runner reads as starting, not as trouble", () => {

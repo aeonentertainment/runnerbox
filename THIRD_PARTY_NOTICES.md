@@ -39,7 +39,7 @@ SOFTWARE.
 
 ## shadcn/ui
 
-`apps/web/src/components/ui/item.tsx` and `resizable.tsx` are from [shadcn/ui](https://ui.shadcn.com)'s Base UI registry, with only their imports changed.
+`apps/web/src/components/ui/chart.tsx`, `item.tsx` and `resizable.tsx` are from [shadcn/ui](https://ui.shadcn.com)'s Base UI registry, with only their imports changed.
 
 ```
 MIT License

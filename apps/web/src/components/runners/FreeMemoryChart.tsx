@@ -1,72 +1,41 @@
+import { Area, AreaChart, ReferenceLine, XAxis, YAxis } from "recharts";
+import { useDrawOnce } from "../../hooks/useDrawOnce.ts";
 import type { FreeMemory } from "../../lib/freeMemory.ts";
 import { formatMiB } from "../../lib/format.ts";
+import { HOUR_MS } from "../../lib/laneHour.ts";
+import { cn } from "../../lib/utils.ts";
+import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } from "../ui/chart.tsx";
+import { laneHour, laneRow } from "./RunnerLanes.tsx";
 
-const HOUR_MS = 3_600_000;
-const MINUTE_MS = 60_000;
-const GIB = 1024;
+const CONFIG = { availableMiB: { label: "Free", color: "var(--foreground)" } } satisfies ChartConfig;
 const clock = (ms: number) => new Date(ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 
-// Gridlines a whole number of GB apart, about four of them up to the machine's total.
-function gridMiB(totalMiB: number) {
-  const step = [1, 2, 4, 8, 16, 32, 64].find((each) => each * 4 * GIB >= totalMiB) ?? 128;
-  return Array.from({ length: Math.floor(totalMiB / (step * GIB)) + 1 }, (_, index) => index * step * GIB);
-}
-
-// Free memory over the last hour as one thin line, with the dashed line where Runnerbox pauses
-// runners. The drawing stretches to its box; labels sit outside it so they never stretch. Each
-// minute says its reading on hover.
+// A machine's free memory on the same hour as its runners' lanes, so a runner that paused sits over
+// the dip that paused it. The dashed line is where Runnerbox pauses runners.
 export function FreeMemoryChart({ memory, now }: { memory: FreeMemory; now: number }) {
   const { points, totalMiB, floorMiB } = memory;
-  const from = now - HOUR_MS;
-  const x = (at: number) => (at - from) / MINUTE_MS;
-  const y = (mib: number) => totalMiB - mib;
-  const grid = gridMiB(totalMiB);
-  const line = points.map((point) => `${x(point.at)},${y(point.availableMiB)}`).join(" ");
+  const draw = useDrawOnce();
+  const free = points.at(-1)?.availableMiB ?? 0;
+  const low = floorMiB !== null && free < floorMiB;
   return (
-    <div className="flex flex-col gap-2 text-xs">
-      <div className="flex flex-wrap gap-x-4 text-muted-foreground">
-        <span className="flex items-center gap-1.5">
-          <span className="inline-block h-px w-3 bg-foreground" />
-          Free memory
-        </span>
-        {floorMiB !== null ? (
-          <span className="flex items-center gap-1.5">
-            <span className="inline-block w-3 border-warning border-t border-dashed" />
-            Runners pause below {formatMiB(floorMiB)}
-          </span>
-        ) : null}
-      </div>
-      <div className="grid grid-cols-[2.75rem_minmax(0,1fr)] gap-x-2">
-        <div className="relative h-28 font-mono text-[10px] text-muted-foreground">
-          {grid.map((mib) => (
-            <span key={mib} className="absolute right-0 -translate-y-1/2 tabular-nums" style={{ top: `${(y(mib) / totalMiB) * 100}%` }}>
-              {mib / GIB} GB
-            </span>
-          ))}
-        </div>
-        <svg className="h-28 w-full overflow-visible" viewBox={`0 0 60 ${totalMiB}`} preserveAspectRatio="none" role="img" aria-label="Free memory over the last hour">
-          {grid.map((mib) => (
-            <line key={mib} x1={0} x2={60} y1={y(mib)} y2={y(mib)} className="stroke-foreground/10" strokeWidth={1} vectorEffect="non-scaling-stroke" />
-          ))}
-          {floorMiB !== null ? (
-            <line x1={0} x2={60} y1={y(floorMiB)} y2={y(floorMiB)} className="stroke-warning" strokeWidth={1} strokeDasharray="4 3" vectorEffect="non-scaling-stroke" />
-          ) : null}
-          <polyline points={line} fill="none" className="stroke-foreground" strokeWidth={1.25} strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
-          {points.map((point) => (
-            <rect key={point.at} x={x(point.at) - 0.5} width={1} y={0} height={totalMiB} fill="transparent">
-              <title>{`${clock(point.at)}, ${formatMiB(point.availableMiB)} free`}</title>
-            </rect>
-          ))}
-        </svg>
-      </div>
-      <div className="grid grid-cols-[2.75rem_minmax(0,1fr)] gap-x-2 font-mono text-[10px] text-muted-foreground">
-        <span />
-        <span className="flex justify-between">
-          <span>an hour ago</span>
-          <span>30 min</span>
-          <span>now</span>
-        </span>
-      </div>
+    <div className={cn(laneRow, "pt-2")}>
+      <span className="truncate text-muted-foreground">memory</span>
+      <ChartContainer config={CONFIG} className={cn("aspect-auto h-16 min-w-0", laneHour)}>
+        <AreaChart data={[...points]} margin={{ top: 2, right: 0, bottom: 0, left: 0 }} accessibilityLayer>
+          <XAxis dataKey="at" type="number" domain={[now - HOUR_MS, now]} allowDataOverflow hide />
+          <YAxis domain={[0, totalMiB]} hide />
+          <ChartTooltip
+            isAnimationActive={false}
+            content={<ChartTooltipContent hideIndicator labelFormatter={(_, payload) => clock(Number(payload[0]?.payload.at))} formatter={(value) => `${formatMiB(Number(value))} free of ${formatMiB(totalMiB)}`} />}
+          />
+          <Area dataKey="availableMiB" type="linear" stroke="var(--color-availableMiB)" strokeWidth={1.5} fill="var(--color-availableMiB)" fillOpacity={0.08} {...draw} />
+          {floorMiB !== null ? <ReferenceLine y={floorMiB} stroke="var(--warning)" strokeDasharray="4 4" /> : null}
+        </AreaChart>
+      </ChartContainer>
+      <span className={low ? "text-warning" : "text-muted-foreground"}>
+        {formatMiB(free)} free
+        {floorMiB !== null ? `, pauses below ${formatMiB(floorMiB)}` : ""}
+      </span>
     </div>
   );
 }

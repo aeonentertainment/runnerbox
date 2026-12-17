@@ -11,7 +11,7 @@ const STATE_WORDS: Record<RunnerTileState, [one: string, many: string]> = {
   running: ["is running a job", "are running a job"],
   ready: ["is ready", "are ready"],
   maybe_running: ["is ready or running a job", "are ready or running a job"],
-  stepped_aside: ["has stepped aside for memory", "have stepped aside for memory"],
+  stepped_aside: ["has paused for memory", "have paused for memory"],
   starting: ["is starting", "are starting"],
   retrying: ["is waiting before it tries again", "are waiting before they try again"],
   stopped: ["is stopped", "are stopped"],
@@ -48,7 +48,7 @@ export function kindStories(input: ExplainInput, runners: readonly RunnerTile[],
     const allReady = own.length > 0 && own.every((tile) => tile.state === "ready");
     const extra = [
       failing.has(kind.name) ? `${one ? "Its runner keeps" : "Its runners keep"} failing before ${one ? "it takes" : "they take"} a job.` : null,
-      aside > 0 ? `${one ? "It" : "They"} stepped aside ${times(aside)} in the last half hour.` : null,
+      aside > 0 ? `${one ? "It" : "They"} paused ${times(aside)} in the last half hour.` : null,
       allReady
         ? now - lastJob < HOUR_MS
           ? `${one ? "Its" : "Their"} last job ended ${plainDuration(now - lastJob)} ago.`

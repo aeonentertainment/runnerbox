@@ -14,6 +14,6 @@ export function machineTrouble(install: InstallExplained, connection: Connection
     const why = failing.find((tile) => tile.why)?.why ?? null;
     return { note: failing.length === install.runners.length ? "failing to start" : `${failing.length} failing to start`, tone: "bad", why };
   }
-  if (aside.length > 0) return { note: `${aside.length} stepped aside, low memory`, tone: "waiting", why: null };
+  if (aside.length > 0) return { note: `${aside.length} paused, low memory`, tone: "waiting", why: null };
   return null;
 }

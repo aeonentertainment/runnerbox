@@ -70,7 +70,7 @@ function steppedAside(events: ExplainInput["events"]): Episode[] {
     const typical = median(waits.map((wait) => wait.durationMs));
     const each = waits.length === 0 || typical === null ? "" : typical < MINUTE ? " Each time it was under a minute." : ` Each time, a runner waited about ${typical < 1.5 * MINUTE ? "a minute" : plainDuration(typical)}.`;
     const lead = count > 1 && lasted >= MINUTE ? `For ${plainDuration(lasted)}, ${listed(kindsOf(group))} runners` : runnersOf(kindsOf(group));
-    const sentence = `${lead} stepped aside ${times(count)} so running jobs had enough memory.${each}`;
+    const sentence = `${lead} paused ${times(count)} so running jobs had enough memory.${each}`;
     const rows = group.map((event): EpisodeRow => (event.event === "memory_wait"
       ? { at: event.startedAt, kind: event.runnerType ?? null, slot: event.slot, what: "memory wait", runner: null, exitCode: null, durationMs: event.durationMs }
       : runnerRow(event, "released for memory")));

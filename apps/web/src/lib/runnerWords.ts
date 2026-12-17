@@ -12,7 +12,7 @@ export function runnerPhase(phase: SlotPhase, job?: string | null) {
     case "minting":
       return { text: "starting", tone: "text-muted-foreground" };
     case "waiting":
-      return { text: "stepped aside for memory", tone: "text-warning" };
+      return { text: "paused for memory", tone: "text-warning" };
     case "backoff":
       return { text: "waiting before it tries again", tone: "text-destructive" };
     case "stopped":

@@ -50,9 +50,9 @@ export function OverviewPage() {
         ) : null}
         <ReviewOffLine />
         <OverviewTotals current={addTotals(current)} compared={comparedPeriods(all, length)} before={words.before} />
+        <RunnersNow runners={shownRunners} machines={machines} />
+        <PullsNow pulls={pulls} loaded={pullsLoaded} />
         <div className="grid gap-x-12 gap-y-11 @3xl:grid-cols-2">
-          <RunnersNow runners={shownRunners} machines={machines} />
-          <PullsNow pulls={pulls} loaded={pullsLoaded} />
           <JobsEachDay days={current} byMachine={byMachine} range={words.now} />
           <ReviewsEachDay days={current} pulls={pulls} range={words.now} />
           <WaitEachDay days={current} usual={usual.typicalWaitMs} byMachine={byMachine} range={words.now} />
