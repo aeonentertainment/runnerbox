@@ -46,10 +46,10 @@ export async function writeRunnerScenario(dir: string, now: number, scenario: Ru
     events.push({ time: iso(start + ms), event: "memory_wait", runnerType: kind, slot, startedAt: iso(start), durationMs: ms });
   };
 
-  // linux kept busy over the last hour, all passing.
+  // linux kept busy over the last hour, its tests failing from a commit near the end.
   const linuxHour = () => {
     const lengths = [4 * MINUTE, 5 * MINUTE, 3 * MINUTE, 8 * MINUTE + 47_000, 4 * MINUTE, 6 * MINUTE, 2 * MINUTE, 5 * MINUTE, 3 * MINUTE];
-    lengths.forEach((ms, index) => ran("linux", (index % 2) + 1, now - 58 * MINUTE + index * 5 * MINUTE, ms, index % 2 ? "ci / build" : "ci / test"));
+    lengths.forEach((ms, index) => ran("linux", (index % 2) + 1, now - 58 * MINUTE + index * 5 * MINUTE, ms, index % 2 ? "ci / build" : "ci / test", index % 2 === 0 && index >= 4 ? "failure" : "success"));
   };
 
   // A live clock, so the heartbeat keeps the state fresh, set back while runners take their jobs so

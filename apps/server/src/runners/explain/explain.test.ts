@@ -110,8 +110,8 @@ test("eleven times stepping aside in twenty minutes is one episode, and a later 
   ];
   const aside = explain({ events }).episodes.filter((episode) => episode.kind === "stepped_aside");
   assert.deepEqual(aside.map((episode) => episode.sentence), [
-    "docker runners stepped aside once so running jobs had enough memory. Each time it was under a minute.",
-    "For 19 minutes, docker and light runners stepped aside 8 times so running jobs had enough memory. Each time, a runner waited about a minute.",
+    "docker runners paused once so running jobs had enough memory. Each time it was under a minute.",
+    "For 19 minutes, docker and light runners paused 8 times so running jobs had enough memory. Each time, a runner waited about a minute.",
   ]);
   assert.equal(aside[1]?.rows.length, 11);
 });
