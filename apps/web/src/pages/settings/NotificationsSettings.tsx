@@ -22,7 +22,7 @@ export function NotificationsSettings() {
   return (
     <SettingsPageContainer>
       <SettingsIntro>A notification from this computer when something new needs you, so CI can run in the background until then.</SettingsIntro>
-      <SettingsSection title="Notifications">
+      <SettingsSection title="Notifications" hideTitle>
         <SettingsRow
           title="Tell me when something needs me"
           description={supported ? "Once for each new item in Needs you, or once for several that arrive together. Failures in a job's own code aren't announced." : "This window can't show notifications."}
