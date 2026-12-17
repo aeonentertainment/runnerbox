@@ -5,7 +5,7 @@ import { pendingPairing } from "./pairingLink.ts";
 import { platformKind } from "./platform.ts";
 import { FlakyTestsPage } from "./pages/FlakyTestsPage.tsx";
 import { MemoryPage } from "./pages/MemoryPage.tsx";
-import { NotificationPage } from "./pages/NotificationPage.tsx";
+import { NeedsYouPage } from "./pages/NeedsYouPage.tsx";
 import { OverviewPage } from "./pages/OverviewPage.tsx";
 import { ReviewInsightsPage } from "./pages/ReviewInsightsPage.tsx";
 import { PullRequestsPage } from "./pages/PullRequestsPage.tsx";
@@ -28,17 +28,13 @@ import { NotificationsSettings } from "./pages/settings/NotificationsSettings.ts
 import { ReviewsSettings } from "./pages/settings/ReviewsSettings.tsx";
 import { SpeedPage } from "./pages/SpeedPage.tsx";
 
-// A load from a pairing link opens Environments, where the form waits filled in. Otherwise a window
-// opened narrow, beside an editor, starts on Runners. Only the app's first route counts, so a launch
-// on any other page stays there and home is one click away after that, at any width. The width is
-// where the sidebar collapses (SIDEBAR_MOBILE_QUERY in components/ui/sidebar.tsx).
+// A load from a pairing link opens Environments, where the form waits filled in. Only the app's
+// first route counts.
 let launched = false;
-function onLaunch({ location }: { location: { pathname: string } }) {
+function onLaunch() {
   const first = !launched;
   launched = true;
-  if (!first) return;
-  if (pendingPairing() !== null) throw redirect({ to: "/settings/connections", search: true });
-  if (location.pathname === "/" && window.matchMedia("(max-width: 767px)").matches) throw redirect({ to: "/runners", search: true });
+  if (first && pendingPairing() !== null) throw redirect({ to: "/settings/connections", search: true });
 }
 
 // The time range and repo live in the URL, so a view can be reloaded or linked as it is.
@@ -47,9 +43,10 @@ const rootRoute = createRootRoute({ validateSearch: parseSearch, component: AppS
 const settingsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/settings", component: SettingsPage });
 
 const routeTree = rootRoute.addChildren([
-  // Overview opens the app.
-  createRoute({ getParentRoute: () => rootRoute, path: "/", component: OverviewPage }),
-  createRoute({ getParentRoute: () => rootRoute, path: "/inbox/$itemId", component: NotificationPage }),
+  // What needs the owner opens the app.
+  createRoute({ getParentRoute: () => rootRoute, path: "/", component: NeedsYouPage }),
+  createRoute({ getParentRoute: () => rootRoute, path: "/inbox/$itemId", component: NeedsYouPage }),
+  createRoute({ getParentRoute: () => rootRoute, path: "/overview", component: OverviewPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/runs", component: RunsPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/runs/$jobId", component: RunPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/pulls", component: PullRequestsPage }),
@@ -79,7 +76,6 @@ const routeTree = rootRoute.addChildren([
     createRoute({ getParentRoute: () => settingsRoute, path: "/about", component: AboutSettings }),
   ]),
   // Earlier names, so saved links, and links in threads, still land somewhere.
-  // The bell's popover is the list now, so the page that stood in for it opens the Overview.
   createRoute({ getParentRoute: () => rootRoute, path: "/inbox", beforeLoad: () => { throw redirect({ to: "/", search: true }); } }),
   createRoute({ getParentRoute: () => rootRoute, path: "/now", beforeLoad: () => { throw redirect({ to: "/runners", search: true }); } }),
   createRoute({ getParentRoute: () => rootRoute, path: "/item/$itemId", beforeLoad: ({ params }) => { throw redirect({ to: "/inbox/$itemId", params, search: true }); } }),

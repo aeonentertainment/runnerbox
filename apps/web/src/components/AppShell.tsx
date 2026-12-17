@@ -12,6 +12,7 @@ import { AppSidebar } from "./AppSidebar.tsx";
 import { BottomBar } from "./BottomBar.tsx";
 import { ChatDock } from "./ChatDock.tsx";
 import { CommandPalette } from "./CommandPalette.tsx";
+import { Motion } from "./Motion.tsx";
 import { ConnectionNotice } from "./ConnectionNotice.tsx";
 import { chatDockOpenAtom } from "../state/chatDock.ts";
 import { commandPaletteOpenAtom } from "../state/commandPalette.ts";
@@ -48,33 +49,35 @@ export function AppShell() {
   // Pairing comes first: without an environment there's nothing to put in the sidebar.
   if (!environment && !path.startsWith("/settings")) return <FirstRunPage />;
   return (
-    <TooltipProvider>
-      <ToastProvider>
-        {/* Held to the window, so a long thread scrolls inside its column and the composer stays in view. */}
-        <PanelAnimationSuppressionProvider value={panelAnimationsSuppressed}>
-          <SidebarProvider
-            className="h-svh"
-            data-panel-animations={panelAnimationsActive && !panelAnimationsSuppressed ? "true" : "false"}
-            storageKey="runnerbox.sidebar.open"
-            style={{ "--sidebar-width": "14.5rem", "--panel-animation-duration": `${panelAnimationDurationMs}ms` } as CSSProperties}
-          >
-            <AppSidebar />
-            <SidebarInset>
-              <ConnectionNotice />
-              {/* The page keeps its own column, and the chat docks beside it. */}
-              <div className="flex min-h-0 flex-1">
-                <div className="flex min-w-0 flex-1 flex-col">
-                  <Outlet />
+    <Motion>
+      <TooltipProvider>
+        <ToastProvider>
+          {/* Held to the window, so a long thread scrolls inside its column and the composer stays in view. */}
+          <PanelAnimationSuppressionProvider value={panelAnimationsSuppressed}>
+            <SidebarProvider
+              className="h-svh"
+              data-panel-animations={panelAnimationsActive && !panelAnimationsSuppressed ? "true" : "false"}
+              storageKey="runnerbox.sidebar.open"
+              style={{ "--sidebar-width": "14.5rem", "--panel-animation-duration": `${panelAnimationDurationMs}ms` } as CSSProperties}
+            >
+              <AppSidebar />
+              <SidebarInset>
+                <ConnectionNotice />
+                {/* The page keeps its own column, and the chat docks beside it. */}
+                <div className="flex min-h-0 flex-1">
+                  <div className="flex min-w-0 flex-1 flex-col">
+                    <Outlet />
+                  </div>
+                  <ChatDock />
                 </div>
-                <ChatDock />
-              </div>
-              {/* A phone has no room for the sidebar, so it opens over the page from here. */}
-              <BottomBar className="md:hidden" />
-            </SidebarInset>
-          </SidebarProvider>
-        </PanelAnimationSuppressionProvider>
-        <CommandPalette open={commandOpen} onOpenChange={setCommandOpen} />
-      </ToastProvider>
-    </TooltipProvider>
+                {/* A phone has no room for the sidebar, so it opens over the page from here. */}
+                <BottomBar className="md:hidden" />
+              </SidebarInset>
+            </SidebarProvider>
+          </PanelAnimationSuppressionProvider>
+          <CommandPalette open={commandOpen} onOpenChange={setCommandOpen} />
+        </ToastProvider>
+      </TooltipProvider>
+    </Motion>
   );
 }

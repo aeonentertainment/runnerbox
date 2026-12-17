@@ -9,7 +9,6 @@ import type { RootSearch } from "../lib/search.ts";
 import { chatDockOpenAtom } from "../state/chatDock.ts";
 import { useChatDockAvailable } from "./ChatDock.tsx";
 import { EnvironmentMenu } from "./EnvironmentMenu.tsx";
-import { NotificationsRow } from "./NotificationsRow.tsx";
 import { PlaceRow } from "./PlaceRow.tsx";
 import { railFade } from "./railFade.ts";
 import { SidebarUpdateSlot } from "./SidebarUpdateSlot.tsx";
@@ -67,7 +66,7 @@ export function AppSidebar() {
               {label ? <h2 className={`px-(--sidebar-row-content-inset) pb-1 text-sidebar-muted-foreground/80 text-xs ${railFade}`}>{label}</h2> : null}
               <SidebarMenu className="gap-px">
                 {shown.map((page) => (
-                  <PlaceRow key={page.to} place={page} path={path} />
+                  <PlaceRow key={page.to} place={page} path={path} count={page.to === "/" ? waiting : 0} />
                 ))}
               </SidebarMenu>
             </SidebarGroup>
@@ -78,7 +77,6 @@ export function AppSidebar() {
         <SidebarMenu className="gap-px">
           {/* Left out where the dock would be empty: a page with no thread, on a server older than the chat. */}
           {chat ? <ChatRow /> : null}
-          <NotificationsRow count={waiting} />
           <SidebarMenuItem>
             <SidebarMenuButton isActive={path.startsWith("/settings")} tooltip="Settings" render={<Link to="/settings" search={(previous: RootSearch) => previous} />}>
               <Settings />
