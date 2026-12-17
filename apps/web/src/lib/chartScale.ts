@@ -17,21 +17,5 @@ export function durationUnit(maxMs: number) {
 }
 
 const date = (day: string) => new Date(`${day}T00:00:00Z`);
-const month = (day: string) => date(day).toLocaleDateString(undefined, { month: "short", timeZone: "UTC" }).toUpperCase();
-
-// Under each of a day chart's columns: the day of the month, every few days so at most eight show,
-// and the month under the first shown and wherever a new one starts. `days` are "2026-11-17" dates.
-export function dayTicks(days: ReadonlyArray<string>) {
-  const every = Math.ceil(days.length / 8);
-  // Counted from the newest, so today always has its label.
-  const shown = (index: number) => (days.length - 1 - index) % every === 0;
-  const first = days.findIndex((_, index) => shown(index));
-  return days.map((day, index) => {
-    if (!shown(index)) return null;
-    const earlier = days[index - every];
-    return { day: String(date(day).getUTCDate()), month: index === first || (earlier !== undefined && earlier.slice(0, 7) !== day.slice(0, 7)) ? month(day) : null };
-  });
-}
-
-// "Nov 17", for a hover title.
+// "Nov 17", under a column and in its tooltip.
 export const dayName = (day: string) => date(day).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });

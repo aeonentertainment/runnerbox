@@ -2,8 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
 import { FindingsTable } from "../components/insights/FindingsTable.tsx";
-import { ChartLegend } from "../components/overview/ChartLegend.tsx";
-import { DayAreas } from "../components/overview/DayAreas.tsx";
+import { DayBars } from "../components/overview/DayBars.tsx";
 import { OverviewSection } from "../components/overview/OverviewSection.tsx";
 import { RankedList } from "../components/overview/RankedList.tsx";
 import { Total } from "../components/overview/Total.tsx";
@@ -65,17 +64,14 @@ export function ReviewInsightsPage() {
             {insights.reviews === 0 ? (
               <p className="text-muted-foreground">No reviews finished {words.now.toLowerCase()}.</p>
             ) : (
-              <>
-                <ChartLegend keys={[{ label: "First review", mark: "line", className: "bg-foreground" }, { label: "Reviewed again", mark: "line", className: "bg-muted-foreground" }]} />
-                <DayAreas
-                  days={dayList}
-                  series={[
-                    { label: "First review", color: "var(--foreground)", values: insights.days.map((day) => day.first) },
-                    { label: "Reviewed again", color: "var(--muted-foreground)", values: insights.days.map((day) => day.again) },
-                  ]}
-                  label="Reviews each day, first reviews and reviews again"
-                />
-              </>
+              <DayBars
+                days={dayList}
+                series={[
+                  { key: "first", label: "First review", color: "var(--foreground)", values: insights.days.map((day) => day.first) },
+                  { key: "again", label: "Reviewed again", color: "color-mix(in srgb, var(--foreground) 30%, transparent)", values: insights.days.map((day) => day.again) },
+                ]}
+                label="Reviews each day, first reviews and reviews again"
+              />
             )}
             <RankedList heading="Repositories by reviews" rows={insights.repos.slice(0, 5).map((row) => ({ key: row.repo, label: row.repo, value: row.reviews.toLocaleString() }))} />
           </OverviewSection>
@@ -83,17 +79,14 @@ export function ReviewInsightsPage() {
             {insights.findings.length === 0 ? (
               <p className="text-muted-foreground">Reviews found nothing to fix {words.now.toLowerCase()}.</p>
             ) : (
-              <>
-                <ChartLegend keys={[{ label: "P1", mark: "line", className: "bg-warning" }, { label: "P2", mark: "line", className: "bg-muted-foreground" }]} />
-                <DayAreas
-                  days={dayList}
-                  series={[
-                    { label: "P1", color: "var(--warning)", values: insights.days.map((day) => day.p1) },
-                    { label: "P2", color: "var(--muted-foreground)", values: insights.days.map((day) => day.p2) },
-                  ]}
-                  label="Findings each day, P1 and P2"
-                />
-              </>
+              <DayBars
+                days={dayList}
+                series={[
+                  { key: "p1", label: "P1", color: "var(--destructive)", values: insights.days.map((day) => day.p1) },
+                  { key: "p2", label: "P2", color: "var(--warning)", values: insights.days.map((day) => day.p2) },
+                ]}
+                label="Findings each day, P1 and P2"
+              />
             )}
             <RankedList
               heading="Repositories by bugs caught"

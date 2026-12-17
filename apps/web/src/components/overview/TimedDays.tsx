@@ -8,7 +8,7 @@ export function TimedDays({ days, values, usual, name, label, empty }: { days: R
   return (
     <>
       <ChartLegend keys={[{ label: name, mark: "line", className: "bg-foreground" }, ...(usual !== null ? [{ label: `Usual, ${formatDuration(usual)}`, mark: "dash" as const, className: "border-muted-foreground" }] : [])]} />
-      <DayLine days={days} values={values} usual={usual} label={label} />
+      <DayLine name={name} days={days} values={values} usual={usual} label={label} />
     </>
   );
 }

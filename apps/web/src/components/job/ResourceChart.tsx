@@ -1,11 +1,9 @@
-import { useLayoutEffect, useRef, useState } from "react";
-import { curvePath, smoothCurve } from "../../lib/curve.ts";
+import { Area, AreaChart, CartesianGrid, ReferenceArea, ReferenceLine, XAxis, YAxis } from "recharts";
+import { useDrawOnce } from "../../hooks/useDrawOnce.ts";
 import { formatDuration } from "../../lib/format.ts";
-import { observeResize } from "../../lib/observeResize.ts";
+import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } from "../ui/chart.tsx";
 
-const VIEW_WIDTH = 960;
-const VIEW_HEIGHT = 260;
-const PLOT_TOP = 8;
+const CONFIG = { value: { color: "var(--foreground)" } } satisfies ChartConfig;
 
 export type ChartPoint = { readonly offsetMs: number; readonly value: number };
 
@@ -26,115 +24,21 @@ type Props = {
   readonly edges?: readonly [string, string];
 };
 
-// One series over one job, drawn the T3 Code way (see THIRD_PARTY_NOTICES.md): a monotone curve
-// over a faint fill, recessive grid, and on hover a crosshair at the nearest reading with a tooltip
-// that follows the pointer and stays inside the plot. One series, one colour.
+// One series over one job: its readings as a line over a faint fill, with the limit dashed and the
+// step that matters shaded.
 export function ResourceChart({ label, points, durationMs, max, ticks, limit, mark, format, describe, edges = ["0s", formatDuration(durationMs)] }: Props) {
-  const [hover, setHover] = useState<number | null>(null);
-  const plotRef = useRef<HTMLDivElement | null>(null);
-  const tooltipRef = useRef<HTMLDivElement | null>(null);
-  const pointer = useRef<{ x: number; y: number } | null>(null);
-  const x = (offsetMs: number) => (durationMs <= 0 ? 0 : (Math.min(offsetMs, durationMs) / durationMs) * VIEW_WIDTH);
-  const y = (value: number) => (max <= 0 ? VIEW_HEIGHT : VIEW_HEIGHT - (Math.min(value, max) / max) * (VIEW_HEIGHT - PLOT_TOP));
-  const line = curvePath(smoothCurve(points.map((point) => ({ x: x(point.offsetMs), y: y(point.value) }))));
-  const area = line === "" ? "" : `${line} L${x(points.at(-1)!.offsetMs)},${VIEW_HEIGHT} L${x(points[0]!.offsetMs)},${VIEW_HEIGHT} Z`;
-
-  // Flips to the pointer's other side, then clamps, so the tooltip never leaves the plot.
-  const place = () => {
-    const plot = plotRef.current;
-    const tooltip = tooltipRef.current;
-    const at = pointer.current;
-    if (!plot || !tooltip || !at) return;
-    const gap = 12;
-    const left = at.x + gap + tooltip.offsetWidth <= plot.clientWidth ? at.x + gap : at.x - gap - tooltip.offsetWidth;
-    const top = at.y + gap + tooltip.offsetHeight <= plot.clientHeight ? at.y + gap : at.y - gap - tooltip.offsetHeight;
-    plot.style.setProperty("--chart-tooltip-left", `${Math.min(Math.max(0, left), Math.max(0, plot.clientWidth - tooltip.offsetWidth))}px`);
-    plot.style.setProperty("--chart-tooltip-top", `${Math.min(Math.max(0, top), Math.max(0, plot.clientHeight - tooltip.offsetHeight))}px`);
-  };
-
-  // Positions the tooltip through CSS variables before paint, and again when either box resizes.
-  useLayoutEffect(() => {
-    if (hover === null) return;
-    place();
-    const plot = plotRef.current;
-    const tooltip = tooltipRef.current;
-    if (!plot || !tooltip) return;
-    return observeResize([plot, tooltip], place);
-  }, [hover, place]);
-
-  const move = (event: React.MouseEvent<HTMLDivElement>) => {
-    const plot = plotRef.current;
-    if (!plot || points.length === 0) return;
-    const bounds = plot.getBoundingClientRect();
-    if (bounds.width === 0) return;
-    const localX = Math.min(bounds.width, Math.max(0, event.clientX - bounds.left));
-    pointer.current = { x: localX, y: Math.min(bounds.height, Math.max(0, event.clientY - bounds.top)) };
-    const at = (localX / bounds.width) * durationMs;
-    const nearest = points.reduce((best, point, index) => (Math.abs(point.offsetMs - at) < Math.abs(points[best]!.offsetMs - at) ? index : best), 0);
-    place();
-    setHover(nearest);
-  };
-
-  const hovered = hover === null ? undefined : points[hover];
+  const draw = useDrawOnce();
   return (
-    <div className="flex flex-col gap-1">
-      <div className="flex gap-2">
-        <div className="relative h-36 w-10 shrink-0">
-          {ticks.map((tick) => (
-            <span key={tick} className="absolute right-0 -translate-y-1/2 text-3xs text-muted-foreground tabular-nums" style={{ top: `${(y(tick) / VIEW_HEIGHT) * 100}%` }}>
-              {tick === 0 ? "0" : format(tick)}
-            </span>
-          ))}
-        </div>
-        <div
-          ref={plotRef}
-          className="relative h-36 min-w-0 flex-1"
-          onMouseMove={move}
-          onMouseLeave={() => {
-            pointer.current = null;
-            setHover(null);
-          }}
-        >
-          <svg className="h-full w-full" viewBox={`0 0 ${VIEW_WIDTH} ${VIEW_HEIGHT}`} preserveAspectRatio="none" role="img" aria-label={label}>
-            {mark ? <rect x={x(mark.fromMs)} y={0} width={Math.max(0, x(mark.toMs) - x(mark.fromMs))} height={VIEW_HEIGHT} className="fill-foreground/5" /> : null}
-            {ticks.map((tick) => (
-              <line key={tick} x1={0} x2={VIEW_WIDTH} y1={y(tick)} y2={y(tick)} stroke="currentColor" strokeWidth={1} className="text-border" vectorEffect="non-scaling-stroke" />
-            ))}
-            <path d={area} fill="var(--color-info)" fillOpacity={0.12} />
-            <path d={line} fill="none" stroke="var(--color-info)" strokeWidth={2} vectorEffect="non-scaling-stroke" />
-            {limit ? (
-              <line x1={0} x2={VIEW_WIDTH} y1={y(limit.value)} y2={y(limit.value)} stroke="currentColor" strokeWidth={1} strokeDasharray="4 4" className="text-destructive" vectorEffect="non-scaling-stroke" />
-            ) : null}
-            {hovered ? (
-              <line x1={x(hovered.offsetMs)} x2={x(hovered.offsetMs)} y1={PLOT_TOP} y2={VIEW_HEIGHT} stroke="currentColor" strokeWidth={1} className="text-muted-foreground" vectorEffect="non-scaling-stroke" />
-            ) : null}
-          </svg>
-          {limit ? (
-            <span className="absolute right-0 -translate-y-full text-3xs text-muted-foreground" style={{ top: `${(y(limit.value) / VIEW_HEIGHT) * 100}%` }}>
-              {limit.label}
-            </span>
-          ) : null}
-          {hovered ? (
-            <div
-              ref={tooltipRef}
-              className="surface-glass pointer-events-none absolute z-10 min-w-28 max-w-full rounded-xl border border-border/50 px-2.5 py-2 text-xs shadow-lg"
-              style={{ left: "var(--chart-tooltip-left, 0px)", top: "var(--chart-tooltip-top, 0px)" }}
-            >
-              <div className="mb-1 text-muted-foreground">{describe(hovered.offsetMs)}</div>
-              <div className="text-foreground tabular-nums">{format(hovered.value)}</div>
-            </div>
-          ) : null}
-        </div>
-      </div>
-      <div className="relative h-4 pl-12 text-3xs text-muted-foreground">
-        <span className="absolute left-12">{edges[0]}</span>
-        {mark && x(mark.fromMs) > VIEW_WIDTH * 0.12 && x(mark.fromMs) < VIEW_WIDTH * 0.8 ? (
-          <span className="absolute" style={{ left: `calc(3rem + (100% - 3rem) * ${x(mark.fromMs) / VIEW_WIDTH})` }}>
-            {mark.label}
-          </span>
-        ) : null}
-        <span className="absolute right-0">{edges[1]}</span>
-      </div>
-    </div>
+    <ChartContainer config={CONFIG} className="aspect-auto h-44 w-full" role="img" aria-label={label}>
+      <AreaChart data={[...points]} margin={{ top: 14, right: 0, bottom: 0, left: 0 }}>
+        <CartesianGrid vertical={false} />
+        <XAxis dataKey="offsetMs" type="number" domain={[0, Math.max(durationMs, 1)]} ticks={[0, Math.max(durationMs, 1)]} interval={0} tickLine={false} axisLine={false} tickFormatter={(offsetMs: number) => edges[offsetMs === 0 ? 0 : 1]} />
+        <YAxis width={48} domain={[0, max]} ticks={[...ticks]} tickLine={false} axisLine={false} tickFormatter={(value: number) => (value === 0 ? "0" : format(value))} />
+        {mark ? <ReferenceArea x1={mark.fromMs} x2={Math.min(mark.toMs, durationMs)} fill="var(--foreground)" fillOpacity={0.06} label={{ value: mark.label, position: "insideTopLeft", fill: "var(--muted-foreground)", fontSize: 11 }} /> : null}
+        <ChartTooltip isAnimationActive={false} content={<ChartTooltipContent hideIndicator labelFormatter={(_, payload) => describe(Number(payload[0]?.payload.offsetMs))} formatter={(value) => format(Number(value))} />} />
+        <Area dataKey="value" type="linear" stroke="var(--color-value)" strokeWidth={1.75} fill="var(--color-value)" fillOpacity={0.08} {...draw} />
+        {limit ? <ReferenceLine y={limit.value} stroke="var(--destructive)" strokeDasharray="4 4" label={{ value: limit.label, position: "insideBottomRight", fill: "var(--muted-foreground)", fontSize: 11 }} /> : null}
+      </AreaChart>
+    </ChartContainer>
   );
 }

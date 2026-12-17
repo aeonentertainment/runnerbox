@@ -58,7 +58,7 @@ export function RunPage() {
       {bar}
       <ThreadColumn key={run.jobId} subject={{ _tag: "run", repo: run.repo, jobId: run.jobId }} title="This run" placeholder="Ask about this run">
         {(thread) => (
-          <Reading.Root>
+          <Reading.Root className="enter max-w-4xl lg:px-9">
             <Reading.Header>
               <Reading.Title>
                 {jobName(run)} <span className="text-muted-foreground">#{run.runId}{run.attempt > 1 ? `, attempt ${run.attempt}` : ""}</span>

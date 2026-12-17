@@ -68,7 +68,7 @@ export function FindingsTable({ findings }: { findings: ReadonlyArray<CaughtFind
             const [owner = "", name = ""] = finding.repo.split("/");
             return (
               <TableRow key={`${finding.repo}#${finding.number}:${finding.path}:${finding.title}:${finding.foundAt}`}>
-                <TableCell className={cn("font-medium", finding.priority === "P1" ? "text-warning" : "text-muted-foreground")}>{finding.priority}</TableCell>
+                <TableCell className={cn("font-medium", finding.priority === "P1" ? "text-destructive" : "text-warning")}>{finding.priority}</TableCell>
                 <TableCell className="max-w-0">
                   <div className="truncate">{finding.title}</div>
                   <div className="truncate font-mono text-muted-foreground text-xs">{finding.path}</div>

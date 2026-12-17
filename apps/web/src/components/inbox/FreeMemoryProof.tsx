@@ -1,13 +1,16 @@
 import type { InboxItem, MachineSample } from "@runnerbox/contracts";
 import { useAtomValue } from "@effect/atom-react";
+import { Area, AreaChart, ReferenceLine, XAxis, YAxis } from "recharts";
+import { useDrawOnce } from "../../hooks/useDrawOnce.ts";
 import { useActiveEnvironment } from "../../hooks/useEnvironment.ts";
 import { answerOf } from "../../lib/answer.ts";
 import { formatMiB } from "../../lib/format.ts";
 import { samplesAtom } from "../../state/speed.ts";
+import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } from "../ui/chart.tsx";
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
-const HEIGHT = 80;
+const CONFIG = { free: { label: "Free", color: "var(--foreground)" } } satisfies ChartConfig;
 // Room around the runs, and the least the chart spans, so a short failure still reads as a dip.
 const MARGIN = 5 * MINUTE;
 const LEAST = 30 * MINUTE;
@@ -19,6 +22,7 @@ const lowest = (samples: ReadonlyArray<MachineSample & { vm: NonNullable<Machine
 // reported the item (read under its EnvironmentScope). Samples are a minute apart, so it's asked
 // unthinned. Draws nothing when the machine kept no samples for that stretch.
 export function FreeMemoryProof({ item }: { item: InboxItem }) {
+  const draw = useDrawOnce();
   const runs = item.evidence.attempts.flatMap((attempt) => (attempt.startedAt ? [{ start: Date.parse(attempt.startedAt), end: Date.parse(attempt.startedAt) + (attempt.durationMs ?? 0), failed: failed(attempt.conclusion) }] : []));
   const end = Math.max(Date.parse(item.at), ...runs.map((run) => run.end)) + MARGIN;
   const start = Math.min(end - LEAST, ...runs.map((run) => run.start - MARGIN));
@@ -36,21 +40,23 @@ export function FreeMemoryProof({ item }: { item: InboxItem }) {
   const samples = install === undefined ? [] : (byInstall.get(install) ?? []);
   if (samples.length < 2) return null;
   const total = Math.max(...samples.map((sample) => sample.vm.totalMiB));
-  const x = (time: number) => ((time - start) / (end - start)) * 1000;
-  const y = (mib: number) => HEIGHT - (mib / total) * HEIGHT;
-  const line = samples.map((sample) => `${x(Date.parse(sample.time))},${y(sample.vm.availableMiB)}`).join(" ");
   const minutes = Math.round((end - start) / MINUTE);
   return (
     <figure className="flex flex-col gap-1">
       <figcaption className="text-muted-foreground text-xs">
         Free memory on {install}, {minutes} minutes around the runs
       </figcaption>
-      <svg viewBox={`0 0 1000 ${HEIGHT}`} preserveAspectRatio="none" className="block h-20 w-full max-w-md" role="img" aria-label={`Free memory fell to ${formatMiB(lowest(samples))} of ${formatMiB(total)}`}>
-        {runs.filter((run) => run.failed).map((run) => (
-          <line key={run.start} x1={x(run.start)} x2={x(run.start)} y1={0} y2={HEIGHT} stroke="var(--color-destructive)" strokeWidth="1" vectorEffect="non-scaling-stroke" opacity="0.6" />
-        ))}
-        <polyline points={line} fill="none" stroke="var(--color-foreground)" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
-      </svg>
+      <ChartContainer config={CONFIG} className="aspect-auto h-28 w-full" role="img" aria-label={`Free memory fell to ${formatMiB(lowest(samples))} of ${formatMiB(total)}`}>
+        <AreaChart data={samples.map((sample) => ({ at: Date.parse(sample.time), free: sample.vm.availableMiB }))} margin={{ top: 2, right: 0, bottom: 2, left: 0 }}>
+          <XAxis dataKey="at" type="number" domain={[start, end]} hide />
+          <YAxis domain={[0, total]} hide />
+          <ChartTooltip isAnimationActive={false} content={<ChartTooltipContent hideIndicator labelFormatter={(_, payload) => new Date(Number(payload[0]?.payload.at)).toLocaleTimeString()} formatter={(value) => `${formatMiB(Number(value))} free`} />} />
+          <Area dataKey="free" type="linear" stroke="var(--color-free)" strokeWidth={1.5} fill="var(--color-free)" fillOpacity={0.08} {...draw} />
+          {runs.filter((run) => run.failed).map((run) => (
+            <ReferenceLine key={run.start} x={run.start} stroke="var(--destructive)" />
+          ))}
+        </AreaChart>
+      </ChartContainer>
       <div className="text-muted-foreground text-xs">
         Lowest {formatMiB(lowest(samples))} of {formatMiB(total)}. <span className="text-destructive">Red</span> marks a run that failed.
       </div>
