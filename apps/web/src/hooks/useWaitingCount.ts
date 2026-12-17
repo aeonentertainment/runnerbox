@@ -4,8 +4,8 @@ import { needsYouEverywhere } from "../lib/needsYouEverywhere.ts";
 import { inboxesAtom } from "../state/inbox.ts";
 import { useRange } from "./useRange.ts";
 
-// How many notifications are waiting, across every connected machine, not only the one picked in
-// the switcher. The rail and the phone's bottom bar both badge it.
+// How many things need the owner, across every connected machine, not only the one picked in
+// the switcher. The sidebar and the phone's bottom bar both badge it.
 export function useWaitingCount() {
   const { days } = useRange();
   const inboxes = useAtomValue(inboxesAtom(days));

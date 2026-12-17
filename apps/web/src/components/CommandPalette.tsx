@@ -13,7 +13,7 @@ import { Command, CommandCollection, CommandDialog, CommandDialogPopup, CommandG
 
 type Entry = { id: string; label: string; detail: string; icon: typeof LayoutDashboard; go: () => void };
 
-// T3 Code's command palette: jump to a page, a notification or a recent run by typing part of it.
+// T3 Code's command palette: jump to a page, something that needs you or a recent run by typing part of it.
 export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const navigate = useNavigate();
   const inbox = useInbox().data;
@@ -21,18 +21,18 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
   const { repo } = useRepo();
   const runs = useRuns(repo, days);
   const keep = (previous: RootSearch) => previous;
-  const page = (id: string, label: string, to: "/" | "/runs" | "/flaky" | "/pulls" | "/insights" | "/memory" | "/speed" | "/runners" | "/settings", icon: typeof LayoutDashboard): Entry => ({ id, label, detail: "", icon, go: () => void navigate({ to, search: keep }) });
+  const page = (id: string, label: string, to: "/" | "/overview" | "/runs" | "/flaky" | "/pulls" | "/insights" | "/memory" | "/speed" | "/runners" | "/settings", icon: typeof LayoutDashboard): Entry => ({ id, label, detail: "", icon, go: () => void navigate({ to, search: keep }) });
   const groups = [
     {
       value: "Pages",
-      items: [page("overview", "Overview", "/", LayoutDashboard), page("runs", "Runs", "/runs", ListTree), page("flaky", "Flaky tests", "/flaky", FlaskConical), page("pulls", "Pull requests", "/pulls", GitPullRequest), page("insights", "Review results", "/insights", ChartColumn), page("memory", "Review rules", "/memory", BookMarked), page("speed", "Speed and cost", "/speed", Gauge), page("runners", "Runners", "/runners", Server), page("settings", "Settings", "/settings", Settings)],
+      items: [page("needs-you", "Needs you", "/", CircleDot), page("overview", "Overview", "/overview", LayoutDashboard), page("runs", "Runs", "/runs", ListTree), page("flaky", "Flaky tests", "/flaky", FlaskConical), page("pulls", "Pull requests", "/pulls", GitPullRequest), page("insights", "Review results", "/insights", ChartColumn), page("memory", "Review rules", "/memory", BookMarked), page("speed", "Speed and cost", "/speed", Gauge), page("runners", "Runners", "/runners", Server), page("settings", "Settings", "/settings", Settings)],
     },
     {
       value: "Theme",
       items: THEMES.map(([theme, label]): Entry => ({ id: `theme:${theme}`, label: `Theme: ${label}`, detail: "", icon: Moon, go: () => setTheme(theme) })),
     },
     {
-      value: "Notifications",
+      value: "Needs you",
       items: (inbox ? inboxItems(inbox) : []).map((item): Entry => ({
         id: item.id,
         label: item.title,

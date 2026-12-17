@@ -1,8 +1,10 @@
 import { Link } from "@tanstack/react-router";
+import { AnimatePresence } from "motion/react";
 import { useNow } from "../../hooks/useNow.ts";
+import { formatAge } from "../../lib/format.ts";
 import type { InboxMachine } from "../../state/inbox.ts";
 import type { InboxRows, ItemRow, ReviewRow } from "../../lib/inboxRows.ts";
-import { itemMeta, lowerFirst, reviewMeta, STATUS_WORDS } from "../../lib/inboxWords.ts";
+import { itemMeta, itemStatusWords, lowerFirst, reviewMeta, reviewStatus } from "../../lib/inboxWords.ts";
 import type { RootSearch } from "../../lib/search.ts";
 import { snoozeWakeLabel } from "../../lib/snoozePresets.ts";
 import { InboxDraftLine } from "./InboxDraftLine.tsx";
@@ -11,17 +13,18 @@ import { InboxShelf } from "./InboxShelf.tsx";
 
 const keep = (previous: RootSearch) => previous;
 
-// The notifications list: what needs the owner, most costly first, then their reviews that found
+// The Needs you list: what needs the owner, most costly first, then their reviews that found
 // something, then the working, snoozed and settled shelves, and what was handled without them.
 export function InboxList({ rows, machines, selectedId }: { rows: InboxRows; machines: ReadonlyArray<InboxMachine>; selectedId: string | undefined }) {
   const now = useNow(60_000);
   const labelOf = (environmentId: string) => machines.find((machine) => machine.environmentId === environmentId)?.label ?? "";
-  const item = (row: ItemRow, status = STATUS_WORDS[row.status]) => (
+  const item = (row: ItemRow, status = itemStatusWords(row)) => (
     <InboxRow
       key={row.id}
       status={status}
       title={row.item.title}
       meta={itemMeta(row, labelOf(row.newestOn))}
+      age={formatAge(row.item.at)}
       active={row.id === selectedId}
       dim={row.status === "looking"}
       render={<Link to="/inbox/$itemId" params={{ itemId: row.id }} search={keep} />}
@@ -34,26 +37,30 @@ export function InboxList({ rows, machines, selectedId }: { rows: InboxRows; mac
     return (
       <InboxRow
         key={row.id}
-        status={STATUS_WORDS[row.status]}
+        status={reviewStatus(row)}
         title={`#${row.pull.number} ${row.pull.title}`}
         meta={reviewMeta(row)}
+        age={formatAge(row.pull.review.startedAt)}
         active={false}
         dim={row.status === "reviewing"}
-        render={<Link to="/reviews/$owner/$name/$number" params={{ owner, name, number: String(row.pull.number) }} search={keep} />}
+        render={<Link to="/pulls/$owner/$name/$number" params={{ owner, name, number: String(row.pull.number) }} search={keep} />}
       />
     );
   };
   const snoozed = (row: ItemRow) => {
     const until = row.item.state?.snoozedUntil;
-    return item(row, { ...STATUS_WORDS.snoozed, label: until ? `Snoozed · ${snoozeWakeLabel(until, { now: new Date(now).toISOString() })}` : "Snoozed" });
+    const words = itemStatusWords(row);
+    return item(row, until ? { ...words, label: `Snoozed · ${snoozeWakeLabel(until, { now: new Date(now).toISOString() })}` } : words);
   };
   const waiting = rows.needsYou.length + rows.reviews.length;
   return (
-    <nav aria-label="Notifications" className="flex flex-col gap-3 px-2 py-3">
+    <nav aria-label="Needs you" className="flex flex-col gap-3 px-2 pb-4">
       {waiting > 0 ? (
         <ul className="flex flex-col gap-0.5">
-          {rows.needsYou.map((row) => item(row))}
-          {rows.reviews.map(review)}
+          <AnimatePresence initial={false}>
+            {rows.needsYou.map((row) => item(row))}
+            {rows.reviews.map(review)}
+          </AnimatePresence>
         </ul>
       ) : (
         <p className="px-2.5 py-2 text-muted-foreground">Nothing is wrong.</p>

@@ -1,7 +1,6 @@
 import { useNavigate } from "@tanstack/react-router";
 import { LiveJobDialog } from "../components/job/LiveJobDialog.tsx";
 import { JobsEachDay } from "../components/overview/JobsEachDay.tsx";
-import { OverviewInbox } from "../components/overview/OverviewInbox.tsx";
 import { OverviewTotals } from "../components/overview/OverviewTotals.tsx";
 import { PullsNow } from "../components/overview/PullsNow.tsx";
 import { RANGE_WORDS } from "../components/rangeWords.ts";
@@ -20,13 +19,13 @@ import { useRange } from "../hooks/useRange.ts";
 import { addMachines, addTotals, comparedPeriods, rangeDays } from "../lib/addTotals.ts";
 import type { RootSearch } from "../lib/search.ts";
 
-// The page the app opens on, across every connected machine: what needs the owner first, then the
-// range's totals, then what's happening now and day by day. A machine that's offline, or too old to
+// The range at a glance, across every connected machine: its totals, then what's happening now and
+// day by day. A machine that's offline, or too old to
 // report daily totals, is named at the top and never blanks the page.
 export function OverviewPage() {
   const navigate = useNavigate();
   const { range, days: length } = useRange();
-  const { runners, picked, machines, shownRunners, repo, repos, pulls, pullsLoaded, inbox } = useOverview();
+  const { runners, picked, machines, shownRunners, repo, repos, pulls, pullsLoaded } = useOverview();
   const words = RANGE_WORDS[range];
   const all = addMachines(machines.map((machine) => machine.days));
   const current = rangeDays(all, length);
@@ -50,7 +49,6 @@ export function OverviewPage() {
           </div>
         ) : null}
         <ReviewOffLine />
-        <OverviewInbox rows={inbox.rows} machines={inbox.machines} />
         <OverviewTotals current={addTotals(current)} compared={comparedPeriods(all, length)} before={words.before} />
         <div className="grid gap-x-12 gap-y-11 @3xl:grid-cols-2">
           <RunnersNow runners={shownRunners} machines={machines} />
