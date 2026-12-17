@@ -1,7 +1,6 @@
 import type { InboxItem } from "@runnerbox/contracts";
 import { formatAge, formatDuration, formatMiB, formatMiBOf } from "../lib/format.ts";
 import { Heading } from "./Heading.tsx";
-import { Sparkline } from "./Sparkline.tsx";
 
 const conclusionMark = (conclusion: string | null) =>
   conclusion === "success" ? <span className="text-success">✓</span> : conclusion === "failure" || conclusion === "timed_out" ? <span className="text-destructive">✕</span> : <span className="text-muted-foreground">○</span>;
@@ -9,7 +8,7 @@ const conclusionMark = (conclusion: string | null) =>
 // Everything an item was decided from, so it can be checked rather than trusted. It sits collapsed
 // under the item's three sections.
 export function ItemEvidence({ item }: { item: InboxItem }) {
-  const { steps, attempts, machine, launcher, durations, breakdown } = item.evidence;
+  const { steps, attempts, machine, launcher, breakdown } = item.evidence;
   return (
     <div className="flex flex-col text-[13px]" data-slot="evidence">
       {breakdown.length > 0 ? (
@@ -69,12 +68,6 @@ export function ItemEvidence({ item }: { item: InboxItem }) {
               <tr><td className="pr-4 text-muted-foreground">Host lowest available</td><td>{formatMiB(machine.hostLowMiB)}</td></tr>
             </tbody>
           </table>
-        </>
-      ) : null}
-      {durations.length > 0 ? (
-        <>
-          <Heading>Duration, oldest to newest</Heading>
-          <Sparkline values={durations.map((point) => point.ms)} />
         </>
       ) : null}
       {launcher.length > 0 ? (

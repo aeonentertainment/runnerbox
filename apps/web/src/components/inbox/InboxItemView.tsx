@@ -14,6 +14,7 @@ import { ThreadColumn } from "../ThreadColumn.tsx";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible.tsx";
 import { FreeMemoryProof } from "./FreeMemoryProof.tsx";
 import { InboxActions } from "./InboxActions.tsx";
+import { RunHistory } from "./RunHistory.tsx";
 
 // The item's thread lives on one machine: the switcher's, when it reports the item, so a thread
 // already started there carries on; otherwise the machine that saw it last.
@@ -62,6 +63,7 @@ export function InboxItemView({ row, machines, writes, onAway }: { row: ItemRow;
                 <Reading.Title className="font-semibold text-[26px] leading-tight tracking-[-0.012em] max-sm:text-[22px]">{item.title}</Reading.Title>
                 <Reading.Meta className={item.cost?.level === "blocking" ? "text-destructive" : undefined}>{[item.cost?.text, where].filter(Boolean).join(" · ")}</Reading.Meta>
               </Reading.Header>
+              <RunHistory item={item} />
               <p className="max-w-[68ch] text-[15px] leading-relaxed">
                 {item.happened} {item.why}
               </p>
