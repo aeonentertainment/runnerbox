@@ -43,7 +43,7 @@ export function FirstRunPage() {
       </WorkspacePageHeader>
       <Reading.Root className="gap-6 pt-2">
         <Reading.Header>
-          <Reading.Title className="text-lg">Set up your first machine</Reading.Title>
+          <Reading.Title className="font-semibold text-2xl tracking-tight">Set up your first machine</Reading.Title>
           <Reading.Meta>A Linux machine with KVM, or a Mac with Apple silicon. No account needed.</Reading.Meta>
         </Reading.Header>
         {PAGE.setup === "note" ? (

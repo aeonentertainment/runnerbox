@@ -110,7 +110,7 @@ export function RunsPage() {
               <th className={`${th} ${WIDE}`}>Runner</th>
               <th className={`${th} ${WIDE}`}>Commit</th>
               <th className={`${th} ${WIDE}`}>Run</th>
-              <th className={th}>Started</th>
+              <th className={`${th} max-sm:hidden`}>Started</th>
               <th className={`${th} ${WIDE} text-right`}>Waited</th>
               <th className={`${th} text-right`}>Took</th>
               <th className={`${th} pr-0`}>Cause</th>
@@ -126,13 +126,13 @@ export function RunsPage() {
                     {jobName(run)}
                   </Link>
                 </td>
-                <td className="py-1 pr-4 whitespace-nowrap text-muted-foreground">{run.branch}</td>
+                <td className="max-w-64 truncate py-1 pr-4 text-muted-foreground max-sm:max-w-20">{run.branch}</td>
                 <td className={`${WIDE} py-1 pr-4 whitespace-nowrap`}>{run.runnerType}</td>
                 <td className={`${WIDE} py-1 pr-4 font-mono text-[12px] text-muted-foreground`}>{run.headSha?.slice(0, 7) ?? "-"}</td>
                 <td className={`${WIDE} py-1 pr-4 font-mono text-[12px] whitespace-nowrap text-muted-foreground`}>#{run.runId}{run.attempt > 1 ? ` attempt ${run.attempt}` : ""}</td>
-                <td className="py-1 pr-4 whitespace-nowrap text-muted-foreground">{formatAge(run.createdAt)} ago</td>
-                <td className={`${WIDE} py-1 pr-4 text-right text-muted-foreground tabular-nums`}>{formatDuration(run.queueMs)}</td>
-                <td className="py-1 pr-4 text-right tabular-nums">{run.runner === null ? "-" : formatDuration(run.durationMs)}</td>
+                <td className="py-1 pr-4 whitespace-nowrap text-muted-foreground max-sm:hidden">{formatAge(run.createdAt)} ago</td>
+                <td className={`${WIDE} py-1 pr-4 text-right whitespace-nowrap text-muted-foreground tabular-nums`}>{formatDuration(run.queueMs)}</td>
+                <td className="py-1 pr-4 text-right whitespace-nowrap tabular-nums">{run.runner === null ? "-" : formatDuration(run.durationMs)}</td>
                 <td className="py-1 whitespace-nowrap">{run.verdict ? <span className={VERDICT_COLOR[run.verdict]}>{VERDICT_WORDS[run.verdict]}</span> : run.starved ? <span className="text-muted-foreground">no runner came</span> : null}</td>
               </tr>
             ))}
