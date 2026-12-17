@@ -2,7 +2,7 @@ import { CpuUser, MachineSetupStatus } from "./setup.ts";
 import { FlakyTests } from "./flakyTests.ts";
 import { AlertRule, AlertsError, AlertsView } from "./alerts.ts";
 import { RerunError } from "./jobRerun.ts";
-import { JobLog, JobLogError } from "./jobLog.ts";
+import { JobFailure, JobLog, JobLogError } from "./jobLog.ts";
 import * as Schema from "effect/Schema";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
@@ -84,6 +84,7 @@ export const RPC_METHODS = {
   historyWeeklySummary: "history.weeklySummary",
   historyJobResources: "history.jobResources",
   historyJobLog: "history.jobLog",
+  historyJobFailure: "history.jobFailure",
   historyFlakyTests: "history.flakyTests",
   historyRerunJob: "history.rerunJob",
   historyKindUsage: "history.kindUsage",
@@ -207,6 +208,7 @@ export const RunnerboxRpcGroup = RpcGroup.make(
   Rpc.make(RPC_METHODS.historyRerunJob, { payload: { repo: RepoName, jobId: Schema.Int.check(Schema.isGreaterThan(0)) }, success: Schema.Struct({}), error: Schema.Union([AuthorizationError, RerunError]) }),
   // Tests that failed and then passed when retried, read from the failed attempts' logs on GitHub.
   Rpc.make(RPC_METHODS.historyFlakyTests, { payload: { days: Days }, success: FlakyTests, error: ReadError }),
+  Rpc.make(RPC_METHODS.historyJobFailure, { payload: { repo: RepoName, jobId: Schema.Int.check(Schema.isGreaterThan(0)) }, success: Schema.NullOr(JobFailure), error: Schema.Union([AuthorizationError, JobLogError]) }),
   Rpc.make(RPC_METHODS.historyJobLog, { payload: { repo: RepoName, jobId: Schema.Int.check(Schema.isGreaterThan(0)) }, success: JobLog, error: Schema.Union([AuthorizationError, JobLogError]) }),
   Rpc.make(RPC_METHODS.historyJobResources, {
     payload: { repo: RepoName, jobId: Schema.Int },
@@ -453,6 +455,8 @@ export const RPC_SCOPES = {
   // It reads the job's container readings and its runner's events alongside the job.
   [RPC_METHODS.historyJobResources]: ["history:read", "runners:read"],
   [RPC_METHODS.historyJobLog]: HISTORY,
+  // Two values out of the log the line above already reads whole.
+  [RPC_METHODS.historyJobFailure]: HISTORY,
   [RPC_METHODS.historyFlakyTests]: HISTORY,
   // Starts work on the owner's runners and Actions minutes, under their GitHub name.
   [RPC_METHODS.historyRerunJob]: ACCESS,

@@ -56,6 +56,8 @@ export type Capabilities = {
   readonly reviewInsights: boolean;
   // `history.jobLog`: a job's log, read from GitHub on request.
   readonly jobLog: boolean;
+  // `history.jobFailure`: what a failing test in a job's log expected and got.
+  readonly jobFailure: boolean;
   // `reviews.diff`: the diff a review read, for a session that may ask about the code.
   readonly reviewDiff: boolean;
   // `reviews.memory`: each repository's rules for its reviewer.
@@ -70,7 +72,7 @@ export type Capabilities = {
   readonly machineSetup: boolean;
 };
 
-export const NO_CAPABILITIES: Capabilities = { threads: false, models: false, attachments: false, references: false, queue: false, deleteThread: false, providers: false, jobResources: false, waitingJobs: false, serverUpdate: false, speed: false, checkRelease: false, restartRunners: false, reviews: false, reviewRuns: false, github: false, moveCi: false, moveCiSwitch: false, whereRan: false, moveCiPush: false, reviewsPush: false, githubPush: false, chat: false, reviewBot: false, reviewPosting: false, reviewRules: false, reviewInsights: false, jobLog: false, reviewDiff: false, reviewMemory: false, rerun: false, alerts: false, flakyTests: false, machineSetup: false };
+export const NO_CAPABILITIES: Capabilities = { threads: false, models: false, attachments: false, references: false, queue: false, deleteThread: false, providers: false, jobResources: false, waitingJobs: false, serverUpdate: false, speed: false, checkRelease: false, restartRunners: false, reviews: false, reviewRuns: false, github: false, moveCi: false, moveCiSwitch: false, whereRan: false, moveCiPush: false, reviewsPush: false, githubPush: false, chat: false, reviewBot: false, reviewPosting: false, reviewRules: false, reviewInsights: false, jobLog: false, jobFailure: false, reviewDiff: false, reviewMemory: false, rerun: false, alerts: false, flakyTests: false, machineSetup: false };
 
 // A control is offered when the server answers its method and the session may call it, so a
 // read-only session sees none it would only be refused. `scopes` left out asks what the server
@@ -112,6 +114,7 @@ export function capabilitiesOf(methods: ReadonlyArray<string> | null, scopes: Re
     reviewInsights: has(RPC_METHODS.reviewsInsights),
     jobLog: has(RPC_METHODS.historyJobLog),
     flakyTests: has(RPC_METHODS.historyFlakyTests),
+    jobFailure: has(RPC_METHODS.historyJobFailure),
     reviewDiff: has(RPC_METHODS.reviewsDiff),
     reviewMemory: has(RPC_METHODS.reviewsMemory),
     rerun: has(RPC_METHODS.historyRerunJob),

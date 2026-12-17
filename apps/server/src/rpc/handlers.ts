@@ -111,6 +111,7 @@ export const layer = (session: Session, answered: ReadonlyArray<string> = Object
         "history.dailyTotals": ({ days, repo }) =>
           dailyTotals.days(days, repo).pipe(Effect.mapError((error) => new StateReadError({ what: error._tag === "ReviewError" ? "reviews" : error.what }))),
         "history.jobLog": ({ repo, jobId }) => jobLogs.read(repo, jobId),
+        "history.jobFailure": ({ repo, jobId }) => jobLogs.failure(repo, jobId),
         "history.flakyTests": ({ days }) => flakyTests.list(days).pipe(toWire),
         "history.rerunJob": ({ repo, jobId }) => reruns.rerun(repo, jobId).pipe(Effect.as({})),
         "history.jobResources": (input) =>
