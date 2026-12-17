@@ -70,7 +70,11 @@ export function AllNumbers({ repo, days }: { readonly repo: string; readonly day
         <tbody>
           {jobs.map((row) => (
             <tr key={`${row.workflow}${row.job}${row.runnerType}`} onClick={() => setPicked(row)} className={row === selected ? "bg-accent" : "hover:bg-surface"}>
-              <td className="py-0.5 pr-3 whitespace-nowrap">{jobName(row)}</td>
+              <td className="py-0.5 pr-3 whitespace-nowrap">
+                <button type="button" aria-pressed={row === selected} className="rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                  {jobName(row)}
+                </button>
+              </td>
               <td className="py-0.5 pr-3 whitespace-nowrap">{row.runnerType}</td>
               <td className={num}>{row.ran}</td>
               <td className={`${num} ${row.failed > 0 ? "text-destructive" : "text-muted-foreground"}`}>{row.failed}</td>
