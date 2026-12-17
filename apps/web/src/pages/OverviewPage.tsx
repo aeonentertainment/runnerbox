@@ -36,11 +36,11 @@ export function OverviewPage() {
   const offline = machines.filter((machine) => !machine.online).map((machine) => machine.label);
   const old = machines.filter((machine) => machine.online && machine.noTotals).map((machine) => machine.label);
   const bar = (
-      <PageBar title="Overview">
-        {runners.length > 1 ? <MachineFilter machines={runners} picked={picked?.key ?? null} onPick={(machine) => void navigate({ to: ".", search: (previous: RootSearch) => ({ ...previous, machine: machine?.key }) })} /> : null}
-        {repos.length > 1 || repo ? <RepoFilter repos={repos} picked={repo} onPick={(picked) => void navigate({ to: ".", search: (previous: RootSearch) => ({ ...previous, repo: picked ?? undefined }) })} /> : null}
-        <RangeMenu />
-      </PageBar>
+    <PageBar title="Overview">
+      {runners.length > 1 ? <MachineFilter machines={runners} picked={picked?.key ?? null} onPick={(machine) => void navigate({ to: ".", search: (previous: RootSearch) => ({ ...previous, machine: machine?.key }) })} /> : null}
+      {repos.length > 1 || repo ? <RepoFilter repos={repos} picked={repo} onPick={(picked) => void navigate({ to: ".", search: (previous: RootSearch) => ({ ...previous, repo: picked ?? undefined }) })} /> : null}
+      <RangeMenu />
+    </PageBar>
   );
   if (!machines.some((machine) => machine.days || machine.noTotals)) {
     return (
@@ -66,12 +66,14 @@ export function OverviewPage() {
         {totals ? <OverviewTotals current={addTotals(current)} compared={comparedPeriods(all, length)} before={words.before} /> : null}
         <RunnersNow runners={shownRunners} machines={machines} />
         <PullsNow pulls={pulls} loaded={pullsLoaded} />
-        {totals ? <div className="grid gap-x-12 gap-y-11 @3xl:grid-cols-2">
-          <JobsEachDay days={current} byMachine={byMachine} range={words.now} />
-          <ReviewsEachDay days={current} pulls={pulls} range={words.now} />
-          <WaitEachDay days={current} usual={usual.typicalWaitMs} byMachine={byMachine} range={words.now} />
-          <ReviewTime days={current} usual={usual.typicalReviewMs} range={words.now} />
-        </div> : null}
+        {totals ? (
+          <div className="grid gap-x-12 gap-y-11 @3xl:grid-cols-2">
+            <JobsEachDay days={current} byMachine={byMachine} range={words.now} />
+            <ReviewsEachDay days={current} pulls={pulls} range={words.now} />
+            <WaitEachDay days={current} usual={usual.typicalWaitMs} byMachine={byMachine} range={words.now} />
+            <ReviewTime days={current} usual={usual.typicalReviewMs} range={words.now} />
+          </div>
+        ) : null}
       </PageBody>
       <LiveJobDialog />
     </>
