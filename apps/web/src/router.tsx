@@ -1,5 +1,6 @@
 import { createBrowserHistory, createHashHistory, createRootRoute, createRoute, createRouter, redirect } from "@tanstack/react-router";
 import { AppShell } from "./components/AppShell.tsx";
+import { WaitingForServer } from "./components/WaitingForServer.tsx";
 import { parseSearch } from "./lib/search.ts";
 import { pendingPairing } from "./pairingLink.ts";
 import { platformKind } from "./platform.ts";
@@ -44,35 +45,50 @@ const rootRoute = createRootRoute({ validateSearch: parseSearch, component: AppS
 const settingsLayout = createRoute({ getParentRoute: () => rootRoute, id: "settings-layout", component: SettingsPage });
 const settingsRoute = createRoute({ getParentRoute: () => settingsLayout, path: "/settings" });
 
+// Pages with nothing to show until a server answers. The rest say so in their own words, or are
+// about this app.
+const everyMachine = createRoute({ getParentRoute: () => rootRoute, id: "every-machine", component: () => <WaitingForServer everyMachine /> });
+const oneMachine = createRoute({ getParentRoute: () => rootRoute, id: "one-machine", component: WaitingForServer });
+const machineSettingsLayout = createRoute({ getParentRoute: () => settingsLayout, id: "machine-settings-layout", component: WaitingForServer });
+const machineSettings = createRoute({ getParentRoute: () => settingsRoute, id: "machine-settings", component: WaitingForServer });
+
 const routeTree = rootRoute.addChildren([
   // What needs the owner opens the app.
-  createRoute({ getParentRoute: () => rootRoute, path: "/", component: NeedsYouPage }),
-  createRoute({ getParentRoute: () => rootRoute, path: "/inbox/$itemId", component: NeedsYouPage }),
-  createRoute({ getParentRoute: () => rootRoute, path: "/overview", component: OverviewPage }),
-  createRoute({ getParentRoute: () => rootRoute, path: "/runs", component: RunsPage }),
-  createRoute({ getParentRoute: () => rootRoute, path: "/runs/$jobId", component: RunPage }),
-  createRoute({ getParentRoute: () => rootRoute, path: "/pulls", component: PullRequestsPage }),
-  createRoute({ getParentRoute: () => rootRoute, path: "/pulls/$owner/$name/$number", component: PullRequestsPage }),
-  createRoute({ getParentRoute: () => rootRoute, path: "/insights", component: ReviewInsightsPage }),
-  createRoute({ getParentRoute: () => rootRoute, path: "/speed", component: SpeedPage }),
-  createRoute({ getParentRoute: () => rootRoute, path: "/flaky", component: FlakyTestsPage }),
+  everyMachine.addChildren([
+    createRoute({ getParentRoute: () => everyMachine, path: "/", component: NeedsYouPage }),
+    createRoute({ getParentRoute: () => everyMachine, path: "/inbox/$itemId", component: NeedsYouPage }),
+    createRoute({ getParentRoute: () => everyMachine, path: "/overview", component: OverviewPage }),
+    createRoute({ getParentRoute: () => everyMachine, path: "/pulls", component: PullRequestsPage }),
+    createRoute({ getParentRoute: () => everyMachine, path: "/pulls/$owner/$name/$number", component: PullRequestsPage }),
+  ]),
+  oneMachine.addChildren([
+    createRoute({ getParentRoute: () => oneMachine, path: "/runs", component: RunsPage }),
+    createRoute({ getParentRoute: () => oneMachine, path: "/runs/$jobId", component: RunPage }),
+    createRoute({ getParentRoute: () => oneMachine, path: "/insights", component: ReviewInsightsPage }),
+    createRoute({ getParentRoute: () => oneMachine, path: "/speed", component: SpeedPage }),
+    createRoute({ getParentRoute: () => oneMachine, path: "/flaky", component: FlakyTestsPage }),
+    createRoute({ getParentRoute: () => oneMachine, path: "/runners/setup", component: RunnerSetupPage }),
+  ]),
   createRoute({ getParentRoute: () => rootRoute, path: "/runners", component: RunnersPage }),
-  createRoute({ getParentRoute: () => rootRoute, path: "/runners/setup", component: RunnerSetupPage }),
   settingsLayout.addChildren([
-    createRoute({ getParentRoute: () => settingsLayout, path: "/repos", component: RepositoriesPage }),
-    createRoute({ getParentRoute: () => settingsLayout, path: "/repos/$owner/$name", component: RepositoriesPage }),
-    createRoute({ getParentRoute: () => settingsLayout, path: "/memory", component: MemoryPage }),
+    machineSettingsLayout.addChildren([
+      createRoute({ getParentRoute: () => machineSettingsLayout, path: "/repos", component: RepositoriesPage }),
+      createRoute({ getParentRoute: () => machineSettingsLayout, path: "/repos/$owner/$name", component: RepositoriesPage }),
+      createRoute({ getParentRoute: () => machineSettingsLayout, path: "/memory", component: MemoryPage }),
+    ]),
     settingsRoute.addChildren([
-      createRoute({ getParentRoute: () => settingsRoute, path: "/providers", component: ProvidersSettings }),
+      machineSettings.addChildren([
+        createRoute({ getParentRoute: () => machineSettings, path: "/providers", component: ProvidersSettings }),
+        createRoute({ getParentRoute: () => machineSettings, path: "/github", component: GitHubSettings }),
+        createRoute({ getParentRoute: () => machineSettings, path: "/access", component: AccessSettings }),
+        createRoute({ getParentRoute: () => machineSettings, path: "/changes", component: ChangesSettings }),
+        createRoute({ getParentRoute: () => machineSettings, path: "/monitors", component: MonitorsSettings }),
+        createRoute({ getParentRoute: () => machineSettings, path: "/alerts", component: AlertsSettings }),
+        createRoute({ getParentRoute: () => machineSettings, path: "/reviews", component: ReviewsSettings }),
+      ]),
       // Its name before providers, so saved links still land on it.
       createRoute({ getParentRoute: () => settingsRoute, path: "/accounts", beforeLoad: () => { throw redirect({ to: "/settings/providers", search: true }); } }),
       createRoute({ getParentRoute: () => settingsRoute, path: "/connections", component: ConnectionsSettings }),
-      createRoute({ getParentRoute: () => settingsRoute, path: "/github", component: GitHubSettings }),
-      createRoute({ getParentRoute: () => settingsRoute, path: "/access", component: AccessSettings }),
-      createRoute({ getParentRoute: () => settingsRoute, path: "/changes", component: ChangesSettings }),
-      createRoute({ getParentRoute: () => settingsRoute, path: "/monitors", component: MonitorsSettings }),
-      createRoute({ getParentRoute: () => settingsRoute, path: "/alerts", component: AlertsSettings }),
-      createRoute({ getParentRoute: () => settingsRoute, path: "/reviews", component: ReviewsSettings }),
       createRoute({ getParentRoute: () => settingsRoute, path: "/notifications", component: NotificationsSettings }),
       createRoute({ getParentRoute: () => settingsRoute, path: "/appearance", component: AppearanceSettings }),
       createRoute({ getParentRoute: () => settingsRoute, path: "/about", component: AboutSettings }),

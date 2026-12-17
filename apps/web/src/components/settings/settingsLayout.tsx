@@ -368,8 +368,10 @@ export function SettingsPageContainer({
       onTargetHandled={clearTargetHash}
     >
       <div
-        className="topbar-scroll-fade scrollbar-gutter-both flex-1 overflow-y-auto"
+        className="topbar-scroll-fade scrollbar-gutter-both flex-1 overflow-y-auto outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
         data-settings-page-scroll
+        // runnerbox: a section with no controls, such as About, still scrolls from the keyboard.
+        tabIndex={0}
       >
         <WorkspacePageContainer width={width} className={cn("gap-8", className)}>
           {/* runnerbox: the scope sentence is cut. */}

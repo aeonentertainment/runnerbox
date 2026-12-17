@@ -45,6 +45,8 @@ const SHOWN = [
 type Shown = (typeof SHOWN)[number][0];
 const isShown = (value: unknown): value is Shown => SHOWN.some(([shown]) => shown === value);
 
+// What a narrow window leaves out. A run's own page has all of it.
+const WIDE = "max-lg:hidden";
 const th = "py-1.5 pr-4 text-left font-normal text-muted-foreground";
 
 export function RunsPage() {
@@ -96,11 +98,11 @@ export function RunsPage() {
               </th>
               <th className={th}>Job</th>
               <th className={th}>Branch</th>
-              <th className={th}>Runner</th>
-              <th className={th}>Commit</th>
-              <th className={th}>Run</th>
+              <th className={`${th} ${WIDE}`}>Runner</th>
+              <th className={`${th} ${WIDE}`}>Commit</th>
+              <th className={`${th} ${WIDE}`}>Run</th>
               <th className={th}>Started</th>
-              <th className={`${th} text-right`}>Waited</th>
+              <th className={`${th} ${WIDE} text-right`}>Waited</th>
               <th className={`${th} text-right`}>Took</th>
               <th className={`${th} pr-0`}>Cause</th>
             </tr>
@@ -116,11 +118,11 @@ export function RunsPage() {
                   </Link>
                 </td>
                 <td className="py-1 pr-4 whitespace-nowrap text-muted-foreground">{run.branch}</td>
-                <td className="py-1 pr-4 whitespace-nowrap">{run.runnerType}</td>
-                <td className="py-1 pr-4 font-mono text-[12px] text-muted-foreground">{run.headSha?.slice(0, 7) ?? "-"}</td>
-                <td className="py-1 pr-4 font-mono text-[12px] whitespace-nowrap text-muted-foreground">#{run.runId}{run.attempt > 1 ? ` attempt ${run.attempt}` : ""}</td>
+                <td className={`${WIDE} py-1 pr-4 whitespace-nowrap`}>{run.runnerType}</td>
+                <td className={`${WIDE} py-1 pr-4 font-mono text-[12px] text-muted-foreground`}>{run.headSha?.slice(0, 7) ?? "-"}</td>
+                <td className={`${WIDE} py-1 pr-4 font-mono text-[12px] whitespace-nowrap text-muted-foreground`}>#{run.runId}{run.attempt > 1 ? ` attempt ${run.attempt}` : ""}</td>
                 <td className="py-1 pr-4 whitespace-nowrap text-muted-foreground">{formatAge(run.createdAt)} ago</td>
-                <td className="py-1 pr-4 text-right text-muted-foreground tabular-nums">{formatDuration(run.queueMs)}</td>
+                <td className={`${WIDE} py-1 pr-4 text-right text-muted-foreground tabular-nums`}>{formatDuration(run.queueMs)}</td>
                 <td className="py-1 pr-4 text-right tabular-nums">{run.runner === null ? "-" : formatDuration(run.durationMs)}</td>
                 <td className="py-1 whitespace-nowrap">{run.verdict ? <span className={VERDICT_COLOR[run.verdict]}>{VERDICT_WORDS[run.verdict]}</span> : run.starved ? <span className="text-muted-foreground">no runner came</span> : null}</td>
               </tr>
