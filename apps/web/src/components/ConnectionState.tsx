@@ -18,8 +18,8 @@ export function ConnectionState({ connection, route, restarting = false, classNa
   const whose = status === "connected" && route ? routeOwner(route) : null;
   return (
     <span className={cn("inline-flex items-center gap-1.5 text-muted-foreground", className)}>
-      <span className={cn("size-1.5 rounded-full", DOT[status])} />
-      {how ? `${LABEL[status]}${how === "this machine" ? ", " : " "}${how}${whose === null ? "" : ` (${whose})`}` : LABEL[status]}
+      <span className={cn("size-1.5 shrink-0 rounded-full", DOT[status])} />
+      <span className="truncate">{how ? `${LABEL[status]}${how === "this machine" ? ", " : " "}${how}${whose === null ? "" : ` (${whose})`}` : LABEL[status]}</span>
     </span>
   );
 }

@@ -19,7 +19,7 @@ export function MachineSection({ machine, running, size, onPick }: { machine: Ru
   const seen = lastSeen(machine);
   const trouble = install ? machineTrouble(install, machine.connection) : null;
   const title = onPick ? (
-    <button type="button" className="uppercase hover:text-foreground" onClick={onPick}>
+    <button type="button" className="underline-offset-4 hover:underline" onClick={onPick}>
       {machine.name}
     </button>
   ) : (

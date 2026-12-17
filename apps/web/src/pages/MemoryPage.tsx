@@ -57,7 +57,7 @@ export function MemoryPage() {
   const { view } = useReviews();
   const { available, memory, remember, forget } = useReviewMemory(environmentId);
   const [error, setError] = useState<string | null>(null);
-  const bar = <PageBar title="Memory" />;
+  const bar = <PageBar title="Review rules" />;
   if (!available) {
     return (
       <>
@@ -82,7 +82,7 @@ export function MemoryPage() {
           Rules every review of a repository follows. Add your own, or press "Not a problem" on a finding to keep it from being reported again.
         </p>
         {error ? <p className="text-destructive">{error}</p> : null}
-        {repos.length === 0 ? <p className="text-muted-foreground">Turn reviews on for a repository under Code Review, Repositories.</p> : null}
+        {repos.length === 0 ? <p className="text-muted-foreground">Turn reviews on for a repository under Repositories.</p> : null}
         {repos.map((repo) => {
           const rules = memory.find((each) => each.repo === repo)?.rules ?? [];
           return (

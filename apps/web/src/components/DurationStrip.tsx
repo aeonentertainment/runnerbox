@@ -3,9 +3,9 @@ import { formatDuration, jobName } from "../lib/format.ts";
 
 const HEIGHT = 70;
 const color = (run: JobRun) =>
-  run.runner === null ? "var(--color-faint)" : run.conclusion === "failure" || run.conclusion === "timed_out" ? "var(--color-destructive)" : "var(--color-info)";
+  run.runner === null ? "var(--color-faint)" : run.conclusion === "failure" || run.conclusion === "timed_out" ? "var(--color-destructive)" : "var(--color-foreground)";
 
-// Each job as a dot: across by when it started, up by how long it took.
+// Each job as a dot: across by when it started, up by how long it took. White ran and red failed.
 export function DurationStrip({ runs, days, selectedId, onSelect }: { runs: readonly JobRun[]; days: number; selectedId: number | null; onSelect: (id: number) => void }) {
   const now = Date.now();
   const start = now - days * 24 * 60 * 60_000;

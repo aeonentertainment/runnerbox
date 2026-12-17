@@ -19,9 +19,8 @@ import { SidebarInset, SidebarProvider } from "./ui/sidebar.tsx";
 import { ToastProvider } from "./ui/toast.tsx";
 import { TooltipProvider } from "./ui/tooltip.tsx";
 
-// T3 Code's layout, with its sidebar held at the rail: the products on the left, and the open page in
-// the main column, which draws its own bar with the product's pages as tabs. On a phone the rail
-// moves to the bottom.
+// T3 Code's layout: every page in the sidebar on the left, and the open one in the main column, which
+// draws its own bar. On a phone the everyday pages move to a bar along the bottom.
 export function AppShell() {
   const loaded = useStore(runtime.store, (state) => state.loaded);
   const { environment } = useActiveEnvironment();
@@ -56,8 +55,8 @@ export function AppShell() {
           <SidebarProvider
             className="h-svh"
             data-panel-animations={panelAnimationsActive && !panelAnimationsSuppressed ? "true" : "false"}
-            defaultOpen={false}
-            style={{ "--panel-animation-duration": `${panelAnimationDurationMs}ms` } as CSSProperties}
+            storageKey="runnerbox.sidebar.open"
+            style={{ "--sidebar-width": "14.5rem", "--panel-animation-duration": `${panelAnimationDurationMs}ms` } as CSSProperties}
           >
             <AppSidebar />
             <SidebarInset>
@@ -69,7 +68,7 @@ export function AppShell() {
                 </div>
                 <ChatDock />
               </div>
-              {/* A phone has no room for the rail, so it sits along the bottom instead. */}
+              {/* A phone has no room for the sidebar, so it opens over the page from here. */}
               <BottomBar className="md:hidden" />
             </SidebarInset>
           </SidebarProvider>

@@ -26,7 +26,7 @@ export function ReviewInsightsPage() {
   const available = useAtomValue(capabilitiesAtom(environmentId)).reviewInsights;
   const insights = Option.getOrNull(AsyncResult.value(useAtomValue(reviewInsightsAtom({ environmentId, days }))));
   const bar = (
-    <PageBar title="Analytics">
+    <PageBar title="Review results">
       <RangeMenu />
     </PageBar>
   );

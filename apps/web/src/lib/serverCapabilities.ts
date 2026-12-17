@@ -52,7 +52,7 @@ export type Capabilities = {
   readonly reviewPosting: boolean;
   // `reviews.setRules`: the owner's rules for which pull requests are reviewed and what's reported.
   readonly reviewRules: boolean;
-  // `reviews.insights`: what finished reviews found, for Code Review's Analytics.
+  // `reviews.insights`: what finished reviews found, for Review results.
   readonly reviewInsights: boolean;
   // `history.jobLog`: a job's log, read from GitHub on request.
   readonly jobLog: boolean;

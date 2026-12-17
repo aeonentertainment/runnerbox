@@ -14,7 +14,7 @@ import { Menu, MenuGroup, MenuGroupLabel, MenuItem, MenuPopup, MenuTrigger } fro
 import { SidebarMenuButton, useSidebar } from "./ui/sidebar.tsx";
 import { UserAvatar } from "./UserAvatar.tsx";
 
-// The rail's top: the account's avatar, opening the environment this window shows and how it's
+// The sidebar's top: the account's avatar, opening the environment this window shows and how it's
 // connected, with the other environments a click away.
 export function EnvironmentMenu() {
   const { environment, connection } = useActiveEnvironment();
@@ -33,7 +33,7 @@ export function EnvironmentMenu() {
         <UserAvatar />
         <span className={cn("min-w-0 flex-1", railFade)}>
           <span className="block truncate font-medium text-sidebar-foreground">{environment?.label ?? "No environment"}</span>
-          {environment ? <ConnectionState connection={connection} route={route} restarting={restarting.has(environment.environmentId)} className="max-w-full truncate font-normal text-xs" /> : null}
+          {environment ? <ConnectionState connection={connection} route={route} restarting={restarting.has(environment.environmentId)} className="flex font-normal text-xs" /> : null}
         </span>
         <ChevronsUpDown className={railFade} />
       </MenuTrigger>
