@@ -14,7 +14,7 @@ const link = "text-foreground underline-offset-4 hover:underline";
 const words = (cause: unknown) => (cause instanceof Error ? cause.message : "That didn't work.");
 
 // Reviews: the rules every reviewed repository shares, and the model that reviews. Which repositories
-// are read, and whether their reviews are posted, is Code Review's Repositories page. The sign-in
+// are read, and whether their reviews are posted, is the Repositories page. The sign-in
 // they read through is GitHub's page.
 export function ReviewsSettings() {
   const { view, available, rulesAvailable, setModel, setRules } = useReviews();
@@ -33,7 +33,7 @@ export function ReviewsSettings() {
   return (
     <SettingsPageContainer>
       <SettingsIntro>
-        Runnerbox reads the open pull requests on the repositories you turn on under Code Review, through the server's sign-in to GitHub. A pull request opened after that is reviewed on its own, and again on every push once it's quiet for a minute, unless the rules below skip it. Bots' and forks' are left for you to ask. Findings show under Pull requests, and on the pull request itself where you turn that on for a repository.
+        Runnerbox reads the open pull requests on the repositories you turn on under Repositories, through the server's sign-in to GitHub. A pull request opened after that is reviewed on its own, and again on every push once it's quiet for a minute, unless the rules below skip it. Bots' and forks' are left for you to ask. Findings show under Pull requests, and on the pull request itself where you turn that on for a repository.
       </SettingsIntro>
       {app === null ? (
         <SettingsIntro>
@@ -48,7 +48,7 @@ export function ReviewsSettings() {
           <SettingsSection title="Repositories">
             <SettingsRow
               title={`${view.repos.filter(({ review }) => review).length} of ${view.repos.length} reviewed`}
-              description="Each repository's review and posting switches are under Code Review."
+              description="Each repository's review and posting switches are under Repositories."
               control={
                 <Link to="/repos" search={(previous: RootSearch) => previous} className={link}>
                   Repositories

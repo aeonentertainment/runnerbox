@@ -25,7 +25,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
   const groups = [
     {
       value: "Pages",
-      items: [page("overview", "Overview", "/", LayoutDashboard), page("runs", "Runs", "/runs", ListTree), page("flaky", "Flaky tests", "/flaky", FlaskConical), page("pulls", "Pull requests", "/pulls", GitPullRequest), page("insights", "Review analytics", "/insights", ChartColumn), page("memory", "Review memory", "/memory", BookMarked), page("speed", "Speed and cost", "/speed", Gauge), page("runners", "Runners", "/runners", Server), page("settings", "Settings", "/settings", Settings)],
+      items: [page("overview", "Overview", "/", LayoutDashboard), page("runs", "Runs", "/runs", ListTree), page("flaky", "Flaky tests", "/flaky", FlaskConical), page("pulls", "Pull requests", "/pulls", GitPullRequest), page("insights", "Review results", "/insights", ChartColumn), page("memory", "Review rules", "/memory", BookMarked), page("speed", "Speed and cost", "/speed", Gauge), page("runners", "Runners", "/runners", Server), page("settings", "Settings", "/settings", Settings)],
     },
     {
       value: "Theme",

@@ -42,6 +42,17 @@ body,
   }
 }
 
+/* Colour means state: red broke, amber needs a look, green passed. So what acts is drawn in the text
+   colour, where T3 Code's is blue. */
+:root {
+  --primary: #141414;
+  --primary-foreground: #ffffff;
+  @variant dark {
+    --primary: #ffffff;
+    --primary-foreground: #141414;
+  }
+}
+
 /* T3 Code lays a faint grain over the canvas and every surface-grain surface (the sidebar and the
    main column). It would lighten the charcoal, so they're all the flat color. */
 :root {

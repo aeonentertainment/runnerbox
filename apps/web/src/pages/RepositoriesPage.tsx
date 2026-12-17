@@ -25,7 +25,7 @@ import { reposFirstVisitAtom } from "../state/reposFirstVisit.ts";
 const keep = (previous: RootSearch) => previous;
 const link = "text-foreground underline underline-offset-4 hover:text-muted-foreground";
 
-// Code Review's repositories on the active machine, named in the bar when there are several: every
+// The repositories reviews can read on the active machine, named in the bar when there are several: every
 // one its GitHub App can see, with its review switch, and the one in the URL beside the list. With
 // none picked, the first reviewed one shows on a wide page; on a phone the list and the repository
 // are two screens. While no repository has review on, a session that may change that is asked
