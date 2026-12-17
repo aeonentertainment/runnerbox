@@ -33,7 +33,7 @@ export function ReviewsSettings() {
   return (
     <SettingsPageContainer>
       <SettingsIntro>
-        Runnerbox reads the open pull requests on the repositories you turn on under Repositories, through the server's sign-in to GitHub. A pull request opened after that is reviewed on its own, and again on every push once it's quiet for a minute, unless the rules below skip it. Bots' and forks' are left for you to ask. Findings show under Pull requests, and on the pull request itself where you turn that on for a repository.
+        A new pull request is reviewed on its own, and again after each push, on the repositories you turn on. Bots' and forks' wait until you ask. Findings show under Pull requests, and on GitHub where you turn that on.
       </SettingsIntro>
       {app === null ? (
         <SettingsIntro>
