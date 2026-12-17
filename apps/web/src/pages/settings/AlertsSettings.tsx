@@ -23,7 +23,7 @@ export function AlertsSettings() {
   };
   return (
     <SettingsPageContainer>
-      <SettingsIntro>The server checks these every minute, against jobs as they finish and reviews as they end. A fired alert shows under Notifications, is kept here, and goes to Slack when you connect it below.</SettingsIntro>
+      <SettingsIntro>The server checks these every minute, against jobs as they finish and reviews as they end. A fired alert shows under Needs you, is kept here, and goes to Slack when you connect it below.</SettingsIntro>
       <SettingsSection title="Rules">
         {view.rules.map((rule) => (
           <SettingsRow

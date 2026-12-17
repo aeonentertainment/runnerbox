@@ -1,18 +1,16 @@
 import { useAtom } from "@effect/atom-react";
 import { Link, useRouterState } from "@tanstack/react-router";
 import { MessageSquareText, Settings } from "lucide-react";
-import { useEffect } from "react";
-import { useServerCapabilities } from "../hooks/useServerCapabilities.ts";
-import { useWaitingCount } from "../hooks/useWaitingCount.ts";
-import { PLACES } from "../lib/places.ts";
+import { useEffect, useState } from "react";
 import type { RootSearch } from "../lib/search.ts";
 import { chatDockOpenAtom } from "../state/chatDock.ts";
 import { useChatDockAvailable } from "./ChatDock.tsx";
 import { EnvironmentMenu } from "./EnvironmentMenu.tsx";
-import { PlaceRow } from "./PlaceRow.tsx";
+import { PlacesNav } from "./PlacesNav.tsx";
 import { railFade } from "./railFade.ts";
+import { SettingsNav } from "./settings/SettingsNav.tsx";
 import { SidebarUpdateSlot } from "./SidebarUpdateSlot.tsx";
-import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarRail, useSidebar } from "./ui/sidebar.tsx";
+import { Sidebar, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarRail, useSidebar } from "./ui/sidebar.tsx";
 
 // Opens and closes the docked chat. A button, not a page: the chat sits beside whichever page is open.
 function ChatRow() {
@@ -27,13 +25,16 @@ function ChatRow() {
   );
 }
 
-// Every page by name, in three groups, with the environment above and what works on any page below.
+// Every page by name, or Settings' sections while it's open, with the environment above and what
+// works on any page below.
 // It folds to a rail of icons from its edge or with ⌘B, and on a phone it's the sheet the bottom
 // bar's Menu opens.
 export function AppSidebar() {
   const path = useRouterState({ select: (state) => state.location.pathname });
-  const waiting = useWaitingCount();
-  const { reviews } = useServerCapabilities();
+  const inSettings = path.startsWith("/settings");
+  // Where Settings' Back leads: the last page open that wasn't in it.
+  const [from, setFrom] = useState("/");
+  if (!inSettings && path !== from) setFrom(path);
   const chat = useChatDockAvailable();
   const { setOpenMobile, toggleSidebar } = useSidebar();
   // A key press is outside React. The composer's own ⌘B, for bold, is already handled by then.
@@ -57,28 +58,13 @@ export function AppSidebar() {
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarHeader>
-      <SidebarContent>
-        {Object.entries(PLACES).map(([key, { label, pages }]) => {
-          const shown = pages.filter((page) => reviews || !page.reviews);
-          if (shown.length === 0) return null;
-          return (
-            <SidebarGroup key={key} className="pb-3">
-              {label ? <h2 className={`px-(--sidebar-row-content-inset) pb-1 text-sidebar-muted-foreground/80 text-xs ${railFade}`}>{label}</h2> : null}
-              <SidebarMenu className="gap-px">
-                {shown.map((page) => (
-                  <PlaceRow key={page.to} place={page} path={path} count={page.to === "/" ? waiting : 0} />
-                ))}
-              </SidebarMenu>
-            </SidebarGroup>
-          );
-        })}
-      </SidebarContent>
+      {inSettings ? <SettingsNav path={path} from={from} /> : <PlacesNav path={path} />}
       <SidebarFooter>
         <SidebarMenu className="gap-px">
           {/* Left out where the dock would be empty: a page with no thread, on a server older than the chat. */}
           {chat ? <ChatRow /> : null}
           <SidebarMenuItem>
-            <SidebarMenuButton isActive={path.startsWith("/settings")} tooltip="Settings" render={<Link to="/settings" search={(previous: RootSearch) => previous} />}>
+            <SidebarMenuButton isActive={inSettings} tooltip="Settings" render={<Link to="/settings" search={(previous: RootSearch) => previous} />}>
               <Settings />
               <span className={railFade}>Settings</span>
             </SidebarMenuButton>

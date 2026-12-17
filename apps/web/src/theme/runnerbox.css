@@ -126,6 +126,24 @@ body {
   --reading-width: 40rem;
 }
 
+/* T3 Code boxes each group of settings in a bordered card with a line between rows. Runnerbox sets
+   groups apart by their titles and space, and a row answers the pointer instead. */
+[data-slot="settings-group"] {
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+[data-slot="settings-group"] > * + * {
+  border-top: 0;
+}
+[data-slot="settings-group"] > [data-slot="settings-row"] {
+  border-radius: var(--radius-lg);
+  transition: background-color 120ms ease-out;
+}
+[data-slot="settings-group"] > [data-slot="settings-row"]:hover {
+  background: color-mix(in srgb, var(--foreground) 3%, transparent);
+}
+
 /* A list item, or text that streamed in, fades up once when it first renders, then stays still. */
 @utility enter {
   transition:

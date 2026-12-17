@@ -1,11 +1,10 @@
 import { DEFAULT_DAILY_LIMIT, DEFAULT_MONITOR_MODEL, MAX_DAILY_LIMIT, type MonitorSettings, type MonitorStatus } from "@runnerbox/contracts";
 import { Link } from "@tanstack/react-router";
-import { Minus, Plus } from "lucide-react";
 import { useState } from "react";
 import { SettingsIntro } from "../../components/settings/SettingsIntro.tsx";
 import { SettingResetButton, SettingsPageContainer, SettingsRow, SettingsSection } from "../../components/settings/settingsLayout.tsx";
-import { Button } from "../../components/ui/button.tsx";
 import { Input } from "../../components/ui/input.tsx";
+import { NumberField, NumberFieldDecrement, NumberFieldGroup, NumberFieldIncrement, NumberFieldInput } from "../../components/ui/number-field.tsx";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../components/ui/select.tsx";
 import { Switch } from "../../components/ui/switch.tsx";
 import { useAccounts } from "../../hooks/useAccounts.ts";
@@ -55,15 +54,21 @@ export function MonitorsSettings() {
           status={settings.enabled || status.runs.length > 0 ? <span className={status.today.skipped > 0 ? "text-warning" : undefined}>{todayWords(status)}</span> : undefined}
           resetAction={canConfigure && settings.dailyLimit !== DEFAULT_DAILY_LIMIT ? <SettingResetButton label="looks per day" onClick={() => change({ dailyLimit: DEFAULT_DAILY_LIMIT })} /> : null}
           control={
-            <>
-              <Button size="icon-sm" variant="ghost-muted" aria-label="Fewer" disabled={!canConfigure || settings.dailyLimit <= 1} onClick={() => change({ dailyLimit: settings.dailyLimit - 1 })}>
-                <Minus />
-              </Button>
-              <span className="w-6 text-center tabular-nums">{settings.dailyLimit}</span>
-              <Button size="icon-sm" variant="ghost-muted" aria-label="More" disabled={!canConfigure || settings.dailyLimit >= MAX_DAILY_LIMIT} onClick={() => change({ dailyLimit: settings.dailyLimit + 1 })}>
-                <Plus />
-              </Button>
-            </>
+            <NumberField
+              size="sm"
+              className="w-28"
+              min={1}
+              max={MAX_DAILY_LIMIT}
+              value={settings.dailyLimit}
+              disabled={!canConfigure}
+              onValueCommitted={(dailyLimit) => dailyLimit !== null && change({ dailyLimit })}
+            >
+              <NumberFieldGroup>
+                <NumberFieldDecrement aria-label="Fewer" />
+                <NumberFieldInput aria-label="Automatic looks per day" />
+                <NumberFieldIncrement aria-label="More" />
+              </NumberFieldGroup>
+            </NumberField>
           }
         />
         <SettingsRow

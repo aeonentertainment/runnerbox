@@ -25,6 +25,11 @@ const LICENCES = [
   ["tailwind-merge", "MIT"],
   ["class-variance-authority", "Apache-2.0"],
   ["Lucide icons", "ISC"],
+  ["shadcn/ui", "MIT"],
+  ["Recharts", "MIT"],
+  ["Motion", "MIT"],
+  ["react-resizable-panels", "MIT"],
+  ["Pierre diffs", "Apache-2.0"],
 ] as const;
 
 // After T3 Code's about panel: which versions are talking, what "incompatible" means, and licences.
