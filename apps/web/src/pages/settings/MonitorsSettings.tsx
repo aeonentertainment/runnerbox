@@ -1,3 +1,4 @@
+import { Waiting } from "../../components/Waiting.tsx";
 import { DEFAULT_DAILY_LIMIT, DEFAULT_MONITOR_MODEL, MAX_DAILY_LIMIT, type MonitorSettings, type MonitorStatus } from "@runnerbox/contracts";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
@@ -32,7 +33,7 @@ export function MonitorsSettings() {
   const { status, save } = useMonitors();
   const { accounts } = useAccounts();
   const [error, setError] = useState<string | null>(null);
-  if (!status) return null;
+  if (!status) return <Waiting />;
   const { settings, canConfigure } = status;
   const change = (next: Partial<MonitorSettings>) => {
     setError(null);

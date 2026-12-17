@@ -1,3 +1,4 @@
+import { Waiting } from "../components/Waiting.tsx";
 import type { JobRun } from "@runnerbox/contracts";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
@@ -51,7 +52,7 @@ const th = "py-1.5 pr-4 text-left font-normal text-muted-foreground";
 
 export function RunsPage() {
   const { days } = useRange();
-  const { repo, loaded } = useRepo();
+  const { repo, loaded, failed } = useRepo();
   const [filter, setFilter] = useState("");
   const [shown, setShown] = useState<Shown>("all");
   const navigate = useNavigate();
@@ -82,14 +83,22 @@ export function RunsPage() {
       </>
     );
   }
+  if (!runs.data) {
+    return (
+      <>
+        {bar}
+        <Waiting failed={runs.isError || failed} />
+      </>
+    );
+  }
   const needle = filter.trim().toLowerCase();
-  const rows = (runs.data ?? []).filter((run) => (shown === "all" || stateOf(run) === shown) && (!needle || `${jobName(run)} ${run.branch ?? ""} ${run.runnerType}`.toLowerCase().includes(needle)));
+  const rows = runs.data.filter((run) => (shown === "all" || stateOf(run) === shown) && (!needle || `${jobName(run)} ${run.branch ?? ""} ${run.runnerType}`.toLowerCase().includes(needle)));
   const open = (jobId: number) => void navigate({ to: "/runs/$jobId", params: { jobId: String(jobId) }, search: (previous: RootSearch) => previous });
   return (
     <>
       {bar}
       <PageBody width="expanded" className="gap-3">
-        <DurationStrip runs={rows} days={days} onSelect={open} />
+        {rows.length > 0 ? <DurationStrip runs={rows} days={days} onSelect={open} /> : null}
         <table className="w-full border-collapse">
           <thead>
             <tr>
@@ -129,6 +138,7 @@ export function RunsPage() {
             ))}
           </tbody>
         </table>
+        {rows.length === 0 ? <p className="text-muted-foreground">{runs.data.length === 0 ? "No jobs ran in this repository in this time." : "No run matches."}</p> : null}
       </PageBody>
     </>
   );

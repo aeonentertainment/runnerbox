@@ -1,3 +1,4 @@
+import { Waiting } from "../components/Waiting.tsx";
 import { useAtomValue } from "@effect/atom-react";
 import { Link } from "@tanstack/react-router";
 import * as Option from "effect/Option";
@@ -37,7 +38,14 @@ export function FlakyTestsPage() {
       </>
     );
   }
-  if (view === null) return bar;
+  if (view === null) {
+    return (
+      <>
+        {bar}
+        <Waiting />
+      </>
+    );
+  }
   return (
     <>
       {bar}

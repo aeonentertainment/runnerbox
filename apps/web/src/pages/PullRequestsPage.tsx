@@ -1,3 +1,4 @@
+import { Waiting } from "../components/Waiting.tsx";
 import { useAtomValue } from "@effect/atom-react";
 import type { ReviewsView } from "@runnerbox/contracts";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
@@ -37,7 +38,13 @@ export function PullRequestsPage() {
     return (
       <>
         <PageBar title="Pull requests" />
-        <PageBody width="expanded">{refused ? <p className="text-muted-foreground">This server is older than reviews. Update it from Settings, under About.</p> : null}</PageBody>
+        {refused ? (
+          <PageBody width="expanded">
+            <p className="text-muted-foreground">This server is older than reviews. Update it from Settings, under About.</p>
+          </PageBody>
+        ) : (
+          <Waiting />
+        )}
       </>
     );
   }

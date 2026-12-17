@@ -10,5 +10,5 @@ export function useRepo() {
   const { repo } = parseSearch(useSearch({ strict: false }));
   const repos = answerOf(useAtomValue(reposAtom(useActiveEnvironment().environment?.environmentId ?? "")));
   const list = repos.data ?? [];
-  return { repo: repo && list.includes(repo) ? repo : list[0], repos: list, loaded: repos.isSuccess };
+  return { repo: repo && list.includes(repo) ? repo : list[0], repos: list, loaded: repos.isSuccess, failed: repos.isError };
 }

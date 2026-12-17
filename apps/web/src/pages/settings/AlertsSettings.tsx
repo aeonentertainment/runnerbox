@@ -1,3 +1,4 @@
+import { Waiting } from "../../components/Waiting.tsx";
 import { X } from "lucide-react";
 import { useState } from "react";
 import { AlertLink } from "../../components/AlertLink.tsx";
@@ -16,7 +17,7 @@ export function AlertsSettings() {
   const { available, view, setRules } = useAlerts();
   const [error, setError] = useState<string | null>(null);
   if (!available) return <SettingsPageContainer><SettingsIntro>This server is older than alerts. Update it under About.</SettingsIntro></SettingsPageContainer>;
-  if (view === null) return null;
+  if (view === null) return <Waiting />;
   const save = (rules: Parameters<typeof setRules>[0]) => {
     setError(null);
     setRules(rules).catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "That didn't work."));

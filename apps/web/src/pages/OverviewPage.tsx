@@ -1,3 +1,4 @@
+import { Waiting } from "../components/Waiting.tsx";
 import { useNavigate } from "@tanstack/react-router";
 import { LiveJobDialog } from "../components/job/LiveJobDialog.tsx";
 import { JobsEachDay } from "../components/overview/JobsEachDay.tsx";
@@ -34,13 +35,26 @@ export function OverviewPage() {
   const usual = addTotals(all);
   const offline = machines.filter((machine) => !machine.online).map((machine) => machine.label);
   const old = machines.filter((machine) => machine.online && machine.noTotals).map((machine) => machine.label);
-  return (
-    <>
+  const bar = (
       <PageBar title="Overview">
         {runners.length > 1 ? <MachineFilter machines={runners} picked={picked?.key ?? null} onPick={(machine) => void navigate({ to: ".", search: (previous: RootSearch) => ({ ...previous, machine: machine?.key }) })} /> : null}
         {repos.length > 1 || repo ? <RepoFilter repos={repos} picked={repo} onPick={(picked) => void navigate({ to: ".", search: (previous: RootSearch) => ({ ...previous, repo: picked ?? undefined }) })} /> : null}
         <RangeMenu />
       </PageBar>
+  );
+  if (!machines.some((machine) => machine.days || machine.noTotals)) {
+    return (
+      <>
+        {bar}
+        <Waiting />
+      </>
+    );
+  }
+  // With no daily totals from any machine, only what's happening now is known.
+  const totals = machines.some((machine) => machine.days);
+  return (
+    <>
+      {bar}
       <PageBody width="expanded" className="@container gap-10">
         {offline.length > 0 || old.length > 0 ? (
           <div className="flex flex-col text-muted-foreground text-xs">
@@ -49,15 +63,15 @@ export function OverviewPage() {
           </div>
         ) : null}
         <ReviewOffLine />
-        <OverviewTotals current={addTotals(current)} compared={comparedPeriods(all, length)} before={words.before} />
+        {totals ? <OverviewTotals current={addTotals(current)} compared={comparedPeriods(all, length)} before={words.before} /> : null}
         <RunnersNow runners={shownRunners} machines={machines} />
         <PullsNow pulls={pulls} loaded={pullsLoaded} />
-        <div className="grid gap-x-12 gap-y-11 @3xl:grid-cols-2">
+        {totals ? <div className="grid gap-x-12 gap-y-11 @3xl:grid-cols-2">
           <JobsEachDay days={current} byMachine={byMachine} range={words.now} />
           <ReviewsEachDay days={current} pulls={pulls} range={words.now} />
           <WaitEachDay days={current} usual={usual.typicalWaitMs} byMachine={byMachine} range={words.now} />
           <ReviewTime days={current} usual={usual.typicalReviewMs} range={words.now} />
-        </div>
+        </div> : null}
       </PageBody>
       <LiveJobDialog />
     </>

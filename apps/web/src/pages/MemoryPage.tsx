@@ -1,3 +1,4 @@
+import { Waiting } from "../components/Waiting.tsx";
 import type { MemoryRule } from "@runnerbox/contracts";
 import { X } from "lucide-react";
 import { useState } from "react";
@@ -68,7 +69,14 @@ export function MemoryPage() {
       </>
     );
   }
-  if (memory === null || view === null) return bar;
+  if (memory === null || view === null) {
+    return (
+      <>
+        {bar}
+        <Waiting />
+      </>
+    );
+  }
   const act = (work: Promise<void>) => {
     setError(null);
     return work.catch((cause: unknown) => setError(words(cause)));

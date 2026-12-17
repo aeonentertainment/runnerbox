@@ -1,3 +1,4 @@
+import { Waiting } from "../components/Waiting.tsx";
 import { useParams } from "@tanstack/react-router";
 import { FailureValues } from "../components/job/FailureValues.tsx";
 import { JobLogView } from "../components/job/JobLogView.tsx";
@@ -22,7 +23,7 @@ import { runHappened, VERDICT_ACTION, VERDICT_WHY } from "../lib/vocabulary.ts";
 export function RunPage() {
   const { jobId } = useParams({ strict: false });
   const { days } = useRange();
-  const { repo } = useRepo();
+  const { repo, failed } = useRepo();
   const runs = useRuns(repo, days);
   const run = runs.data?.find((candidate) => String(candidate.jobId) === jobId);
   const resources = useJobResources(run);
@@ -50,7 +51,9 @@ export function RunPage() {
               <EmptyDescription>Pick a longer range, or open it from Runs.</EmptyDescription>
             </EmptyHeader>
           </Empty>
-        ) : null}
+        ) : (
+          <Waiting failed={runs.isError || failed} />
+        )}
       </>
     );
   }
