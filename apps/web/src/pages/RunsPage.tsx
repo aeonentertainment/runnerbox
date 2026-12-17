@@ -82,7 +82,7 @@ export function RunsPage() {
     <>
       {bar}
       <PageBody width="expanded" className="gap-3">
-        <DurationStrip runs={rows} days={days} selectedId={null} onSelect={open} />
+        <DurationStrip runs={rows} days={days} onSelect={open} />
         <table className="w-full border-collapse">
           <thead>
             <tr>

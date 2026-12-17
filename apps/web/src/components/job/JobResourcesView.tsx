@@ -1,7 +1,7 @@
 import type { JobResources, PlacedStep } from "@runnerbox/contracts";
 import { formatDuration, formatMiB } from "../../lib/format.ts";
 import { ResourceChart } from "./ResourceChart.tsx";
-import { StepBar } from "./StepBar.tsx";
+import { StepRows } from "./StepRows.tsx";
 
 // Headroom above the higher of the limit and the peak, so a line at the limit isn't drawn on the
 // plot's top edge.
@@ -43,7 +43,7 @@ function VmDisk({ resources, durationMs, describe }: { resources: JobResources; 
 // One job's steps, its container's memory and CPU as two graphs with one axis each, and the
 // server's sentence about them, unless the page shows that sentence as its Why instead. Used on a
 // run's page and in Speed and cost's job panel.
-// `markedStep` stands out in the step bar instead of the one the sentence names, as Speed and cost
+// `markedStep` stands out in the steps instead of the one the sentence names, as Speed and cost
 // marks the step that grew.
 export function JobResourcesView({ resources, sentenceShown = true, markedStep }: { readonly resources: JobResources; readonly sentenceShown?: boolean; readonly markedStep?: string | null }) {
   const { steps, points, limits, sentence } = resources;
@@ -63,7 +63,7 @@ export function JobResourcesView({ resources, sentenceShown = true, markedStep }
     // Two graphs side by side only when its own column is wide enough: the run page is, Speed and
     // cost's panel isn't.
     <div className="@container flex flex-col gap-4">
-      <StepBar steps={steps} marked={markedStep === undefined ? (sentence?.step ?? null) : markedStep} />
+      <StepRows steps={steps} marked={markedStep === undefined ? (sentence?.step ?? null) : markedStep} />
       {drawn ? (
         <div className="grid gap-5 @xl:grid-cols-2">
           <section className="flex flex-col gap-1.5">

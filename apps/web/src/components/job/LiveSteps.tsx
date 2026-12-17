@@ -26,7 +26,7 @@ export function LiveSteps({ steps, now }: { readonly steps: ReadonlyArray<Runnin
             </span>
             {running && ranMs !== null && step.usualMs ? (
               <div className="col-start-2 -col-end-1 mb-1 h-[3px] bg-foreground/[0.08]">
-                <div className="h-full bg-info" style={{ width: `${Math.min(1, ranMs / step.usualMs) * 100}%` }} />
+                <div className="h-full bg-foreground" style={{ width: `${Math.min(1, ranMs / step.usualMs) * 100}%` }} />
               </div>
             ) : null}
           </Fragment>

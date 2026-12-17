@@ -1,7 +1,6 @@
 import type { DayTotals } from "@runnerbox/contracts";
 import { addTotals } from "../../lib/addTotals.ts";
-import { ChartLegend } from "./ChartLegend.tsx";
-import { DayAreas } from "./DayAreas.tsx";
+import { DayBars } from "./DayBars.tsx";
 import type { MachineDays } from "./machineDays.ts";
 import { percentText } from "./durationWords.ts";
 import { OverviewSection } from "./OverviewSection.tsx";
@@ -16,17 +15,14 @@ export function JobsEachDay({ days, byMachine, range }: { days: ReadonlyArray<Da
       {total.jobs === 0 ? (
         <p className="text-muted-foreground">No jobs ran {range.toLowerCase()}.</p>
       ) : (
-        <>
-          <ChartLegend keys={[{ label: "Passed", mark: "line", className: "bg-foreground" }, { label: "Failed", mark: "line", className: "bg-destructive" }]} />
-          <DayAreas
-            days={days.map((day) => day.day)}
-            series={[
-              { label: "Passed", color: "var(--foreground)", values: days.map((day) => day.passed) },
-              { label: "Failed", color: "var(--destructive)", values: days.map((day) => day.failed) },
-            ]}
-            label="Jobs each day, passed and failed"
-          />
-        </>
+        <DayBars
+          days={days.map((day) => day.day)}
+          series={[
+            { key: "passed", label: "Passed", color: "color-mix(in srgb, var(--foreground) 30%, transparent)", values: days.map((day) => day.passed) },
+            { key: "failed", label: "Failed", color: "var(--destructive)", values: days.map((day) => day.failed) },
+          ]}
+          label="Jobs each day, passed and failed"
+        />
       )}
       <RankedList
         heading="By machine"

@@ -1,8 +1,7 @@
 import type { DayTotals, PullRequest } from "@runnerbox/contracts";
 import { addTotals } from "../../lib/addTotals.ts";
 import { hasFindings } from "../../lib/pullStanding.ts";
-import { ChartLegend } from "./ChartLegend.tsx";
-import { DayAreas } from "./DayAreas.tsx";
+import { DayBars } from "./DayBars.tsx";
 import { OverviewSection } from "./OverviewSection.tsx";
 import { RankedList } from "./RankedList.tsx";
 
@@ -23,17 +22,14 @@ export function ReviewsEachDay({ days, pulls, range }: { days: ReadonlyArray<Day
       {total.reviews === 0 ? (
         <p className="text-muted-foreground">No reviews finished {range.toLowerCase()}.</p>
       ) : (
-        <>
-          <ChartLegend keys={[{ label: "Found something to fix", mark: "line", className: "bg-foreground" }, { label: "Found nothing", mark: "line", className: "bg-muted-foreground" }]} />
-          <DayAreas
-            days={days.map((day) => day.day)}
-            series={[
-              { label: "Found something to fix", color: "var(--foreground)", values: days.map((day) => day.reviewsWithFindings) },
-              { label: "Found nothing", color: "var(--muted-foreground)", values: days.map((day) => day.reviews - day.reviewsWithFindings) },
-            ]}
-            label="Reviews each day, found something to fix and found nothing"
-          />
-        </>
+        <DayBars
+          days={days.map((day) => day.day)}
+          series={[
+            { key: "fix", label: "Found something to fix", color: "var(--warning)", values: days.map((day) => day.reviewsWithFindings) },
+            { key: "clean", label: "Found nothing", color: "color-mix(in srgb, var(--foreground) 30%, transparent)", values: days.map((day) => day.reviews - day.reviewsWithFindings) },
+          ]}
+          label="Reviews each day, found something to fix and found nothing"
+        />
       )}
       <RankedList
         heading="Open pull requests reviewed, by repository"

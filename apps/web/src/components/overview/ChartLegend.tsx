@@ -1,9 +1,8 @@
 import { cn } from "../../lib/utils.ts";
 
-type Key = { readonly label: string; readonly mark: "box" | "line" | "dash"; readonly className: string };
+type Key = { readonly label: string; readonly mark: "line" | "dash"; readonly className: string };
 
 const MARK = {
-  box: "size-[9px] rounded-[2px]",
   line: "h-0.5 w-3.5",
   dash: "h-0 w-3.5 border-t-2 border-dashed",
 } as const;
