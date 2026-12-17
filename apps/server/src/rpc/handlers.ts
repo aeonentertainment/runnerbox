@@ -190,6 +190,7 @@ export const layer = (session: Session, answered: ReadonlyArray<string> = Object
         "reviews.remember": ({ repo, text, from }) => memory.remember(repo, text, session, from),
         "reviews.forget": ({ repo, id }) => memory.forget(repo, id, session),
         "reviews.read": ({ repo, number }) => reviewRuns.read(repo, number, mayReview.review),
+        "reviews.diff": ({ repo, number, headSha }) => reviewRuns.diff(repo, number, headSha),
         "reviews.start": ({ repo, number }) => reviewRuns.start(repo, number),
         "reviews.stop": ({ repo, number }) => reviewRuns.stop(repo, number),
         "accounts.list": () => accounts.list,

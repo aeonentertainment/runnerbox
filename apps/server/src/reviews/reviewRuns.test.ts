@@ -216,6 +216,28 @@ test("a review reads the pull request's commit through its own tools, and what i
   }
 });
 
+test("a reviewed commit's diff goes only to a session that may ask about the code, and only for a commit a review read", async () => {
+  const { code, session, ended, close } = await start(REVIEW_SCRIPT);
+  const ask = (scopes: ReadonlyArray<AuthScope>, headSha: string) => session(scopes, (client) => client["reviews.diff"]({ repo: "owner/name", number: 7, headSha }));
+  const refusal = (exit: Awaited<ReturnType<typeof ask>>) => {
+    const error = Exit.isFailure(exit) ? Cause.squash(exit.cause) : null;
+    return typeof error === "object" && error !== null && "reason" in error ? error.reason : error;
+  };
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    await ended();
+    const read = await ask(ALL_SCOPES, code.headSha);
+    assert.ok(Exit.isSuccess(read));
+    assert.equal(read.value.diff, code.diff);
+    assert.ok(Exit.isFailure(await ask(["history:read", "runners:read", "reviews:configure"], code.headSha)));
+    assert.equal(refusal(await ask(ALL_SCOPES, code.baseSha)), "not_reviewed");
+    await session(ALL_SCOPES, (client) => client["reviews.setRepo"]({ repo: "owner/name", review: false }));
+    assert.equal(refusal(await ask(ALL_SCOPES, code.headSha)), "reviews_off");
+  } finally {
+    await close();
+  }
+});
+
 test("a repository's brief is read where the pull request targets, so the pull request's own changes to it are only material", async () => {
   const brief = ".runnerbox/review";
   const { code, provider, session, ended, close } = await start(REVIEW_SCRIPT, {

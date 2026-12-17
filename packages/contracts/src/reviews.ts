@@ -194,6 +194,12 @@ export const ReviewSummary = Schema.Struct({
 });
 export type ReviewSummary = typeof ReviewSummary.Type;
 
+// What a pull request changed as of one commit a review read, as a unified diff. Null when it's too
+// big to send, so a client shows each finding's own lines instead.
+export const ReviewedCommit = Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/));
+export const ReviewDiff = Schema.Struct({ diff: Schema.NullOr(Schema.String) });
+export type ReviewDiff = typeof ReviewDiff.Type;
+
 // A pull request's reviews, the newest first.
 export const PullReviews = Schema.Struct({ reviews: Schema.Array(Review), canReview: Schema.Boolean });
 export type PullReviews = typeof PullReviews.Type;
@@ -304,9 +310,10 @@ const REVIEW_ERROR_SAYS = {
   github_unreachable: "The server couldn't get an answer from GitHub. Try again in a minute.",
   not_connected: "The server isn't signed in to GitHub. Sign in under Settings, GitHub.",
   unknown_repo: "The App isn't installed on that repository.",
-  reviews_off: "Reviews are off for that repository. Turn them on under Code Review, Repositories.",
+  reviews_off: "Reviews are off for that repository. Turn them on under Repositories.",
   pull_not_found: "That pull request isn't open, or the App can't see it.",
   review_running: "A review of that pull request is already running.",
+  not_reviewed: "No review of that pull request read that commit.",
   no_review: "No review of that pull request is running.",
   provider_unavailable: "Claude Code isn't ready on the server's machine. Check Settings, Providers.",
   model_not_offered: "Reviews can't run on that model.",

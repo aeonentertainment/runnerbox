@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { BUILT_IN_ACCOUNT_ID, type MemoryRule, type PullReviews, type Review, ReviewError, type ReviewFinding, type ReviewRules } from "@runnerbox/contracts";
+import { BUILT_IN_ACCOUNT_ID, type MemoryRule, type PullReviews, type Review, ReviewError, type ReviewFinding, type ReviewDiff, type ReviewRules } from "@runnerbox/contracts";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -94,6 +94,8 @@ export class ReviewRuns extends Context.Service<
   ReviewRuns,
   {
     readonly read: (repo: string, number: number, canReview: boolean) => Effect.Effect<PullReviews, ReviewError>;
+    // What the pull request changed as of a commit one of its kept reviews read, from GitHub.
+    readonly diff: (repo: string, number: number, headSha: string) => Effect.Effect<ReviewDiff, ReviewError>;
     // Checks the pull request can be reviewed, records the review and returns it; the work goes on
     // in the background and ends in the store.
     readonly start: (repo: string, number: number) => Effect.Effect<Review, ReviewError>;
@@ -112,6 +114,9 @@ export class ReviewRuns extends Context.Service<
     readonly submit: (sessionId: string, review: SubmittedReview) => Effect.Effect<void, ToolRefused>;
   }
 >()("runnerbox/server/reviews/ReviewRuns") {}
+
+// Past this a diff takes a client longer to draw than anyone would read.
+const MAX_SENT_DIFF_CHARS = 1_000_000;
 
 const nowIso = Clock.currentTimeMillis.pipe(Effect.map((ms) => new Date(ms).toISOString()));
 
@@ -624,6 +629,23 @@ const make = Effect.gen(function* () {
 
   const read = (repo: string, number: number, canReview: boolean) => store.list(repo, number).pipe(Effect.map((kept) => ({ reviews: kept, canReview })));
 
+  const diff = Effect.fn("ReviewRuns.diff")(function* (repo: string, number: number, headSha: string) {
+    const { repos } = yield* reviews.settings;
+    if (!repos.includes(repo)) return yield* new ReviewError({ reason: "reviews_off" });
+    const kept = yield* store.list(repo, number);
+    if (!kept.some((review) => review.headSha === headSha)) return yield* new ReviewError({ reason: "not_reviewed" });
+    const reached = yield* reach;
+    if (reached === null) return yield* new ReviewError({ reason: "not_connected" });
+    if (!reached.repos.includes(repo)) return yield* new ReviewError({ reason: reached.problem === null ? "unknown_repo" : "github_unreachable" });
+    const reply = yield* Effect.promise(() => githubRequest(config.apiBase, "GET", `repos/${repo}/pulls/${number}`, reached.token));
+    if (reply.kind === "error") return yield* new ReviewError({ reason: "github_unreachable" });
+    const pull = reply.kind === "ok" ? pullToReview(repo, reply.body) : null;
+    if (pull === null) return yield* new ReviewError({ reason: "pull_not_found" });
+    const found = yield* Effect.promise(() => pullDiff(config.apiBase, repo, pull.baseSha, headSha, reached.token));
+    if (found.kind === "error") return yield* new ReviewError({ reason: "github_unreachable" });
+    return { diff: found.kind === "ok" && found.diff.length <= MAX_SENT_DIFF_CHARS ? found.diff : null };
+  });
+
   const reading = (sessionId: string): Effect.Effect<Reading, ToolRefused> => {
     const found = readings.get(sessionId);
     return found === undefined ? Effect.fail({ message: "Only a review's own turn can read its code." }) : Effect.succeed(found);
@@ -645,7 +667,7 @@ const make = Effect.gen(function* () {
     reading(sessionId).pipe(Effect.flatMap((found) => Effect.promise((signal) => listPaths(found.dir, found.commit, glob, signal))), Effect.flatMap(answer));
   const submit = (sessionId: string, review: SubmittedReview) => reading(sessionId).pipe(Effect.map((found) => void (found.submitted = review)));
 
-  return ReviewRuns.of({ read, start, stop, running, repost, readFile, search, listFiles, submit });
+  return ReviewRuns.of({ read, diff, start, stop, running, repost, readFile, search, listFiles, submit });
 });
 
 export const layer = Layer.effect(ReviewRuns, make);
