@@ -13,8 +13,9 @@ export function useRoomForNotes(notes: string) {
     if (!element) return;
     const held = [...element.querySelectorAll<HTMLElement>(".margin-note")];
     const measure = () => setHeight(Math.max(0, ...held.map((note) => (getComputedStyle(note).position === "absolute" ? note.offsetTop + note.offsetHeight : 0))));
-    const stops = [element, ...held].map((each) => observeResize(each, measure));
-    return () => stops.forEach((stop) => stop());
+    // The diff is watched as well as its box: it draws after the notes do, and moves their lines
+    // without always making the box any taller.
+    return observeResize([element, ...element.children, ...held], measure);
   }, [notes]);
   return { box, height };
 }

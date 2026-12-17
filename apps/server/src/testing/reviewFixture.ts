@@ -84,6 +84,7 @@ export const REVIEW_SCRIPT = [
           startLine: 8,
           endLine: 10,
           body: "label() calls toUpperCase on job.runner, which is null for every job still waiting. Listing the queue with a waiting job throws. Return a fixed label when runner is null.",
+          replacement: "export function label(job: Job) {\n  return job.runner?.toUpperCase() ?? \"WAITING\";\n}",
           rule: null,
         },
       ],

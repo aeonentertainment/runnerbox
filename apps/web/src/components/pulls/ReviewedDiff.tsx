@@ -46,7 +46,8 @@ export default function ReviewedDiff({ diff, findings, action }: { diff: string;
         ))}
       {found.length > 0 ? (
         <div ref={box} className="margin-notes" style={{ minHeight: height }}>
-          <div className="flex min-w-0 flex-col gap-4">
+          {/* Its own height, not its box's, so drawing the diff is a change of size that can be seen. */}
+          <div className="flex min-w-0 flex-col gap-4 self-start">
             {found.map(({ file, findings: inFile }) => (
               <FileDiff
                 key={file.name}

@@ -26,7 +26,7 @@ const HEX_RUN = 6;
 
 // Letters and symbols that draw nothing, which a long run of would read as a blank line and so
 // as the start of a paragraph the reviewer never had.
-const BLANK = /[\u115f\u1160\u2800\u3164\uffa0]/g;
+export const BLANK = /[\u115f\u1160\u2800\u3164\uffa0]/g;
 // One line, with nothing invisible of the reviewer's own left in it: line breaks and tabs become
 // spaces, and control and formatting characters go, among them the ones that reverse the reading
 // order or hide text, and any gap the reviewer placed to line up with ours.

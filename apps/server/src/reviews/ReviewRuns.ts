@@ -25,6 +25,7 @@ import { QueueConfig } from "../runners/QueueConfig.ts";
 import { Drivers } from "../threads/provider/Drivers.ts";
 import type { TurnAccount } from "../threads/provider/ProviderAdapter.ts";
 import { type FileLines, fetchCommits, type GitResult, type Listed, listPaths, type Matches, MAX_READ_LINES, readLines, searchLines } from "./gitObjects.ts";
+import { plainReplacement } from "./plainReplacement.ts";
 import { pullDiff } from "./pullDiff.ts";
 import { type Poster, PostingCredential, refusesToken } from "./PostingCredential.ts";
 import { type PullToReview, pullToReview } from "./pullRequests.ts";
@@ -461,7 +462,9 @@ const make = Effect.gen(function* () {
       // reviewer's. One that quotes anything else, or a file it wasn't given, is kept as an ordinary
       // finding, so a real defect is never lost for the rule it named.
       // `earlier` is named, not spread, so a change here that drops it fails at `openFindings`.
-      const grounded = asked.map(({ ruleFile, earlier: was, ...finding }) => {
+      const grounded = asked.map(({ ruleFile, earlier: was, replacement, ...rest }) => {
+        const shown = plainReplacement(replacement);
+        const finding = { ...rest, ...(shown === undefined ? {} : { replacement: shown }) };
         const quoted = finding.rule === null || ruleFile === undefined || ruleFile === null ? null : quotedRule(ruleFiles?.files ?? [], ruleFile, finding.rule);
         return quoted === null ? { ...finding, earlier: was, rule: null } : { ...finding, earlier: was, rule: quoted.rule, ruleFile: quoted.path };
       });

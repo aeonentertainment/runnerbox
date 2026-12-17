@@ -16,7 +16,7 @@ export function NotAProblem({ environmentId, review, finding }: { environmentId:
   if (state === "kept") return <p className="pt-1 text-muted-foreground text-xs">Kept. Later reviews of {repo} won't report it.</p>;
   if (draft === null) {
     return (
-      <Button size="xs" variant="ghost-muted" className="mt-1 -ms-2" onClick={() => setDraft(notAProblemRule(finding))}>
+      <Button size="xs" variant="ghost-muted" className="mt-1 -ms-2 self-start" onClick={() => setDraft(notAProblemRule(finding))}>
         Not a problem
       </Button>
     );

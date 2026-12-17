@@ -27,6 +27,8 @@ export const SubmittedFinding = Schema.Struct({
   rule: Schema.NullOr(Schema.String.check(Schema.isMaxLength(400))),
   // The path of the rule file the rule is quoted from, as the message names it.
   ruleFile: Schema.optionalKey(Schema.NullOr(path)),
+  // The lines to put in place of startLine to endLine, whole and indented.
+  replacement: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(2_000)))),
   // The id of the earlier finding the message gave that this one is, reported again because it
   // changed. Taken only for a finding in the same file, and once.
   earlier: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(10))),

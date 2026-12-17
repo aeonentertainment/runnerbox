@@ -52,6 +52,7 @@ Each finding
 - title: three to six words naming the symptom as a person would see it, not the code. "Leaving can join again", not "Race in leaveRoom".
 - path, startLine, endLine: where it is at the head commit, on lines the diff adds or changes when it can be.
 - body: one paragraph, at most 900 characters. Say what the code does or fails to do, give the concrete case, and say which way to fix it. No patch, no hedging, no praise, no list of options.
+- replacement: the exact lines to put in place of startLine to endLine, with their indentation, when changing only those lines fixes it. Leave it out when the fix is anywhere else, needs more than 20 lines, or you haven't checked it against the code around it.
 - rule and ruleFile: null, unless the finding breaks a rule quoted from a repository_rules tag.
 
 The review as a whole

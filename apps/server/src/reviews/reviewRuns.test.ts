@@ -188,6 +188,7 @@ test("a review reads the pull request's commit through its own tools, and what i
       { line: 9, text: "  return job.runner.toUpperCase();" },
       { line: 10, text: "}" },
     ]);
+    assert.match(review.findings[0]?.replacement ?? "", /job\.runner\?\.toUpperCase/);
 
     // The turn was a review's: the diff in its message, and only a review's tools allowed.
     const [turn] = provider.inputs;
@@ -416,6 +417,8 @@ test("a finished review is posted on the pull request as one comment, which the 
     assert.deepEqual(first.comment, { id: 900, url: "https://github.com/owner/name/pull/7#issuecomment-900" });
     assert.deepEqual(github.comments.map((comment) => comment.wrote), ["made 900"]);
     assert.match(github.comments[0]?.body ?? "", /^### Fix 1 before merging\n/);
+    // The code it suggests is for the app alone.
+    assert.ok(![github.comments, github.lineReviews].some((sent) => JSON.stringify(sent).includes("WAITING")));
     assert.match(github.comments[0]?.body ?? "", /Posted by RunnerBox\.<\/sub>$/);
     // The finding is left on the lines it points at, at the reviewed commit.
     assert.deepEqual(github.lineReviews.map((each) => [each.commit_id, each.comments.map(({ path, start_line, line, side }) => [path, start_line, line, side])]), [[first.headSha, [["src/queue.ts", 8, 10, "RIGHT"]]]]);
