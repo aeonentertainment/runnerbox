@@ -4,7 +4,7 @@ import { CustomSnoozeDialogHost } from "../components/inbox/CustomSnoozeDialog.t
 import { InboxList } from "../components/inbox/InboxList.tsx";
 import { RecentAlerts } from "../components/inbox/RecentAlerts.tsx";
 import { ListDetail } from "../components/ListDetail.tsx";
-import { PageBar } from "../components/PageBar.tsx";
+import { ListHeader } from "../components/ListHeader.tsx";
 import { RangeMenu } from "../components/RangeMenu.tsx";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../components/ui/empty.tsx";
 import { useActiveEnvironment } from "../hooks/useEnvironment.ts";
@@ -34,12 +34,7 @@ export function NeedsYouPage() {
   const next = rows.needsYou[at + 1] ?? rows.needsYou[at - 1];
   const onAway = () => (next ? go(next) : void navigate({ to: "/", search: (previous: RootSearch) => previous }));
   useKeys({ j: () => move(1), k: () => move(-1) });
-  const bar = (
-    <PageBar title="Needs you">
-      <RangeMenu />
-    </PageBar>
-  );
-  if (!loaded) return bar;
+  if (!loaded) return null;
   // The inbox also reads launcher events and live runner state, so a machine with no job log can
   // still have something that needs the owner, such as a slot that keeps failing.
   const empty = rows.reviews.length === 0 && machines.every((machine) => !machine.inbox || (machine.inbox.summary.jobs === 0 && machine.inbox.items.length === 0 && machine.inbox.quiet.length === 0));
@@ -50,12 +45,13 @@ export function NeedsYouPage() {
       : ["This one is gone", "It may have been fixed, or fallen outside the time range."];
   return (
     <>
-      {bar}
       <ListDetail
-        name="needs-you"
+        name="home"
+        home="/"
         open={itemId !== undefined || empty}
         list={
           <>
+            <ListHeader title="Needs you" note={<RangeMenu />} />
             <RecentAlerts />
             <InboxList rows={rows} machines={machines} selectedId={shown?.id} />
           </>

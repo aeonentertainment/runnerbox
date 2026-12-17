@@ -1,6 +1,6 @@
 import { inboxItems } from "@runnerbox/contracts";
 import { useNavigate } from "@tanstack/react-router";
-import { BookMarked, FlaskConical, ChartColumn, CircleDot, FileText, Gauge, GitPullRequest, LayoutDashboard, ListTree, Moon, Server } from "lucide-react";
+import { CircleDot, FileText, type LucideIcon, Moon } from "lucide-react";
 import { useInbox } from "../hooks/useInbox.ts";
 import { setTheme, THEMES } from "../hooks/useTheme.ts";
 import { useRange } from "../hooks/useRange.ts";
@@ -8,11 +8,12 @@ import { useRepo } from "../hooks/useRepo.ts";
 import { useRuns } from "../hooks/useRuns.ts";
 import { useSettingsPlaces } from "../hooks/useSettingsPlaces.ts";
 import { formatAge, jobName } from "../lib/format.ts";
+import { INSIGHTS, PLACES } from "../lib/places.ts";
 import type { RootSearch } from "../lib/search.ts";
 import { AutocompleteEmpty } from "./ui/autocomplete.tsx";
 import { Command, CommandCollection, CommandDialog, CommandDialogPopup, CommandGroup, CommandGroupLabel, CommandInput, CommandItem, CommandList } from "./ui/command.tsx";
 
-type Entry = { id: string; label: string; detail: string; icon: typeof LayoutDashboard; go: () => void };
+type Entry = { id: string; label: string; detail: string; icon: LucideIcon; go: () => void };
 
 // T3 Code's command palette: jump to a page, a setting, something that needs you or a recent run by typing part of it.
 export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
@@ -23,11 +24,10 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
   const runs = useRuns(repo, days);
   const settings = useSettingsPlaces();
   const keep = (previous: RootSearch) => previous;
-  const page = (id: string, label: string, to: "/" | "/overview" | "/runs" | "/flaky" | "/pulls" | "/insights" | "/memory" | "/speed" | "/runners", icon: typeof LayoutDashboard): Entry => ({ id, label, detail: "", icon, go: () => void navigate({ to, search: keep }) });
   const groups = [
     {
       value: "Pages",
-      items: [page("needs-you", "Needs you", "/", CircleDot), page("overview", "Overview", "/overview", LayoutDashboard), page("runs", "Runs", "/runs", ListTree), page("flaky", "Flaky tests", "/flaky", FlaskConical), page("pulls", "Pull requests", "/pulls", GitPullRequest), page("insights", "Review results", "/insights", ChartColumn), page("memory", "Review rules", "/memory", BookMarked), page("speed", "Speed and cost", "/speed", Gauge), page("runners", "Runners", "/runners", Server)],
+      items: [...PLACES, ...INSIGHTS].map(({ to, label, icon }): Entry => ({ id: to, label, detail: "", icon, go: () => void navigate({ to, search: keep }) })),
     },
     {
       value: "Settings",

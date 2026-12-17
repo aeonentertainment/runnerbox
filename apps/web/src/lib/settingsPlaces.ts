@@ -1,7 +1,8 @@
 import { RPC_METHODS } from "@runnerbox/contracts";
-import { Bell, BellRing, Eye, GitBranch, GitPullRequest, Info, KeyRound, Palette, Plug, ShieldCheck, SlidersHorizontal } from "lucide-react";
+import { Bell, BellRing, BookMarked, Eye, FolderGit2, GitBranch, GitPullRequest, Info, KeyRound, Palette, Plug, ShieldCheck, SlidersHorizontal } from "lucide-react";
 
-// Settings' sections in the sidebar's order. A group with no label is set apart by space alone.
+// Settings' sections in order. Repositories and Review rules keep the addresses they had as pages of
+// their own, so links to one repository still work. A group with no label is set apart by space alone.
 // `reads` is the method a section's page can't do without: a session that may not call it isn't
 // shown the section.
 export const SETTINGS_PLACES = [
@@ -20,7 +21,7 @@ export const SETTINGS_PLACES = [
       { to: "/settings/changes", label: "Changes", icon: SlidersHorizontal, reads: RPC_METHODS.proposalsList },
     ],
   },
-  { label: "Pull requests", sections: [{ to: "/settings/reviews", label: "Reviews", icon: GitPullRequest }] },
+  { label: "Pull requests", sections: [{ to: "/repos", label: "Repositories", icon: FolderGit2, reads: RPC_METHODS.reviewsStatus }, { to: "/settings/reviews", label: "Reviews", icon: GitPullRequest }, { to: "/memory", label: "Review rules", icon: BookMarked, reads: RPC_METHODS.reviewsMemory }] },
   { label: "Agents", sections: [{ to: "/settings/providers", label: "Providers", icon: KeyRound, reads: RPC_METHODS.providersList }] },
   {
     label: "Connections",
@@ -34,3 +35,5 @@ export const SETTINGS_PLACES = [
 ] as const;
 
 export type SettingsPlace = (typeof SETTINGS_PLACES)[number]["sections"][number];
+
+export const inSettings = (path: string) => path === "/settings" || path.startsWith("/settings/") || path === "/memory" || path === "/repos" || path.startsWith("/repos/");

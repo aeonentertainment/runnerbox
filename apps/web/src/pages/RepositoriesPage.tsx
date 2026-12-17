@@ -98,7 +98,7 @@ export function RepositoriesPage() {
     <>
       {bar}
       <div className="flex min-h-0 flex-1 text-[13px]">
-        <div className={cn("min-h-0 w-full overflow-y-auto px-4 py-5 md:w-80 md:shrink-0 md:border-r", picked !== null && "max-md:hidden")}>
+        <div className={cn("min-h-0 w-full overflow-y-auto px-4 py-3 md:w-80 md:shrink-0", picked !== null && "max-md:hidden")}>
           <RepoList
             repos={view.repos}
             selected={shown ? { repo: shown.repo, wideOnly: picked === null } : null}

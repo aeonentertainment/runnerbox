@@ -57,9 +57,9 @@ export function InboxItemView({ row, machines, writes, onAway }: { row: ItemRow;
       <ThreadColumn key={`${environmentId}:${item.id}`} subject={{ _tag: "inbox", itemId: item.id }} title="This item" placeholder="Ask about this">
         {(thread) => (
           <div className="flex min-h-full flex-col">
-            <Reading.Root className="enter max-w-4xl flex-1 gap-6 lg:px-9">
+            <Reading.Root className="enter mx-0 max-w-4xl flex-1 gap-6 pt-5 lg:px-10">
               <Reading.Header>
-                <Reading.Title className="font-semibold text-[22px] tracking-tight">{item.title}</Reading.Title>
+                <Reading.Title className="font-semibold text-[26px] leading-tight tracking-[-0.012em] max-sm:text-[22px]">{item.title}</Reading.Title>
                 <Reading.Meta className={item.cost?.level === "blocking" ? "text-destructive" : undefined}>{[item.cost?.text, where].filter(Boolean).join(" · ")}</Reading.Meta>
               </Reading.Header>
               <p className="max-w-[68ch] text-[15px] leading-relaxed">
@@ -87,10 +87,8 @@ export function InboxItemView({ row, machines, writes, onAway }: { row: ItemRow;
                 </CollapsiblePanel>
               </Collapsible>
             </Reading.Root>
-            <div className="sticky bottom-0 bg-card px-6 py-3 empty:hidden lg:px-9">
-              <div className="mx-auto max-w-4xl">
-                <InboxActions row={row} writes={writes} thread={thread} onAway={onAway} />
-              </div>
+            <div className="sticky bottom-0 bg-background px-6 py-3 lg:px-10">
+              <InboxActions row={row} writes={writes} thread={thread} onAway={onAway} />
             </div>
           </div>
         )}

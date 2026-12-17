@@ -3,6 +3,7 @@ import type { ReviewsView } from "@runnerbox/contracts";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { Fragment, useState } from "react";
 import { ListDetail } from "../components/ListDetail.tsx";
+import { ListHeader } from "../components/ListHeader.tsx";
 import { PageBar } from "../components/PageBar.tsx";
 import { PageBody } from "../components/PageBody.tsx";
 import { type PullFilter, PullFilters } from "../components/pulls/PullFilters.tsx";
@@ -59,44 +60,49 @@ export function PullRequestsPage() {
   };
   return (
     <>
-      <PageBar title="Pull requests">{blocked === null ? <PullFilters filter={filter} onChange={setFilter} repos={repos} canTellYours={logins.size > 0} /> : null}</PageBar>
       <ListKeys move={move} />
       <ListDetail
         name="pulls"
+        home="/pulls"
         open={openedKey !== null}
         list={
-          <nav aria-label="Pull requests" className="flex flex-col gap-3 px-2 pb-4">
-            {machines.map(({ environmentId, label, view }) => (
-              <Fragment key={environmentId}>
-                {view.problem ? <p className="px-2.5 text-warning text-xs">{named(label, view.problem)}</p> : null}
-                {view.autoPaused ? <p className="px-2.5 text-warning text-xs">{named(label, `${view.limits?.autoPerDay ?? 40} reviews have started on their own in the last day, so new pushes wait. Review still works on any pull request.`)}</p> : null}
-              </Fragment>
-            ))}
-            {blocked !== null ? (
-              <p className="px-2.5 text-muted-foreground">
-                {blocked.why}{" "}
-                {views.some((view) => view.canConfigure) ? (
-                  <Link to={blocked.fix} search={(previous: RootSearch) => previous} className="text-foreground underline-offset-4 hover:underline">
-                    {blocked.action}
-                  </Link>
-                ) : null}
-              </p>
-            ) : rows.length === 0 ? (
-              <p className="px-2.5 text-muted-foreground">{pulls.length === 0 ? "No open pull requests." : yours && scoped.length === 0 ? "None of them are yours." : "No pull request matches."}</p>
-            ) : (
-              [...groups].map(([repo, inRepo]) => (
-                <section key={repo}>
-                  {/* With one repository every row is its, so it isn't named. */}
-                  {repos.length > 1 ? <h2 className="truncate px-2.5 pb-1 text-muted-foreground text-xs">{repo}</h2> : null}
-                  <ul className="flex flex-col gap-0.5">
-                    {inRepo.map((each) => (
-                      <PullRow key={each.pull.number} pull={each.pull} active={each === opened} />
-                    ))}
-                  </ul>
-                </section>
-              ))
-            )}
-          </nav>
+          <>
+            <ListHeader title="Pull requests" note={`${rows.length} open`}>
+              {blocked === null ? <PullFilters filter={filter} onChange={setFilter} repos={repos} canTellYours={logins.size > 0} /> : null}
+            </ListHeader>
+            <nav aria-label="Pull requests" className="flex flex-col gap-3 px-2 pb-4">
+              {machines.map(({ environmentId, label, view }) => (
+                <Fragment key={environmentId}>
+                  {view.problem ? <p className="px-2.5 text-warning text-xs">{named(label, view.problem)}</p> : null}
+                  {view.autoPaused ? <p className="px-2.5 text-warning text-xs">{named(label, `${view.limits?.autoPerDay ?? 40} reviews have started on their own in the last day, so new pushes wait. Review still works on any pull request.`)}</p> : null}
+                </Fragment>
+              ))}
+              {blocked !== null ? (
+                <p className="px-2.5 text-muted-foreground">
+                  {blocked.why}{" "}
+                  {views.some((view) => view.canConfigure) ? (
+                    <Link to={blocked.fix} search={(previous: RootSearch) => previous} className="text-foreground underline-offset-4 hover:underline">
+                      {blocked.action}
+                    </Link>
+                  ) : null}
+                </p>
+              ) : rows.length === 0 ? (
+                <p className="px-2.5 text-muted-foreground">{pulls.length === 0 ? "No open pull requests." : yours && scoped.length === 0 ? "None of them are yours." : "No pull request matches."}</p>
+              ) : (
+                [...groups].map(([repo, inRepo]) => (
+                  <section key={repo}>
+                    {/* With one repository every row is its, so it isn't named. */}
+                    {repos.length > 1 ? <h2 className="truncate px-2.5 pb-1 text-muted-foreground text-xs">{repo}</h2> : null}
+                    <ul className="flex flex-col gap-0.5">
+                      {inRepo.map((each) => (
+                        <PullRow key={each.pull.number} pull={each.pull} active={each === opened} />
+                      ))}
+                    </ul>
+                  </section>
+                ))
+              )}
+            </nav>
+          </>
         }
         detail={
           opened ? (

@@ -22,7 +22,7 @@ export function RunnerSetupPage() {
   const status = Option.getOrNull(AsyncResult.value(result));
   const checking = result.waiting || AsyncResult.isInitial(result);
   const bar = (
-    <PageBar title="Set up" trail={["Runners"]}>
+    <PageBar title="Set up" width="readable" parent={{ to: "/runners", label: "Runners" }}>
       {available ? (
         <Button variant="outline" size="xs" disabled={checking} onClick={recheck}>
           {checking ? "Checking" : "Check again"}

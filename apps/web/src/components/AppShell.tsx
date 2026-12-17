@@ -8,7 +8,6 @@ import { FirstRunPage } from "../pages/FirstRunPage.tsx";
 import { PanelAnimationSuppressionProvider, usePanelAnimationSettings, usePanelNavigationSuppression } from "../panelAnimations.ts";
 import { appAtomRegistry } from "../rpc/atomRegistry.ts";
 import { runtime } from "../runtime.ts";
-import { AppSidebar } from "./AppSidebar.tsx";
 import { BottomBar } from "./BottomBar.tsx";
 import { ChatDock } from "./ChatDock.tsx";
 import { CommandPalette } from "./CommandPalette.tsx";
@@ -16,12 +15,12 @@ import { Motion } from "./Motion.tsx";
 import { ConnectionNotice } from "./ConnectionNotice.tsx";
 import { chatDockOpenAtom } from "../state/chatDock.ts";
 import { commandPaletteOpenAtom } from "../state/commandPalette.ts";
-import { SidebarInset, SidebarProvider } from "./ui/sidebar.tsx";
+import { TopBar } from "./TopBar.tsx";
 import { ToastProvider } from "./ui/toast.tsx";
 import { TooltipProvider } from "./ui/tooltip.tsx";
 
-// T3 Code's layout: every page in the sidebar on the left, and the open one in the main column, which
-// draws its own bar. On a phone the everyday pages move to a bar along the bottom.
+// Every page under one bar that names them all, held to the window so each scrolls inside it. On a
+// phone the everyday pages are along the bottom.
 export function AppShell() {
   const loaded = useStore(runtime.store, (state) => state.loaded);
   const { environment } = useActiveEnvironment();
@@ -54,27 +53,23 @@ export function AppShell() {
         <ToastProvider>
           {/* Held to the window, so a long thread scrolls inside its column and the composer stays in view. */}
           <PanelAnimationSuppressionProvider value={panelAnimationsSuppressed}>
-            <SidebarProvider
-              className="h-svh"
-              data-panel-animations={panelAnimationsActive && !panelAnimationsSuppressed ? "true" : "false"}
-              storageKey="runnerbox.sidebar.open"
-              style={{ "--sidebar-width": "14.5rem", "--panel-animation-duration": `${panelAnimationDurationMs}ms` } as CSSProperties}
-            >
-              <AppSidebar />
-              <SidebarInset>
-                <ConnectionNotice />
-                {/* The page keeps its own column, and the chat docks beside it. */}
-                <div className="flex min-h-0 flex-1">
-                  <div className="flex min-w-0 flex-1 flex-col">
-                    <Outlet />
-                  </div>
-                  <ChatDock />
-                </div>
-                {/* A phone has no room for the sidebar, so it opens over the page from here. */}
-                <BottomBar className="md:hidden" />
-              </SidebarInset>
-            </SidebarProvider>
-          </PanelAnimationSuppressionProvider>
+            <div
+            className="flex h-svh flex-col bg-background"
+            data-panel-animations={panelAnimationsActive && !panelAnimationsSuppressed ? "true" : "false"}
+            style={{ "--panel-animation-duration": `${panelAnimationDurationMs}ms` } as CSSProperties}
+          >
+            <TopBar />
+            <ConnectionNotice />
+            {/* The page keeps its own column, and the chat docks beside it. */}
+            <div className="flex min-h-0 flex-1">
+              <main className="flex min-w-0 flex-1 flex-col">
+                <Outlet />
+              </main>
+              <ChatDock />
+            </div>
+            <BottomBar />
+          </div>
+        </PanelAnimationSuppressionProvider>
           <CommandPalette open={commandOpen} onOpenChange={setCommandOpen} />
         </ToastProvider>
       </TooltipProvider>

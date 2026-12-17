@@ -4,7 +4,8 @@ import { cn } from "../lib/utils";
 
 export type WorkspacePageWidth = "readable" | "wide" | "expanded";
 
-const WIDTH_CLASS: Record<WorkspacePageWidth, string> = {
+// runnerbox: exported, so the page bar lines up with the page.
+export const WIDTH_CLASS: Record<WorkspacePageWidth, string> = {
   readable: "max-w-4xl",
   wide: "max-w-5xl",
   expanded: "max-w-6xl",

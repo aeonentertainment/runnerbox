@@ -1,51 +1,36 @@
 import { Link } from "@tanstack/react-router";
-import { ArrowLeft } from "lucide-react";
 import { useSettingsPlaces } from "../../hooks/useSettingsPlaces.ts";
+import { isOpen } from "../../lib/places.ts";
 import type { RootSearch } from "../../lib/search.ts";
-import { railFade } from "../railFade.ts";
-import { SidebarContent, SidebarGroup, SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "../ui/sidebar.tsx";
+import { Item, ItemContent, ItemMedia, ItemTitle } from "../ui/item.tsx";
 import { handleSettingsSectionKeyDown } from "./settingsSectionNavigation.ts";
 
-// What the sidebar lists while Settings is open: the way back to the page it was opened from, then
-// the sections. Arrow keys move between sections without opening them.
-export function SettingsNav({ path, from }: { path: string; from: string }) {
-  const groups = useSettingsPlaces();
+// Settings' sections, grouped. Arrow keys move between them without opening them.
+export function SettingsNav({ path }: { path: string }) {
   return (
-    <SidebarContent>
-      <SidebarGroup className="pb-3">
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton tooltip="Back" render={<Link to={from} search={(previous: RootSearch) => previous} />}>
-              <ArrowLeft />
-              <span className={railFade}>Back</span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </SidebarMenu>
-      </SidebarGroup>
-      {/* One key handler over every group, so the arrow keys cross from one group to the next. */}
-      <div onKeyDown={handleSettingsSectionKeyDown}>
-        {groups.map((group) => (
-          <SidebarGroup key={group.sections[0]?.to} className="pt-0 pb-3">
-            {group.label ? <h2 className={`px-(--sidebar-row-content-inset) pb-1 text-sidebar-muted-foreground/80 text-xs ${railFade}`}>{group.label}</h2> : null}
-            <SidebarMenu className="gap-px">
-              {group.sections.map(({ to, label, icon: Icon }) => (
-                <SidebarMenuItem key={to}>
-                  <SidebarMenuButton
-                    data-settings-section={to}
-                    aria-current={path === to ? "page" : undefined}
-                    isActive={path === to}
-                    tooltip={label}
-                    render={<Link to={to} search={(previous: RootSearch) => previous} />}
-                  >
-                    <Icon />
-                    <span className={railFade}>{label}</span>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              ))}
-            </SidebarMenu>
-          </SidebarGroup>
-        ))}
-      </div>
-    </SidebarContent>
+    <nav aria-label="Settings" className="flex flex-col gap-5" onKeyDown={handleSettingsSectionKeyDown}>
+      {useSettingsPlaces().map((group) => (
+        <div key={group.sections[0]?.to}>
+          {group.label ? <h2 className="px-2.5 pb-1 text-muted-foreground text-xs">{group.label}</h2> : null}
+          {group.sections.map(({ to, label, icon: Icon }) => (
+            <Item
+              key={to}
+              size="xs"
+              className="py-1.5 text-muted-foreground aria-[current=page]:bg-accent aria-[current=page]:text-foreground [a]:hover:bg-accent/60"
+              data-settings-section={to}
+              aria-current={isOpen(to, path) ? "page" : undefined}
+              render={<Link to={to} search={(previous: RootSearch) => previous} />}
+            >
+              <ItemMedia variant="icon">
+                <Icon />
+              </ItemMedia>
+              <ItemContent>
+                <ItemTitle className="font-normal">{label}</ItemTitle>
+              </ItemContent>
+            </Item>
+          ))}
+        </div>
+      ))}
+    </nav>
   );
 }

@@ -106,9 +106,9 @@ export function PullReview({ pull, environmentId, view, start, stop }: Props) {
   const said = pullSaid(pull);
   return (
     <div className="flex min-h-full flex-col">
-      <Reading.Root className="enter @container/reading max-w-6xl flex-1 gap-5 lg:px-9">
+      <Reading.Root className="enter @container/reading mx-0 max-w-6xl flex-1 gap-5 pt-5 lg:px-10">
         <Reading.Header>
-          <Reading.Title className="font-semibold text-[22px] tracking-tight">
+          <Reading.Title className="font-semibold text-[26px] leading-tight tracking-[-0.012em] max-sm:text-[22px]">
             {pull.title} <span className="font-normal text-muted-foreground">#{pull.number}</span>
           </Reading.Title>
           <Reading.Meta>
@@ -137,8 +137,8 @@ export function PullReview({ pull, environmentId, view, start, stop }: Props) {
         <PullChecks pull={pull} />
         {review?.state === "done" ? <Findings key={review.id} environmentId={environmentId} review={review} canConfigure={view.canConfigure} /> : null}
       </Reading.Root>
-      <div className="sticky bottom-0 bg-card px-6 py-3 lg:px-9">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-2">
+      <div className="sticky bottom-0 bg-background px-6 py-3 lg:px-10">
+        <div className="flex max-w-6xl flex-wrap items-center gap-2">
           {copyable ? (
             <Button size="sm" onClick={copy}>
               {isCopied ? "Copied" : "Copy fix prompt"} <KeyHint>F</KeyHint>
