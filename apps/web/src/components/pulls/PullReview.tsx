@@ -1,15 +1,27 @@
+import { useAtomValue } from "@effect/atom-react";
 import { opensInBrowser } from "@runnerbox/client-runtime";
-import type { PullRequest, Review, ReviewsView } from "@runnerbox/contracts";
-import { useState } from "react";
+import type { PullRequest, Review, ReviewFinding, ReviewsView } from "@runnerbox/contracts";
+import * as Option from "effect/Option";
+import { AsyncResult } from "effect/reactivity";
+import { lazy, Suspense, useState } from "react";
 import { CAN_COPY, useCopyToClipboard } from "../../hooks/useCopyToClipboard.ts";
+import { useKeys } from "../../hooks/useKeys.ts";
 import { usePullReviews } from "../../hooks/usePullReviews.ts";
 import { formatAge, formatDuration } from "../../lib/format.ts";
+import { pullSaid } from "../../lib/pullWords.ts";
 import { fixPrompt, going, impactWords } from "../../lib/reviewWords.ts";
+import { reviewDiffAtom } from "../../state/reviews.ts";
+import { KeyHint } from "../KeyHint.tsx";
+import { Reading } from "../Reading.tsx";
 import { Button } from "../ui/button.tsx";
+import { Menu, MenuItem, MenuItemDetail, MenuPopup, MenuTrigger } from "../ui/menu.tsx";
 import { FindingBlock } from "./FindingBlock.tsx";
 import { NotAProblem } from "./NotAProblem.tsx";
+import { PullChecks } from "./PullChecks.tsx";
 import { ReviewFlow } from "./ReviewFlow.tsx";
-import { SectionLabel } from "./SectionLabel.tsx";
+
+// The diff's highlighter is large, so it loads with the first review opened.
+const ReviewedDiff = lazy(() => import("./ReviewedDiff.tsx"));
 
 type Props = {
   readonly pull: PullRequest;
@@ -31,8 +43,47 @@ function unfinished(review: Review) {
   return <p className="text-destructive">{review.problem ?? "The review failed."}</p>;
 }
 
-// An opened pull request's review: its verdict and reach, each finding with the code it points at,
-// and what to do next. Older reviews of it can be picked. Nothing here was posted to GitHub.
+// What was found, in the diff where this session may read it, or else each finding with its own lines.
+function Findings({ environmentId, review, canConfigure }: { environmentId: string; review: Review; canConfigure: boolean }) {
+  const diff = useAtomValue(reviewDiffAtom({ environmentId, repo: review.repo, number: review.number, headSha: review.headSha }));
+  const action = (finding: ReviewFinding) => (canConfigure ? <NotAProblem environmentId={environmentId} review={review} finding={finding} /> : null);
+  const listed = review.findings.map((finding) => <FindingBlock key={`${finding.path}:${finding.startLine}:${finding.title}`} finding={finding} action={action(finding)} />);
+  if (AsyncResult.isInitial(diff)) return null;
+  const text = Option.getOrNull(AsyncResult.value(diff));
+  if (text === null || AsyncResult.isFailure(diff)) return <div>{listed}</div>;
+  return (
+    <Suspense fallback={<div>{listed}</div>}>
+      <ReviewedDiff diff={text} findings={review.findings} action={action} />
+    </Suspense>
+  );
+}
+
+// The line under a verdict: how sure, how far it reaches, what it ran on and where it was posted.
+function ReviewFacts({ review, view }: { review: Review; view: ReviewsView }) {
+  return (
+    <p className="flex flex-wrap gap-x-4 text-muted-foreground text-xs">
+      <span>{review.score}/5</span>
+      {review.impact ? <span>{impactWords[review.impact]} impact</span> : null}
+      <span>{plural(review.filesRead, "file", "files")} read beyond the diff</span>
+      <span>{view.models?.find((each) => each.id === review.model)?.label ?? review.model}</span>
+      {review.finishedAt ? <span>took {formatDuration(Date.parse(review.finishedAt) - Date.parse(review.startedAt))}</span> : null}
+      <span className="font-mono">{review.headSha.slice(0, 7)}</span>
+      {/* The address is the server's word, so it's a link only when it's a GitHub page. */}
+      {review.comment && opensInBrowser(review.comment.url) ? (
+        <a href={review.comment.url} target="_blank" rel="noreferrer noopener" className="text-foreground underline-offset-4 hover:underline">
+          posted on the pull request
+        </a>
+      ) : review.commentProblem === undefined ? (
+        <span>held here, not posted</span>
+      ) : null}
+      {[review.commentProblem, review.botProblem, review.statusProblem].map((problem) => (problem ? <span key={problem} className="text-warning">{problem}</span> : null))}
+    </p>
+  );
+}
+
+// An opened pull request: where it stands and what to do first, what the change does, its checks,
+// then what the review found in the diff itself, with the buttons held at the bottom. Older reviews
+// of it can be picked. A server that only lists pull requests has no review to show.
 export function PullReview({ pull, environmentId, view, start, stop }: Props) {
   const kept = usePullReviews(environmentId, pull.repo, pull.number);
   const [pickedId, setPickedId] = useState<string | null>(null);
@@ -48,93 +99,81 @@ export function PullReview({ pull, environmentId, view, start, stop }: Props) {
     work.catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "That didn't work."));
   };
   const behind = review !== undefined && pull.headSha !== "" && pull.headSha !== review.headSha;
-  const model = review === undefined ? "" : (view.models?.find((each) => each.id === review.model)?.label ?? review.model);
-  const github = `https://github.com/${pull.repo}/pull/${pull.number}`;
-
-  if (kept.data === undefined) return kept.error !== null ? <p className="pt-3 text-destructive">{kept.error instanceof Error ? kept.error.message : "Couldn't read the reviews."}</p> : null;
+  const copyable = CAN_COPY && review?.state === "done" && review.findings.length > 0;
+  const copy = () => copyable && copyToClipboard(fixPrompt(review));
+  const again = () => act(start());
+  useKeys({ f: copyable ? copy : null, r: canReview && !going(newest) ? again : null });
+  const said = pullSaid(pull);
   return (
-    <div>
-      <SectionLabel>{review === undefined ? "Review" : `Review of ${behind ? "an earlier" : "the latest"} push, ${ago(review.startedAt)}`}</SectionLabel>
-      {review === undefined ? (
-        <p className="text-muted-foreground">Not reviewed yet.</p>
-      ) : review.state === "done" ? (
-        <>
-          {review.summary ? <p className="max-w-[80ch] pb-2">{review.summary}</p> : null}
-          {review.flow && review.flow.length > 0 ? (
-            <div className="pb-3">
-              <ReviewFlow flow={review.flow} />
-            </div>
-          ) : null}
-          <p className="max-w-[80ch]">
-            <span className="font-semibold">{review.verdict}</span> {review.reach} The reviewer read {plural(review.filesRead, "file", "files")} beyond the diff.
+    <div className="flex min-h-full flex-col">
+      <Reading.Root className="enter @container/reading max-w-6xl flex-1 gap-5 lg:px-9">
+        <Reading.Header>
+          <Reading.Title className="font-semibold text-[22px] tracking-tight">
+            {pull.title} <span className="font-normal text-muted-foreground">#{pull.number}</span>
+          </Reading.Title>
+          <Reading.Meta>
+            {pull.author} wants to merge {pull.branch} into {pull.base}
+            {review ? ` · ${plural(review.changedFiles, "file", "files")}, +${review.additions} −${review.deletions}` : ""}
+            {pull.draft ? " · draft" : ""}
+          </Reading.Meta>
+        </Reading.Header>
+        {kept.error !== null && view.canReview !== undefined ? <p className="text-destructive">{kept.error instanceof Error ? kept.error.message : "Couldn't read the reviews."}</p> : null}
+        {review === undefined ? (
+          <p className="text-[15px]">
+            <span className={`font-semibold ${said.tone}`}>{said.words}.</span>
           </p>
-          <p className="flex flex-wrap gap-x-4 text-muted-foreground text-xs">
-            <span>{review.score}/5</span>
-            {review.impact ? <span>{impactWords[review.impact]} impact</span> : null}
-            <span>{model}</span>
-            {review.finishedAt ? <span>took {formatDuration(Date.parse(review.finishedAt) - Date.parse(review.startedAt))}</span> : null}
-            <span className="font-mono">{review.headSha.slice(0, 7)}</span>
-            {/* The address is the server's word, so it's a link only when it's a GitHub page. */}
-            {review.comment && opensInBrowser(review.comment.url) ? (
-              <a href={review.comment.url} target="_blank" rel="noreferrer noopener" className="text-foreground underline-offset-4 hover:underline">
-                posted on the pull request
-              </a>
-            ) : review.commentProblem === undefined ? (
-              <span>held here, not posted</span>
-            ) : null}
-            {review.commentProblem ? <span className="text-warning">{review.commentProblem}</span> : null}
-            {review.botProblem ? <span className="text-warning">{review.botProblem}</span> : null}
-            {review.statusProblem ? <span className="text-warning">{review.statusProblem}</span> : null}
-          </p>
-        </>
-      ) : (
-        unfinished(review)
-      )}
-      {behind ? <p className="pt-1 text-warning">The pull request has new commits since this review.</p> : null}
-      {review?.state === "done"
-        ? review.findings.map((finding) => (
-            <FindingBlock
-              key={`${finding.path}:${finding.startLine}:${finding.title}`}
-              finding={finding}
-              action={view.canConfigure ? <NotAProblem environmentId={environmentId} review={review} finding={finding} /> : null}
-            />
-          ))
-        : null}
-      {error ? <p className="pt-2 text-destructive">{error}</p> : null}
-
-      <div className="flex flex-wrap items-center gap-x-3.5 gap-y-2 pt-3">
-        {CAN_COPY && review?.state === "done" && review.findings.length > 0 ? (
-          <Button size="xs" className="border-transparent bg-foreground text-background hover:bg-foreground/90" onClick={() => copyToClipboard(fixPrompt(review))}>
-            {isCopied ? "Copied" : "Copy fix prompt"}
-          </Button>
-        ) : null}
-        {!canReview ? null : going(newest) ? (
-          <Button size="xs" variant="outline" onClick={() => act(stop())}>
-            Stop
-          </Button>
+        ) : review.state === "done" ? (
+          <div className="flex flex-col gap-3">
+            <p className="max-w-[72ch] text-[15px] leading-relaxed">
+              <span className={review.findings.some((finding) => finding.priority === "P1") ? "font-semibold text-destructive" : "font-semibold"}>{review.verdict}</span> {review.summary} {review.reach}
+            </p>
+            <ReviewFacts review={review} view={view} />
+          </div>
         ) : (
-          <Button size="xs" variant="outline" onClick={() => act(start())}>
-            {newest ? "Review again" : "Review"}
-          </Button>
+          unfinished(review)
         )}
-        <a href={github} target="_blank" rel="noreferrer noopener" className="text-muted-foreground underline underline-offset-2 hover:text-foreground">
-          Open on GitHub
-        </a>
-      </div>
-
-      {reviews.length > 1 ? (
-        <div className="pt-3">
-          <SectionLabel>Every review of it</SectionLabel>
-          {reviews.map((each) => (
-            <button key={each.id} type="button" onClick={() => setPickedId(each.id)} className={`flex w-full gap-4 py-0.5 text-left hover:text-foreground ${each.id === review?.id ? "" : "text-muted-foreground"}`}>
-              <span className="w-16">{ago(each.startedAt)}</span>
-              <span className="font-mono text-xs leading-5">{each.headSha.slice(0, 7)}</span>
-              <span className="w-10 tabular-nums">{each.score ? `${each.score}/5` : "-"}</span>
-              <span>{each.state === "done" ? plural(each.findings.length, "finding", "findings") : each.state}</span>
-            </button>
-          ))}
+        {behind ? <p className="text-warning">The pull request has new commits since this review.</p> : null}
+        {review?.flow && review.flow.length > 0 ? <ReviewFlow flow={review.flow} /> : null}
+        <PullChecks pull={pull} />
+        {review?.state === "done" ? <Findings key={review.id} environmentId={environmentId} review={review} canConfigure={view.canConfigure} /> : null}
+      </Reading.Root>
+      <div className="sticky bottom-0 bg-card px-6 py-3 lg:px-9">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-2">
+          {copyable ? (
+            <Button size="sm" onClick={copy}>
+              {isCopied ? "Copied" : "Copy fix prompt"} <KeyHint>F</KeyHint>
+            </Button>
+          ) : null}
+          {!canReview ? null : going(newest) ? (
+            <Button size="sm" variant="ghost-muted" onClick={() => act(stop())}>
+              Stop
+            </Button>
+          ) : (
+            <Button size="sm" variant={copyable ? "ghost-muted" : "default"} onClick={again}>
+              {newest ? "Review again" : "Review"} <KeyHint>R</KeyHint>
+            </Button>
+          )}
+          <Button size="sm" variant="ghost-muted" render={<a href={`https://github.com/${pull.repo}/pull/${pull.number}`} target="_blank" rel="noreferrer noopener" />}>
+            Open on GitHub
+          </Button>
+          {error ? <span className="text-destructive">{error}</span> : null}
+          {reviews.length > 1 && review ? (
+            <Menu>
+              <MenuTrigger render={<Button size="sm" variant="ghost-muted" className="ml-auto" />}>
+                Review {reviews.length - reviews.indexOf(review)} of {reviews.length}
+              </MenuTrigger>
+              <MenuPopup side="top" align="end">
+                {reviews.map((each) => (
+                  <MenuItem key={each.id} onClick={() => setPickedId(each.id)}>
+                    {ago(each.startedAt)}, {each.state === "done" ? plural(each.findings.length, "finding", "findings") : each.state}
+                    <MenuItemDetail>{each.headSha.slice(0, 7)}</MenuItemDetail>
+                  </MenuItem>
+                ))}
+              </MenuPopup>
+            </Menu>
+          ) : null}
         </div>
-      ) : null}
+      </div>
     </div>
   );
 }

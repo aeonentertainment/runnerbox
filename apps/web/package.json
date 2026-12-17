@@ -15,6 +15,7 @@
     "@clerk/ui": "1.47.2",
     "@effect/atom-react": "4.2.1",
     "@fontsource-variable/inter": "5.3.1",
+    "@pierre/diffs": "1.7.3",
     "@runnerbox/client-runtime": "workspace:*",
     "@runnerbox/connect": "workspace:*",
     "@runnerbox/contracts": "workspace:*",

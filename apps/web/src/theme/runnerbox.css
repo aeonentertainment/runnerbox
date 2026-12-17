@@ -144,3 +144,29 @@ body {
     transition-duration: 0ms !important;
   }
 }
+
+/* A review's findings in the margin of its diff: beside it when the page has room, under it when
+   not. Each is held level with its line by CSS anchors, pushed down only by the note above it. */
+.margin-notes {
+  position: relative;
+  display: grid;
+  gap: 1rem 1.5rem;
+}
+.margin-notes > aside {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+@container reading (min-width: 47rem) {
+  .margin-notes {
+    grid-template-columns: minmax(0, 1fr) 15rem;
+  }
+  @supports (top: anchor(top)) {
+    .margin-note {
+      position: absolute;
+      right: 0;
+      width: 15rem;
+      top: max(anchor(var(--note-line) top, 0px) - 1.5rem, anchor(var(--note-above) bottom, -1rem) + 1rem);
+    }
+  }
+}
