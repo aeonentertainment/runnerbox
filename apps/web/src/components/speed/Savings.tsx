@@ -2,7 +2,8 @@ import { cents, dollars, hours, rangeWords } from "./words.ts";
 
 type Props = {
   readonly usd: number | null;
-  readonly ownMs: number;
+  // The job time the runners recorded, which is what's priced.
+  readonly pricedMs: number;
   readonly pricesReadOn: string | null;
   readonly days: number;
   // What reviews spent on the owner's Claude account over the same days, or null with none.
@@ -11,7 +12,7 @@ type Props = {
 
 // The page's one large figure: what GitHub would have charged for the time jobs ran on the
 // owner's machines. It's an estimate at prices read on a date, and says so under it.
-export function Savings({ usd, ownMs, pricesReadOn, days, reviewUsd }: Props) {
+export function Savings({ usd, pricedMs, pricesReadOn, days, reviewUsd }: Props) {
   const readOn = pricesReadOn ? new Date(`${pricesReadOn}T12:00:00Z`).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : null;
   if (usd === null) return <p className="text-muted-foreground">No time on your machines to price in {rangeWords(days)}.</p>;
   return (
@@ -19,7 +20,7 @@ export function Savings({ usd, ownMs, pricesReadOn, days, reviewUsd }: Props) {
       <b className="text-6xl leading-none font-semibold">{dollars(usd)}</b>
       <div className="flex max-w-xl flex-col gap-0.5 pb-0.5">
         <span>
-          GitHub would have charged about {dollars(usd)} for the {hours(ownMs)} your machines ran jobs in {rangeWords(days)}.
+          GitHub would have charged about {dollars(usd)} for the {hours(pricedMs)} of jobs your runners recorded in {rangeWords(days)}.
           {reviewUsd !== null ? ` Reviews cost ${cents(reviewUsd)} on your Claude account.` : ""}
         </span>
         <span className="text-muted-foreground">An estimate at GitHub's prices on {readOn ?? "a recent date"}.</span>

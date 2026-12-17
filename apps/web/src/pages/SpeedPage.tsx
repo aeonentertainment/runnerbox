@@ -92,7 +92,9 @@ export function SpeedPage() {
   const reports = answered.map((answer) => answer.report);
   const kinds = reports.flatMap((report) => report.kinds);
   const priced = reports.flatMap((report) => (report.totalCost ? [report.totalCost.usd] : []));
-  const ownMs = kinds.reduce((total, kind) => total + kind.runnerMs, 0);
+  // What the picked machines' runners recorded, which is the time that's priced. Job history, below,
+  // also covers jobs no runner here recorded, so the two can differ.
+  const pricedMs = kinds.reduce((total, kind) => total + kind.runnerMs, 0);
   const trends = trendsQuery.data !== undefined && trendsQuery.data.repo === repo ? trendsQuery.data.trends : undefined;
   const settled = (query: { data: unknown; isError: boolean }) => query.data !== undefined || query.isError;
   const active = usage.find((answer) => answer.environment.environmentId === environment?.environmentId);
@@ -105,10 +107,6 @@ export function SpeedPage() {
   // Two machines serving the same label can name the same bottleneck, so each sentence shows once.
   const sentences = new Set([waitSentence(grid), ...kinds.flatMap((kind) => (kind.bottleneck ? [kind.bottleneck.text] : []))].filter((sentence) => sentence !== null));
   const summary = inbox.data?.summary;
-  // Runner time above is each picked machine's own; GitHub's time is only in job history, so the
-  // share compares the two sides of the same history rather than mixing the scopes.
-  const historyMs = summary ? summary.ownMachinesMs + summary.githubMachinesMs : 0;
-  const ownShare = summary && historyMs > 0 ? summary.ownMachinesMs / historyMs : null;
   const spend = (answers: typeof totals) => {
     const reviewDays = answers.flatMap((answer) => (answer.data && shown(answer.environment.environmentId) ? answer.data : []));
     return { reviews: reviewDays.reduce((total, day) => total + day.reviews, 0), usd: reviewDays.reduce((total, day) => total + day.reviewCostUsd, 0) };
@@ -127,8 +125,8 @@ export function SpeedPage() {
             150 ms, so a fast reload never shows. */}
         <div className={`flex flex-col gap-10 transition-opacity ${reloading ? "opacity-40 delay-150" : ""}`}>
           <div className="flex flex-col gap-7">
-            {shownRepo ? <Savings usd={priced.length > 0 ? priced.reduce((total, usd) => total + usd, 0) : null} ownMs={ownMs} pricesReadOn={reports[0]?.pricesReadOn ?? null} days={days} reviewUsd={reviews?.usd ?? null} /> : <SavingsGhost />}
-            {shownRepo ? <Facts ownMs={ownMs} githubMs={summary?.githubMachinesMs ?? null} ownShare={ownShare} typicalJobMs={overview.data?.p50Ms ?? null} typicalWaitMs={summary?.typicalWaitMs ?? null} /> : <FactsGhost />}
+            {shownRepo ? <Savings usd={priced.length > 0 ? priced.reduce((total, usd) => total + usd, 0) : null} pricedMs={pricedMs} pricesReadOn={reports[0]?.pricesReadOn ?? null} days={days} reviewUsd={reviews?.usd ?? null} /> : <SavingsGhost />}
+            {shownRepo ? <Facts ownMs={summary?.ownMachinesMs ?? null} githubMs={summary?.githubMachinesMs ?? null} typicalJobMs={overview.data?.p50Ms ?? null} typicalWaitMs={summary?.typicalWaitMs ?? null} /> : <FactsGhost />}
           </div>
           <Section title="Health, machine by machine" note={`last ${HEALTH_DAYS} days`}>
             {shownRepo ? (
