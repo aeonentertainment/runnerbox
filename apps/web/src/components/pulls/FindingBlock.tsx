@@ -1,5 +1,6 @@
 import type { ReviewFinding } from "@runnerbox/contracts";
 import type { ReactNode } from "react";
+import { SuggestedFix } from "./SuggestedFix.tsx";
 
 const priorityWords = { P1: "Fix before merging", P2: "Worth a look" } as const satisfies Record<ReviewFinding["priority"], string>;
 
@@ -28,6 +29,7 @@ export function FindingBlock({ finding, action }: { finding: ReviewFinding; acti
           ))}
         </pre>
       ) : null}
+      <SuggestedFix finding={finding} />
       {action}
     </div>
   );

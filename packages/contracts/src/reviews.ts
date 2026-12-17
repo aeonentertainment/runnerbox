@@ -75,6 +75,10 @@ export const ReviewFinding = Schema.Struct({
   ruleFile: Schema.optionalKey(Schema.String),
   // The lines it points at, as they are at the reviewed commit. Empty when they couldn't be read.
   code: Schema.Array(Schema.Struct({ line: Schema.Int, text: Schema.String })),
+  // The reviewer's own lines to put in place of startLine to endLine, when a few would fix it. Code
+  // someone may copy, so the server leaves out any that holds characters a reader can't see. It's
+  // shown in the app alone, as text, and never posted or applied.
+  replacement: Schema.optionalKey(Schema.String),
   // The commit an earlier review found it on, when this review carried it open without reporting it
   // again: its lines and code are that commit's. Left out for a finding the review reported itself.
   commit: Schema.optionalKey(Schema.String),

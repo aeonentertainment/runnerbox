@@ -1,5 +1,6 @@
 import type { ReviewFinding } from "@runnerbox/contracts";
 import type { CSSProperties, ReactNode } from "react";
+import { SuggestedFix } from "./SuggestedFix.tsx";
 
 const PRIORITY = { P1: ["Fix before merging", "text-destructive"], P2: ["Worth a look", "text-warning"] } as const;
 
@@ -16,6 +17,7 @@ export function MarginNote({ finding, line, name, above, onPoint, action }: { fi
       <h3 className="font-semibold">{finding.title}</h3>
       <p className="text-muted-foreground">{finding.body}</p>
       {finding.rule ? <p className="text-muted-foreground">Rule: "{finding.rule}"</p> : null}
+      <SuggestedFix finding={finding} />
       {action}
     </section>
   );
