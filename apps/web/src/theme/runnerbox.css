@@ -47,10 +47,23 @@ body,
 :root {
   --primary: #141414;
   --primary-foreground: #ffffff;
+  /* T3 Code's light greys and state colours are too pale to read as small text on their own surfaces. */
+  --muted-foreground: #5c5c66;
+  --error: var(--color-red-700);
+  --warning: var(--color-amber-800);
+  --success: var(--color-emerald-700);
   @variant dark {
     --primary: #ffffff;
     --primary-foreground: #141414;
+    --error: #fb414a;
+    --warning: var(--color-amber-500);
+    --success: var(--color-emerald-500);
   }
+}
+
+/* White on the dark theme's red is too faint to read, so what's written on it is the page's own colour. */
+[data-slot="button"].bg-destructive {
+  color: var(--background);
 }
 
 /* T3 Code lays a faint grain over the canvas and every surface-grain surface (the sidebar and the

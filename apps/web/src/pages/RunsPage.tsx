@@ -1,5 +1,5 @@
 import type { JobRun } from "@runnerbox/contracts";
-import { useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { DurationStrip } from "../components/DurationStrip.tsx";
 import { NoHistory } from "../components/NoHistory.tsx";
@@ -29,7 +29,12 @@ const MARK = { waiting: ["○", "text-muted-foreground"], passed: ["✓", "text-
 
 function Status({ run }: { run: JobRun }) {
   const [mark, tone] = MARK[stateOf(run)];
-  return <span className={tone}>{mark}</span>;
+  const state = stateOf(run);
+  return (
+    <span role="img" aria-label={state === "other" ? (run.conclusion ?? "unknown") : state} className={tone}>
+      {mark}
+    </span>
+  );
 }
 
 const SHOWN = [
@@ -86,7 +91,9 @@ export function RunsPage() {
         <table className="w-full border-collapse">
           <thead>
             <tr>
-              <th className={`${th} w-8`} />
+              <th className={`${th} w-8`}>
+                <span className="sr-only">Result</span>
+              </th>
               <th className={th}>Job</th>
               <th className={th}>Branch</th>
               <th className={th}>Runner</th>
@@ -100,9 +107,14 @@ export function RunsPage() {
           </thead>
           <tbody>
             {rows.map((run) => (
-              <tr key={run.jobId} onClick={() => open(run.jobId)} className="cursor-default hover:bg-surface">
+              // The job's name is the link, for a keyboard; a press anywhere else on the row opens it too.
+              <tr key={run.jobId} onClick={(event) => event.defaultPrevented || open(run.jobId)} className="cursor-pointer hover:bg-surface has-focus-visible:bg-surface">
                 <td className="py-1"><Status run={run} /></td>
-                <td className="py-1 pr-4 whitespace-nowrap">{jobName(run)}</td>
+                <td className="py-1 pr-4 whitespace-nowrap">
+                  <Link to="/runs/$jobId" params={{ jobId: String(run.jobId) }} search={(previous: RootSearch) => previous} className="rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                    {jobName(run)}
+                  </Link>
+                </td>
                 <td className="py-1 pr-4 whitespace-nowrap text-muted-foreground">{run.branch}</td>
                 <td className="py-1 pr-4 whitespace-nowrap">{run.runnerType}</td>
                 <td className="py-1 pr-4 font-mono text-[12px] text-muted-foreground">{run.headSha?.slice(0, 7) ?? "-"}</td>

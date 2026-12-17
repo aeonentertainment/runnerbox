@@ -27,7 +27,7 @@ export function ProviderAccountRow({ account, selected, onSelect }: { account: P
           <span className="truncate text-sm font-medium text-foreground">{account.label}</span>
           {account.isDefault ? <span className="shrink-0 text-xs text-muted-foreground">default</span> : null}
         </span>
-        <span className="mt-0.5 flex items-start gap-1.5 text-xs leading-normal text-muted-foreground/80">
+        <span className="mt-0.5 flex items-start gap-1.5 text-xs leading-normal text-muted-foreground">
           <span className="flex h-[1.45em] shrink-0 items-center">
             <StatusDot available={available} />
           </span>

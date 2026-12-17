@@ -1,7 +1,7 @@
 import type { RunningState } from "@runnerbox/contracts";
 
 const MARK = {
-  waiting: ["○", "text-muted-foreground/60", "waiting"],
+  waiting: ["○", "text-muted-foreground", "waiting"],
   running: ["●", "text-foreground", "running"],
   passed: ["✓", "text-success", "passed"],
   failed: ["✕", "text-destructive", "failed"],

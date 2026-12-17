@@ -6,7 +6,7 @@ export function Total({ label, value, under, why }: { label: string; value: stri
       <div className="text-muted-foreground">{label}</div>
       <div className="font-semibold text-[28px] leading-tight tracking-tight">{value}</div>
       {under ? (
-        <div className="text-muted-foreground/75 text-xs" title={why}>
+        <div className="text-muted-foreground text-xs" title={why}>
           {under}
         </div>
       ) : null}

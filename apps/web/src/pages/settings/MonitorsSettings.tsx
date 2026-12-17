@@ -75,7 +75,7 @@ export function MonitorsSettings() {
           title="Account"
           control={
             <Select value={settings.accountId ?? DEFAULT_ACCOUNT} disabled={!canConfigure} onValueChange={(value) => value && change({ accountId: value === DEFAULT_ACCOUNT ? null : value })}>
-              <SelectTrigger className="w-56">
+              <SelectTrigger className="w-56" aria-label="Account">
                 <SelectValue>{() => (settings.accountId === null ? `Default (${account?.label ?? "Claude"})` : (account?.label ?? settings.accountId))}</SelectValue>
               </SelectTrigger>
               <SelectPopup>
@@ -99,6 +99,7 @@ export function MonitorsSettings() {
               className="w-56"
               size="sm"
               defaultValue={settings.model ?? ""}
+              aria-label="Model"
               placeholder={DEFAULT_MONITOR_MODEL}
               disabled={!canConfigure}
               onBlur={(event) => {

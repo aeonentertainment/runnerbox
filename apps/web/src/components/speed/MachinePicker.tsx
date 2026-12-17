@@ -24,7 +24,7 @@ export function MachinePicker({ value, onChange }: { readonly value: string; rea
         onChange(picked);
       }}
     >
-      <SelectTrigger size="sm" className="w-auto min-w-0 font-medium">
+      <SelectTrigger aria-label="Machine" size="sm" className="w-auto min-w-0 font-medium">
         <SelectValue>{() => labels.get(value)}</SelectValue>
       </SelectTrigger>
       <SelectPopup>

@@ -139,7 +139,7 @@ export function ProviderAccountEditor({
           description={home === null ? signIn.ownWords : signIn.mineWords}
           control={
             <Select value={home === null ? "own" : "mine"} onValueChange={(value) => setHome(value === "mine" ? (account?.home ?? defaultHome) : null)}>
-              <SelectTrigger className="w-64" size="sm">
+              <SelectTrigger className="w-64" size="sm" aria-label="Sign-in">
                 <SelectValue>{() => (home === null ? signIn.own : signIn.mine)}</SelectValue>
               </SelectTrigger>
               <SelectPopup>
@@ -163,7 +163,7 @@ export function ProviderAccountEditor({
         control={
           listed ? (
             <Select value={model} onValueChange={(value) => setModel(value ?? DEFAULT_MODEL)}>
-              <SelectTrigger className="w-64" size="sm">
+              <SelectTrigger className="w-64" size="sm" aria-label="Model">
                 <SelectValue>{() => modelLabel(model)}</SelectValue>
               </SelectTrigger>
               <SelectPopup>

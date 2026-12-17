@@ -7,7 +7,7 @@ export function RankedList({ heading, rows }: { heading: string; rows: ReadonlyA
   if (rows.length === 0) return null;
   return (
     <div>
-      <div className="pt-3.5 pb-0.5 text-muted-foreground/75 text-xs">{heading}</div>
+      <div className="pt-3.5 pb-0.5 text-muted-foreground text-xs">{heading}</div>
       {rows.map((row) => (
         <div key={row.key} className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 py-1 text-muted-foreground">
           <span className="truncate">{row.label}</span>

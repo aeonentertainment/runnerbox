@@ -23,7 +23,7 @@ export function FindingBlock({ finding, action }: { finding: ReviewFinding; acti
         <pre className="mt-2 max-w-[680px] overflow-x-auto rounded-md bg-surface px-3 py-2 font-mono text-xs leading-relaxed">
           {finding.code.map(({ line, text }) => (
             <div key={line}>
-              <span className="mr-2.5 inline-block min-w-7 select-none text-right text-muted-foreground/70 tabular-nums">{line}</span>
+              <span className="mr-2.5 inline-block min-w-7 select-none text-right text-muted-foreground tabular-nums">{line}</span>
               {text}
             </div>
           ))}
