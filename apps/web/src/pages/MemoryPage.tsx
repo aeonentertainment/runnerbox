@@ -57,7 +57,7 @@ export function MemoryPage() {
   const { view } = useReviews();
   const { available, memory, remember, forget } = useReviewMemory(environmentId);
   const [error, setError] = useState<string | null>(null);
-  const bar = <PageBar title="Review rules" />;
+  const bar = <PageBar title="Review rules" width="readable" />;
   if (!available) {
     return (
       <>

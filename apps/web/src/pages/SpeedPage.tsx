@@ -60,7 +60,7 @@ export function SpeedPage() {
   const overview = useKept(answerOf(useAtomValue(overviewAtom({ environmentId, days }))));
   const inbox = useInbox();
   const bar = (
-    <PageBar title="Speed and cost">
+    <PageBar title="Speed and cost" width="wide">
       <MachinePicker value={machine === ALL_MACHINES ? ALL_MACHINES : (environment?.environmentId ?? ALL_MACHINES)} onChange={setMachine} />
       <RepoPicker />
       <RangeMenu />

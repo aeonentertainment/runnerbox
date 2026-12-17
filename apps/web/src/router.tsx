@@ -40,7 +40,9 @@ function onLaunch() {
 // The time range and repo live in the URL, so a view can be reloaded or linked as it is.
 const rootRoute = createRootRoute({ validateSearch: parseSearch, component: AppShell, beforeLoad: onLaunch });
 
-const settingsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/settings", component: SettingsPage });
+// Settings' sections share its layout, those outside "/settings" included.
+const settingsLayout = createRoute({ getParentRoute: () => rootRoute, id: "settings-layout", component: SettingsPage });
+const settingsRoute = createRoute({ getParentRoute: () => settingsLayout, path: "/settings" });
 
 const routeTree = rootRoute.addChildren([
   // What needs the owner opens the app.
@@ -51,29 +53,30 @@ const routeTree = rootRoute.addChildren([
   createRoute({ getParentRoute: () => rootRoute, path: "/runs/$jobId", component: RunPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/pulls", component: PullRequestsPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/pulls/$owner/$name/$number", component: PullRequestsPage }),
-  createRoute({ getParentRoute: () => rootRoute, path: "/repos", component: RepositoriesPage }),
-  createRoute({ getParentRoute: () => rootRoute, path: "/repos/$owner/$name", component: RepositoriesPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/insights", component: ReviewInsightsPage }),
-  createRoute({ getParentRoute: () => rootRoute, path: "/memory", component: MemoryPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/speed", component: SpeedPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/flaky", component: FlakyTestsPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/runners", component: RunnersPage }),
   createRoute({ getParentRoute: () => rootRoute, path: "/runners/setup", component: RunnerSetupPage }),
-  settingsRoute.addChildren([
-    createRoute({ getParentRoute: () => settingsRoute, path: "/", beforeLoad: () => { throw redirect({ to: "/settings/providers", search: true }); } }),
-    createRoute({ getParentRoute: () => settingsRoute, path: "/providers", component: ProvidersSettings }),
-    // Its name before providers, so saved links still land on it.
-    createRoute({ getParentRoute: () => settingsRoute, path: "/accounts", beforeLoad: () => { throw redirect({ to: "/settings/providers", search: true }); } }),
-    createRoute({ getParentRoute: () => settingsRoute, path: "/connections", component: ConnectionsSettings }),
-    createRoute({ getParentRoute: () => settingsRoute, path: "/github", component: GitHubSettings }),
-    createRoute({ getParentRoute: () => settingsRoute, path: "/access", component: AccessSettings }),
-    createRoute({ getParentRoute: () => settingsRoute, path: "/changes", component: ChangesSettings }),
-    createRoute({ getParentRoute: () => settingsRoute, path: "/monitors", component: MonitorsSettings }),
-    createRoute({ getParentRoute: () => settingsRoute, path: "/alerts", component: AlertsSettings }),
-    createRoute({ getParentRoute: () => settingsRoute, path: "/reviews", component: ReviewsSettings }),
-    createRoute({ getParentRoute: () => settingsRoute, path: "/notifications", component: NotificationsSettings }),
-    createRoute({ getParentRoute: () => settingsRoute, path: "/appearance", component: AppearanceSettings }),
-    createRoute({ getParentRoute: () => settingsRoute, path: "/about", component: AboutSettings }),
+  settingsLayout.addChildren([
+    createRoute({ getParentRoute: () => settingsLayout, path: "/repos", component: RepositoriesPage }),
+    createRoute({ getParentRoute: () => settingsLayout, path: "/repos/$owner/$name", component: RepositoriesPage }),
+    createRoute({ getParentRoute: () => settingsLayout, path: "/memory", component: MemoryPage }),
+    settingsRoute.addChildren([
+      createRoute({ getParentRoute: () => settingsRoute, path: "/providers", component: ProvidersSettings }),
+      // Its name before providers, so saved links still land on it.
+      createRoute({ getParentRoute: () => settingsRoute, path: "/accounts", beforeLoad: () => { throw redirect({ to: "/settings/providers", search: true }); } }),
+      createRoute({ getParentRoute: () => settingsRoute, path: "/connections", component: ConnectionsSettings }),
+      createRoute({ getParentRoute: () => settingsRoute, path: "/github", component: GitHubSettings }),
+      createRoute({ getParentRoute: () => settingsRoute, path: "/access", component: AccessSettings }),
+      createRoute({ getParentRoute: () => settingsRoute, path: "/changes", component: ChangesSettings }),
+      createRoute({ getParentRoute: () => settingsRoute, path: "/monitors", component: MonitorsSettings }),
+      createRoute({ getParentRoute: () => settingsRoute, path: "/alerts", component: AlertsSettings }),
+      createRoute({ getParentRoute: () => settingsRoute, path: "/reviews", component: ReviewsSettings }),
+      createRoute({ getParentRoute: () => settingsRoute, path: "/notifications", component: NotificationsSettings }),
+      createRoute({ getParentRoute: () => settingsRoute, path: "/appearance", component: AppearanceSettings }),
+      createRoute({ getParentRoute: () => settingsRoute, path: "/about", component: AboutSettings }),
+    ]),
   ]),
   // Earlier names, so saved links, and links in threads, still land somewhere.
   createRoute({ getParentRoute: () => rootRoute, path: "/inbox", beforeLoad: () => { throw redirect({ to: "/", search: true }); } }),

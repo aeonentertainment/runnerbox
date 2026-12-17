@@ -33,7 +33,7 @@ export function RunPage() {
   // A specific finding from the readings is the Why, with its own advice, in place of the verdict's.
   const finding = resources.data?.sentence?.advice ? { why: resources.data.sentence.text, action: resources.data.sentence.advice } : null;
   const bar = (
-    <PageBar title={run ? `${jobName(run)} #${run.runId}` : "Run"} trail={["Runs"]}>
+    <PageBar title={run ? `${jobName(run)} #${run.runId}` : "Run"} width="readable" parent={{ to: "/runs", label: "Runs" }}>
       {run && rerun ? <RerunButton key={run.jobId} environmentId={environmentId} repo={run.repo} jobId={run.jobId} /> : null}
       <RangeMenu />
     </PageBar>
@@ -58,7 +58,7 @@ export function RunPage() {
       {bar}
       <ThreadColumn key={run.jobId} subject={{ _tag: "run", repo: run.repo, jobId: run.jobId }} title="This run" placeholder="Ask about this run">
         {(thread) => (
-          <Reading.Root className="enter max-w-4xl lg:px-9">
+          <Reading.Root className="enter max-w-4xl">
             <Reading.Header>
               <Reading.Title>
                 {jobName(run)} <span className="text-muted-foreground">#{run.runId}{run.attempt > 1 ? `, attempt ${run.attempt}` : ""}</span>

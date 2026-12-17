@@ -7,18 +7,13 @@ import { useServerUpdates } from "../../state/serverUpdates.ts";
 import { dismissRun, type EverythingRun, restartApp, restartLater, retryFailed } from "../../state/updateEverything.ts";
 import { Button } from "../ui/button.tsx";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover.tsx";
-import { railFade } from "../railFade.ts";
-import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "../ui/sidebar.tsx";
 
 const ACTIONS = { later: ["Later", restartLater], restart: ["Restart", restartApp], retry: ["Retry", retryFailed], dismiss: ["Dismiss", dismissRun] } as const;
 
-// The Update row during a run, after T3 Code's `SidebarUpdateCapsule.tsx`: one line for where it
-// is, naming a machine that's slow, with Later, Retry or Restart beside it. Click it for every
-// machine. A failure holds the app's restart, so Retry survives; Restart app now goes on anyway.
-// On the rail, the line is the icon's tooltip and the action is in the list.
+// The top bar's Update during a run: one line for where it is, naming a machine that's slow. Press it
+// for every machine, with Later, Retry or Restart. A failure holds the app's restart, so Retry
+// survives; Restart app now goes on anyway.
 export function UpdateRunRow({ run }: { run: EverythingRun }) {
-  const { state } = useSidebar();
-  const collapsed = state === "collapsed";
   const runs = useServerUpdates((state) => state.runs);
   const desktop = useDesktopUpdates();
   const machines = run.machines.map((machine) => ({ ...machine, status: machineStatus(runs[machine.environmentId]), failure: failureOf(runs[machine.environmentId]) }));
@@ -42,30 +37,16 @@ export function UpdateRunRow({ run }: { run: EverythingRun }) {
             : held
               ? "held"
               : "restarts after the servers";
-  const line = view.elapsed ? `${view.label} ${view.elapsed}` : view.label;
   return (
     <Popover>
-      <SidebarMenu>
-        <SidebarMenuItem className="relative">
-          <SidebarMenuButton tooltip={line} render={<PopoverTrigger />} className={cn(action && "pr-16", view.tone === "failed" && "text-destructive [&>svg]:text-destructive")}>
-            <CircleArrowUp />
-            <span className={cn("truncate", railFade)}>
-              {view.label}
-              {view.elapsed ? <span className="text-warning tabular-nums"> {view.elapsed}</span> : null}
-            </span>
-          </SidebarMenuButton>
-          {action ? (
-            <button
-              type="button"
-              className={cn("absolute top-1/2 right-2 -translate-y-1/2 text-foreground text-xs underline underline-offset-3 group-data-[collapsible=icon]:pointer-events-none", railFade)}
-              onClick={action[1]}
-            >
-              {action[0]}
-            </button>
-          ) : null}
-        </SidebarMenuItem>
-      </SidebarMenu>
-      <PopoverPopup side={collapsed ? "right" : "top"} align={collapsed ? "end" : "start"} padding="compact" width="sm">
+      <PopoverTrigger render={<Button variant="outline" size="sm" className={cn("max-w-72 min-w-0", view.tone === "failed" && "text-destructive")} />}>
+        <CircleArrowUp />
+        <span className="truncate max-sm:sr-only">
+          {view.label}
+          {view.elapsed ? <span className="text-warning tabular-nums"> {view.elapsed}</span> : null}
+        </span>
+      </PopoverTrigger>
+      <PopoverPopup side="bottom" align="end" padding="compact" width="sm">
         <div className="flex flex-col gap-1 text-xs">
           {run.installsApp ? (
             <div className="flex justify-between gap-3">
