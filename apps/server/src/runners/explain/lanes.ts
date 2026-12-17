@@ -5,10 +5,12 @@ import { jobText, recordName } from "./words.ts";
 
 export const HOUR_MS = 60 * 60_000;
 
-type Span = { state: LaneState; start: number; end: number; job: string | null };
+type Span = { state: LaneState; start: number; end: number; job: string | null; run?: NonNullable<RunnerLane["spans"][number]["run"]> };
+
+const FAILED: ReadonlySet<string | null> = new Set(["failure", "timed_out"]);
 
 // Each runner's last hour: when it ran a job, stepped aside for memory, was ready, or stopped
-// before it took a job. A runner's recorded time is ready time around its job when the job log
+// before it took a job, with how each finished job ended. A runner's recorded time is ready time around its job when the job log
 // places the job, and all ready time when it was released unused. Anything the records can't
 // place stays blank.
 export function lanes(input: ExplainInput): RunnerLane[] {
@@ -30,7 +32,7 @@ export function lanes(input: ExplainInput): RunnerLane[] {
         const jobEnd = record.completedAt ? Date.parse(record.completedAt) : end;
         return [
           { state: "ready", start, end: jobStart, job: null },
-          { state: "job", start: jobStart, end: jobEnd, job: recordName(record) },
+          { state: "job", start: jobStart, end: jobEnd, job: recordName(record), ...(record.completedAt ? { run: { repo: record.repo, jobId: record.jobId, failed: FAILED.has(record.conclusion) } } : {}) },
         ];
       });
       const waits = input.events.flatMap((event): Span[] =>
@@ -48,7 +50,7 @@ export function lanes(input: ExplainInput): RunnerLane[] {
       const spans = [...recorded, ...waits, ...live]
         .filter((span) => span.end > from && (span.end > span.start || span.state === "failed_start"))
         .toSorted((a, b) => a.start - b.start)
-        .map((span) => ({ state: span.state, start: iso(span.start), end: iso(span.end), job: span.job }));
+        .map((span) => ({ state: span.state, start: iso(span.start), end: iso(span.end), job: span.job, ...(span.run ? { run: span.run } : {}) }));
       return { kind: kind.name, slot: slot.slot, spans };
     }),
   );

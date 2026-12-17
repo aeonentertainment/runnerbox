@@ -46,11 +46,13 @@ export type MemoryPicture = typeof MemoryPicture.Type;
 // `failed_start` is a runner that stopped before it took a job, drawn as a mark where it started.
 export const LaneState = Schema.Literals(["job", "stepped_aside", "ready", "failed_start"]);
 export type LaneState = typeof LaneState.Type;
+// The finished job a span ran, as job history has it. Left out while it runs, and by an older server.
+export const LaneRun = Schema.Struct({ repo: Schema.String, jobId: Schema.Number, failed: Schema.Boolean });
 // One runner's last hour as spans. Time the records can't place is left out.
 export const RunnerLane = Schema.Struct({
   kind: Schema.String,
   slot: Schema.Number,
-  spans: Schema.Array(Schema.Struct({ state: LaneState, start: Schema.String, end: Schema.String, job: Schema.NullOr(Schema.String) })),
+  spans: Schema.Array(Schema.Struct({ state: LaneState, start: Schema.String, end: Schema.String, job: Schema.NullOr(Schema.String), run: Schema.optionalKey(LaneRun) })),
 });
 export type RunnerLane = typeof RunnerLane.Type;
 

@@ -144,6 +144,15 @@ test("a kind whose runners keep failing says so up top, and its episode gives th
   assert.equal(lane?.spans.filter((span) => span.state === "failed_start").length, 4, "each failed start is marked on its strip");
 });
 
+test("a finished job's span says which run it was and whether it failed, and a running one's doesn't", () => {
+  const passed = runner("linux", 1, NOW - 50 * MINUTE, 6 * MINUTE);
+  const failed = runner("linux", 1, NOW - 30 * MINUTE, 6 * MINUTE);
+  const jobs = [jobOn(passed, 5 * MINUTE), jobOn(failed, 5 * MINUTE, "failure")];
+  const { lanes } = explain({ install: install({ linux: [slot(1, "busy", { job: "ci / test" }), slot(2, "registered")] }), events: [passed, failed], jobs });
+  const spans = lanes.find((lane) => lane.kind === "linux" && lane.slot === 1)?.spans.filter((span) => span.state === "job");
+  assert.deepEqual(spans?.map((span) => span.run), [{ repo: "owner/name", jobId: jobs[0]?.jobId, failed: false }, { repo: "owner/name", jobId: jobs[1]?.jobId, failed: true }, undefined]);
+});
+
 test("the pause after every runner reads as starting, not as trouble", () => {
   const result = explain({ install: install({ docker: [slot(1, "backoff", { detail: "Starting the next runner." })] }) });
   assert.deepEqual(result.runners.find((tile) => tile.kind === "docker")?.state, "starting");
