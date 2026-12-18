@@ -47,6 +47,22 @@ test("a job that waited and never got a runner counts as no runner, not as time 
   );
 });
 
+test("a quick job that queues behind long ones spends most of its time waiting", () => {
+  const waited = (minutes: number, seconds: number) => {
+    const startedAt = Date.parse("2026-01-01T00:00:00Z") + minutes * 60_000;
+    return { startedAt: new Date(startedAt).toISOString(), completedAt: new Date(startedAt + seconds * 1000).toISOString() };
+  };
+  const summaries = summarizeJobs([
+    record({ job: "e2e", ...waited(1, 540) }),
+    record({ job: "paths", ...waited(8, 30) }),
+    record({ job: "paths", ...waited(10, 30) }),
+    // Never ran, so it has no time of its own to compare a wait with.
+    record({ job: "paths", runner: null, conclusion: "cancelled", ...waited(20, 0) }),
+  ]);
+
+  assert.deepEqual(summaries.map((row) => [row.job, Math.round((row.waitShare ?? -1) * 100)]), [["e2e", 10], ["paths", 95]]);
+});
+
 test("skipped jobs are left out entirely", () => {
   const summaries = summarizeJobs([
     record({ conclusion: "success" }),
