@@ -15,6 +15,7 @@ export function useProposals() {
   const list = Option.getOrUndefined(AsyncResult.value(useAtomValue(proposalsAtom(environmentId))));
   const refresh = () => appAtomRegistry.refresh(proposalsAtom(environmentId));
   return {
+    loaded: list !== undefined,
     proposals: list?.proposals ?? [],
     refresh,
     canApprove: list?.canApprove ?? false,

@@ -1,5 +1,6 @@
+import { Waiting } from "../components/Waiting.tsx";
 import type { JobRun } from "@runnerbox/contracts";
-import { useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { DurationStrip } from "../components/DurationStrip.tsx";
 import { NoHistory } from "../components/NoHistory.tsx";
@@ -29,7 +30,12 @@ const MARK = { waiting: ["○", "text-muted-foreground"], passed: ["✓", "text-
 
 function Status({ run }: { run: JobRun }) {
   const [mark, tone] = MARK[stateOf(run)];
-  return <span className={tone}>{mark}</span>;
+  const state = stateOf(run);
+  return (
+    <span role="img" aria-label={state === "other" ? (run.conclusion ?? "unknown") : state} className={tone}>
+      {mark}
+    </span>
+  );
 }
 
 const SHOWN = [
@@ -40,11 +46,13 @@ const SHOWN = [
 type Shown = (typeof SHOWN)[number][0];
 const isShown = (value: unknown): value is Shown => SHOWN.some(([shown]) => shown === value);
 
+// What a narrow window leaves out. A run's own page has all of it.
+const WIDE = "max-lg:hidden";
 const th = "py-1.5 pr-4 text-left font-normal text-muted-foreground";
 
 export function RunsPage() {
   const { days } = useRange();
-  const { repo, loaded } = useRepo();
+  const { repo, loaded, failed } = useRepo();
   const [filter, setFilter] = useState("");
   const [shown, setShown] = useState<Shown>("all");
   const navigate = useNavigate();
@@ -75,46 +83,62 @@ export function RunsPage() {
       </>
     );
   }
+  if (!runs.data) {
+    return (
+      <>
+        {bar}
+        <Waiting failed={runs.isError || failed} />
+      </>
+    );
+  }
   const needle = filter.trim().toLowerCase();
-  const rows = (runs.data ?? []).filter((run) => (shown === "all" || stateOf(run) === shown) && (!needle || `${jobName(run)} ${run.branch ?? ""} ${run.runnerType}`.toLowerCase().includes(needle)));
+  const rows = runs.data.filter((run) => (shown === "all" || stateOf(run) === shown) && (!needle || `${jobName(run)} ${run.branch ?? ""} ${run.runnerType}`.toLowerCase().includes(needle)));
   const open = (jobId: number) => void navigate({ to: "/runs/$jobId", params: { jobId: String(jobId) }, search: (previous: RootSearch) => previous });
   return (
     <>
       {bar}
       <PageBody width="expanded" className="gap-3">
-        <DurationStrip runs={rows} days={days} onSelect={open} />
+        {rows.length > 0 ? <DurationStrip runs={rows} days={days} onSelect={open} /> : null}
         <table className="w-full border-collapse">
           <thead>
             <tr>
-              <th className={`${th} w-8`} />
+              <th className={`${th} w-8`}>
+                <span className="sr-only">Result</span>
+              </th>
               <th className={th}>Job</th>
               <th className={th}>Branch</th>
-              <th className={th}>Runner</th>
-              <th className={th}>Commit</th>
-              <th className={th}>Run</th>
-              <th className={th}>Started</th>
-              <th className={`${th} text-right`}>Waited</th>
+              <th className={`${th} ${WIDE}`}>Runner</th>
+              <th className={`${th} ${WIDE}`}>Commit</th>
+              <th className={`${th} ${WIDE}`}>Run</th>
+              <th className={`${th} max-sm:hidden`}>Started</th>
+              <th className={`${th} ${WIDE} text-right`}>Waited</th>
               <th className={`${th} text-right`}>Took</th>
               <th className={`${th} pr-0`}>Cause</th>
             </tr>
           </thead>
           <tbody>
             {rows.map((run) => (
-              <tr key={run.jobId} onClick={() => open(run.jobId)} className="cursor-default hover:bg-surface">
+              // The job's name is the link, for a keyboard; a press anywhere else on the row opens it too.
+              <tr key={run.jobId} onClick={(event) => event.defaultPrevented || open(run.jobId)} className="cursor-pointer hover:bg-surface has-focus-visible:bg-surface">
                 <td className="py-1"><Status run={run} /></td>
-                <td className="py-1 pr-4 whitespace-nowrap">{jobName(run)}</td>
-                <td className="py-1 pr-4 whitespace-nowrap text-muted-foreground">{run.branch}</td>
-                <td className="py-1 pr-4 whitespace-nowrap">{run.runnerType}</td>
-                <td className="py-1 pr-4 font-mono text-[12px] text-muted-foreground">{run.headSha?.slice(0, 7) ?? "-"}</td>
-                <td className="py-1 pr-4 font-mono text-[12px] whitespace-nowrap text-muted-foreground">#{run.runId}{run.attempt > 1 ? ` attempt ${run.attempt}` : ""}</td>
-                <td className="py-1 pr-4 whitespace-nowrap text-muted-foreground">{formatAge(run.createdAt)} ago</td>
-                <td className="py-1 pr-4 text-right text-muted-foreground tabular-nums">{formatDuration(run.queueMs)}</td>
-                <td className="py-1 pr-4 text-right tabular-nums">{run.runner === null ? "-" : formatDuration(run.durationMs)}</td>
+                <td className="py-1 pr-4 whitespace-nowrap">
+                  <Link to="/runs/$jobId" params={{ jobId: String(run.jobId) }} search={(previous: RootSearch) => previous} className="rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                    {jobName(run)}
+                  </Link>
+                </td>
+                <td className="max-w-64 truncate py-1 pr-4 text-muted-foreground max-sm:max-w-20">{run.branch}</td>
+                <td className={`${WIDE} py-1 pr-4 whitespace-nowrap`}>{run.runnerType}</td>
+                <td className={`${WIDE} py-1 pr-4 font-mono text-[12px] text-muted-foreground`}>{run.headSha?.slice(0, 7) ?? "-"}</td>
+                <td className={`${WIDE} py-1 pr-4 font-mono text-[12px] whitespace-nowrap text-muted-foreground`}>#{run.runId}{run.attempt > 1 ? ` attempt ${run.attempt}` : ""}</td>
+                <td className="py-1 pr-4 whitespace-nowrap text-muted-foreground max-sm:hidden">{formatAge(run.createdAt)} ago</td>
+                <td className={`${WIDE} py-1 pr-4 text-right whitespace-nowrap text-muted-foreground tabular-nums`}>{formatDuration(run.queueMs)}</td>
+                <td className="py-1 pr-4 text-right whitespace-nowrap tabular-nums">{run.runner === null ? "-" : formatDuration(run.durationMs)}</td>
                 <td className="py-1 whitespace-nowrap">{run.verdict ? <span className={VERDICT_COLOR[run.verdict]}>{VERDICT_WORDS[run.verdict]}</span> : run.starved ? <span className="text-muted-foreground">no runner came</span> : null}</td>
               </tr>
             ))}
           </tbody>
         </table>
+        {rows.length === 0 ? <p className="text-muted-foreground">{runs.data.length === 0 ? "No jobs ran in this repository in this time." : "No run matches."}</p> : null}
       </PageBody>
     </>
   );

@@ -36,7 +36,7 @@ export function ListDetail({ name, home, open, list, detail }: { name: string; h
       <ResizablePanel id="list" defaultSize={404} minSize={300} maxSize={560} groupResizeBehavior="preserve-pixel-size">
         <div className="h-full overflow-y-auto px-2">{list}</div>
       </ResizablePanel>
-      <ResizableHandle className="bg-transparent transition-colors hover:bg-border data-[separator=active]:bg-border" />
+      <ResizableHandle aria-label="Resize the list" className="bg-transparent transition-colors hover:bg-border data-[separator=active]:bg-border" />
       <ResizablePanel id="detail" minSize={420} className="flex flex-col">
         {detail}
       </ResizablePanel>

@@ -1,3 +1,4 @@
+import { Waiting } from "../../components/Waiting.tsx";
 import { useAtomValue } from "@effect/atom-react";
 import { RPC_METHODS } from "@runnerbox/contracts";
 import { AccessGrid } from "../../components/settings/AccessGrid.tsx";
@@ -25,10 +26,11 @@ export function AccessSettings() {
       </SettingsPageContainer>
     );
   }
+  if (!sessions.data) return <Waiting failed={sessions.isError} />;
   return (
     <SettingsPageContainer>
       <SettingsIntro>Every app and agent that can reach {label}, and what each may do.</SettingsIntro>
-      {sessions.data ? <AccessGrid key={environmentId} environmentId={environmentId} label={label} sessions={sessions.data} onChanged={() => appAtomRegistry.refresh(sessionsAtom(environmentId))} /> : null}
+      <AccessGrid key={environmentId} environmentId={environmentId} label={label} sessions={sessions.data} onChanged={() => appAtomRegistry.refresh(sessionsAtom(environmentId))} />
     </SettingsPageContainer>
   );
 }

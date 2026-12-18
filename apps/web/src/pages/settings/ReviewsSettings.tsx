@@ -1,3 +1,4 @@
+import { Waiting } from "../../components/Waiting.tsx";
 import { RPC_METHODS } from "@runnerbox/contracts";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
@@ -22,7 +23,7 @@ export function ReviewsSettings() {
   const may = useMay(environment?.environmentId ?? "");
   const [error, setError] = useState<string | null>(null);
   if (!available) return <SettingsPageContainer><SettingsIntro>This server is older than reviews. Update it under About.</SettingsIntro></SettingsPageContainer>;
-  if (view === null) return null;
+  if (view === null) return <Waiting />;
   const act = (work: Promise<void>) => {
     setError(null);
     work.catch((cause: unknown) => setError(words(cause)));

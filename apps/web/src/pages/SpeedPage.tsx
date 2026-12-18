@@ -1,3 +1,4 @@
+import { Waiting } from "../components/Waiting.tsx";
 import { useAtomValue } from "@effect/atom-react";
 import { useState } from "react";
 import { NoHistory } from "../components/NoHistory.tsx";
@@ -41,7 +42,7 @@ const HEALTH_DAYS = 30;
 // this gets the tables alone.
 export function SpeedPage() {
   const { days } = useRange();
-  const { repo, loaded } = useRepo();
+  const { repo, loaded, failed } = useRepo();
   const { capabilities, known } = useServerCapabilityState();
   const { environment } = useActiveEnvironment();
   const [machine, setMachine] = useState(ALL_MACHINES);
@@ -66,6 +67,14 @@ export function SpeedPage() {
       <RangeMenu />
     </PageBar>
   );
+  if (failed && !repo) {
+    return (
+      <>
+        {bar}
+        <Waiting failed />
+      </>
+    );
+  }
   if (loaded && !repo) {
     return (
       <>

@@ -1,3 +1,4 @@
+import { Waiting } from "../../components/Waiting.tsx";
 import type { GitHubSignInPrompt, GitHubStatus } from "@runnerbox/contracts";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
@@ -62,7 +63,7 @@ export function GitHubSettings() {
         <SettingsIntro>This server is older than the GitHub sign-in. Update it under About.</SettingsIntro>
       </SettingsPageContainer>
     );
-  if (status === null) return null;
+  if (status === null) return <Waiting />;
   const { app, account, pending, canConfigure } = status;
   if (app === null)
     return (

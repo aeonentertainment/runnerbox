@@ -123,7 +123,7 @@ export function ModelPicker(props: { providers: ReadonlyArray<Provider>; environ
                       >
                         {mixed ? <ProviderInstanceIcon driverKind={row.entry.driverKind} displayName={row.entry.displayName} iconClassName="size-4" /> : null}
                         <span className="min-w-0 truncate">{row.label}</span>
-                        {row.detail ? <span className="min-w-0 shrink truncate text-muted-foreground/70 text-xs">{row.detail}</span> : null}
+                        {row.detail ? <span className="min-w-0 shrink truncate text-muted-foreground text-xs">{row.detail}</span> : null}
                         {mixed ? <span className="sr-only">, {row.entry.displayName}</span> : null}
                         {selected ? <CheckIcon className="ms-auto size-3.5 shrink-0" aria-hidden /> : null}
                       </button>
@@ -167,7 +167,7 @@ export function ModelPicker(props: { providers: ReadonlyArray<Provider>; environ
                     }}
                   >
                     <span className="min-w-0 truncate">{level.label}</span>
-                    {level.id === efforts.default ? <span className="text-muted-foreground/70 text-xs">Default</span> : null}
+                    {level.id === efforts.default ? <span className="text-muted-foreground text-xs">Default</span> : null}
                     {level.id === effort ? <CheckIcon className="ms-auto size-3.5 shrink-0" aria-hidden /> : null}
                   </button>
                 ))

@@ -16,7 +16,7 @@ export function QuestionRow({ item, environmentId, threadId }: { item: Extract<T
   const sender = item.source === "monitor" ? "Monitor" : "You";
   return (
     <div className="group flex flex-col items-end gap-1 pb-4" data-timeline-row-kind="question">
-      {item.source === "monitor" ? <p className="me-1 text-2xs text-muted-foreground/70">Monitor</p> : null}
+      {item.source === "monitor" ? <p className="me-1 text-2xs text-muted-foreground">Monitor</p> : null}
       {item.attachments && threadId !== null ? (
         <div className="flex max-w-[80%] justify-end">
           <SentAttachments environmentId={environmentId} threadId={threadId} attachments={item.attachments} />

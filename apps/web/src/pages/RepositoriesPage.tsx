@@ -1,3 +1,4 @@
+import { Waiting } from "../components/Waiting.tsx";
 import { useAtom, useAtomValue } from "@effect/atom-react";
 import { Link, useParams } from "@tanstack/react-router";
 import * as Option from "effect/Option";
@@ -61,7 +62,14 @@ export function RepositoriesPage() {
         </PageBody>
       </>
     );
-  if (view === null) return bar;
+  if (view === null) {
+    return (
+      <>
+        {bar}
+        <Waiting />
+      </>
+    );
+  }
   if (view.app === null)
     return (
       <>

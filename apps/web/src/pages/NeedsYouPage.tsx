@@ -1,3 +1,4 @@
+import { Waiting } from "../components/Waiting.tsx";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import { InboxItemView } from "../components/inbox/InboxItemView.tsx";
 import { CustomSnoozeDialogHost } from "../components/inbox/CustomSnoozeDialog.tsx";
@@ -35,7 +36,7 @@ export function NeedsYouPage() {
   const next = rows.needsYou[at + 1] ?? rows.needsYou[at - 1];
   const onAway = () => (next ? go(next) : void navigate({ to: "/", search: (previous: RootSearch) => previous }));
   useKeys({ j: () => move(1), k: () => move(-1) });
-  if (!loaded) return null;
+  if (!loaded) return <Waiting />;
   // The inbox also reads launcher events and live runner state, so a machine with no job log can
   // still have something that needs the owner, such as a slot that keeps failing.
   const empty = rows.reviews.length === 0 && machines.every((machine) => !machine.inbox || (machine.inbox.summary.jobs === 0 && machine.inbox.items.length === 0 && machine.inbox.quiet.length === 0));

@@ -7,7 +7,7 @@ export function OverviewSection({ title, aside, children }: { title: string; asi
     <section className="min-w-0">
       <header className="flex items-baseline justify-between gap-2.5 pb-3">
         <h2 className="font-semibold text-foreground text-sm">{title}</h2>
-        {aside ? <span className="truncate text-muted-foreground/75 text-xs">{aside}</span> : null}
+        {aside ? <span className="truncate text-muted-foreground text-xs">{aside}</span> : null}
       </header>
       {children}
     </section>

@@ -18,8 +18,8 @@ const OPTIONS = {
   diffStyle: "unified",
   overflow: "wrap",
   preferredHighlighter: "shiki-js",
-  theme: { dark: "pierre-dark", light: "pierre-light" },
-  unsafeCSS: ":host { --diffs-bg: var(--card); --diffs-font-size: 12.5px; --diffs-line-height: 20px; border-radius: var(--radius-lg); overflow: clip; }",
+  theme: { dark: "github-dark-high-contrast", light: "github-light-high-contrast" },
+  unsafeCSS: ":host { --diffs-bg: var(--card); --diffs-bg-addition-override: color-mix(in srgb, var(--success) 10%, var(--card)); --diffs-bg-deletion-override: color-mix(in srgb, var(--destructive) 12%, var(--card)); --diffs-font-size: 12.5px; --diffs-line-height: 20px; border-radius: var(--radius-lg); overflow: clip; }",
 } as const;
 
 // The change a review read, with each finding in the margin of its line. Files with findings come

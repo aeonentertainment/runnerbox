@@ -15,7 +15,7 @@ function Lines({ lines, first, words }: { lines: JobLogSection["lines"]; first: 
     <div className="overflow-x-auto py-1 font-mono text-xs leading-5">
       {shown.map(({ line, number }) => (
         <div key={number} className={cn("grid grid-cols-[4rem_minmax(0,1fr)] gap-3 whitespace-pre", line.error ? "text-destructive" : "text-muted-foreground")}>
-          <span className="select-none text-right text-muted-foreground/50 tabular-nums">{number}</span>
+          <span className="select-none text-right text-muted-foreground tabular-nums">{number}</span>
           <span className="text-foreground/90">{line.text}</span>
         </div>
       ))}

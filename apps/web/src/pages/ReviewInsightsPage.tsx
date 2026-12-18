@@ -1,3 +1,4 @@
+import { Waiting } from "../components/Waiting.tsx";
 import { useAtomValue } from "@effect/atom-react";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
@@ -39,7 +40,14 @@ export function ReviewInsightsPage() {
       </>
     );
   }
-  if (insights === null) return bar;
+  if (insights === null) {
+    return (
+      <>
+        {bar}
+        <Waiting />
+      </>
+    );
+  }
   const p1 = insights.findings.filter((finding) => finding.priority === "P1").length;
   const decided = insights.findings.filter((finding) => finding.addressed !== null);
   const addressed = decided.filter((finding) => finding.addressed === true).length;

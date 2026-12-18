@@ -1,3 +1,4 @@
+import { Waiting } from "../../components/Waiting.tsx";
 import { DEFAULT_DAILY_LIMIT, DEFAULT_MONITOR_MODEL, MAX_DAILY_LIMIT, type MonitorSettings, type MonitorStatus } from "@runnerbox/contracts";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
@@ -32,7 +33,7 @@ export function MonitorsSettings() {
   const { status, save } = useMonitors();
   const { accounts } = useAccounts();
   const [error, setError] = useState<string | null>(null);
-  if (!status) return null;
+  if (!status) return <Waiting />;
   const { settings, canConfigure } = status;
   const change = (next: Partial<MonitorSettings>) => {
     setError(null);
@@ -75,7 +76,7 @@ export function MonitorsSettings() {
           title="Account"
           control={
             <Select value={settings.accountId ?? DEFAULT_ACCOUNT} disabled={!canConfigure} onValueChange={(value) => value && change({ accountId: value === DEFAULT_ACCOUNT ? null : value })}>
-              <SelectTrigger className="w-56">
+              <SelectTrigger className="w-56" aria-label="Account">
                 <SelectValue>{() => (settings.accountId === null ? `Default (${account?.label ?? "Claude"})` : (account?.label ?? settings.accountId))}</SelectValue>
               </SelectTrigger>
               <SelectPopup>
@@ -99,6 +100,7 @@ export function MonitorsSettings() {
               className="w-56"
               size="sm"
               defaultValue={settings.model ?? ""}
+              aria-label="Model"
               placeholder={DEFAULT_MONITOR_MODEL}
               disabled={!canConfigure}
               onBlur={(event) => {

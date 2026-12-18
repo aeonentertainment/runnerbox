@@ -21,7 +21,7 @@ export function EnvironmentMenu() {
   const navigate = useNavigate();
   return (
     <Menu>
-      <MenuTrigger render={<Button variant="ghost" className="max-w-full min-w-0 px-2" aria-label="Environments" />}>
+      <MenuTrigger render={<Button variant="ghost" className="max-w-full min-w-0 px-2" title="Environments" />}>
         <span className="truncate font-semibold">{environment?.label ?? "No environment"}</span>
         {environment ? <ConnectionState connection={connection} restarting={restarting.has(environment.environmentId)} short className="font-normal text-xs" /> : null}
         <ChevronDown className="text-muted-foreground" />
