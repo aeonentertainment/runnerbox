@@ -17,12 +17,14 @@ export type DemandWant = typeof DemandWant.infer;
 export const RegistrarRequest = type({ "+": "reject", op: "'mint'", org: Org, runnerName: "/^[\\w.-]{1,64}$/", label: Label, allowPublicRepos: "boolean" })
   .or({ "+": "reject", op: "'remove'", org: Org, runnerId: "number.integer > 0" })
   .or({ "+": "reject", op: "'busy'", org: Org, runnerIds: type("number.integer > 0").array().atMostLength(256) })
+  .or({ "+": "reject", op: "'remove-dead'", org: Org, prefix: "/^[\\w.-]{1,64}$/", before: "number.integer > 0" })
   .or({ "+": "reject", op: "'demand'", wants: DemandWant.array().atLeastLength(1).atMostLength(64) });
 export type RegistrarRequest = typeof RegistrarRequest.infer;
 
 export const RegistrarAnswer = type({ ok: "true", runnerId: "number", jitConfig: "string" })
   .or({ ok: "true", removed: "true" })
   .or({ ok: "true", busy: "boolean" })
+  .or({ ok: "true", dead: type("string").array() })
   // How many jobs wait for each want, in order, or null when `serve` doesn't know, as before its
   // first look at GitHub.
   .or({ ok: "true", waiting: type("number.integer >= 0").array().or("null") })

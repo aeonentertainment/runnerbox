@@ -48,6 +48,10 @@ function fakeCalls({ publicOrg = false } = {}) {
     },
     remove: async ({ runnerId }) => void seen.push(`remove ${runnerId}`),
     anyBusy: async ({ runnerIds }) => runnerIds.includes(7),
+    removeDead: async ({ token, prefix, before }) => {
+      seen.push(`dead ${token} ${prefix} ${before}`);
+      return [`${prefix}-1-1700000000`];
+    },
   };
   return { calls, seen };
 }
@@ -76,11 +80,12 @@ test("up registers, checks and removes runners through serve, which alone holds 
     assert.deepEqual(await registrar.mint("box-linux-1", "example-linux"), { runnerId: 7, jitConfig: "not-a-real-jit-config" });
     assert.equal(await registrar.anyBusy([7, 8]), true);
     await registrar.remove(7);
+    assert.deepEqual(await registrar.removeDead("box-linux", 1_700_000_500), ["box-linux-1-1700000000"]);
     // Only this user can reach the socket.
     assert.equal((await stat(join(stateDir, ".server", "registrar"))).mode & 0o777, 0o700);
     assert.equal((await stat(registrarSocketPath(stateDir))).mode & 0o777, 0o600);
   });
-  assert.deepEqual(seen, ['public? {"org":"example-org"} user-token', 'mint {"org":"example-org"} user-token box-linux-1 example-linux', "remove 7"]);
+  assert.deepEqual(seen, ['public? {"org":"example-org"} user-token', 'mint {"org":"example-org"} user-token box-linux-1 example-linux', "remove 7", "dead user-token box-linux 1700000500"]);
 });
 
 test("serve refuses to register for an org public repositories can reach, and says so to up", async () => {

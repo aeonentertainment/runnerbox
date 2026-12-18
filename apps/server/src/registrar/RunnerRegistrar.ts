@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { refusePublicScope } from "runnerbox/src/github/public-scope.ts";
-import { anyRunnerBusy, mintRegistration, removeRunner } from "runnerbox/src/github/runner-registration.ts";
+import { anyRunnerBusy, mintRegistration, removeDeadRunners, removeRunner } from "runnerbox/src/github/runner-registration.ts";
 import type { RegistrarAnswer } from "runnerbox/src/registrar/protocol.ts";
 import { GitHubSignIn } from "../github/GitHubSignIn.ts";
 import { PoolScopes } from "../runners/PoolScopes.ts";
@@ -19,6 +19,7 @@ export const RegistrarRequest = Schema.Union([
   Schema.Struct({ op: Schema.Literal("mint"), org: Org, runnerName: Schema.String.check(Schema.isPattern(/^[\w.-]{1,64}$/)), label: Schema.String.check(Schema.isPattern(/^[\w.-]{1,100}$/)), allowPublicRepos: Schema.Boolean }),
   Schema.Struct({ op: Schema.Literal("remove"), org: Org, runnerId: RunnerId }),
   Schema.Struct({ op: Schema.Literal("busy"), org: Org, runnerIds: Schema.Array(RunnerId).check(Schema.isMaxLength(256)) }),
+  Schema.Struct({ op: Schema.Literal("remove-dead"), org: Org, prefix: Schema.String.check(Schema.isPattern(/^[\w.-]{1,64}$/)), before: Schema.Int.check(Schema.isGreaterThan(0)) }),
   Schema.Struct({ op: Schema.Literal("demand"), wants: Schema.Array(DemandWant).check(Schema.isMinLength(1), Schema.isMaxLength(64)) }),
 ]);
 export type RegistrarRequest = typeof RegistrarRequest.Type;
@@ -29,8 +30,9 @@ export type RunnerCalls = {
   readonly mint: typeof mintRegistration;
   readonly remove: typeof removeRunner;
   readonly anyBusy: typeof anyRunnerBusy;
+  readonly removeDead: typeof removeDeadRunners;
 };
-const github: RunnerCalls = { refusePublic: refusePublicScope, mint: mintRegistration, remove: removeRunner, anyBusy: anyRunnerBusy };
+const github: RunnerCalls = { refusePublic: refusePublicScope, mint: mintRegistration, remove: removeRunner, anyBusy: anyRunnerBusy, removeDead: removeDeadRunners };
 
 // Registers runners for `up` with this server's GitHub App sign-in, so the sign-in stays here and
 // `up` only ever holds one job's registration, and tells a pool how many jobs wait for its labels.
@@ -68,6 +70,8 @@ export const make = (calls: RunnerCalls) =>
             return { ok: true, removed: true };
           case "busy":
             return { ok: true, busy: await calls.anyBusy({ scope, token, runnerIds: request.runnerIds }) };
+          case "remove-dead":
+            return { ok: true, dead: await calls.removeDead({ scope, token, prefix: request.prefix, before: request.before }) };
         }
       }).pipe(Effect.catch((error) => Effect.succeed({ ok: false, error: withHint(error.cause) } as const)));
     });
