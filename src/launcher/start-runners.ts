@@ -48,6 +48,9 @@ const SAMPLE_MS = 60_000;
 const CONTAINER_SAMPLE_MS = 15_000;
 // Often enough that a reader can tell within a minute that `up` stopped without saying so.
 const HEARTBEAT_MS = 15_000;
+// After a crash GitHub takes a while to see that a runner is gone, so dead ones are looked for this
+// long after `up` starts.
+const DEAD_RUNNERS_AFTER_MS = 5 * 60_000;
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -158,6 +161,21 @@ export async function startRunners(configPath: string) {
       }),
     );
   }
+  // An `up` that was killed, or whose machine lost power, never removed its runners. They can't take
+  // jobs, but they'd stay listed until GitHub drops them itself.
+  async function removeDeadRunners(before: number) {
+    for (const [index, runner] of config.runners.entries()) {
+      if (stopping) return;
+      try {
+        const removed = await registrarAt(index).removeDead(`${config.name}-${runner.name}`, before);
+        for (const name of removed) console.log(`removed ${name}, left by an earlier run`);
+      } catch (error) {
+        console.log(`could not look for ${runner.name} runners left by an earlier run: ${message(error)}`);
+      }
+    }
+  }
+  const startedAt = Math.floor(Date.now() / 1000);
+  void wait(DEAD_RUNNERS_AFTER_MS).then(() => removeDeadRunners(startedAt));
   // Draining: no new runners, waiting ones removed, and `up` exits once every busy job has finished,
   // for its service manager to start it again. The first signal does it, and so does an applied
   // change. A second signal exits at once, leaving busy containers to finish in the VM.

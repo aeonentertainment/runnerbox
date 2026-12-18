@@ -43,19 +43,49 @@ export async function removeRunner({ scope, token, runnerId }: { scope: RunnerSc
   if (!response.ok) throw new Error(`GitHub returned ${response.status}`);
 }
 
-const RunnerPage = type({ runners: type({ id: "number", busy: "boolean" }).array() });
+const RunnerPage = type({ runners: type({ id: "number", name: "string", status: "string", busy: "boolean" }).array() });
+
+// The scope's runners, a page at a time, at most a thousand.
+async function* runnerPages(scope: RunnerScope, token: string) {
+  for (let page = 1; page <= 10; page++) {
+    const response = await fetch(`${runnersPath(scope)}?per_page=100&page=${page}`, { headers: githubHeaders(token) });
+    if (!response.ok) throw new Error(`GitHub returned ${response.status}`);
+    const body = RunnerPage(await response.json());
+    if (body instanceof type.errors) throw new Error("GitHub's response had no runners");
+    yield body.runners;
+    if (body.runners.length < 100) return;
+  }
+}
 
 // Whether GitHub says any of these runners is running a job. Fails when GitHub can't say, which
 // callers take as busy.
 export async function anyRunnerBusy({ scope, token, runnerIds }: { scope: RunnerScope; token: string; runnerIds: ReadonlyArray<number> }) {
   const wanted = new Set(runnerIds);
-  for (let page = 1; wanted.size > 0 && page <= 10; page++) {
-    const response = await fetch(`${runnersPath(scope)}?per_page=100&page=${page}`, { headers: githubHeaders(token) });
-    if (!response.ok) throw new Error(`GitHub returned ${response.status}`);
-    const body = RunnerPage(await response.json());
-    if (body instanceof type.errors) throw new Error("GitHub's response had no runners");
-    if (body.runners.some((runner) => wanted.has(runner.id) && runner.busy)) return true;
-    if (body.runners.length < 100) break;
+  if (wanted.size === 0) return false;
+  for await (const runners of runnerPages(scope, token)) {
+    if (runners.some((runner) => wanted.has(runner.id) && runner.busy)) return true;
   }
   return false;
+}
+
+type DeadRunners = { scope: RunnerScope; token: string; prefix: string; before: number };
+
+// Removes the runners an earlier `up` registered and never got to remove, as when the machine lost
+// power, and returns their names. `prefix` is one kind's `<install>-<kind>`, which must be the
+// whole name before its slot and time, so `box` never matches `box-2`. `before` is in epoch
+// seconds: a runner that hasn't connected yet also reads as offline, so newer ones are left alone.
+export async function removeDeadRunners({ scope, token, prefix, before }: DeadRunners) {
+  const dead: { id: number; name: string }[] = [];
+  for await (const runners of runnerPages(scope, token)) {
+    for (const { id, name, status, busy } of runners) {
+      const [, minted, time] = /^(.+)-\d+-(\d{10})$/.exec(name) ?? [];
+      if (status === "offline" && !busy && minted === prefix && Number(time) < before) dead.push({ id, name });
+    }
+  }
+  const removed: string[] = [];
+  for (const { id, name } of dead) {
+    // One GitHub refuses, or that went in the meantime, doesn't keep the others listed.
+    await removeRunner({ scope, token, runnerId: id }).then(() => removed.push(name), () => {});
+  }
+  return removed;
 }

@@ -22,5 +22,10 @@ export function serveRegistrar({ org, allowPublicRepos, stateDir }: ServeInstall
       if (!("busy" in answer)) throw new Error("runnerbox serve didn't say whether runners are busy");
       return answer.busy;
     },
+    removeDead: async (prefix, before) => {
+      const answer = await ask(path, { op: "remove-dead", org, prefix, before });
+      if (!("dead" in answer)) throw new Error("runnerbox serve didn't say which runners it removed");
+      return answer.dead;
+    },
   };
 }

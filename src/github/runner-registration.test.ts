@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import { anyRunnerBusy, mintRegistration, removeRunner } from "./runner-registration.ts";
+import { anyRunnerBusy, mintRegistration, removeDeadRunners, removeRunner } from "./runner-registration.ts";
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -53,7 +53,7 @@ test("removes a runner by id in the same scope it was minted in", async () => {
 });
 
 test("a change waiting for idle sees only this install's runners as busy, and an unanswered question as busy", async () => {
-  const runners = [{ id: 1, busy: false }, { id: 2, busy: true }, { id: 3, busy: false }];
+  const runners = [1, 2, 3].map((id) => ({ id, name: `box-linux-${id}-1700000000`, status: "online", busy: id === 2 }));
   globalThis.fetch = async () => new Response(JSON.stringify({ total_count: 3, runners }), { status: 200 });
   const scope = { repo: "owner/name" };
   assert.equal(await anyRunnerBusy({ scope, token: "t", runnerIds: [1, 3] }), false, "another install's busy runner doesn't count");
@@ -61,4 +61,40 @@ test("a change waiting for idle sees only this install's runners as busy, and an
   assert.equal(await anyRunnerBusy({ scope, token: "t", runnerIds: [] }), false);
   globalThis.fetch = async () => new Response("", { status: 502 });
   await assert.rejects(anyRunnerBusy({ scope, token: "t", runnerIds: [1] }), /502/);
+});
+
+test("removes only runners an earlier up left behind: this kind's, offline, idle and older than this one", async () => {
+  const before = 1_700_000_500;
+  const runner = (id: number, name: string, { status = "offline", busy = false } = {}) => ({ id, name, status, busy });
+  const others = Array.from({ length: 96 }, (_, index) => runner(100 + index, `someone-else-${index}`));
+  const pages = [
+    [
+      runner(1, "box-linux-1-1700000000"),
+      runner(2, "box-linux-2-1700000000", { status: "online" }),
+      runner(3, "box-linux-3-1700000000", { busy: true }),
+      // Registered by this run, and not connected yet.
+      runner(4, "box-linux-4-1700000500"),
+      ...others,
+    ],
+    [
+      runner(5, "box-light-1-1700000000"),
+      runner(6, "other-box-linux-1-1700000000"),
+      runner(7, "box-linux-2-1-1700000000"),
+      runner(8, "box-linux"),
+      // GitHub refuses this one, which doesn't stop the next.
+      runner(9, "box-linux-5-1700000000"),
+      runner(10, "box-linux-6-1700000000"),
+    ],
+  ];
+  const deleted: string[] = [];
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (init?.method !== "DELETE") return new Response(JSON.stringify({ runners: pages[Number(url.searchParams.get("page")) - 1] ?? [] }));
+    deleted.push(url.pathname);
+    return new Response(null, { status: url.pathname.endsWith("/9") ? 422 : 204 });
+  };
+
+  const removed = await removeDeadRunners({ scope: { org: "example-org" }, token: "t", prefix: "box-linux", before });
+  assert.deepEqual(removed, ["box-linux-1-1700000000", "box-linux-6-1700000000"]);
+  assert.deepEqual(deleted, [1, 9, 10].map((id) => `/orgs/example-org/actions/runners/${id}`));
 });
