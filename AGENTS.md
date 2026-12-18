@@ -38,3 +38,5 @@ An **environment** is one server and the machine it owns. Clients reach it over 
 ## Pull requests
 
 One concern per PR. A conventional-commit title in plain language. The body opens with the problem, then the fix, then what was verified, and ends with the model and harness that made it.
+
+A PR that changes what the UI looks like shows it: screenshots in the body, taken against the fixture server (`apps/server/src/testing/serve-fake.ts`) so no real name appears, with a before beside the after where the change is to something that was already there.
