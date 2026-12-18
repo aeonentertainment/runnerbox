@@ -18,3 +18,8 @@ ignoredBuiltDependencies:
 # @effect/platform-node 4.1.2 accepts any 4.x of this, and newer ones need a newer effect.
 overrides:
   "@effect/platform-node-shared": 4.1.2
+  # Patched versions of what electron-builder 26 and electron-updater 6 still ask for at vulnerable
+  # ones. Each goes when its parent asks for a patched version itself.
+  tar: 8.1.8
+  "semver@>=7.0.0 <7.8.6": 7.8.6
+  "minimatch@>=7.4.0 <11.0.8": 11.0.13
