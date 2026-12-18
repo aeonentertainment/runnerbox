@@ -27,7 +27,7 @@ export function formatSummary(summaries: readonly JobSummary[]) {
   const machine = summaries.some((row) => row.vmLowP50MiB !== null || row.hostLowP50MiB !== null);
   const machineHeader = machine ? ["VM LOW P50", "HOST LOW P50", "VM SWAP P90"] : [];
   return table([
-    ["WORKFLOW", "JOB", "RUNNER", "RAN", "FAILED", "PASSED ON RETRY", "NO RUNNER", "P50", "P90", "QUEUE P50", "QUEUE P90", "TOTAL", ...machineHeader],
+    ["WORKFLOW", "JOB", "RUNNER", "RAN", "FAILED", "PASSED ON RETRY", "NO RUNNER", "P50", "P90", "QUEUE P50", "QUEUE P90", "WAITING", "TOTAL", ...machineHeader],
     ...summaries.map((row) => [
       row.workflow ?? "-",
       row.job,
@@ -40,6 +40,7 @@ export function formatSummary(summaries: readonly JobSummary[]) {
       formatDuration(row.p90Ms),
       formatDuration(row.queueP50Ms),
       formatDuration(row.queueP90Ms),
+      row.waitShare === null ? "-" : `${Math.round(row.waitShare * 100)}%`,
       formatDuration(row.totalMs),
       ...(machine ? [mib(row.vmLowP50MiB), mib(row.hostLowP50MiB), mib(row.vmSwapP90MiB)] : []),
     ]),

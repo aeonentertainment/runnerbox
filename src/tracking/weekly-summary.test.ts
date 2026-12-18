@@ -53,7 +53,7 @@ test("a redacted summary names no repo, job, runner, install or kind, and hashes
 
   const job: JobSummary = {
     workflow: "ci", job: "secret-job | x", runnerType: "rb-linux", ran: 1, failed: 0, passedOnRetry: 0, noRunner: 0,
-    p50Ms: 1000, p90Ms: 1000, queueP50Ms: 0, queueP90Ms: 0, totalMs: 1000, vmLowP50MiB: null, hostLowP50MiB: null, vmSwapP90MiB: null,
+    p50Ms: 1000, p90Ms: 1000, queueP50Ms: 0, queueP90Ms: 0, waitShare: 0, totalMs: 1000, vmLowP50MiB: null, hostLowP50MiB: null, vmSwapP90MiB: null,
   };
   const redact = createRedactor(key);
   const summary = {

@@ -13,6 +13,8 @@ export type JobSummary = {
   p90Ms: number | null;
   queueP50Ms: number | null;
   queueP90Ms: number | null;
+  // Of the time its jobs spent waiting and running, the part spent waiting, from 0 to 1.
+  waitShare: number | null;
   totalMs: number;
   // From samples taken while the group's jobs ran. Null when none were.
   vmLowP50MiB: number | null;
@@ -48,6 +50,18 @@ export function runnerGroup(record: JobRecord, by: GroupBy) {
 const durationMs = (record: JobRecord) => elapsedMs(record.startedAt, record.completedAt);
 const queueMs = (record: JobRecord) => elapsedMs(record.createdAt, record.startedAt);
 const present = <T>(value: T | null): value is T => value !== null;
+
+// Added up over the jobs rather than taken per job, so one quick job that waited doesn't speak for all.
+function waitShare(ran: readonly JobRecord[]) {
+  const times = ran.flatMap((record) => {
+    const waited = queueMs(record);
+    const ranFor = durationMs(record);
+    return waited === null || ranFor === null ? [] : [{ waited, total: waited + ranFor }];
+  });
+  const total = times.reduce((sum, time) => sum + time.total, 0);
+  return total === 0 ? null : times.reduce((sum, time) => sum + time.waited, 0) / total;
+}
+
 const isFailure = ({ conclusion }: JobRecord) => conclusion === "failure" || conclusion === "timed_out";
 
 // A job that ended without a runner after less than this was cancelled, usually by a newer push,
@@ -88,6 +102,7 @@ export function summarizeJobs(records: readonly JobRecord[], { by = "labels", ma
         p90Ms: percentile(durations, 90),
         queueP50Ms: percentile(ran.map(queueMs).filter(present), 50),
         queueP90Ms: percentile(ran.map(queueMs).filter(present), 90),
+        waitShare: waitShare(ran),
         totalMs: ran.map(durationMs).filter(present).reduce((sum, ms) => sum + ms, 0),
         vmLowP50MiB: fromMachines("vmLowMiB", 50),
         hostLowP50MiB: fromMachines("hostLowMiB", 50),
