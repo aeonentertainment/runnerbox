@@ -9,6 +9,7 @@ import { inSettings } from "../lib/settingsPlaces.ts";
 import { chatDockOpenAtom } from "../state/chatDock.ts";
 import { commandPaletteOpenAtom } from "../state/commandPalette.ts";
 import { useChatDockAvailable } from "./ChatDock.tsx";
+import { ConnectAccount } from "./ConnectAccount.tsx";
 import { EnvironmentMenu } from "./EnvironmentMenu.tsx";
 import { Button } from "./ui/button.tsx";
 import { Kbd } from "./ui/kbd.tsx";
@@ -72,6 +73,7 @@ export function TopBar() {
         <Button variant="ghost-muted" size="sm" onClick={() => openPalette(true)}>
           Search <Kbd className="max-md:hidden">⌘K</Kbd>
         </Button>
+        <ConnectAccount compact />
       </div>
     </header>
   );

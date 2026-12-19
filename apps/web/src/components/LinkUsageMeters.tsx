@@ -28,7 +28,7 @@ export function LinkUsageMeters({ environments }: { environments: ReadonlyArray<
   // Clerk's window may change the owner's plan, so its usage is asked again once the window closes.
   const usageAgain = (organizationId: string | null) => () => appAtomRegistry.refresh(linkUsageAtom(organizationId));
   const openPlans: OpenPlans = {
-    account: () => clerk?.openAccount("billing", usageAgain(null)),
+    account: () => clerk?.openAccountBilling(usageAgain(null)),
     organization: (organizationId) => {
       if (organizationId !== null) void clerk?.openOrganizationBilling(organizationId, usageAgain(organizationId)).catch(() => undefined);
     },

@@ -6,6 +6,7 @@ import { answerOf } from "../lib/answer.ts";
 import { appAtomRegistry } from "../rpc/atomRegistry.ts";
 import { connectStatusAtom, linkedEnvironmentsAtom } from "../state/connect.ts";
 import { CommandToCopy } from "./CommandToCopy.tsx";
+import { ConnectAccount } from "./ConnectAccount.tsx";
 import { ConnectStatusFailed } from "./ConnectStatusFailed.tsx";
 import { HostedSignIn } from "./HostedSignIn.tsx";
 import { LinkedEnvironments } from "./LinkedEnvironments.tsx";
@@ -39,6 +40,12 @@ export function HostedEmptyState({ relayUrl }: { relayUrl: string }) {
     <div className="flex min-h-svh flex-col">
       <WorkspacePageHeader>
         <span className="font-semibold">Runnerbox</span>
+        {/* Signed out, step 1 is the page's Sign in. */}
+        {signedIn ? (
+          <div className="ml-auto">
+            <ConnectAccount />
+          </div>
+        ) : null}
       </WorkspacePageHeader>
       <Empty>
         <EmptyHeader>

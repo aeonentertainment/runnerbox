@@ -109,7 +109,8 @@ const loaded = (clerk: BridgedClerk): LoadedClerk => ({
   clerk,
   openSignIn: () => {},
   mountOrganizationSwitcher: () => () => {},
-  openAccount: () => {},
+  mountUserButton: () => () => {},
+  openAccountBilling: () => {},
   openOrganizationBilling: async () => {},
   page: () => PAGE,
 });
@@ -307,6 +308,28 @@ test("a sign-out Clerk resolves while offline, with its session still held, is r
   await startHostedSignIn(choice, { ...never, readConfig: async () => RELAY, loadClerk: async () => loaded(clerk), onSignedIn: () => {} });
   control.signOut = "offline";
   await assert.rejects(choice.platform.connect?.signOut() ?? Promise.resolve(), /Clerk didn't confirm the sign-out/);
+  assert.equal(signOutProgress(), "failed");
+  assert.equal((await choice.platform.connect?.status())?.signedIn, false);
+});
+
+test("a sign-out from Clerk's own account button ends the hosted session, and is checked as the page's own is", async () => {
+  const choice = await hosted({ relayUrl });
+  const online = fakeClerk();
+  let lost = 0;
+  await startHostedSignIn(choice, { ...never, readConfig: async () => RELAY, loadClerk: async () => loaded(online.clerk), onSignedIn: () => {}, onLost: () => (lost += 1) });
+  // The button calls Clerk's sign-out itself, never the page's.
+  await online.clerk.signOut({ redirectUrl: "https://app.example.com/" });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(lost, 1);
+  assert.equal(signOutProgress(), "idle");
+  assert.equal((await choice.platform.connect?.status())?.signedIn, false);
+
+  // Offline, Clerk drops its session and resolves, with the session still live in its cookies.
+  const offline = fakeClerk();
+  await startHostedSignIn(choice, { ...never, readConfig: async () => RELAY, loadClerk: async () => loaded(offline.clerk), onSignedIn: () => {}, onLost: () => {} });
+  offline.control.signOut = "offline";
+  await offline.clerk.signOut({ redirectUrl: "https://app.example.com/" });
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(signOutProgress(), "failed");
   assert.equal((await choice.platform.connect?.status())?.signedIn, false);
 });
