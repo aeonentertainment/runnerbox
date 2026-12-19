@@ -52,7 +52,7 @@ export function HostedEmptyState({ relayUrl }: { relayUrl: string }) {
           <EmptyTitle>No machine connected</EmptyTitle>
           <EmptyDescription>Runnerbox runs on your machine.</EmptyDescription>
         </EmptyHeader>
-        <EmptyContent className="max-w-md">
+        <EmptyContent className="max-w-lg">
           <ol className="w-full space-y-4 text-left">
             <SetupStep number={1}>
               {status.isError ? (
