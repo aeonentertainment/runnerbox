@@ -20,12 +20,11 @@ export async function loadClerk(publishableKey: string, history: { push: (to: st
   await clerk.load({ ui, appearance: clerkAppearance, telemetry: false, routerPush: history.push, routerReplace: history.replace, signInUrl: page, signUpUrl: page });
   return {
     clerk,
-    // Hash routing keeps Clerk's steps, and its return from a provider, on the page it started on,
-    // which it comes back to when it's done. Signing up, where the instance allows it, stays there too.
-    mountSignIn: (node) => {
+    // Clerk's sign-in, in its own window over the page. It ends on the page it opened from, signing
+    // up included: switching to sign-up would otherwise forget where that was.
+    openSignIn: () => {
       const here = currentPage();
-      clerk.mountSignIn(node, { withSignUp: true, fallbackRedirectUrl: here, signUpFallbackRedirectUrl: here });
-      return () => clerk.unmountSignIn(node);
+      clerk.openSignIn({ withSignUp: true, forceRedirectUrl: here, signUpForceRedirectUrl: here });
     },
     // Creating or leaving an organization stays on this page too, rather than going where the
     // instance's settings point.

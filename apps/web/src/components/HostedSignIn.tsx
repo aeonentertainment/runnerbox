@@ -1,13 +1,6 @@
-import { useRouter } from "@tanstack/react-router";
-import { useState } from "react";
 import { useStore } from "zustand";
 import { hostedSignIn } from "../platform/hostedSignIn.ts";
-import { ClerkMount } from "./ClerkMount.tsx";
 import { Button } from "./ui/button.tsx";
-
-// Clerk's steps live in the URL's hash (#/factor-one, #/sso-callback), so a page that comes back
-// from a provider or an email link mid sign-in shows the sign-in again to finish it.
-const clerkStep = () => window.location.hash.startsWith("#/");
 
 const UNAVAILABLE = {
   "not-set-up": "This app's relay doesn't take sign-ins from this page.",
@@ -16,12 +9,10 @@ const UNAVAILABLE = {
   failed: "Sign-in couldn't load.",
 } as const;
 
-// Runnerbox Connect's Sign in on the hosted page: Clerk's own sign-in, opened from a button.
+// Runnerbox Connect's Sign in on the hosted page: a button that opens Clerk's own sign-in window.
 // Nothing where the page has no relay to sign in to.
 export function HostedSignIn() {
   const state = useStore(hostedSignIn);
-  const [open, setOpen] = useState(clerkStep);
-  const router = useRouter();
   if (state.phase === "off") return null;
   if (state.phase === "unavailable") {
     return (
@@ -47,27 +38,9 @@ export function HostedSignIn() {
       </div>
     );
   }
-  if (open && state.phase === "ready") {
-    return (
-      <div className="flex flex-col items-start gap-1">
-        <ClerkMount mount={state.mountSignIn} className="w-full" />
-        <Button
-          variant="link"
-          size="sm"
-          className="px-0 text-muted-foreground"
-          onClick={() => {
-            setOpen(false);
-            if (clerkStep()) router.history.replace(`${window.location.pathname}${window.location.search}`);
-          }}
-        >
-          Cancel
-        </Button>
-      </div>
-    );
-  }
   return (
     <div>
-      <Button variant="outline" size="sm" disabled={state.phase === "loading"} onClick={() => setOpen(true)}>
+      <Button size="sm" disabled={state.phase === "loading"} onClick={state.phase === "ready" ? state.openSignIn : undefined}>
         Sign in
       </Button>
     </div>

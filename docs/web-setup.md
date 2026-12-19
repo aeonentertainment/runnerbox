@@ -7,7 +7,7 @@ The hosted web app is the same UI as the desktop app, served from a hostname of 
 
 Nothing in this repo deploys it. Nightly and stable releases carry the bundle as `runnerbox-web.tar.gz` with its `.sha256` and, once the repository signs releases, its `.sig`; these are the steps to host it on Cloudflare (Workers static assets, no Worker code), in order. Every value that looks like `example.com`, `example.net` or `<...>` is a placeholder for your own.
 
-With a relay, signing in stays optional: the first-run page and Settings, Environments offer Sign in under Runnerbox Connect, which opens Clerk's own sign-in in the page. Clerk's script and its UI are bundled with the app, and the page loads them only when `config.json` names a relay whose `/v1/config` gives a publishable key. A pairing-only site never loads them.
+With a relay, the app opens on Sign in, with pairing by address a link under it for a machine with no account, and Settings, Environments offers Sign in under Runnerbox Connect. Both open Clerk's own sign-in in its window over the page. Clerk's script and its UI are bundled with the app, and the page loads them only when `config.json` names a relay whose `/v1/config` gives a publishable key. A pairing-only site never loads them.
 
 ## What you need
 
@@ -123,8 +123,8 @@ curl -si -X OPTIONS https://relay.example.com/v1/environments \
 In a browser, with the developer tools open:
 
 - **Pairing only:** the app loads with no environments, Settings, Environments has no Runnerbox Connect, the network panel shows no request for Clerk, and the console shows no Content Security Policy violation.
-- **With a relay, signed out:** the app loads with no environments, Settings, Environments shows Runnerbox Connect with Sign in, and the console shows no Content Security Policy violation. Sign in opens Clerk's sign-in under it.
-- **Signed in, no machines:** signing in lists no environments and offers nothing to pair; machines are linked with `runnerbox link` on each machine. With Clerk Organizations on, the row names the organization active in Clerk. The list still holds the person's own machines and every organization's they belong to: the relay reads memberships from Clerk, not the active organization.
+- **With a relay, signed out:** the app loads on No machine connected, with Sign in as its first step and the `runnerbox link` command as its second, Settings, Environments shows Runnerbox Connect with Sign in, and the console shows no Content Security Policy violation. Sign in opens Clerk's sign-in in a window over the page.
+- **Signed in, no machines:** the first step says Signed in, and the second lists no environments; machines are linked with `runnerbox link` on each machine, and coming back to the tab lists them. With Clerk Organizations on, the row names the organization active in Clerk. The list still holds the person's own machines and every organization's they belong to: the relay reads memberships from Clerk, not the active organization.
 - **Signed in, with machines:** each linked machine is listed and connects through its tunnel. Its pages show history and runners, with no composer, triage, access or update controls, which Connect never grants. On an admin's session, review settings (Code Review, Repositories, and Settings, Reviews) can be changed for repositories in the GitHub accounts the machine's owner approved, unless the machine was linked with `--members-only`; on a member's it's read-only. Signing out empties the list.
 
 ### Untested until a first deploy
@@ -141,7 +141,7 @@ A first deploy has run with a relay, and ticked what it showed. The rest is stil
 - [x] The JWT template's default lifetime is 60 seconds. It was.
 - [ ] A bundled clerk-js loads nothing from elsewhere.
 - [ ] Turnstile, `*.protect.clerk.com` and `img.clerk.com` are the only third-party sources the sign-in uses, and the console reports no blocked `protect.clerk.com` script.
-- [ ] Signing in with an email code, and with each social provider the instance offers, finishes on the page it started on. A provider comes back to the page at `#/sso-callback`, which opens the sign-in again to finish.
+- [ ] Signing in with an email code, and with each social provider the instance offers, finishes on the page it started on. A provider comes back to the page it left, where Clerk opens its window again to finish.
 - [ ] Signing up, where the instance allows it, shows Turnstile and finishes.
 - [ ] With Clerk Billing on, a checkout with Stripe's test cards finishes, one that asks for 3-D Secure included, with no policy violation, and loads nothing from outside but Stripe's hosts and the Frontend API.
 - [ ] Signing in as a member of an organization: the row names the active organization, and the organization's machines are listed.
@@ -220,6 +220,6 @@ Before the page sends a token, the server must prove the key pinned at pairing, 
 | The console shows a blocked script from `static.cloudflareinsights.com` | The site was prepared by an older release, or another edge feature that rewrites HTML is on for the hostname. Prepare the site again from a release with `no-transform` in its `_headers`, or turn that feature off for the hostname. |
 | "Use the server's address alone: https://, or http:// to 127.0.0.1 or localhost on this machine, with nothing after the host." | The page pairs only with `https://`, or `http://` to `127.0.0.1` or `localhost`, with no user name or password and nothing after the host. So `serve` must answer at the root of its address, and a proxy can't put it under a path. Put `serve` behind HTTPS, as above. |
 | Add environment can't reach the server | The address doesn't answer from this browser, or its certificate isn't trusted. Open `<address>/.well-known/runnerbox/environment` in the same browser: it should show the server's descriptor. |
-| The Connect row says the relay's sign-in settings don't match it | The relay's `RELAY_ISSUER` isn't the `--relay` address the site was prepared with, or `CLERK_PUBLISHABLE_KEY` belongs to another Clerk instance than `CLERK_FRONTEND_API`. Fix the relay's settings, or prepare the site again with the right `--relay`. |
-| The Connect row says the relay didn't answer | `/v1/config` took more than 10 seconds or didn't arrive. Check the relay is up, then press Try again. |
+| In place of Sign in, the page says the relay's sign-in settings don't match it | The relay's `RELAY_ISSUER` isn't the `--relay` address the site was prepared with, or `CLERK_PUBLISHABLE_KEY` belongs to another Clerk instance than `CLERK_FRONTEND_API`. Fix the relay's settings, or prepare the site again with the right `--relay`. |
+| In place of Sign in, the page says the relay didn't answer | `/v1/config` took more than 10 seconds or didn't arrive. Check the relay is up, then press Try again. |
 | A pairing is gone after a while | The browser cleared the site's storage, as Safari does after seven days without a visit, or the pairing went 30 days unused. Pair again. |
