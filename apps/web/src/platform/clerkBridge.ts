@@ -42,8 +42,9 @@ const withinLimit = (signOut: Promise<void>) =>
 // with a task left, such as choosing an organization, isn't signed in yet, and the relay refuses
 // its tokens. Each relay call asks Clerk for a token from `template`, and Clerk hands back the one
 // it holds until shortly before it expires, then a fresh one, so the page never keeps its own.
-// A session Clerk loses (it expired, was revoked, or another tab signed out) calls `onLost`, which
-// ends the hosted session. A sign-out started in the page clears this first, so it isn't lost twice.
+// A session Clerk loses (it expired, was revoked, another tab signed out, or Clerk's own account
+// button signed out) calls `onLost`, which ends the hosted session. A sign-out started in the page
+// clears this first, so it isn't lost twice.
 // Clerk drops its session from memory before it asks its server to end it, and resolves a sign-out
 // it couldn't send while offline, so only its client, updated from the server's answer, says the
 // session ended. A sign-out without that answer within the limit reports "failed": the session is
@@ -106,8 +107,12 @@ export function bridgeClerkSession(input: {
     if (active === signedIn) return;
     signedIn = active;
     setSession(active ? session : null);
-    if (active) input.onSignedIn();
-    else input.onLost();
+    if (active) return input.onSignedIn();
+    input.onLost();
+    // Clerk's own account button signs out without the page. Clerk has dropped its session by now,
+    // but until its client says none is left its server hasn't ended it, so the page finishes that
+    // sign-out and checks it as it does its own. A session with a task left is still Clerk's.
+    if (!clerk.session && clerk.client?.signedInSessions.length !== 0) void session.signOut().catch(() => undefined);
   };
   sync();
   clerk.addListener(sync);

@@ -33,7 +33,13 @@ export async function loadClerk(publishableKey: string, history: { push: (to: st
       clerk.mountOrganizationSwitcher(node, { afterCreateOrganizationUrl: here, afterLeaveOrganizationUrl: here });
       return () => clerk.unmountOrganizationSwitcher(node);
     },
-    openAccount: (tab, onClosed) => clerk.openUserProfile({ ...(tab === "billing" ? { __experimental_startPath: "/billing" } : {}), ...closeWatch(onClosed) }),
+    // Clerk's account button: its menu opens the account window and signs out. A sign-out from it
+    // reaches the page as a lost session does, and leaves the tab on the app's first page.
+    mountUserButton: (node) => {
+      clerk.mountUserButton(node, { appearance: { elements: { avatarBox: "size-7" } } });
+      return () => clerk.unmountUserButton(node);
+    },
+    openAccountBilling: (onClosed) => clerk.openUserProfile({ __experimental_startPath: "/billing", ...closeWatch(onClosed) }),
     // Clerk's organization window shows the active organization, so the one asked for goes first.
     openOrganizationBilling: async (organizationId, onClosed) => {
       if (clerk.organization?.id !== organizationId) await clerk.setActive({ organization: organizationId });

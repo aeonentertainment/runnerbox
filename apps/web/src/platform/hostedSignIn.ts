@@ -5,8 +5,8 @@ import { type BridgedClerk, bridgeClerkSession, type ClerkOrganizations, type Si
 import { setHostedSession } from "./hostedSession.ts";
 import { webSignInSettings } from "./webSignInSettings.ts";
 
-// Clerk once loaded; its sign-in window; its organization switcher, mounted into a node until the
-// returned function unmounts it; its account window, on its Billing tab for "billing", and an
+// Clerk once loaded; its sign-in window; its organization switcher and account button, each mounted
+// into a node until the returned function unmounts it; its account window on its Billing tab, and an
 // organization's window on its Billing tab, made Clerk's active organization first, each calling
 // `onClosed` once it closes, since a plan may have changed there; and the page the tab is on,
 // where a sign-out leaves it.
@@ -14,7 +14,8 @@ export type LoadedClerk = {
   readonly clerk: BridgedClerk;
   readonly openSignIn: () => void;
   readonly mountOrganizationSwitcher: (node: HTMLDivElement) => () => void;
-  readonly openAccount: (tab: "account" | "billing", onClosed: () => void) => void;
+  readonly mountUserButton: (node: HTMLDivElement) => () => void;
+  readonly openAccountBilling: (onClosed: () => void) => void;
   readonly openOrganizationBilling: (organizationId: string, onClosed: () => void) => Promise<void>;
   readonly page: () => string;
 };
@@ -32,7 +33,8 @@ export type HostedSignIn =
       readonly phase: "ready";
       readonly openSignIn: LoadedClerk["openSignIn"];
       readonly mountOrganizationSwitcher: LoadedClerk["mountOrganizationSwitcher"];
-      readonly openAccount: LoadedClerk["openAccount"];
+      readonly mountUserButton: LoadedClerk["mountUserButton"];
+      readonly openAccountBilling: LoadedClerk["openAccountBilling"];
       readonly openOrganizationBilling: LoadedClerk["openOrganizationBilling"];
       readonly organizations: ClerkOrganizations;
       readonly signOut: SignOutProgress;
