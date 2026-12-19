@@ -107,7 +107,7 @@ function fakeClerk(initialStatus = "active") {
 const PAGE = "https://app.example.com/settings/connections";
 const loaded = (clerk: BridgedClerk): LoadedClerk => ({
   clerk,
-  mountSignIn: () => () => {},
+  openSignIn: () => {},
   mountOrganizationSwitcher: () => () => {},
   openAccount: () => {},
   openOrganizationBilling: async () => {},

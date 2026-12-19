@@ -3,12 +3,13 @@ import workspacePackage from "../../../../package.json" with { type: "json" };
 import type { ReactNode } from "react";
 import { CommandToCopy } from "../components/CommandToCopy.tsx";
 import { ConnectRow } from "../components/ConnectRow.tsx";
+import { HostedEmptyState } from "../components/HostedEmptyState.tsx";
 import { PairForm } from "../components/PairForm.tsx";
 import { Reading } from "../components/Reading.tsx";
 import { WorkspacePageHeader } from "../components/WorkspacePageHeader.tsx";
 import { firstRun } from "../lib/firstRun.ts";
 import { CHECK_COMMAND, installCommand, releaseRepository } from "../lib/serverUpdate.ts";
-import { platform, platformKind } from "../platform.ts";
+import { platform, platformChoice, platformKind } from "../platform.ts";
 import { usePreferences } from "../state/preferences.ts";
 
 const PAGE = firstRun({ kind: platformKind, platform });
@@ -31,10 +32,17 @@ function Step({ number, title, children }: { number: number; title: string; chil
   );
 }
 
-// What the app shows before it has an environment: getting runnerbox onto a machine, starting it,
-// and pairing with it, with Runnerbox Connect as an optional row under them. Nothing here needs an
-// account. The hosted page can't help with the first two, so it says what the server needs instead.
+// What the app shows before it has an environment. A hosted deploy that names a relay opens on
+// signing in to it.
 export function FirstRunPage() {
+  const { relayUrl } = platformChoice;
+  return relayUrl === undefined ? <SetupSteps /> : <HostedEmptyState relayUrl={relayUrl} />;
+}
+
+// Getting runnerbox onto a machine, starting it, and pairing with it, with Runnerbox Connect as an
+// optional row under them. Nothing here needs an account. A hosted page with no relay can't help
+// with the first two, so it says what the server needs instead.
+function SetupSteps() {
   const setActive = usePreferences((state) => state.setActive);
   return (
     <div className="flex min-h-svh flex-col">
