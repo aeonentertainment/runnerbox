@@ -1,6 +1,6 @@
 import { Waiting } from "../components/Waiting.tsx";
 import { useAtomValue } from "@effect/atom-react";
-import type { ReviewsView } from "@runnerbox/contracts";
+import { DEFAULT_REVIEW_LIMITS, type ReviewsView } from "@runnerbox/contracts";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { Fragment, useState } from "react";
 import { ListDetail } from "../components/ListDetail.tsx";
@@ -56,6 +56,7 @@ export function PullRequestsPage() {
   const rows = scoped.filter(({ pull }) => filter.standing === null || standingOf(pull) === filter.standing);
   const groups = Map.groupBy(rows, ({ pull }) => pull.repo);
   // A machine's note is named after it once there's more than one.
+  const pausedAt = (count: number) => (count === 1 ? "1 review has started on its own" : `${count} reviews have started on their own`);
   const named = (label: string, text: string) => (machines.length > 1 ? `${label}: ${text}` : text);
   const ordered = [...groups.values()].flat();
   const opened = openedKey === null ? ordered[0] : pulls.find(({ pull }) => openedKey === `${pull.repo}#${pull.number}`);
@@ -81,7 +82,7 @@ export function PullRequestsPage() {
               {machines.map(({ environmentId, label, view }) => (
                 <Fragment key={environmentId}>
                   {view.problem ? <p className="px-2.5 text-warning text-xs">{named(label, view.problem)}</p> : null}
-                  {view.autoPaused ? <p className="px-2.5 text-warning text-xs">{named(label, `${view.limits?.autoPerDay ?? 40} reviews have started on their own in the last day, so new pushes wait. Review still works on any pull request.`)}</p> : null}
+                  {view.autoPaused ? <p className="px-2.5 text-warning text-xs">{named(label, `${pausedAt((view.limits ?? DEFAULT_REVIEW_LIMITS).autoPerDay)} in the last day, so new pushes wait. Review still works on any pull request.`)}</p> : null}
                 </Fragment>
               ))}
               {blocked !== null ? (

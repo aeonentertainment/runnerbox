@@ -40,8 +40,10 @@ export const patternsFromText = (text: string) => [...new Set(text.split(",").ma
 // generated files a pull request may have and still be reviewed. Kept apart from the rules, so an
 // app from before limits, which saves rules whole, can't put them back to their defaults. Past
 // 5,000 lines the diff and the code the reviewer reads no longer fit in one turn.
+// The daily number's bounds, which clients offer as they are.
+export const REVIEW_AUTO_PER_DAY = { minimum: 1, maximum: 500 } as const;
 export const ReviewLimits = Schema.Struct({
-  autoPerDay: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 500 })),
+  autoPerDay: Schema.Int.check(Schema.isBetween(REVIEW_AUTO_PER_DAY)),
   maxChangedLines: Schema.Int.check(Schema.isBetween({ minimum: 100, maximum: 5000 })),
 });
 export type ReviewLimits = typeof ReviewLimits.Type;

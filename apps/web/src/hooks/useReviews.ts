@@ -1,5 +1,5 @@
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
-import type { ReviewRules } from "@runnerbox/contracts";
+import type { ReviewLimits, ReviewRules } from "@runnerbox/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
 import { runtime } from "../runtime.ts";
@@ -25,6 +25,7 @@ export function useReviews() {
     setRepo: (repo: string, review: boolean) => runtime.run(environmentId, (client) => client["reviews.setRepo"]({ repo, review })).then(show),
     setPost: (repo: string, post: boolean) => runtime.run(environmentId, (client) => client["reviews.setPost"]({ repo, post })).then(show),
     setModel: (model: string) => runtime.run(environmentId, (client) => client["reviews.setModel"]({ model })).then(show),
+    setLimits: (limits: ReviewLimits) => runtime.run(environmentId, (client) => client["reviews.setLimits"]({ limits })).then(show),
     setRules: (rules: ReviewRules) => runtime.run(environmentId, (client) => client["reviews.setRules"]({ rules })).then(show),
   };
 }
