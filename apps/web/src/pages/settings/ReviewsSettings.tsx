@@ -2,10 +2,10 @@ import { Waiting } from "../../components/Waiting.tsx";
 import { REVIEW_AUTO_PER_DAY, RPC_METHODS } from "@runnerbox/contracts";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
+import { ReviewDailyLimitField } from "../../components/settings/ReviewDailyLimitField.tsx";
 import { ReviewRulesSections } from "../../components/settings/ReviewRulesSections.tsx";
 import { SettingsIntro } from "../../components/settings/SettingsIntro.tsx";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "../../components/settings/settingsLayout.tsx";
-import { NumberField, NumberFieldDecrement, NumberFieldGroup, NumberFieldIncrement, NumberFieldInput } from "../../components/ui/number-field.tsx";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../components/ui/select.tsx";
 import { useActiveEnvironment } from "../../hooks/useEnvironment.ts";
 import { useMay } from "../../hooks/useMay.ts";
@@ -15,9 +15,9 @@ import type { RootSearch } from "../../lib/search.ts";
 const link = "text-foreground underline-offset-4 hover:underline";
 const words = (cause: unknown) => (cause instanceof Error ? cause.message : "That didn't work.");
 
-// Reviews: the rules every reviewed repository shares, and the model that reviews. Which repositories
-// are read, and whether their reviews are posted, is the Repositories page. The sign-in
-// they read through is GitHub's page.
+// Reviews: the rules every reviewed repository shares, the model that reviews, and how many start on
+// their own a day across them all. Which repositories are read, and whether their reviews are
+// posted, is the Repositories page. The sign-in they read through is GitHub's page.
 export function ReviewsSettings() {
   const { view, available, rulesAvailable, setModel, setLimits, setRules } = useReviews();
   const { environment } = useActiveEnvironment();
@@ -25,9 +25,10 @@ export function ReviewsSettings() {
   const [error, setError] = useState<string | null>(null);
   if (!available) return <SettingsPageContainer><SettingsIntro>This server is older than reviews. Update it under About.</SettingsIntro></SettingsPageContainer>;
   if (view === null) return <Waiting />;
+  // Settles once the change is saved or its refusal is shown.
   const act = (work: Promise<void>) => {
     setError(null);
-    work.catch((cause: unknown) => setError(words(cause)));
+    return work.catch((cause: unknown) => setError(words(cause)));
   };
   const { app, canConfigure, limits } = view;
   // The model and the limits take more than the other review settings, and a session's own scopes say whether it holds that.
@@ -86,24 +87,9 @@ export function ReviewsSettings() {
               {limits !== undefined ? (
                 <SettingsRow
                   title="Automatic reviews per day"
-                  description="Across every reviewed repository, in any 24 hours. Reviews you start yourself don't count."
+                  description={`From ${REVIEW_AUTO_PER_DAY.minimum} to ${REVIEW_AUTO_PER_DAY.maximum}, across every reviewed repository, in any 24 hours. Reviews you start yourself don't count.`}
                   control={
-                    <NumberField
-                      size="sm"
-                      className="w-28"
-                      min={REVIEW_AUTO_PER_DAY.minimum}
-                      max={REVIEW_AUTO_PER_DAY.maximum}
-                      value={limits.autoPerDay}
-                      disabled={!canSetLimits}
-                      onValueCommitted={(autoPerDay) => autoPerDay !== null && autoPerDay !== limits.autoPerDay && act(setLimits({ ...limits, autoPerDay }))}
-                    >
-                      <NumberFieldGroup>
-                        <NumberFieldDecrement aria-label="Fewer" />
-                        {/* Base UI commits a typed number on blur only, so Enter leaves the field to commit it. */}
-                        <NumberFieldInput aria-label="Automatic reviews per day" onKeyDown={(event) => event.key === "Enter" && event.currentTarget.blur()} />
-                        <NumberFieldIncrement aria-label="More" />
-                      </NumberFieldGroup>
-                    </NumberField>
+                    <ReviewDailyLimitField saved={limits.autoPerDay} disabled={!canSetLimits} onSave={(autoPerDay) => act(setLimits({ ...limits, autoPerDay }))} />
                   }
                 />
               ) : null}

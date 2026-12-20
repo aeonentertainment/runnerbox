@@ -55,8 +55,8 @@ export function PullRequestsPage() {
   const scoped = pulls.filter(({ pull }) => (filter.repo === null || pull.repo === filter.repo) && (!yours || logins.has(pull.author.toLowerCase())));
   const rows = scoped.filter(({ pull }) => filter.standing === null || standingOf(pull) === filter.standing);
   const groups = Map.groupBy(rows, ({ pull }) => pull.repo);
-  // A machine's note is named after it once there's more than one.
   const pausedAt = (count: number) => (count === 1 ? "1 review has started on its own" : `${count} reviews have started on their own`);
+  // A machine's note is named after it once there's more than one.
   const named = (label: string, text: string) => (machines.length > 1 ? `${label}: ${text}` : text);
   const ordered = [...groups.values()].flat();
   const opened = openedKey === null ? ordered[0] : pulls.find(({ pull }) => openedKey === `${pull.repo}#${pull.number}`);
