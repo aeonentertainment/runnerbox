@@ -32,9 +32,10 @@ export const DIDNT_FINISH: CommitStatus = { state: "error", description: "The re
 export const TURNED_OFF: CommitStatus = { state: "error", description: "Not settled: RunnerBox's status was turned off for this repository" };
 // What a pending status the pass set becomes once no open pull request has its commit as its head
 // into its base: the pull request merged, closed, was pushed to, or its base branch was changed,
-// renamed or deleted. Nothing reviews a pull request that isn't open, so no review will read it.
+// renamed or deleted. Nothing reviews that commit into that base any more, so no review will read it.
 export const NO_PULL_REQUEST: CommitStatus = { state: "error", description: "Not reviewed: its pull request merged, closed, or moved to another commit or branch" };
-// The same, on a head a review had a word on, whose result GitHub didn't take. The review may have read it.
+// The same, on a head and base a review has had a word on, whether GitHub took it or not. The review
+// may have read it.
 export const RESULT_UNSET: CommitStatus = { state: "error", description: "Not settled: its pull request merged, closed, or moved to another commit or branch before its review's result was set" };
 
 // Least favourable first. Two reviews of one head into one base give it the worse of their words,

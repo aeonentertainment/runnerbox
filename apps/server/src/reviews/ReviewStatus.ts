@@ -86,7 +86,7 @@ const make = Effect.gen(function* () {
   const missing = new Map<string, number>();
   // Contexts a review had a word on, by `targetOf`, though GitHub may not have taken it: one a
   // pass set pending isn't settled as not reviewed, since the review may have read it.
-  const read = new Set<string>();
+  const withReviewWord = new Set<string>();
   // Contexts GitHub answered 404 or 422 for, with the status it didn't take: a commit it doesn't
   // have, or a status it won't ever take. Asked again only for another status.
   const dropped = new Map<string, string>();
@@ -140,7 +140,7 @@ const make = Effect.gen(function* () {
   const set = (head: Head, token: string, status: CommitStatus) =>
     Effect.suspend(() => {
       words.set(wordOf(head), { head, status, reviewed: true });
-      read.add(targetOf(head));
+      withReviewWord.add(targetOf(head));
       if (stopped.has(head.repo)) return Effect.succeed(false);
       const now = wanted(head) ?? status;
       return given.get(targetOf(head))?.said === JSON.stringify(now) ? Effect.succeed(true) : post(head, token, now, true);
@@ -149,7 +149,7 @@ const make = Effect.gen(function* () {
   const claim = (head: Head, status: CommitStatus, reviewed: boolean) =>
     Effect.sync(() => {
       words.set(wordOf(head), { head, status, reviewed });
-      if (reviewed) read.add(targetOf(head));
+      if (reviewed) withReviewWord.add(targetOf(head));
     });
 
   const settle = (token: string, open: ReadonlyArray<Head>, on: (repo: string) => boolean, whole: ReadonlyArray<string>) =>
@@ -172,12 +172,12 @@ const make = Effect.gen(function* () {
         else if (!last.byReview && !targeted.has(key) && whole.includes(last.target.repo)) {
           const since = missing.get(key);
           if (since === undefined) missing.set(key, at);
-          else if (at - since >= MISSING_FOR_MS) due.set(key, { target: last.target, status: read.has(key) ? RESULT_UNSET : NO_PULL_REQUEST });
+          else if (at - since >= MISSING_FOR_MS) due.set(key, { target: last.target, status: withReviewWord.has(key) ? RESULT_UNSET : NO_PULL_REQUEST });
         }
       }
       for (const key of missing.keys()) if (targeted.has(key) || given.get(key)?.state !== "pending") missing.delete(key);
       const worded = new Set([...words.values()].map(({ head }) => targetOf(head)));
-      for (const key of read) if (!given.has(key) && !worded.has(key)) read.delete(key);
+      for (const key of withReviewWord) if (!given.has(key) && !worded.has(key)) withReviewWord.delete(key);
       for (const key of dropped.keys()) if (!due.has(key)) dropped.delete(key);
       for (const key of waiting.keys()) if (!due.has(key)) waiting.delete(key);
       for (const key of refusals.keys()) if (!due.has(key)) refusals.delete(key);

@@ -658,7 +658,7 @@ test("on a repository that posts, every head ends with a status: a review's own,
     github.script.draft = true;
     assert.deepEqual(await pass(), [["base", "pending", "A draft: waits until it's ready for review"]]);
     github.script.draft = false;
-    // Wanted, but the owner's daily limit has all started: it waits for room, and says no review has read it yet.
+    // Wanted, but all the automatic reviews the owner allows a day have started: it waits for room, and says no review has read it yet.
     await session(ALL_SCOPES, (client) => client["reviews.setLimits"]({ limits: { ...DEFAULT_REVIEW_LIMITS, autoPerDay: 3 } }));
     await writeFile(join(server.stateDir, ".server", "review-auto.json"), JSON.stringify({ v: 1, started: Array.from({ length: 3 }, () => new Date().toISOString()) }));
     assert.deepEqual(await pass(), [["base", "pending", "Not reviewed yet: the day's 3 automatic reviews have all started"]]);
