@@ -36,12 +36,13 @@ export const DEFAULT_REVIEW_RULES: ReviewRules = { onPush: true, drafts: false, 
 export const patternsText = (patterns: ReadonlyArray<string>) => patterns.join(", ");
 export const patternsFromText = (text: string) => [...new Set(text.split(",").map((part) => part.trim().slice(0, 200)).filter((part) => part !== ""))].slice(0, 50);
 
+// The daily number's bounds, which clients offer as they are.
+export const REVIEW_AUTO_PER_DAY = { minimum: 1, maximum: 500 } as const;
+
 // How many reviews start unasked in any 24 hours, and how many changed lines outside lockfiles and
 // generated files a pull request may have and still be reviewed. Kept apart from the rules, so an
 // app from before limits, which saves rules whole, can't put them back to their defaults. Past
 // 5,000 lines the diff and the code the reviewer reads no longer fit in one turn.
-// The daily number's bounds, which clients offer as they are.
-export const REVIEW_AUTO_PER_DAY = { minimum: 1, maximum: 500 } as const;
 export const ReviewLimits = Schema.Struct({
   autoPerDay: Schema.Int.check(Schema.isBetween(REVIEW_AUTO_PER_DAY)),
   maxChangedLines: Schema.Int.check(Schema.isBetween({ minimum: 100, maximum: 5000 })),

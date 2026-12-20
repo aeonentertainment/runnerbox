@@ -4,7 +4,8 @@ import { NumberField, NumberFieldDecrement, NumberFieldGroup, NumberFieldIncreme
 
 // How many reviews start on their own a day. The number being edited or saved is held here, so
 // steps add up and the field isn't snapped back to `saved` while the server answers. Once the
-// newest save settles, saved or refused, the field shows the server's number again.
+// newest save settles, saved or refused, the field shows the server's number again, unless the
+// owner has edited it since.
 export function ReviewDailyLimitField({ saved, disabled, onSave }: { saved: number; disabled: boolean; onSave: (autoPerDay: number) => Promise<void> }) {
   // Null while the field shows `saved`; an empty field being edited holds `{ value: null }`.
   const [editing, setEditing] = useState<{ readonly value: number | null } | null>(null);
@@ -21,7 +22,7 @@ export function ReviewDailyLimitField({ saved, disabled, onSave }: { saved: numb
     void onSave(value).finally(() => {
       if (sent.current !== ticket) return;
       settled.current = ticket;
-      setEditing(null);
+      setEditing((current) => (current?.value === value ? null : current));
     });
   };
   return (
