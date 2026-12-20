@@ -35,8 +35,9 @@ export const TURNED_OFF: CommitStatus = { state: "error", description: "Not sett
 // renamed or deleted. Nothing reviews that commit into that base any more, so no review will read it.
 export const NO_PULL_REQUEST: CommitStatus = { state: "error", description: "Not reviewed: its pull request merged, closed, or moved to another commit or branch" };
 // The same, on a head and base a review has had a word on, whether GitHub took it or not. The review
-// may have read it.
-export const RESULT_UNSET: CommitStatus = { state: "error", description: "Not settled: its pull request merged, closed, or moved to another commit or branch before its review's result was set" };
+// may have read it, and its result may or may not have been set and then replaced, so this says only
+// what is true either way: the status was pending when the pull request went.
+export const GONE_WHILE_PENDING: CommitStatus = { state: "error", description: "Not settled: its pull request merged, closed, or moved to another commit or branch while this was pending" };
 
 // Least favourable first. Two reviews of one head into one base give it the worse of their words,
 // and two reasons it wasn't reviewed the better (ReviewStatus.ts).

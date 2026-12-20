@@ -158,7 +158,7 @@ test("a pending status on a head a review had a word on, which GitHub didn't tak
     await subject.pass([]);
     await subject.later(1);
     await subject.pass([]);
-    assert.deepEqual(subject.github.said, ["Waiting", "Reviewing", "Not settled: its pull request merged, closed, or moved to another commit or branch before its review's result was set"]);
+    assert.deepEqual(subject.github.said, ["Waiting", "Reviewing", "Not settled: its pull request merged, closed, or moved to another commit or branch while this was pending"]);
   } finally {
     await subject.close();
   }

@@ -5,7 +5,7 @@ import * as Layer from "effect/Layer";
 import { githubRequest } from "../github/githubRequest.ts";
 import { QueueConfig } from "../runners/QueueConfig.ts";
 import { PostingCredential } from "./PostingCredential.ts";
-import { better, type CommitStatus, NO_PULL_REQUEST, RESULT_UNSET, TURNED_OFF, worse } from "./pullStatus.ts";
+import { better, type CommitStatus, GONE_WHILE_PENDING, NO_PULL_REQUEST, TURNED_OFF, worse } from "./pullStatus.ts";
 import { statusContext } from "./statusContext.ts";
 
 // The `RunnerBox review / <base>` statuses on pull request heads, one context per base branch, which
@@ -172,7 +172,7 @@ const make = Effect.gen(function* () {
         else if (!last.byReview && !targeted.has(key) && whole.includes(last.target.repo)) {
           const since = missing.get(key);
           if (since === undefined) missing.set(key, at);
-          else if (at - since >= MISSING_FOR_MS) due.set(key, { target: last.target, status: withReviewWord.has(key) ? RESULT_UNSET : NO_PULL_REQUEST });
+          else if (at - since >= MISSING_FOR_MS) due.set(key, { target: last.target, status: withReviewWord.has(key) ? GONE_WHILE_PENDING : NO_PULL_REQUEST });
         }
       }
       for (const key of missing.keys()) if (targeted.has(key) || given.get(key)?.state !== "pending") missing.delete(key);
