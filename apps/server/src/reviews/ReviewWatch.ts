@@ -15,7 +15,7 @@ import * as ServerPaths from "../config/ServerPaths.ts";
 import * as GitHub from "../github/GitHub.ts";
 import * as GitHubEvents from "../github/GitHubEvents.ts";
 import { autoBudget, type ListedPull, QUIET_MS, reviewOf, whyNotReviewed } from "./autoReview.ts";
-import { type CommitStatus, DAY_LIMIT, refusedStatus, settledStatus, skippedStatus } from "./pullStatus.ts";
+import { type CommitStatus, dayLimit, refusedStatus, settledStatus, skippedStatus } from "./pullStatus.ts";
 import { runEventPasses } from "../github/eventPasses.ts";
 import * as ReviewRuns from "./ReviewRuns.ts";
 import * as Reviews from "./Reviews.ts";
@@ -68,7 +68,7 @@ const make = Effect.gen(function* () {
   );
   const budget = Effect.gen(function* () {
     const { limits } = yield* reviews.settings;
-    return autoBudget(yield* started, yield* Clock.currentTimeMillis, limits.autoPerDay);
+    return { ...autoBudget(yield* started, yield* Clock.currentTimeMillis, limits.autoPerDay), perDay: limits.autoPerDay };
   });
 
   // One pass. Returns the soonest moment a head still being pushed to will have been quiet long
@@ -106,8 +106,8 @@ const make = Effect.gen(function* () {
         const why = whyNotReviewed(pull, { since: since[pull.repo], reviews: kept, now, rules });
         if (why === "settling") soonest = Math.min(soonest ?? Number.POSITIVE_INFINITY, Date.parse(pull.updatedAt) + QUIET_MS);
         if (why !== null) return yield* mark(pull, skippedStatus(why));
-        const { recent, room } = yield* budget;
-        if (!room) return yield* mark(pull, DAY_LIMIT);
+        const { recent, room, perDay } = yield* budget;
+        if (!room) return yield* mark(pull, dayLimit(perDay));
         // Counted only once it has started. One that couldn't, such as while an earlier commit's review
         // still runs or with Claude signed out, is tried again next pass and doesn't hold up the rest.
         const refused = yield* runs.start(pull.repo, pull.number).pipe(
