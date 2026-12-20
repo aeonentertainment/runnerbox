@@ -5,7 +5,7 @@ import * as Layer from "effect/Layer";
 import { githubRequest } from "../github/githubRequest.ts";
 import { QueueConfig } from "../runners/QueueConfig.ts";
 import { PostingCredential } from "./PostingCredential.ts";
-import { better, type CommitStatus, NO_PULL_REQUEST, TURNED_OFF, worse } from "./pullStatus.ts";
+import { better, type CommitStatus, GONE_WHILE_PENDING, NO_PULL_REQUEST, TURNED_OFF, worse } from "./pullStatus.ts";
 import { statusContext } from "./statusContext.ts";
 
 // The `RunnerBox review / <base>` statuses on pull request heads, one context per base branch, which
@@ -61,7 +61,7 @@ export class ReviewStatus extends Context.Service<
     // it started is settled as turned off on a repository where `on` is now false. One a pass set is
     // settled as without a pull request once no open pull request has had that head and base in two
     // passes MISSING_FOR_MS apart, each on a repository in `whole`, whose open pull requests were all
-    // read; a review settles its own as it ends.
+    // read: as not reviewed, unless a review had a word on it. A review settles its own as it ends.
     readonly settle: (token: string, open: ReadonlyArray<Head>, on: (repo: string) => boolean, whole: ReadonlyArray<string>) => Effect.Effect<void>;
     // The repositories where GitHub refuses every status, which aren't asked any more.
     readonly forbidden: Effect.Effect<ReadonlyArray<string>>;
@@ -84,6 +84,9 @@ const make = Effect.gen(function* () {
   const waiting = new Map<string, { readonly failures: number; readonly until: number }>();
   // Pending contexts a pass set, by `targetOf`, and when a fully read list first missed them.
   const missing = new Map<string, number>();
+  // Contexts a review had a word on, by `targetOf`, though GitHub may not have taken it: one a
+  // pass set pending isn't settled as not reviewed, since the review may have read it.
+  const withReviewWord = new Set<string>();
   // Contexts GitHub answered 404 or 422 for, with the status it didn't take: a commit it doesn't
   // have, or a status it won't ever take. Asked again only for another status.
   const dropped = new Map<string, string>();
@@ -137,12 +140,17 @@ const make = Effect.gen(function* () {
   const set = (head: Head, token: string, status: CommitStatus) =>
     Effect.suspend(() => {
       words.set(wordOf(head), { head, status, reviewed: true });
+      withReviewWord.add(targetOf(head));
       if (stopped.has(head.repo)) return Effect.succeed(false);
       const now = wanted(head) ?? status;
       return given.get(targetOf(head))?.said === JSON.stringify(now) ? Effect.succeed(true) : post(head, token, now, true);
     });
 
-  const claim = (head: Head, status: CommitStatus, reviewed: boolean) => Effect.sync(() => void words.set(wordOf(head), { head, status, reviewed }));
+  const claim = (head: Head, status: CommitStatus, reviewed: boolean) =>
+    Effect.sync(() => {
+      words.set(wordOf(head), { head, status, reviewed });
+      if (reviewed) withReviewWord.add(targetOf(head));
+    });
 
   const settle = (token: string, open: ReadonlyArray<Head>, on: (repo: string) => boolean, whole: ReadonlyArray<string>) =>
     Effect.gen(function* () {
@@ -164,10 +172,12 @@ const make = Effect.gen(function* () {
         else if (!last.byReview && !targeted.has(key) && whole.includes(last.target.repo)) {
           const since = missing.get(key);
           if (since === undefined) missing.set(key, at);
-          else if (at - since >= MISSING_FOR_MS) due.set(key, { target: last.target, status: NO_PULL_REQUEST });
+          else if (at - since >= MISSING_FOR_MS) due.set(key, { target: last.target, status: withReviewWord.has(key) ? GONE_WHILE_PENDING : NO_PULL_REQUEST });
         }
       }
       for (const key of missing.keys()) if (targeted.has(key) || given.get(key)?.state !== "pending") missing.delete(key);
+      const worded = new Set([...words.values()].map(({ head }) => targetOf(head)));
+      for (const key of withReviewWord) if (!given.has(key) && !worded.has(key)) withReviewWord.delete(key);
       for (const key of dropped.keys()) if (!due.has(key)) dropped.delete(key);
       for (const key of waiting.keys()) if (!due.has(key)) waiting.delete(key);
       for (const key of refusals.keys()) if (!due.has(key)) refusals.delete(key);

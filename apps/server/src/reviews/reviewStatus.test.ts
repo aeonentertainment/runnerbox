@@ -53,6 +53,7 @@ async function start() {
   return {
     github,
     pass,
+    set: (each: ReturnType<typeof head>, status: CommitStatus) => run(statuses.set(each, "token", status)),
     later: (minutes: number) => run(TestClock.adjust(`${Math.round(minutes * 60_000)} millis`)),
     forbidden: () => run(statuses.forbidden),
     close: async () => {
@@ -141,7 +142,23 @@ test("a pending status a pass set is settled for want of a pull request only onc
     assert.equal(subject.github.asks, 1);
     await subject.later(0.5);
     await subject.pass([]);
-    assert.deepEqual(subject.github.said, ["Waiting", "Not settled: no open pull request of this commit is into this branch now"]);
+    assert.deepEqual(subject.github.said, ["Waiting", "Not reviewed: its pull request merged, closed, or moved to another commit or branch"]);
+  } finally {
+    await subject.close();
+  }
+});
+
+test("a pending status on a head a review had a word on, which GitHub didn't take, isn't settled as not reviewed", async () => {
+  const subject = await start();
+  try {
+    await subject.pass([head(1)]);
+    subject.github.mode = "down";
+    assert.equal(await subject.set(head(1), { state: "pending", description: "Reviewing" }), false);
+    subject.github.mode = "ok";
+    await subject.pass([]);
+    await subject.later(1);
+    await subject.pass([]);
+    assert.deepEqual(subject.github.said, ["Waiting", "Reviewing", "Not settled: its pull request merged, closed, or moved to another commit or branch while this was pending"]);
   } finally {
     await subject.close();
   }

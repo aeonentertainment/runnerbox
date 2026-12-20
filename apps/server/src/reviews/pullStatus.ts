@@ -8,7 +8,8 @@ import type { NotReviewed } from "./autoReview.ts";
 //
 // pending: this server settles it on its own, soon. success: reviewed with nothing to fix, or
 // written by an author the owner's rules skip, the one choice that names who may pass unreviewed.
-// failure: a P1 to fix. error: not reviewed, and nothing will review it until the owner presses Review.
+// failure: a P1 to fix. error: not settled by a review, and nothing will review it unless the owner
+// presses Review while its pull request is open.
 
 export type CommitStatus = { readonly state: "pending" | "success" | "failure" | "error"; readonly description: string; readonly url?: string };
 
@@ -19,13 +20,24 @@ export const tooLarge = (maxChangedLines: number) => `${TOO_LARGE_START}${maxCha
 const ASK = "Review it in RunnerBox";
 export const QUEUED: CommitStatus = { state: "pending", description: "Queued behind another review" };
 export const REVIEWING: CommitStatus = { state: "pending", description: "Reviewing" };
-export const DAY_LIMIT: CommitStatus = { state: "pending", description: "Queued: the day's automatic reviews have all started" };
+// A head the pass would review but for the owner's daily limit. It says no review has read it, since
+// the next may be a day away, and stays pending: the pass starts one once there's room, if it's still open.
+export const dayLimit = (autoPerDay: number): CommitStatus => ({
+  state: "pending",
+  description: `Not reviewed yet: the day's ${autoPerDay === 1 ? "1 automatic review has" : `${autoPerDay} automatic reviews have all`} started`,
+});
 export const DIDNT_FINISH: CommitStatus = { state: "error", description: "The review didn't finish" };
-// What a pending status this server set becomes once the repository's reviews, posting or status is turned off.
+// What a pending status this server set becomes once the repository's reviews, posting or status is
+// turned off. Not "Not reviewed": it may be a running review's, which then sets its own word.
 export const TURNED_OFF: CommitStatus = { state: "error", description: "Not settled: RunnerBox's status was turned off for this repository" };
-// What a pending status this server set becomes once no open pull request of its commit is into its
-// base: the pull request closed, moved, or its base branch was renamed or deleted.
-export const NO_PULL_REQUEST: CommitStatus = { state: "error", description: "Not settled: no open pull request of this commit is into this branch now" };
+// What a pending status the pass set becomes once no open pull request has its commit as its head
+// into its base: the pull request merged, closed, was pushed to, or its base branch was changed,
+// renamed or deleted. Nothing reviews that commit into that base any more, so no review will read it.
+export const NO_PULL_REQUEST: CommitStatus = { state: "error", description: "Not reviewed: its pull request merged, closed, or moved to another commit or branch" };
+// The same, on a head and base a review has had a word on, whether GitHub took it or not. The review
+// may have read it, and its result may or may not have been set and then replaced, so this says only
+// what is true either way: the status was pending when the pull request went.
+export const GONE_WHILE_PENDING: CommitStatus = { state: "error", description: "Not settled: its pull request merged, closed, or moved to another commit or branch while this was pending" };
 
 // Least favourable first. Two reviews of one head into one base give it the worse of their words,
 // and two reasons it wasn't reviewed the better (ReviewStatus.ts).
