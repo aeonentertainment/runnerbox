@@ -184,6 +184,9 @@ export const Review = Schema.Struct({
   // sign-in doesn't post over it while the relay fails. It's posted as the App once the relay gives
   // one, or under the owner's sign-in once the owner turns the relay's GitHub access off or unlinks.
   commentWaits: Schema.optionalKey(Schema.Literal(true)),
+  // Its pull request had merged when it started, so it read the head and base it merged with and
+  // what it found is already on the base branch. Left out by every review of an open one.
+  merged: Schema.optionalKey(Schema.Literal(true)),
 });
 export type Review = typeof Review.Type;
 
@@ -318,7 +321,8 @@ const REVIEW_ERROR_SAYS = {
   not_connected: "The server isn't signed in to GitHub. Sign in under Settings, GitHub.",
   unknown_repo: "The App isn't installed on that repository.",
   reviews_off: "Reviews are off for that repository. Turn them on under Repositories.",
-  pull_not_found: "That pull request isn't open, or the App can't see it.",
+  pull_not_found: "That pull request isn't open or merged, or the App can't see it.",
+  pull_closed: "That pull request was closed without merging, so there's nothing to review.",
   review_running: "A review of that pull request is already running.",
   not_reviewed: "No review of that pull request read that commit.",
   no_review: "No review of that pull request is running.",

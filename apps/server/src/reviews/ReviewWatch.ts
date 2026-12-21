@@ -29,7 +29,8 @@ import * as ReviewStore from "./ReviewStore.ts";
 // with its status on, every head it doesn't start a review of gets the status pullStatus.ts says,
 // so a branch rule requiring it is never left waiting. A pull request event from the linked relay
 // runs the pass early, and once more when the push it announced has been quiet long enough to review
-// (github/eventPasses.ts). A review whose comment waits for a bot pass is posted here once one can be had.
+// (github/eventPasses.ts). A review whose comment waits for a bot pass is posted here once one can be
+// had, a merged pull request's included.
 
 const CHECK_EVERY = "1 minute";
 const StartsFile = Schema.Struct({ v: Schema.Literal(1), started: Schema.Array(Schema.String) });
@@ -109,17 +110,26 @@ const make = Effect.gen(function* () {
         const { recent, room, perDay } = yield* budget;
         if (!room) return yield* mark(pull, dayLimit(perDay));
         // Counted only once it has started. One that couldn't, such as while an earlier commit's review
-        // still runs or with Claude signed out, is tried again next pass and doesn't hold up the rest.
+        // still runs, with Claude signed out, or once it merged after it was listed, is tried again
+        // next pass, or never once it's gone, and doesn't hold up the rest.
         const refused = yield* runs.start(pull.repo, pull.number).pipe(
           Effect.as(null),
-          Effect.catch((error) => Effect.succeed(refusedStatus(error.reason))),
+          Effect.catch((error) => Effect.succeed({ status: refusedStatus(error.reason) })),
         );
-        if (refused !== null) return yield* mark(pull, refused);
+        if (refused !== null) return yield* mark(pull, refused.status);
         yield* fs.makeDirectory(serverDir, { recursive: true, mode: 0o700 }).pipe(Effect.andThen(writeFileAtomic(fs, path, `${JSON.stringify({ v: 1, started: [...recent, new Date(now).toISOString()] })}\n`)));
       });
     // One pull request whose reviews can't be read is left for the next pass, not the rest with it.
     yield* Effect.forEach(loaded, ([pull, kept]) => (Option.isSome(kept) ? consider(pull, kept.value).pipe(Effect.ignore) : Effect.void), { discard: true });
     if (token !== null) yield* statuses.settle(token, pulls.filter((pull) => pull.headSha !== "").map(headOf), on, whole);
+    // A review pressed on a merged pull request, whose comment waits for a bot pass, is posted here
+    // too, since no open list has it. It's found in the kept reviews, so no closed pull request is
+    // listed or looked for; one whose comment waits is read from GitHub to post it, and nothing here
+    // ever starts a review. After the statuses are settled, so the time this takes never sits
+    // between a review the pass just started and that settle.
+    const listed = new Set(pulls.map((pull) => `${pull.repo}#${pull.number}`));
+    const afterMerge = (yield* store.all.pipe(Effect.orElseSucceed((): ReadonlyArray<Review> => []))).filter((review) => review.merged === true && review.commentWaits === true && !listed.has(`${review.repo}#${review.number}`));
+    yield* Effect.forEach(new Map(afterMerge.map((review) => [`${review.repo}#${review.number}`, review])).values(), (review) => runs.repost(review.repo, review.number), { discard: true });
     return soonest;
   });
   // A pass that fails, with GitHub down or a file unreadable, is tried again in a minute.

@@ -1,4 +1,4 @@
-import type { Review, ReviewSummary } from "@runnerbox/contracts";
+import type { Review, ReviewFinding, ReviewSummary } from "@runnerbox/contracts";
 
 // Reviews in the owner's words. A review that's done has its findings held here, whether or not it was also posted on the pull request.
 
@@ -24,6 +24,9 @@ export function reviewState(review: ReviewSummary, headSha: string) {
 // Why a pull request is never reviewed unasked.
 export const skippedWords = { draft: "Skipped, a draft", bot: "Skipped, a bot's", fork: "Skipped, from a fork" } as const;
 export const skippedByWords = { author: "Skipped, by author", title: "Skipped, by title", label: "Skipped, by label" } as const;
+
+// How much a finding matters. After its pull request merged, a P1 is on the base branch already, so it's just to fix.
+export const priorityWords = (priority: ReviewFinding["priority"], merged: boolean) => (priority === "P2" ? "Worth a look" : merged ? "Fix" : "Fix before merging");
 
 export const impactWords = { low: "Low", medium: "Medium", high: "High", critical: "Critical" } as const;
 

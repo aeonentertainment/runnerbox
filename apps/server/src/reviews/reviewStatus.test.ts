@@ -10,7 +10,8 @@ import { TestClock } from "effect/testing";
 import * as RelayGitHub from "../github/RelayGitHub.ts";
 import * as QueueConfig from "../runners/QueueConfig.ts";
 import * as PostingCredential from "./PostingCredential.ts";
-import type { CommitStatus } from "./pullStatus.ts";
+import type { Review } from "@runnerbox/contracts";
+import { type CommitStatus, reviewing, settledStatus } from "./pullStatus.ts";
 import * as ReviewStatus from "./ReviewStatus.ts";
 
 // The statuses passes send, on a fake clock, against a stand-in for GitHub's status endpoint that
@@ -159,6 +160,27 @@ test("a pending status on a head a review had a word on, which GitHub didn't tak
     await subject.later(1);
     await subject.pass([]);
     assert.deepEqual(subject.github.said, ["Waiting", "Reviewing", "Not settled: its pull request merged, closed, or moved to another commit or branch while this was pending"]);
+  } finally {
+    await subject.close();
+  }
+});
+
+test("a review pressed on a merged pull request while its pending status waits to be settled sets its own words, and no later pass changes them", async () => {
+  const subject = await start();
+  const merged: Review = { id: "r1", repo: "owner/name", number: 1, title: "t", author: "someone", branch: "b", base: "main", headSha: sha(1), additions: 1, deletions: 0, changedFiles: 1, state: "running", startedAt: "2020-01-01T00:00:00Z", finishedAt: null, model: "opus", costUsd: null, filesRead: 0, score: null, impact: null, reach: null, verdict: null, findings: [], problem: null, merged: true };
+  try {
+    await subject.pass([head(1)]);
+    // It merged: the next fully read pass misses it, and the review starts before a minute is out.
+    await subject.pass([]);
+    await subject.set(head(1), reviewing(merged));
+    await subject.later(1);
+    await subject.pass([]);
+    await subject.set(head(1), settledStatus({ ...merged, state: "done", score: 5 }) ?? reviewing(merged));
+    for (let minute = 0; minute < 3; minute += 1) {
+      await subject.later(1);
+      await subject.pass([]);
+    }
+    assert.deepEqual(subject.github.said, ["Waiting", "Reviewing after merging", "Reviewed after merging: nothing to fix, confidence 5 of 5"]);
   } finally {
     await subject.close();
   }

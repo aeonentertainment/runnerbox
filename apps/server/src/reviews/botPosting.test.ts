@@ -28,8 +28,9 @@ const PASS = /^Bearer (not-a-real-pass-[\w-]+)$/;
 // `script.loseComments` makes each new comment but answers 502, as when the answer is lost. Every
 // pass is the App's bot user, whichever machine asked for it. A pull request's comments are listed
 // as GitHub lists them: those changed since `since`, in the order they were made, a page at a time.
+// `script.merged` merges pull request 7, which then isn't listed, and `script.gone` answers 404 for it.
 async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
-  const script = { refusePasses: false, refuseDeletes: false, loseComments: false };
+  const script = { refusePasses: false, refuseDeletes: false, loseComments: false, merged: false, gone: false };
   const asked: Array<{ readonly method: string; readonly path: string; readonly by: "owner" | "bot" }> = [];
   const comments = new Map<number, { readonly by: "owner" | "bot"; readonly at: string; readonly body: string; readonly changed?: string }>();
   let next = 900;
@@ -47,7 +48,7 @@ async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
     request.on("end", () => {
       const sent: unknown = chunks.length === 0 ? null : JSON.parse(Buffer.concat(chunks).toString("utf8"));
       const text = typeof sent === "object" && sent !== null && "body" in sent && typeof sent.body === "string" ? sent.body : "";
-      const pull = { number: 7, title: "A job whose runner is gone waits again", state: "open", body: "", draft: false, user: { login: "someone" }, head: { ref: "fix/queue-gone-runner", sha: code.headSha, repo: { full_name: "owner/name" } }, base: { ref: "main", sha: code.baseSha }, additions: 7, deletions: 3, changed_files: 1, created_at: "2020-01-01T10:00:00Z", updated_at: "2020-01-02T10:00:00Z" };
+      const pull = { number: 7, title: "A job whose runner is gone waits again", state: script.merged ? "closed" : "open", merged_at: script.merged ? "2020-01-03T10:00:00Z" : null, body: "", draft: false, user: { login: "someone" }, head: { ref: "fix/queue-gone-runner", sha: code.headSha, repo: { full_name: "owner/name" } }, base: { ref: "main", sha: code.baseSha }, additions: 7, deletions: 3, changed_files: 1, created_at: "2020-01-01T10:00:00Z", updated_at: "2020-01-02T10:00:00Z" };
       const comment = /^\/repos\/owner\/name\/issues\/comments\/(\d+)$/.exec(path);
       const id = Number(comment?.[1]);
       const made = (made: number) => ({ id: made, html_url: `https://github.com/owner/name/pull/7#issuecomment-${made}` });
@@ -69,8 +70,8 @@ async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
       if (method === "POST" && path === "/repos/owner/name/pulls/7/reviews") return json(200, { id: 500 });
       if (path.startsWith("/user/installations?")) return json(200, { installations: [{ id: 11, repository_selection: "selected", account: { login: "owner" } }] });
       if (path.startsWith("/user/installations/11/repositories?")) return json(200, { total_count: 1, repositories: [{ full_name: "owner/name" }] });
-      if (path.startsWith("/repos/owner/name/pulls?")) return json(200, [pull]);
-      if (path === "/repos/owner/name/pulls/7") return json(200, pull);
+      if (path.startsWith("/repos/owner/name/pulls?")) return json(200, script.merged ? [] : [pull]);
+      if (path === "/repos/owner/name/pulls/7") return script.gone ? json(404, {}) : json(200, pull);
       if (path === `/repos/owner/name/compare/${code.baseSha}...${code.headSha}`) return void response.writeHead(200).end(code.diff);
       json(404, {});
     });
@@ -259,6 +260,67 @@ test("over a flaky relay, a pull request's summary moves from the owner to the A
     assert.deepEqual(comments, ["bot PATCH issues/comments/901", "bot POST statuses/<sha>"]);
     assert.deepEqual([...github.comments].map(([id, { by }]) => [id, by]), [[901, "bot"]]);
     assert.equal(github.writes().filter(({ method }) => method === "DELETE").length, 1);
+  } finally {
+    await close();
+  }
+});
+
+test("a review of a merged pull request that waits for a bot pass is posted as the App by a later pass, though no open list has it", async () => {
+  const AGAIN_MS = 1500;
+  const { github, server, posted, consent, writesSince, close } = await start({ askRelayAgainMs: AGAIN_MS });
+  try {
+    await consent(true);
+    assert.equal((await posted()).postedAs, "bot");
+    // It merges, and GitHub refuses the pass for the review pressed on it then: the App's summary waits.
+    github.script.merged = true;
+    github.script.refusePasses = true;
+    const waiting = await posted();
+    assert.deepEqual([waiting.merged, waiting.commentWaits], [true, true]);
+    github.script.refusePasses = false;
+    await new Promise((resolve) => setTimeout(resolve, AGAIN_MS + 200));
+    const from = github.writes().length;
+    await server.checkReviews();
+    assert.deepEqual(writesSince(from).filter((each) => each.includes("comments")), ["bot PATCH issues/comments/900"]);
+    assert.match([...github.comments.values()][0]?.body ?? "", /^This review ran after the pull request merged/);
+  } finally {
+    await close();
+  }
+});
+
+test("a merged pull request's comment stops waiting once it has waited a week, or once GitHub no longer has the pull request, and says why", async () => {
+  const AGAIN_MS = 1500;
+  const { github, server, posted, newest, consent, close } = await start({ askRelayAgainMs: AGAIN_MS });
+  const kept = join(server.stateDir, ".server", "reviews", "owner", "name", "7.json");
+  const asksForPull = () => github.asked.filter(({ path }) => path === "/repos/owner/name/pulls/7").length;
+  try {
+    await consent(true);
+    await posted();
+    github.script.merged = true;
+    github.script.refusePasses = true;
+    const old = await posted();
+    assert.equal(old.commentWaits, true);
+    // A week and a day later, still waiting: it stops, without asking GitHub.
+    const file = JSON.parse(await readFile(kept, "utf8")) as { v: number; reviews: Array<Record<string, unknown>> };
+    const weekAgo = new Date(Date.now() - 8 * 24 * 60 * 60_000).toISOString();
+    await writeFile(kept, JSON.stringify({ ...file, reviews: file.reviews.map((each) => (each.id === old.id ? { ...each, finishedAt: weekAgo } : each)) }));
+    const asked = asksForPull();
+    await server.checkReviews();
+    const stopped = await newest();
+    assert.deepEqual([stopped?.commentWaits, asksForPull()], [undefined, asked]);
+    assert.match(stopped?.commentProblem ?? "", /^Not posted: no bot pass came, or GitHub didn't take the comment, within 7 days/);
+
+    // Another waits, and once a pass can be had GitHub says the pull request is gone: it stops, and isn't asked about again.
+    assert.equal((await posted()).commentWaits, true);
+    github.script.refusePasses = false;
+    github.script.gone = true;
+    await new Promise((resolve) => setTimeout(resolve, AGAIN_MS + 200));
+    await server.checkReviews();
+    const gone = await newest();
+    assert.deepEqual([gone?.commentWaits, gone?.comment], [undefined, undefined]);
+    assert.match(gone?.commentProblem ?? "", /^Not posted: GitHub no longer has this pull request/);
+    const after = asksForPull();
+    await server.checkReviews();
+    assert.equal(asksForPull(), after);
   } finally {
     await close();
   }

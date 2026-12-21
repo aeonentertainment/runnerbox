@@ -24,8 +24,9 @@ const OPTIONS = {
 
 // The change a review read, with each finding in the margin of its line. Files with findings come
 // first and the rest wait folded. A finding on a line the diff doesn't show is told above it, with
-// its own lines. `action` is what the owner can do about a finding.
-export default function ReviewedDiff({ diff, findings, action }: { diff: string; findings: ReadonlyArray<ReviewFinding>; action: (finding: ReviewFinding) => ReactNode }) {
+// its own lines. `action` is what the owner can do about a finding. `merged` when the review ran
+// after its pull request merged.
+export default function ReviewedDiff({ diff, findings, merged, action }: { diff: string; findings: ReadonlyArray<ReviewFinding>; merged: boolean; action: (finding: ReviewFinding) => ReactNode }) {
   const files = useMemo(() => parsePatchFiles(diff).flatMap((patch) => patch.files), [diff]);
   const [pointed, setPointed] = useState<ReviewFinding | null>(null);
   const found = files.flatMap((file) => {
@@ -42,7 +43,7 @@ export default function ReviewedDiff({ diff, findings, action }: { diff: string;
       {findings
         .filter((finding) => !placed.includes(finding))
         .map((finding) => (
-          <FindingBlock key={`${finding.path}:${finding.startLine}:${finding.title}`} finding={finding} action={action(finding)} />
+          <FindingBlock key={`${finding.path}:${finding.startLine}:${finding.title}`} finding={finding} merged={merged} action={action(finding)} />
         ))}
       {found.length > 0 ? (
         <div ref={box} className="margin-notes" style={{ minHeight: height }}>
@@ -64,6 +65,7 @@ export default function ReviewedDiff({ diff, findings, action }: { diff: string;
               <MarginNote
                 key={`${finding.path}:${finding.startLine}:${finding.title}`}
                 finding={finding}
+                merged={merged}
                 line={lineName(index)}
                 name={noteName(index)}
                 above={index > 0 ? noteName(index - 1) : undefined}

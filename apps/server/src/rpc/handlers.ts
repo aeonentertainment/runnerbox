@@ -192,7 +192,8 @@ export const layer = (session: Session, answered: ReadonlyArray<string> = Object
         "reviews.forget": ({ repo, id }) => memory.forget(repo, id, session),
         "reviews.read": ({ repo, number }) => reviewRuns.read(repo, number, mayReview.review),
         "reviews.diff": ({ repo, number, headSha }) => reviewRuns.diff(repo, number, headSha),
-        "reviews.start": ({ repo, number }) => reviewRuns.start(repo, number),
+        // Pressing Review, which also reviews a pull request that merged.
+        "reviews.start": ({ repo, number }) => reviewRuns.start(repo, number, { merged: true }),
         "reviews.stop": ({ repo, number }) => reviewRuns.stop(repo, number),
         "accounts.list": () => accounts.list,
         "accounts.save": (input) => accounts.save(input),
