@@ -86,6 +86,8 @@ const CLOCK_SLACK_MS = 60_000;
 // summary is made, leaving the lost one, if it was made, as a second.
 const LOOK_FOR_LOST_MS = 7 * 24 * 60 * 60_000;
 const LOST_PAGES = 5;
+// How long a merged pull request's comment waits for a bot pass before it stops waiting.
+const MERGED_WAIT_MS = 7 * 24 * 60 * 60_000;
 const PAGE_SIZE = 100;
 
 // Says what the reviewer last wrote, on one line, so a review that failed this way has a reason.
@@ -208,6 +210,10 @@ const make = Effect.gen(function* () {
   const WAITS_FOR_RELAY = "Not posted yet: the summary on this pull request is the App's, and the linked relay gave no bot pass. It's posted as the App once one comes, or under the owner's name if the relay's GitHub access is turned off.";
   const NEWER_RECORD = "Not posted: this machine's record of the pull request's summary was written by a newer RunnerBox, so this one can't tell which comment is the summary and posts no comments. Update RunnerBox.";
   const POSTING_OFF = "Not posted: posting on GitHub was turned off for this repository while this review waited for a bot pass.";
+  // A merged pull request's waiting comment has no pass of its own to end it, as an open one's does
+  // when it closes, so it stops waiting once GitHub no longer has the pull request, or after a week.
+  const PULL_GONE = "Not posted: GitHub no longer has this pull request, or the App can no longer see it.";
+  const WAITED_A_WEEK = "Not posted: no bot pass came, or GitHub didn't take the comment, within 7 days of this review.";
   const oldRemains = (holder: "bot" | "owner") => `The earlier summary, ${holder === "bot" ? "posted as the App" : "under the owner's name"}, couldn't be deleted, so it's still on the pull request.`;
 
   // GitHub said it made no comment: a refusal or a 4xx. A 5xx, no answer or an answer that can't
@@ -603,7 +609,8 @@ const make = Effect.gen(function* () {
   // start and post beside it, and reads the newest review again once it holds it, so one that ended
   // while a pass was asked for isn't overwritten. Its findings go on their lines when the pull
   // request's diff still shows them. One that still can't be posted keeps waiting, and the next pass
-  // tries again. One on a repository whose posting was turned off since stops waiting and says so.
+  // tries again. One on a repository whose posting was turned off since stops waiting and says so,
+  // as does a merged pull request's once GitHub no longer has it or it has waited a week.
   const repost = (repo: string, number: number) =>
     Effect.gen(function* () {
       const seen = yield* waiting(repo, number);
@@ -612,9 +619,12 @@ const make = Effect.gen(function* () {
       const reached = yield* reach;
       if (reached === null) return null;
       const on = settings.post.includes(repo);
+      const now = yield* Clock.currentTimeMillis;
+      const stale = seen.merged === true && now - Date.parse(seen.finishedAt ?? seen.startedAt) > MERGED_WAIT_MS;
+      const stopWith = !on ? POSTING_OFF : stale ? WAITED_A_WEEK : null;
       // Still no pass, and nothing the owner changed: it keeps waiting. Asked before the place is
       // held, since it may wait on the relay.
-      if (on) {
+      if (stopWith === null) {
         const poster = yield* credential.of(repo, reached.token);
         if (poster.by === "owner" && !poster.chosen) return null;
       }
@@ -632,13 +642,16 @@ const make = Effect.gen(function* () {
         const newest = yield* waiting(repo, number);
         if (newest === null) return null;
         const { commentWaits: _waits, commentProblem: _problem, botProblem: _why, ...rest } = newest;
-        if (!on) {
-          const off: Review = { ...rest, commentProblem: POSTING_OFF };
-          yield* store.put(off);
-          return off;
-        }
+        const stop = (why: string) =>
+          Effect.gen(function* () {
+            const ended: Review = { ...rest, commentProblem: why };
+            yield* store.put(ended);
+            return ended;
+          });
+        if (stopWith !== null) return yield* stop(stopWith);
         run.review = rest;
         const reply = yield* Effect.promise(() => githubRequest(config.apiBase, "GET", `repos/${repo}/pulls/${number}`, reached.token));
+        if (newest.merged === true && ((reply.kind === "refused" && reply.status === 404) || (reply.kind === "error" && reply.status === 410))) return yield* stop(PULL_GONE);
         const pull = reply.kind === "ok" ? openOrMerged(pullToReview(repo, reply.body)) : null;
         const diff = pull === null ? null : yield* Effect.promise(() => pullDiff(config.apiBase, repo, pull.baseSha, newest.headSha, reached.token));
         const lines = commentableLines(diff?.kind === "ok" ? diff.diff : "");

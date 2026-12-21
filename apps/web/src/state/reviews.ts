@@ -86,15 +86,17 @@ export const pullReviewsAtom = Atom.family((key: PullKey) =>
 );
 
 // Of the machines named in `environmentIds`, joined by spaces, the one holding the pull request's
-// newest review, as pullsEverywhere.ts picks for an open one; null while none has a review. For a
-// pull request no machine lists, as it merged or closed.
+// newest review, as pullsEverywhere.ts picks for an open one, or null when none has one; and
+// whether every one of them has answered or failed, so nothing is offered before the holder is
+// known. For a pull request no machine lists, as it merged or closed.
 export const newestHolderAtom = Atom.family(({ environmentIds, repo, number }: { readonly environmentIds: string; readonly repo: string; readonly number: number }) =>
   Atom.readable((get) => {
-    const held = environmentIds.split(" ").flatMap((environmentId) => {
-      const newest = Option.getOrUndefined(AsyncResult.value(get(pullReviewsAtom({ environmentId, repo, number }))))?.reviews[0];
+    const answers = environmentIds.split(" ").map((environmentId) => ({ environmentId, kept: get(pullReviewsAtom({ environmentId, repo, number })) }));
+    const held = answers.flatMap(({ environmentId, kept }) => {
+      const newest = Option.getOrUndefined(AsyncResult.value(kept))?.reviews[0];
       return newest === undefined ? [] : [{ environmentId, at: newest.startedAt }];
     });
-    return held.toSorted((a, b) => b.at.localeCompare(a.at))[0]?.environmentId ?? null;
+    return { holder: held.toSorted((a, b) => b.at.localeCompare(a.at))[0]?.environmentId ?? null, answered: answers.every(({ kept }) => !AsyncResult.isInitial(kept)) };
   }),
 );
 

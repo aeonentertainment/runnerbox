@@ -121,13 +121,15 @@ const make = Effect.gen(function* () {
       });
     // One pull request whose reviews can't be read is left for the next pass, not the rest with it.
     yield* Effect.forEach(loaded, ([pull, kept]) => (Option.isSome(kept) ? consider(pull, kept.value).pipe(Effect.ignore) : Effect.void), { discard: true });
+    if (token !== null) yield* statuses.settle(token, pulls.filter((pull) => pull.headSha !== "").map(headOf), on, whole);
     // A review pressed on a merged pull request, whose comment waits for a bot pass, is posted here
-    // too, since no open list has it. Found in the kept reviews, so no closed pull request is read
-    // from GitHub, and nothing here ever starts a review.
+    // too, since no open list has it. It's found in the kept reviews, so no closed pull request is
+    // listed or looked for; one whose comment waits is read from GitHub to post it, and nothing here
+    // ever starts a review. After the statuses are settled, so the time this takes never sits
+    // between a review the pass just started and that settle.
     const listed = new Set(pulls.map((pull) => `${pull.repo}#${pull.number}`));
     const afterMerge = (yield* store.all.pipe(Effect.orElseSucceed((): ReadonlyArray<Review> => []))).filter((review) => review.merged === true && review.commentWaits === true && !listed.has(`${review.repo}#${review.number}`));
     yield* Effect.forEach(new Map(afterMerge.map((review) => [`${review.repo}#${review.number}`, review])).values(), (review) => runs.repost(review.repo, review.number), { discard: true });
-    if (token !== null) yield* statuses.settle(token, pulls.filter((pull) => pull.headSha !== "").map(headOf), on, whole);
     return soonest;
   });
   // A pass that fails, with GitHub down or a file unreadable, is tried again in a minute.

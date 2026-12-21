@@ -99,7 +99,7 @@ const EARLIER_FINDINGS = `Findings already open
 // starts, so the verdict says what to fix on the base branch, not what to do before merging.
 const AFTER_MERGE = `This pull request has already merged
 - Its changes are already on the branch it targeted, and the owner reads this review to learn what to fix there now. Review it exactly as you would an open one.
-- Write the verdict as what to fix on that branch, or that nothing there needs fixing, never as what to do before merging. Priorities, impact and the score keep the meanings given above.`;
+- Write the verdict as what to fix on that branch, or that nothing there needs fixing, never as what to do before merging. Priorities, impact and the score keep the meanings given above, with "safe to merge" read as fine to keep and "should not merge" as should be reverted.`;
 
 // The fixed prompt, what the message carries beyond the pull request, then what the owner asked of
 // every review. The owner's words are theirs, not a pull request author's, so they are not fenced as untrusted.

@@ -8,9 +8,10 @@ import { Button } from "../ui/button.tsx";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "../ui/empty.tsx";
 import { PullReview } from "./PullReview.tsx";
 
+type Machine = { readonly environmentId: string; readonly view: ReviewsView };
 type Props = {
   // The machines with its repository's reviews on, any this session may review on first.
-  readonly machines: ReadonlyArray<{ readonly environmentId: string; readonly view: ReviewsView }>;
+  readonly machines: readonly [Machine, ...Machine[]];
   readonly repo: string;
   readonly number: number;
   readonly start: (environmentId: string) => Promise<unknown>;
@@ -18,14 +19,18 @@ type Props = {
 };
 
 // A pull request no machine lists, as it isn't open. It's shown from the machine holding its newest
-// review, as an open one is, or else the first that may review it. One that merged can still be
-// reviewed as it merged; the server refuses one closed without merging, and says so. Its kept
-// reviews show as an open one's do, from what the newest says of it.
-export function NotOpenPull({ machines, repo, number, start: startOn, stop: stopOn }: Props) {
-  const holder = useAtomValue(newestHolderAtom({ environmentIds: machines.map((machine) => machine.environmentId).join(" "), repo, number }));
-  const { environmentId, view } = machines.find((machine) => machine.environmentId === holder) ?? machines[0]!;
-  const start = () => startOn(environmentId);
-  const stop = () => stopOn(environmentId);
+// review, as an open one is, or else the first that may review it, and only once every one of them
+// has answered, so Review never starts on one machine without another's earlier findings.
+export function NotOpenPull({ machines, repo, number, start, stop }: Props) {
+  const { holder, answered } = useAtomValue(newestHolderAtom({ environmentIds: machines.map((machine) => machine.environmentId).join(" "), repo, number }));
+  if (!answered) return null;
+  const { environmentId, view } = machines.find((machine) => machine.environmentId === holder) ?? machines[0];
+  return <OnMachine key={environmentId} environmentId={environmentId} view={view} repo={repo} number={number} start={() => start(environmentId)} stop={() => stop(environmentId)} />;
+}
+
+// One that merged can still be reviewed as it merged; the server refuses one closed without
+// merging, and says so. Its kept reviews show as an open one's do, from what the newest says of it.
+function OnMachine({ environmentId, view, repo, number, start, stop }: Machine & { readonly repo: string; readonly number: number; readonly start: () => Promise<unknown>; readonly stop: () => Promise<unknown> }) {
   const kept = usePullReviews(environmentId, repo, number);
   const [error, setError] = useState<string | null>(null);
   // The machine's list doesn't have it, so its reviews are asked again here once a review starts or stops.

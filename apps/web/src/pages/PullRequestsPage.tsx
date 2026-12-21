@@ -64,6 +64,7 @@ export function PullRequestsPage() {
   // For a pull request that isn't listed, as it merged or closed: the machines with its repository's
   // reviews on, those this session may review on first. Its number is digits, as GitHub's are.
   const reviewsHere = opened === undefined && openedKey !== null && /^[1-9][0-9]{0,9}$/.test(number ?? "") ? machines.filter((machine) => machine.view.repos.some((repo) => repo.review && repo.repo === `${owner}/${name}`)).toSorted((a, b) => Number(b.view.canReview ?? false) - Number(a.view.canReview ?? false)) : [];
+  const [firstHere, ...otherHere] = reviewsHere;
   const move = (by: number) => {
     const next = opened && ordered[ordered.indexOf(opened) + by];
     if (!next) return;
@@ -128,10 +129,10 @@ export function PullRequestsPage() {
                 stop={() => stop(opened.environmentId, opened.pull.repo, opened.pull.number)}
               />
             </div>
-          ) : openedKey !== null && reviewsHere.length > 0 ? (
+          ) : openedKey !== null && firstHere !== undefined ? (
             <NotOpenPull
               key={openedKey}
-              machines={reviewsHere}
+              machines={[firstHere, ...otherHere]}
               repo={`${owner}/${name}`}
               number={Number(number)}
               start={(environmentId) => start(environmentId, `${owner}/${name}`, Number(number))}
