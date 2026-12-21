@@ -53,9 +53,10 @@ const forkHead = (index: number) => (0x1000 + index).toString(16).padStart(40, "
 // `statusDown`; `statusAsks` counts the statuses asked for, taken or not. `onDiff` runs when a
 // review asks for its diff. The App is installed on owner/other too, with nothing open there.
 // `listed` counts the times owner/name's open pull requests are listed, `listDown` fails that list
-// with 502, and `updatedAt` is when 7 last changed. It answers only the signed-in user's token.
+// with 502, and `updatedAt` is when 7 last changed. `state` merges or closes 7, which then isn't
+// listed, and `linesRefused` refuses a review on its lines with 422. It answers only the signed-in user's token.
 async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
-  const script = { head: code.headSha, base: code.baseSha, baseRef: "main", openedAt: "2020-01-01T10:00:00Z", draft: false, bot: false, fork: false, twin: null as string | null, forks: 0, commentGone: false, statusRefused: false, statusDown: false, statusAsks: 0, onDiff: null as (() => void) | null, listed: 0, listDown: false, updatedAt: "2020-01-02T10:00:00Z" };
+  const script = { head: code.headSha, base: code.baseSha, baseRef: "main", openedAt: "2020-01-01T10:00:00Z", draft: false, bot: false, fork: false, twin: null as string | null, forks: 0, commentGone: false, statusRefused: false, statusDown: false, statusAsks: 0, onDiff: null as (() => void) | null, listed: 0, listDown: false, updatedAt: "2020-01-02T10:00:00Z", state: "open" as "open" | "merged" | "closed", linesRefused: false };
   // Every comment written to pull request 7, as GitHub would see them: made, or rewritten by its ID.
   const comments: Array<{ readonly wrote: string; readonly body: string }> = [];
   // Every review left on pull request 7's lines, as sent.
@@ -64,7 +65,7 @@ async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
   const statuses: Array<{ readonly sha: string; readonly state: string; readonly context: string; readonly description: string; readonly target_url?: string }> = [];
   const server = createServer((request, response) => {
     const path = request.url ?? "";
-    const pull = { number: 7, title: "A job whose runner is gone waits again", state: "open", body: "It stayed assigned.", draft: script.draft, user: { login: script.bot ? "helper[bot]" : "someone" }, head: { ref: "fix/queue-gone-runner", sha: script.head, repo: { full_name: script.fork ? "someone/name" : "owner/name" } }, base: { ref: script.baseRef, sha: script.base }, additions: 7, deletions: 3, changed_files: 1, created_at: script.openedAt, updated_at: script.updatedAt };
+    const pull = { number: 7, title: "A job whose runner is gone waits again", state: script.state === "open" ? "open" : "closed", merged_at: script.state === "merged" ? "2020-01-03T10:00:00Z" : null, body: "It stayed assigned.", draft: script.draft, user: { login: script.bot ? "helper[bot]" : "someone" }, head: { ref: "fix/queue-gone-runner", sha: script.head, repo: { full_name: script.fork ? "someone/name" : "owner/name" } }, base: { ref: script.baseRef, sha: script.base }, additions: 7, deletions: 3, changed_files: 1, created_at: script.openedAt, updated_at: script.updatedAt };
     const json = (status: number, body: unknown) => void response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
     if (request.headers.authorization !== `Bearer ${USER_TOKEN}`) return json(401, {});
     const rewrites = /^\/repos\/owner\/name\/issues\/comments\/(\d+)$/.exec(path);
@@ -96,6 +97,7 @@ async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
       let text = "";
       request.on("data", (chunk) => (text += chunk));
       request.on("end", () => {
+        if (script.linesRefused) return json(422, {});
         lineReviews.push(JSON.parse(text));
         json(200, { id: 500 + lineReviews.length });
       });
@@ -108,7 +110,7 @@ async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
       script.listed += 1;
       if (script.listDown) return json(502, {});
       const fork = (number: number, sha: string) => ({ ...pull, number, head: { ...pull.head, sha, repo: { full_name: "someone/name" } } });
-      const listed = [pull, ...(script.twin === null ? [] : [{ ...fork(8, pull.head.sha), base: { ...pull.base, ref: script.twin } }]), ...Array.from({ length: script.forks }, (_, index) => fork(100 + index, forkHead(index)))];
+      const listed = [...(script.state === "open" ? [pull] : []), ...(script.twin === null ? [] : [{ ...fork(8, pull.head.sha), base: { ...pull.base, ref: script.twin } }]), ...Array.from({ length: script.forks }, (_, index) => fork(100 + index, forkHead(index)))];
       const page = Number(new URLSearchParams(path.split("?")[1]).get("page") ?? "1");
       return json(200, listed.slice((page - 1) * 100, page * 100));
     }
@@ -673,6 +675,55 @@ test("on a repository that posts, every head ends with a status: a review's own,
     assert.deepEqual(await pass(), [["base", "error", "Not settled: RunnerBox's status was turned off for this repository"]]);
     github.script.fork = true;
     assert.deepEqual(await pass(), []);
+  } finally {
+    await close();
+  }
+});
+
+test("Review on a pull request that merged reads the head and base it merged with, isn't counted toward the day's limit, and its status says so through later passes; one closed without merging is refused", async () => {
+  const { code, github, provider, server, session, ended, close } = await start(REVIEW_SCRIPT);
+  const headStatuses = () => github.statuses.filter((status) => status.sha === code.headSha).map(({ state, description }) => [state, description]);
+  const refusal = (exit: Exit.Exit<unknown, unknown>) => {
+    const error = Exit.isFailure(exit) ? Cause.squash(exit.cause) : null;
+    return typeof error === "object" && error !== null && "reason" in error ? error.reason : error;
+  };
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    github.script.state = "merged";
+    // GitHub's documentation doesn't say whether it takes a review on a merged pull request's lines.
+    github.script.linesRefused = true;
+    // The pass only reads open pull requests, so it never starts one.
+    await server.checkReviews();
+    assert.equal(provider.inputs.length, 0);
+
+    const started = await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    assert.ok(Exit.isSuccess(started));
+    assert.equal(started.value.merged, true);
+    const review = await ended();
+    // GitHub keeps a merged pull request's head and base as they were: the diff, brief and rules are read there.
+    assert.deepEqual([review.state, review.merged, review.headSha, review.ruleFiles?.commit], ["done", true, code.headSha, code.baseSha]);
+    assert.match(provider.inputs[0]?.prompt ?? "", /\+export function label\(job: Job\)/);
+    await until(() => headStatuses().length === 2);
+    assert.deepEqual(headStatuses(), [
+      ["pending", "Reviewing after merging"],
+      ["failure", "Reviewed after merging: fix 1, confidence 3 of 5"],
+    ]);
+    // Refused on its lines, it's still left as the summary comment, and says what wasn't posted.
+    assert.match(review.commentProblem ?? "", /comments on the changed lines couldn't be posted/);
+    assert.match(github.comments[0]?.body ?? "", /^This review ran after the pull request merged, so anything it found is already on the base branch\.\n\n### Fix 1\n/);
+    // Pressing Review is never counted toward the automatic reviews a day allows.
+    assert.ok(!existsSync(join(server.stateDir, ".server", "review-auto.json")));
+    // Later passes, which no longer see it open, leave its status as the review set it.
+    await server.checkReviews();
+    await server.checkReviews();
+    assert.equal(headStatuses().length, 2);
+    // Its findings can still be read in the diff.
+    const diff = await session(ALL_SCOPES, (client) => client["reviews.diff"]({ repo: "owner/name", number: 7, headSha: code.headSha }));
+    assert.ok(Exit.isSuccess(diff) && diff.value.diff === code.diff);
+
+    github.script.state = "closed";
+    assert.equal(refusal(await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }))), "pull_closed");
+    assert.equal(provider.inputs.length, 1);
   } finally {
     await close();
   }

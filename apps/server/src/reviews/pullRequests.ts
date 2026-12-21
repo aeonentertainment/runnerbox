@@ -29,6 +29,7 @@ const Pull = Schema.Struct({
   title: Schema.String,
   body: Schema.NullOr(Schema.String),
   state: Schema.String,
+  merged_at: Schema.optionalKey(Schema.NullOr(Schema.String)),
   draft: Schema.optionalKey(Schema.Boolean),
   user: Schema.NullOr(Schema.Struct({ login: Schema.String })),
   head: Schema.Struct({ ref: Schema.String, sha: Schema.String }),
@@ -41,7 +42,17 @@ const Pull = Schema.Struct({
 });
 const DESCRIPTION_CHARS = 8000;
 
-export type PullToReview = PullRequest & { readonly description: string; readonly baseSha: string; readonly additions: number; readonly deletions: number; readonly changedFiles: number };
+// `state` is where the pull request stands. Once it merged or closed, GitHub keeps its head and base
+// as they were then: the base is the branch's commit it was last compared with, never the branch's
+// tip today, so the diff between them is still what the pull request changed.
+export type PullToReview = PullRequest & {
+  readonly state: "open" | "merged" | "closed";
+  readonly description: string;
+  readonly baseSha: string;
+  readonly additions: number;
+  readonly deletions: number;
+  readonly changedFiles: number;
+};
 
 // One line, without control characters or runs of spaces, cut to `max`: a title or branch is
 // whatever its author typed.
@@ -75,13 +86,15 @@ export function pullsOf(repo: string, body: unknown): ReadonlyArray<ListedPull> 
   });
 }
 
-// An open pull request to review, or null when the reply isn't one, it's closed, or its commit IDs aren't commit IDs.
+// A pull request to review, open, merged or closed, or null when the reply isn't one or its commit
+// IDs aren't commit IDs. Each caller says which states it reviews.
 export function pullToReview(repo: string, body: unknown): PullToReview | null {
   const decoded = Schema.decodeUnknownOption(Pull)(body);
   if (Option.isNone(decoded)) return null;
   const pull = decoded.value;
-  if (pull.state !== "open" || !COMMIT_ID.test(pull.head.sha) || !COMMIT_ID.test(pull.base.sha)) return null;
+  if (!COMMIT_ID.test(pull.head.sha) || !COMMIT_ID.test(pull.base.sha)) return null;
   return {
+    state: pull.state === "open" ? "open" : typeof pull.merged_at === "string" ? "merged" : "closed",
     repo,
     number: pull.number,
     title: oneLine(pull.title, TITLE_CHARS),

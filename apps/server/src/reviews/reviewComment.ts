@@ -112,10 +112,13 @@ export function flowDiagram(flow: ReadonlyArray<ReviewFlowStep>) {
   ].join("\n");
 }
 
+// A review of a merged pull request says so first: what it found is already on the base branch.
+const AFTER_MERGE = "This review ran after the pull request merged, so anything it found is already on the base branch.";
+
 const headline = (review: Review) => {
   const p1 = review.findings.filter((finding) => finding.priority === "P1").length;
   const p2 = review.findings.length - p1;
-  if (p1 > 0) return `Fix ${p1} before merging`;
+  if (p1 > 0) return review.merged ? `Fix ${p1}` : `Fix ${p1} before merging`;
   if (p2 > 0) return p2 === 1 ? "1 thing to consider" : `${p2} things to consider`;
   return (review.fixed?.length ?? 0) + (review.dismissed?.length ?? 0) > 0 ? "No problems left" : "No problems found";
 };
@@ -181,6 +184,7 @@ export function findingComment(finding: ReviewFinding) {
 // `site` is where GitHub's pages are, which only a test changes.
 export function reviewComment(review: Review, site = "https://github.com") {
   const head = [
+    ...(review.merged ? [AFTER_MERGE, ""] : []),
     `### ${headline(review)}`,
     "",
     [review.score === null ? null : `Confidence ${review.score} of 5`, review.impact === null ? null : `${review.impact} impact`].filter((part) => part !== null).join(" · "),

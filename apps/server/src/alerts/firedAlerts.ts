@@ -61,7 +61,7 @@ export function firedAlerts(input: { readonly rules: ReadonlyArray<AlertRule>; r
       // (`first`), fired then.
       const p1 = review.findings.filter((finding) => finding.priority === "P1" && finding.commit === undefined && finding.first === undefined).length;
       if (p1 === 0) continue;
-      alerts.push({ id: `${rule.id}:review:${review.id}`, ruleId: rule.id, kind: rule.kind, title: `A review found ${p1} to fix before merging in ${review.repo} #${review.number}`, subject: { _tag: "pull", repo: review.repo, number: review.number }, at });
+      alerts.push({ id: `${rule.id}:review:${review.id}`, ruleId: rule.id, kind: rule.kind, title: review.merged ? `A review after merging found ${p1} to fix in ${review.repo} #${review.number}` : `A review found ${p1} to fix before merging in ${review.repo} #${review.number}`, subject: { _tag: "pull", repo: review.repo, number: review.number }, at });
     }
   }
   return alerts;

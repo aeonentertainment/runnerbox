@@ -40,7 +40,7 @@ import { findingComment, reviewComment } from "./reviewComment.ts";
 import { anchorOf, commentableLines } from "./diffLines.ts";
 import { dismissedOn, earlierOpen, findingKey, openFindings, scoreWith } from "./openFindings.ts";
 import { matchesAny } from "./pathPatterns.ts";
-import { type CommitStatus, DIDNT_FINISH, QUEUED, REVIEWING, settledStatus, tooLarge } from "./pullStatus.ts";
+import { type CommitStatus, didntFinish, QUEUED, reviewing, settledStatus, tooLarge } from "./pullStatus.ts";
 import { reviewPrompt, reviewSystemPrompt } from "./reviewPrompt.ts";
 import * as Reviews from "./Reviews.ts";
 import * as ReviewMemory from "./ReviewMemory.ts";
@@ -52,8 +52,9 @@ import * as ReviewStatus from "./ReviewStatus.ts";
 // change, both from the base (reviewBrief.ts, ruleFiles.ts), the findings earlier reviews left
 // open and tools that read the head commit, and keeps what it hands in, with every open finding it
 // didn't say no longer holds and the owner didn't dismiss, so its summary and status agree with
-// the findings left on the pull request's lines. The
-// agent gets no checkout, no shell and none of runnerbox's other tools. A finished review is posted
+// the findings left on the pull request's lines. Pressing Review also reviews a pull request that
+// merged, at the head and base it merged with; the once-a-minute pass only ever starts open ones.
+// The agent gets no checkout, no shell and none of runnerbox's other tools. A finished review is posted
 // on the pull request as one comment, on a repository the owner turned that on for, as the App or
 // under the owner's sign-in as PostingCredential.ts decides; the agent never writes to GitHub
 // itself. Everything is read under the owner's sign-in. One review runs at a time; the rest wait
@@ -110,8 +111,9 @@ export class ReviewRuns extends Context.Service<
     // What the pull request changed as of a commit one of its kept reviews read, from GitHub.
     readonly diff: (repo: string, number: number, headSha: string) => Effect.Effect<ReviewDiff, ReviewError>;
     // Checks the pull request can be reviewed, records the review and returns it; the work goes on
-    // in the background and ends in the store.
-    readonly start: (repo: string, number: number) => Effect.Effect<Review, ReviewError>;
+    // in the background and ends in the store. `merged` lets a pull request that merged be
+    // reviewed too, which only pressing Review asks for. One closed without merging never is.
+    readonly start: (repo: string, number: number, options?: { readonly merged?: boolean }) => Effect.Effect<Review, ReviewError>;
     // Returns once the review has ended and that's kept.
     readonly stop: (repo: string, number: number) => Effect.Effect<Review, ReviewError>;
     // Whether a review of the pull request is queued or running here. Until it ends, its status is its own to set.
@@ -130,6 +132,10 @@ export class ReviewRuns extends Context.Service<
 
 // Past this a diff takes a client longer to draw than anyone would read.
 const MAX_SENT_DIFF_CHARS = 1_000_000;
+
+// A pull request whose kept reviews' diffs and waiting comments are still served: one closed
+// without merging isn't, as before merged ones could be reviewed.
+const openOrMerged = (pull: PullToReview | null) => (pull === null || pull.state === "closed" ? null : pull);
 
 const nowIso = Clock.currentTimeMillis.pipe(Effect.map((ms) => new Date(ms).toISOString()));
 
@@ -408,7 +414,7 @@ const make = Effect.gen(function* () {
       if (!reached.repos.includes(pull.repo)) return yield* new ReviewError({ reason: reached.problem === null ? "unknown_repo" : "github_unreachable" });
       const { token } = reached;
       const posting = yield* reviews.settings;
-      if (statusOn(posting, pull.repo)) yield* setStatus(run, token, REVIEWING);
+      if (statusOn(posting, pull.repo)) yield* setStatus(run, token, reviewing(run.review));
       const dir = yield* repoDirectory(join(serverDir, "review-code"), pull.repo);
       // Stopping the review ends git too, so it never outlives the review holding the repository's locks or the token.
       yield* Effect.promise((signal) => fetchCommits(dir, `${gitBase}/${pull.repo}.git`, token, [pull.headSha], signal)).pipe(Effect.flatMap(gitFailure));
@@ -504,10 +510,10 @@ const make = Effect.gen(function* () {
         else if (run.stopped) yield* keep(run, { state: "stopped", finishedAt }).pipe(Effect.ignore);
       }
       // A check set pending is never left that way, which a required check would turn into a merge nobody can make.
-      if (run.checked !== null) yield* setStatus(run, run.checked, settledStatus(run.review) ?? DIDNT_FINISH).pipe(Effect.ignore);
+      if (run.checked !== null) yield* setStatus(run, run.checked, settledStatus(run.review) ?? didntFinish(run.review)).pipe(Effect.ignore);
     }).pipe(Effect.ensuring(Effect.sync(() => runs.delete(keyOf(run.review.repo, run.review.number)))));
 
-  const start = Effect.fn("ReviewRuns.start")(function* (repo: string, number: number) {
+  const start = Effect.fn("ReviewRuns.start")(function* (repo: string, number: number, options?: { readonly merged?: boolean }) {
     const reached = yield* reach;
     if (reached === null) return yield* new ReviewError({ reason: "not_connected" });
     const settings = yield* reviews.settings;
@@ -520,6 +526,8 @@ const make = Effect.gen(function* () {
     if (reply.kind === "error") return yield* new ReviewError({ reason: "github_unreachable" });
     const pull = reply.kind === "ok" ? pullToReview(repo, reply.body) : null;
     if (pull === null) return yield* new ReviewError({ reason: "pull_not_found" });
+    if (pull.state === "closed") return yield* new ReviewError({ reason: "pull_closed" });
+    if (pull.state === "merged" && options?.merged !== true) return yield* new ReviewError({ reason: "pull_not_found", said: "That pull request isn't open." });
     return yield* lock.withPermits(1)(
       Effect.gen(function* () {
         const key = keyOf(repo, number);
@@ -548,6 +556,7 @@ const make = Effect.gen(function* () {
           verdict: null,
           findings: [],
           problem: null,
+          ...(pull.state === "merged" ? { merged: true as const } : {}),
         };
         const run: Run = { review, stopped: false, checked: null };
         // Marked as worked on before it's written, and held until its work has marked it too, so a
@@ -630,7 +639,7 @@ const make = Effect.gen(function* () {
         }
         run.review = rest;
         const reply = yield* Effect.promise(() => githubRequest(config.apiBase, "GET", `repos/${repo}/pulls/${number}`, reached.token));
-        const pull = reply.kind === "ok" ? pullToReview(repo, reply.body) : null;
+        const pull = reply.kind === "ok" ? openOrMerged(pullToReview(repo, reply.body)) : null;
         const diff = pull === null ? null : yield* Effect.promise(() => pullDiff(config.apiBase, repo, pull.baseSha, newest.headSha, reached.token));
         const lines = commentableLines(diff?.kind === "ok" ? diff.diff : "");
         const posted = yield* postComments(run, reached.token, lines, settings.rules);
@@ -653,7 +662,7 @@ const make = Effect.gen(function* () {
     if (!reached.repos.includes(repo)) return yield* new ReviewError({ reason: reached.problem === null ? "unknown_repo" : "github_unreachable" });
     const reply = yield* Effect.promise(() => githubRequest(config.apiBase, "GET", `repos/${repo}/pulls/${number}`, reached.token));
     if (reply.kind === "error") return yield* new ReviewError({ reason: "github_unreachable" });
-    const pull = reply.kind === "ok" ? pullToReview(repo, reply.body) : null;
+    const pull = reply.kind === "ok" ? openOrMerged(pullToReview(repo, reply.body)) : null;
     if (pull === null) return yield* new ReviewError({ reason: "pull_not_found" });
     const found = yield* Effect.promise(() => pullDiff(config.apiBase, repo, pull.baseSha, headSha, reached.token));
     if (found.kind === "error") return yield* new ReviewError({ reason: "github_unreachable" });

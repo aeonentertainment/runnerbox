@@ -9,7 +9,7 @@ import type { NotReviewed } from "./autoReview.ts";
 // pending: this server settles it on its own, soon. success: reviewed with nothing to fix, or
 // written by an author the owner's rules skip, the one choice that names who may pass unreviewed.
 // failure: a P1 to fix. error: not settled by a review, and nothing will review it unless the owner
-// presses Review while its pull request is open.
+// presses Review, on its pull request open or merged. A review of a merged one says so in its words.
 
 export type CommitStatus = { readonly state: "pending" | "success" | "failure" | "error"; readonly description: string; readonly url?: string };
 
@@ -27,6 +27,13 @@ export const dayLimit = (autoPerDay: number): CommitStatus => ({
   description: `Not reviewed yet: the day's ${autoPerDay === 1 ? "1 automatic review has" : `${autoPerDay} automatic reviews have all`} started`,
 });
 export const DIDNT_FINISH: CommitStatus = { state: "error", description: "The review didn't finish" };
+// A merged pull request's head usually carries NO_PULL_REQUEST or GONE_WHILE_PENDING by the time
+// Review is pressed on it. Its review sets these over that, and nothing settles them again: the
+// pass drops a word on a head no open pull request has, and leaves a review's own status alone.
+const REVIEWING_AFTER_MERGE: CommitStatus = { state: "pending", description: "Reviewing after merging" };
+const DIDNT_FINISH_AFTER_MERGE: CommitStatus = { state: "error", description: "The review after merging didn't finish" };
+export const reviewing = (review: Review) => (review.merged ? REVIEWING_AFTER_MERGE : REVIEWING);
+export const didntFinish = (review: Review) => (review.merged ? DIDNT_FINISH_AFTER_MERGE : DIDNT_FINISH);
 // What a pending status this server set becomes once the repository's reviews, posting or status is
 // turned off. Not "Not reviewed": it may be a running review's, which then sets its own word.
 export const TURNED_OFF: CommitStatus = { state: "error", description: "Not settled: RunnerBox's status was turned off for this repository" };
@@ -92,12 +99,13 @@ export function settledStatus(review: Review): CommitStatus | null {
     case "stopped":
       return { state: "error", description: "The review was stopped" };
     case "failed":
-      return review.problem?.startsWith(TOO_LARGE_START) ? { state: "error", description: "Not reviewed: too many changed lines to review well" } : DIDNT_FINISH;
+      return review.problem?.startsWith(TOO_LARGE_START) ? { state: "error", description: "Not reviewed: too many changed lines to review well" } : didntFinish(review);
     case "done": {
       const p1 = review.findings.filter((finding) => finding.priority === "P1").length;
       const confidence = review.score === null ? "" : `, confidence ${review.score} of 5`;
       const url = review.comment === undefined ? {} : { url: review.comment.url };
-      return { state: p1 > 0 ? "failure" : "success", description: `${p1 > 0 ? `Fix ${p1} before merging` : "Nothing to fix before merging"}${confidence}`, ...url };
+      const said = review.merged ? `Reviewed after merging: ${p1 > 0 ? `fix ${p1}` : "nothing to fix"}` : p1 > 0 ? `Fix ${p1} before merging` : "Nothing to fix before merging";
+      return { state: p1 > 0 ? "failure" : "success", description: `${said}${confidence}`, ...url };
     }
   }
 }
