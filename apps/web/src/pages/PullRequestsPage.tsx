@@ -8,6 +8,7 @@ import { ListHeader } from "../components/ListHeader.tsx";
 import { PageBar } from "../components/PageBar.tsx";
 import { PageBody } from "../components/PageBody.tsx";
 import { type PullFilter, PullFilters } from "../components/pulls/PullFilters.tsx";
+import { NotOpenPull } from "../components/pulls/NotOpenPull.tsx";
 import { PullReview } from "../components/pulls/PullReview.tsx";
 import { PullRow } from "../components/pulls/PullRow.tsx";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../components/ui/empty.tsx";
@@ -60,6 +61,9 @@ export function PullRequestsPage() {
   const named = (label: string, text: string) => (machines.length > 1 ? `${label}: ${text}` : text);
   const ordered = [...groups.values()].flat();
   const opened = openedKey === null ? ordered[0] : pulls.find(({ pull }) => openedKey === `${pull.repo}#${pull.number}`);
+  // For a pull request that isn't listed, as it merged or closed: a machine with its repository's
+  // reviews on, one this session may review on first.
+  const reviewsHere = opened === undefined && openedKey !== null && Number.isSafeInteger(Number(number)) ? machines.filter((machine) => machine.view.repos.some((repo) => repo.review && repo.repo === `${owner}/${name}`)).toSorted((a, b) => Number(b.view.canReview ?? false) - Number(a.view.canReview ?? false))[0] : undefined;
   const move = (by: number) => {
     const next = opened && ordered[ordered.indexOf(opened) + by];
     if (!next) return;
@@ -124,6 +128,16 @@ export function PullRequestsPage() {
                 stop={() => stop(opened.environmentId, opened.pull.repo, opened.pull.number)}
               />
             </div>
+          ) : openedKey !== null && reviewsHere !== undefined ? (
+            <NotOpenPull
+              key={openedKey}
+              environmentId={reviewsHere.environmentId}
+              view={reviewsHere.view}
+              repo={`${owner}/${name}`}
+              number={Number(number)}
+              start={() => start(reviewsHere.environmentId, `${owner}/${name}`, Number(number))}
+              stop={() => stop(reviewsHere.environmentId, `${owner}/${name}`, Number(number))}
+            />
           ) : openedKey !== null ? (
             <Empty>
               <EmptyHeader>

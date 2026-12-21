@@ -30,6 +30,8 @@ type Props = {
   readonly view: ReviewsView;
   readonly start: () => Promise<unknown>;
   readonly stop: () => Promise<unknown>;
+  // Merged or closed, so it has no checks to show and nobody still wants to merge it.
+  readonly notOpen?: boolean;
 };
 
 const ago = (iso: string) => (Date.now() - Date.parse(iso) < 60_000 ? "just now" : `${formatAge(iso)} ago`);
@@ -84,7 +86,7 @@ function ReviewFacts({ review, view }: { review: Review; view: ReviewsView }) {
 // An opened pull request: where it stands and what to do first, what the change does, its checks,
 // then what the review found in the diff itself, with the buttons held at the bottom. Older reviews
 // of it can be picked. A server that only lists pull requests has no review to show.
-export function PullReview({ pull, environmentId, view, start, stop }: Props) {
+export function PullReview({ pull, environmentId, view, start, stop, notOpen = false }: Props) {
   const kept = usePullReviews(environmentId, pull.repo, pull.number);
   const [pickedId, setPickedId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -104,6 +106,7 @@ export function PullReview({ pull, environmentId, view, start, stop }: Props) {
   const again = () => act(start());
   useKeys({ f: copyable ? copy : null, r: canReview && !going(newest) ? again : null });
   const said = pullSaid(pull);
+  const merged = reviews.some((each) => each.merged === true);
   return (
     <div className="flex min-h-full flex-col">
       <Reading.Root className="enter @container/reading mx-0 max-w-6xl flex-1 gap-5 pt-5 lg:px-10">
@@ -112,7 +115,7 @@ export function PullReview({ pull, environmentId, view, start, stop }: Props) {
             {pull.title} <span className="font-normal text-muted-foreground">#{pull.number}</span>
           </Reading.Title>
           <Reading.Meta>
-            {pull.author} wants to merge {pull.branch} into {pull.base}
+            {!notOpen ? `${pull.author} wants to merge ${pull.branch} into ${pull.base}` : merged ? `${pull.author}'s ${pull.branch} merged into ${pull.base}` : `${pull.author} asked to merge ${pull.branch} into ${pull.base}, and it isn't open`}
             {review ? ` · ${plural(review.changedFiles, "file", "files")}, +${review.additions} −${review.deletions}` : ""}
             {pull.draft ? " · draft" : ""}
           </Reading.Meta>
@@ -132,9 +135,10 @@ export function PullReview({ pull, environmentId, view, start, stop }: Props) {
         ) : (
           unfinished(review)
         )}
+        {review?.merged ? <p className="text-muted-foreground">Reviewed after it merged, so what it found is already on {review.base}.</p> : null}
         {behind ? <p className="text-warning">The pull request has new commits since this review.</p> : null}
         {review?.flow && review.flow.length > 0 ? <ReviewFlow flow={review.flow} /> : null}
-        <PullChecks pull={pull} />
+        {notOpen ? null : <PullChecks pull={pull} />}
         {review?.state === "done" ? <Findings key={review.id} environmentId={environmentId} review={review} canConfigure={view.canConfigure} /> : null}
       </Reading.Root>
       <div className="sticky bottom-0 bg-background px-6 py-3 lg:px-10">
