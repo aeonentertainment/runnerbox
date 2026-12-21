@@ -61,9 +61,9 @@ export function PullRequestsPage() {
   const named = (label: string, text: string) => (machines.length > 1 ? `${label}: ${text}` : text);
   const ordered = [...groups.values()].flat();
   const opened = openedKey === null ? ordered[0] : pulls.find(({ pull }) => openedKey === `${pull.repo}#${pull.number}`);
-  // For a pull request that isn't listed, as it merged or closed: a machine with its repository's
-  // reviews on, one this session may review on first.
-  const reviewsHere = opened === undefined && openedKey !== null && Number.isSafeInteger(Number(number)) ? machines.filter((machine) => machine.view.repos.some((repo) => repo.review && repo.repo === `${owner}/${name}`)).toSorted((a, b) => Number(b.view.canReview ?? false) - Number(a.view.canReview ?? false))[0] : undefined;
+  // For a pull request that isn't listed, as it merged or closed: the machines with its repository's
+  // reviews on, those this session may review on first. Its number is digits, as GitHub's are.
+  const reviewsHere = opened === undefined && openedKey !== null && /^[1-9][0-9]{0,9}$/.test(number ?? "") ? machines.filter((machine) => machine.view.repos.some((repo) => repo.review && repo.repo === `${owner}/${name}`)).toSorted((a, b) => Number(b.view.canReview ?? false) - Number(a.view.canReview ?? false)) : [];
   const move = (by: number) => {
     const next = opened && ordered[ordered.indexOf(opened) + by];
     if (!next) return;
@@ -128,15 +128,14 @@ export function PullRequestsPage() {
                 stop={() => stop(opened.environmentId, opened.pull.repo, opened.pull.number)}
               />
             </div>
-          ) : openedKey !== null && reviewsHere !== undefined ? (
+          ) : openedKey !== null && reviewsHere.length > 0 ? (
             <NotOpenPull
               key={openedKey}
-              environmentId={reviewsHere.environmentId}
-              view={reviewsHere.view}
+              machines={reviewsHere}
               repo={`${owner}/${name}`}
               number={Number(number)}
-              start={() => start(reviewsHere.environmentId, `${owner}/${name}`, Number(number))}
-              stop={() => stop(reviewsHere.environmentId, `${owner}/${name}`, Number(number))}
+              start={(environmentId) => start(environmentId, `${owner}/${name}`, Number(number))}
+              stop={(environmentId) => stop(environmentId, `${owner}/${name}`, Number(number))}
             />
           ) : openedKey !== null ? (
             <Empty>

@@ -49,13 +49,13 @@ function unfinished(review: Review) {
 function Findings({ environmentId, review, canConfigure }: { environmentId: string; review: Review; canConfigure: boolean }) {
   const diff = useAtomValue(reviewDiffAtom({ environmentId, repo: review.repo, number: review.number, headSha: review.headSha }));
   const action = (finding: ReviewFinding) => (canConfigure ? <NotAProblem environmentId={environmentId} review={review} finding={finding} /> : null);
-  const listed = review.findings.map((finding) => <FindingBlock key={`${finding.path}:${finding.startLine}:${finding.title}`} finding={finding} action={action(finding)} />);
+  const listed = review.findings.map((finding) => <FindingBlock key={`${finding.path}:${finding.startLine}:${finding.title}`} finding={finding} merged={review.merged === true} action={action(finding)} />);
   if (AsyncResult.isInitial(diff)) return null;
   const text = Option.getOrNull(AsyncResult.value(diff));
   if (text === null || AsyncResult.isFailure(diff)) return <div>{listed}</div>;
   return (
     <Suspense fallback={<div>{listed}</div>}>
-      <ReviewedDiff diff={text} findings={review.findings} action={action} />
+      <ReviewedDiff diff={text} findings={review.findings} merged={review.merged === true} action={action} />
     </Suspense>
   );
 }

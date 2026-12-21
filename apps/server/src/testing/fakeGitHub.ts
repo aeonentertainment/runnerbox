@@ -88,7 +88,7 @@ export async function startFakeGitHub(now: number, code?: { readonly baseSha: st
           "/repos/owner/name/pulls/41": { ...first, state: "open", body: "A job stayed assigned to a runner that had gone.\n\nNow it waits again.", base: { ref: "main", sha: code.baseSha }, additions: 7, deletions: 3, changed_files: 1 },
           // 39 merged with the same change before any review read it, and 37 closed without merging, so neither is listed.
           "/repos/owner/name/pulls/39": { ...first, number: 39, title: "Keep a waiting job when its runner goes", state: "closed", merged_at: ago(30), body: "", base: { ref: "main", sha: code.baseSha }, additions: 7, deletions: 3, changed_files: 1 },
-          "/repos/owner/name/pulls/37": { ...first, number: 37, title: "Drop jobs whose runner is gone", state: "closed", merged_at: null, body: "", base: { ref: "main", sha: code.baseSha }, additions: 7, deletions: 3, changed_files: 1 },
+          "/repos/owner/name/pulls/37": { ...first, number: 37, title: "Stream job logs", state: "closed", merged_at: null, body: "", base: { ref: "main", sha: code.baseSha }, additions: 7, deletions: 3, changed_files: 1 },
         }
       : {}),
     "/repos/owner/name/actions/runs?status=queued&per_page=20": runs,

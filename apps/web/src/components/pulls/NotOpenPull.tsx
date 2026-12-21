@@ -1,25 +1,31 @@
+import { useAtomValue } from "@effect/atom-react";
 import type { PullRequest, ReviewsView } from "@runnerbox/contracts";
 import { useState } from "react";
 import { usePullReviews } from "../../hooks/usePullReviews.ts";
 import { appAtomRegistry } from "../../rpc/atomRegistry.ts";
-import { pullReviewsAtom } from "../../state/reviews.ts";
+import { newestHolderAtom, pullReviewsAtom } from "../../state/reviews.ts";
 import { Button } from "../ui/button.tsx";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "../ui/empty.tsx";
 import { PullReview } from "./PullReview.tsx";
 
 type Props = {
-  readonly environmentId: string;
-  readonly view: ReviewsView;
+  // The machines with its repository's reviews on, any this session may review on first.
+  readonly machines: ReadonlyArray<{ readonly environmentId: string; readonly view: ReviewsView }>;
   readonly repo: string;
   readonly number: number;
-  readonly start: () => Promise<unknown>;
-  readonly stop: () => Promise<unknown>;
+  readonly start: (environmentId: string) => Promise<unknown>;
+  readonly stop: (environmentId: string) => Promise<unknown>;
 };
 
-// A pull request no machine lists, as it isn't open, on a machine where its repository has reviews
-// on. One that merged can still be reviewed as it merged; the server refuses one closed without
-// merging, and says so. Its kept reviews show as an open one's do, from what the newest says of it.
-export function NotOpenPull({ environmentId, view, repo, number, start, stop }: Props) {
+// A pull request no machine lists, as it isn't open. It's shown from the machine holding its newest
+// review, as an open one is, or else the first that may review it. One that merged can still be
+// reviewed as it merged; the server refuses one closed without merging, and says so. Its kept
+// reviews show as an open one's do, from what the newest says of it.
+export function NotOpenPull({ machines, repo, number, start: startOn, stop: stopOn }: Props) {
+  const holder = useAtomValue(newestHolderAtom({ environmentIds: machines.map((machine) => machine.environmentId).join(" "), repo, number }));
+  const { environmentId, view } = machines.find((machine) => machine.environmentId === holder) ?? machines[0]!;
+  const start = () => startOn(environmentId);
+  const stop = () => stopOn(environmentId);
   const kept = usePullReviews(environmentId, repo, number);
   const [error, setError] = useState<string | null>(null);
   // The machine's list doesn't have it, so its reviews are asked again here once a review starts or stops.

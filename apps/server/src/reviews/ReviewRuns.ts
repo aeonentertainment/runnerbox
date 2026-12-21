@@ -448,7 +448,7 @@ const make = Effect.gen(function* () {
       const systemPrompt = reviewSystemPrompt(
         rules,
         remembered.map((rule) => rule.text),
-        { brief: brief !== null && brief.files.length > 0, rules: ruleFiles !== null && ruleFiles.files.length > 0, earlier: earlier.shown.length > 0 },
+        { brief: brief !== null && brief.files.length > 0, rules: ruleFiles !== null && ruleFiles.files.length > 0, earlier: earlier.shown.length > 0, merged: pull.state === "merged" },
       );
       const prompt = reviewPrompt(pull, shown.diff, brief, ruleFiles, earlier.shown);
       const mcp = { url: `${yield* endpoint.baseUrl}/mcp`, token: grant.token };

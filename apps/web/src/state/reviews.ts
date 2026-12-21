@@ -85,6 +85,19 @@ export const pullReviewsAtom = Atom.family((key: PullKey) =>
   }).pipe(Atom.setIdleTTL(KEPT)),
 );
 
+// Of the machines named in `environmentIds`, joined by spaces, the one holding the pull request's
+// newest review, as pullsEverywhere.ts picks for an open one; null while none has a review. For a
+// pull request no machine lists, as it merged or closed.
+export const newestHolderAtom = Atom.family(({ environmentIds, repo, number }: { readonly environmentIds: string; readonly repo: string; readonly number: number }) =>
+  Atom.readable((get) => {
+    const held = environmentIds.split(" ").flatMap((environmentId) => {
+      const newest = Option.getOrUndefined(AsyncResult.value(get(pullReviewsAtom({ environmentId, repo, number }))))?.reviews[0];
+      return newest === undefined ? [] : [{ environmentId, at: newest.startedAt }];
+    });
+    return held.toSorted((a, b) => b.at.localeCompare(a.at))[0]?.environmentId ?? null;
+  }),
+);
+
 type DiffKey = PullKey & { readonly headSha: string };
 
 // The diff a review of a pull request read, or null where there's none to show: an older server, a

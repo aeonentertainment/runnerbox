@@ -4,7 +4,7 @@ import { DEFAULT_REVIEW_RULES, type ReviewFinding } from "@runnerbox/contracts";
 import type { PullToReview } from "./pullRequests.ts";
 import { reviewPrompt, reviewSystemPrompt } from "./reviewPrompt.ts";
 
-const pull: PullToReview = { repo: "owner/name", number: 7, title: "A change", author: "someone", branch: "b", base: "main", headSha: "a".repeat(40), baseSha: "b".repeat(40), draft: false, openedAt: "", updatedAt: "", description: "Done.", additions: 1, deletions: 0, changedFiles: 1 };
+const pull: PullToReview = { state: "open", repo: "owner/name", number: 7, title: "A change", author: "someone", branch: "b", base: "main", headSha: "a".repeat(40), baseSha: "b".repeat(40), draft: false, openedAt: "", updatedAt: "", description: "Done.", additions: 1, deletions: 0, changedFiles: 1 };
 const finding: ReviewFinding = { priority: "P2", title: "Fine", path: "a.ts", startLine: 1, endLine: 1, body: "b", rule: null, code: [] };
 
 // A message with every fence in it and `text` in every slot an outsider writes.

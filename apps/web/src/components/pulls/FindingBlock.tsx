@@ -1,18 +1,18 @@
 import type { ReviewFinding } from "@runnerbox/contracts";
 import type { ReactNode } from "react";
+import { priorityWords } from "../../lib/reviewWords.ts";
 import { SuggestedFix } from "./SuggestedFix.tsx";
-
-const priorityWords = { P1: "Fix before merging", P2: "Worth a look" } as const satisfies Record<ReviewFinding["priority"], string>;
 
 const lines = (finding: ReviewFinding) => (finding.endLine > finding.startLine ? `lines ${finding.startLine} to ${finding.endLine}` : `line ${finding.startLine}`);
 
 // One finding: how much it matters, what's wrong and where, and the lines it points at as they
-// are at the reviewed commit, then `action`, what the owner can do about it.
-export function FindingBlock({ finding, action }: { finding: ReviewFinding; action?: ReactNode }) {
+// are at the reviewed commit, then `action`, what the owner can do about it. `merged` when the
+// review ran after its pull request merged.
+export function FindingBlock({ finding, merged = false, action }: { finding: ReviewFinding; merged?: boolean; action?: ReactNode }) {
   return (
     <div className="pt-3">
       <div>
-        <span className={finding.priority === "P1" ? "mr-1.5 font-semibold text-destructive" : "mr-1.5 font-semibold text-muted-foreground"}>{priorityWords[finding.priority]}</span>
+        <span className={finding.priority === "P1" ? "mr-1.5 font-semibold text-destructive" : "mr-1.5 font-semibold text-muted-foreground"}>{priorityWords(finding.priority, merged)}</span>
         <span className="font-medium">{finding.title}</span>
       </div>
       <p className="max-w-[80ch] text-muted-foreground">
