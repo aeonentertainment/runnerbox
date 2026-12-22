@@ -119,7 +119,7 @@ test("when GitHub doesn't answer for what merged, the view keeps the rows from t
     await server.checkReviewsLater(6 * 60_000);
     const failed = await app((client) => client["reviews.status"]());
     assert.deepEqual(shown(failed), before);
-    assert.match(failed.problem ?? "", /Couldn't read what merged on owner\/name/);
+    assert.equal(failed.problem, "Couldn't read what merged on owner/name just now, so those shown are from the read before.");
 
     // A folder of kept reviews it can't open: nothing can be said owed, so there's no list at all.
     // Root opens any folder, so there's nothing to show there.

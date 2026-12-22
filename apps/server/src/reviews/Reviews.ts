@@ -227,9 +227,11 @@ const make = Effect.gen(function* () {
     return { merged: reads.flatMap((read) => read.pulls), whole: reads.filter((read) => read.whole).map((read) => read.repo) };
   });
 
-  // The merged rows, uncapped, reused for PULLS_FRESH_MS while nothing they're read from changed.
+  // The merged rows, uncapped, reused for up to PULLS_FRESH_MS, so a review that ends can take that
+  // long to change its row. One read at a time: clients asking together share it.
   let shownMerged: { readonly key: string; readonly at: number; readonly rows: ReadonlyArray<MergedPullRequest> } | null = null;
-  const mergedOf = Effect.fn("Reviews.mergedOf")(function* (reviewed: ReadonlyArray<string>, open: Looked, file: SettingsFile) {
+  const mergedLock = yield* Semaphore.make(1);
+  const mergedNow = Effect.fn("Reviews.mergedOf")(function* (reviewed: ReadonlyArray<string>, open: Looked, file: SettingsFile) {
     const now = yield* Clock.currentTimeMillis;
     // Only repositories the open list is read for, so a session sees none it couldn't already.
     const reads = reviewed.flatMap((repo) => {
@@ -245,6 +247,7 @@ const make = Effect.gen(function* () {
     shownMerged = { key, at: now, rows };
     return rows;
   });
+  const mergedOf = (reviewed: ReadonlyArray<string>, open: Looked, file: SettingsFile) => mergedLock.withPermits(1)(mergedNow(reviewed, open, file));
 
   const status = Effect.fn("Reviews.status")(function* (may: May) {
     const reached = yield* reach;
@@ -264,7 +267,7 @@ const make = Effect.gen(function* () {
       repos: reached.repos.map((repo) => ({ repo, review: on.has(repo), post: posts.has(repo) })),
       // Each pull request's review is read now, so a running review shows as it changes between looks at GitHub.
       pulls: yield* Effect.forEach(pulls, (listed) => withReview(listed, rulesOf(file)).pipe(Effect.map((pull) => ({ ...pull, checks: checksOf(pull) })))),
-      problem: reached.problem ?? problem ?? (unanswered === undefined ? null : `Couldn't read what merged on ${unanswered} just now, so those shown are from the read before.`),
+      problem: reached.problem ?? problem ?? (unanswered === undefined ? null : `Couldn't read what merged on ${unanswered} just now${answeredReads.has(unanswered) ? ", so those shown are from the read before" : ""}.`),
       checkedAt: new Date(at).toISOString(),
       ...(merged === undefined ? {} : { merged: cappedMerged(merged) }),
       ...shared,
