@@ -14,6 +14,7 @@ import { Reading } from "../Reading.tsx";
 import { ThreadColumn } from "../ThreadColumn.tsx";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible.tsx";
 import { FreeMemoryProof } from "./FreeMemoryProof.tsx";
+import { ItemPulls } from "./ItemPulls.tsx";
 import { InboxActions } from "./InboxActions.tsx";
 import { RunHistory } from "./RunHistory.tsx";
 
@@ -66,12 +67,14 @@ export function InboxItemView({ row, machines, writes, onAway }: { row: ItemRow;
                 <Reading.Title className="font-semibold text-[26px] leading-tight tracking-[-0.012em] max-sm:text-[22px]">{item.title}</Reading.Title>
                 <Reading.Meta className={item.cost?.level === "blocking" ? "text-destructive" : undefined}>{[item.cost?.text, where].filter(Boolean).join(" · ")}</Reading.Meta>
               </Reading.Header>
-              <RunHistory item={item} />
+              {/* A review item is about pull requests, not one check's runs. */}
+              {item.pulls === undefined ? <RunHistory item={item} /> : null}
               <p className="max-w-[68ch] text-[15px] leading-relaxed">
                 {item.happened} {item.why}
               </p>
               {item.repo && failed ? <FailureValues repo={item.repo} jobId={failed.jobId} /> : null}
               <Reading.Section heading="The fix">{item.action}</Reading.Section>
+              {item.repo && item.pulls && item.pulls.length > 0 ? <ItemPulls repo={item.repo} pulls={item.pulls} /> : null}
               {memory ? (
                 <EnvironmentScope value={memory.environmentId}>
                   <FreeMemoryProof item={memory.item} />
