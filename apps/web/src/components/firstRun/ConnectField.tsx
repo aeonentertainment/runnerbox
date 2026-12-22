@@ -14,7 +14,7 @@ function Hint({ field }: { field: PairingField }) {
   const { phase, input } = field;
   if (phase.kind === "connecting") {
     const { target } = phase;
-    if (target.kind === "ssh") return <>{target.code === null ? sshHint(target.name, target.route.sshPort) : `SSH host, with the pairing code you gave.`}</>;
+    if (target.kind === "ssh") return <>{sshHint(target.name, target.route.sshPort, target.code !== null)}</>;
     return <>{target.by === "this-machine" ? "Pairing code. The app pairs with the server on this machine." : `Address. Pairing with the code ${target.host} printed.`}</>;
   }
   if (phase.kind === "code") {
@@ -23,19 +23,21 @@ function Hint({ field }: { field: PairingField }) {
   }
   if (input.kind === "link") return <LinkHint host={input.host} />;
   // An SSH host names the port its pairing will really use, the options' where they apply.
-  if (input.kind === "ssh" && field.plan !== null) return <>{"problem" in field.plan ? field.plan.problem : sshHint(input.name, field.plan.route.sshPort)}</>;
-  if ((input.kind === "code" || input.kind === "not-code") && input.orHost !== null) return <OrHost field={field} host={input.orHost} hint={inputHint(input)} />;
+  if (input.kind === "ssh" && field.plan !== null) return <>{"problem" in field.plan ? field.plan.problem : sshHint(input.name, field.plan.route.sshPort, field.plan.code !== null)}</>;
+  if ((input.kind === "code" || input.kind === "not-code") && input.orHost !== null) {
+    return <OrHost field={field} host={input.orHost} hint={inputHint(input)} instead={input.kind === "code"} />;
+  }
   return <>{inputHint(input)}</>;
 }
 
-// A code, or something shaped like one, that could also be a host's name: which reading the field
-// took, and the other in one press.
-function OrHost({ field, host, hint }: { field: PairingField; host: string; hint: string | null }) {
+// A code, or nearly one, that could also be a host's name: which reading the field took, or why it
+// took none, and the SSH reading as a press of its own.
+function OrHost({ field, host, hint, instead }: { field: PairingField; host: string; hint: string | null; instead: boolean }) {
   return (
     <>
       {hint}{" "}
       <Button type="button" variant="link" size="sm" className="h-auto p-0 text-foreground underline decoration-foreground/30 underline-offset-3 sm:h-auto" onClick={() => field.useAsHost(host)}>
-        Connect to {host} over SSH instead
+        Connect to {host} over SSH{instead ? " instead" : ""}
       </Button>
     </>
   );

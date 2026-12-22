@@ -68,7 +68,7 @@ test("a pairing link gives the address and code together, with the host it pairs
   assert.deepEqual(link, { kind: "link", address: "https://box.example.com", host: "box.example.com", code: "ABCDE-FGHJK-LMNPQ-RSTUV" });
   // One that can't be used is refused as a link on every platform, never read as the app's own address.
   const refused = "https://app.example.com/pair#address=http%3A%2F%2Fbox.example.com&code=ABCDE-FGHJK-LMNPQ-RSTUV";
-  const why = "This pairing link's server address isn't one the app pairs with: https://, or http:// to 127.0.0.1 or localhost, with nothing after the host.";
+  const why = "A pairing link can only carry an https:// address, or http:// to 127.0.0.1 or localhost, with nothing after the host.";
   assert.deepEqual(readFirstRunInput(refused, HOSTED), { kind: "unknown", why });
   assert.deepEqual(readFirstRunInput(refused, DESKTOP), { kind: "unknown", why });
   assert.deepEqual(readFirstRunInput("https://app.example.com/pair#address=https%3A%2F%2Fbox.example.com&code=no!", DESKTOP), {
@@ -81,28 +81,45 @@ test("empty text is nothing yet, with no line under the field", () => {
   assert.equal(inputHint(readFirstRunInput("   ", DESKTOP)), null);
 });
 
-test("something shaped like a pairing code is never handed to ssh: the line says what's wrong with it", () => {
-  const cases: ReadonlyArray<readonly [string, string]> = [
-    ["ABCDE-FGHJK-LMNPQ-RSTUV.", 'Looks like a pairing code with "." after it. Take that off.'],
-    ["ABCDE-FGHJK-LMNPQ-RSTU", "Looks like a pairing code, but it has 19 letters and digits, and a code has 20."],
-    ["ABCDE-FGHJK-LMNPQ-RSTUVW", "Looks like a pairing code, but it has 21 letters and digits, and a code has 20."],
-    ["ABCDE_FGHJK_LMNPQ_RSTUV", "Looks like a pairing code, but a code has dashes, not underscores."],
-  ];
-  for (const [typed, why] of cases) assert.deepEqual(readFirstRunInput(typed, DESKTOP), { kind: "not-code", why, orHost: null }, typed);
+test("anything pairing reads as a code is a code: dashes and spaces anywhere, any case, sentence punctuation after it", () => {
+  const code = "ABCDE-FGHJK-LMNPQ-RSTUV";
+  for (const typed of ["ABCDE-FGHJK-LMNPQRSTUV", "ABCDEFGHJK-LMNPQRSTUV", "ABCDE FGHJK LMNPQRSTUV", "ABCDE-FGHJK-LMNPQ-RSTUV.", "ABCDE-FGHJK-LMNPQ-RSTUV-", "abcde-fghjk-lmnpq-rstuv"]) {
+    assert.equal(readFirstRunInput(typed, DESKTOP).kind, "code", typed);
+    assert.equal(readCode(typed), code, typed);
+  }
 });
 
-test("one run of letters and digits could be a code or a host: the field takes the code reading and offers the host in one press", () => {
+test("a code that's also a legal ssh host offers the host reading as its own press, and one with spaces or no ssh offers none", () => {
+  assert.deepEqual(readFirstRunInput("ABCDE-FGHJK-LMNPQ-RSTUV", DESKTOP), { kind: "code", code: "ABCDE-FGHJK-LMNPQ-RSTUV", orHost: "ABCDE-FGHJK-LMNPQ-RSTUV" });
   assert.deepEqual(readFirstRunInput("buildserverexample01", DESKTOP), { kind: "code", code: "BUILD-SERVE-REXAM-PLE01", orHost: "buildserverexample01" });
-  assert.deepEqual(readFirstRunInput("buildserverexample", DESKTOP), {
-    kind: "not-code",
-    why: "Looks like a pairing code, but it has 18 letters and digits, and a code has 20.",
-    orHost: "buildserverexample",
-  });
-  // Without ssh there's no host reading to offer, and user@ always says it's a host.
+  assert.deepEqual(readFirstRunInput("ABCDE FGHJK LMNPQ RSTUV", DESKTOP), { kind: "code", code: "ABCDE-FGHJK-LMNPQ-RSTUV", orHost: null });
   assert.deepEqual(readFirstRunInput("buildserverexample01", DEV), { kind: "code", code: "BUILD-SERVE-REXAM-PLE01", orHost: null });
-  assert.deepEqual(readFirstRunInput("deploy@buildserverexample01", DESKTOP), { kind: "ssh", host: "deploy@buildserverexample01", name: "buildserverexample01", sshPort: null });
 });
 
-test("ordinary host names stay hosts", () => {
-  for (const host of ["example", "example-2", "build-host-node1", "web.example.com", "example.invalid"]) assert.equal(readFirstRunInput(host, DESKTOP).kind, "ssh", host);
+test("partial and mistyped codes never reach ssh on their own: the line says how they fall short, and ssh is a press of its own", () => {
+  const cases: ReadonlyArray<readonly [string, string]> = [
+    ["ABCDE-FGHJK-LMNPQ", "Not a pairing code: it has 15 letters and digits, and a code has 20."],
+    ["ABCDE-FGHJK-LMNPQ-RSTU", "Not a pairing code: it has 19 letters and digits, and a code has 20."],
+    ["ABCDE-FGHJK-LMNPQ-RSTUV-W", "Not a pairing code: it has 21 letters and digits, and a code has 20."],
+    ["ABC-FGHJK-LMNPQ-RSTUV", "Not a pairing code: it has 18 letters and digits, and a code has 20."],
+    ["ABCDE_FGHJK_LMNPQ_RSTUV", "Not a pairing code: a code has dashes, not underscores."],
+  ];
+  for (const [typed, why] of cases) assert.deepEqual(readFirstRunInput(typed, DESKTOP), { kind: "not-code", why, orHost: typed }, typed);
+  // A character no host name has is neither: the line says what the field takes.
+  assert.deepEqual(readFirstRunInput("ABCDE-FGHJK-LMNPQ-RSTU%", DESKTOP), { kind: "unknown", why: "Type an SSH host, an address starting with https://, or a pairing code." });
+  // Without ssh, the line still says how it falls short, with nothing to offer.
+  assert.deepEqual(readFirstRunInput("ABCDE-FGHJK-LMNPQ", DEV), { kind: "not-code", why: "Not a pairing code: it has 15 letters and digits, and a code has 20.", orHost: null });
+});
+
+test("a host name has a way through: @, a dot, a port or the ssh config make it a host; a name that's nearly a code gets the press", () => {
+  for (const host of ["example", "example-2", "linux-arm64-runner", "github-runner-linux", "linux-runner-east-0001", "web.example.com", "example.invalid", "ubuntu-runner-east.invalid", "ubuntu-runner-east:22"]) {
+    assert.equal(readFirstRunInput(host, DESKTOP).kind, "ssh", host);
+  }
+  assert.deepEqual(readFirstRunInput("deploy@ABCDE-FGHJK-LMNPQ", DESKTOP), { kind: "ssh", host: "deploy@ABCDE-FGHJK-LMNPQ", name: "ABCDE-FGHJK-LMNPQ", sshPort: null });
+  assert.deepEqual(readFirstRunInput("ubuntu-runner-east", DESKTOP), {
+    kind: "not-code",
+    why: "Not a pairing code: it has 16 letters and digits, and a code has 20.",
+    orHost: "ubuntu-runner-east",
+  });
+  assert.deepEqual(readFirstRunInput("ubuntu-runner-east", DESKTOP, ["ubuntu-runner-east"]), { kind: "ssh", host: "ubuntu-runner-east", name: "ubuntu-runner-east", sshPort: null });
 });

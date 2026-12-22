@@ -4,9 +4,9 @@ import { parseUrl } from "./parseUrl.ts";
 
 // What the first-run field takes the text in it for. `ssh` pairs over SSH with `host` as ssh's
 // destination; `address` asks for the code next; `code` pairs with the server on this machine;
-// `link` holds both from a pairing link. `not-code` is shaped like a pairing code but isn't one, and
-// is never handed to ssh. Where a code, or something shaped like one, could honestly be a host name
-// too, `orHost` is that host, for the page to offer in one press.
+// `link` holds both from a pairing link. `not-code` could be a mistyped code or a host's name, so
+// Enter sends it nowhere. Where the text could be a host, `orHost` is that host, for the page to
+// offer as a press of its own.
 export type FirstRunInput =
   | { readonly kind: "empty" }
   | { readonly kind: "ssh"; readonly host: string; readonly name: string; readonly sshPort: number | null }
@@ -23,45 +23,33 @@ export type InputRules = { readonly ssh: boolean; readonly thisMachine: boolean;
 
 // The characters a code is printed in, grouped by fives; the server ignores case and grouping.
 const CODE_LENGTH = 20;
+const CODE_ALPHABET = /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]+$/;
 
-// A pairing code as the server prints it, from one typed with any case, spaces or dashes; null for
-// anything else.
+// What a copied sentence leaves after a code.
+const SENTENCE_END = /[.,;:!?'")\]]+$/;
+
+// A pairing code as the server prints it, from one typed in any case with dashes and spaces
+// anywhere, and any punctuation a copied sentence left after it; null for anything else.
 export function readCode(text: string): string | null {
-  const trimmed = text.trim();
+  const trimmed = text.trim().replace(SENTENCE_END, "");
   if (!/^[A-Za-z0-9 -]+$/.test(trimmed)) return null;
   const symbols = trimmed.replace(/[ -]/g, "").toUpperCase();
   return symbols.length === CODE_LENGTH ? symbols.match(/.{5}/g)!.join("-") : null;
 }
 
-// Shaped like a pairing code, whether or not it is one: three to five groups of four to six letters
-// or digits split by dashes, spaces or underscores, or one run of them, 16 to 24 in all, with any
-// punctuation a copied sentence left after it. Null for anything else.
-function codeShape(text: string) {
-  const tail = /[.,;:!?'")\]]+$/.exec(text)?.[0] ?? "";
-  const body = text.slice(0, text.length - tail.length);
-  const grouped = /^[A-Za-z0-9]{4,6}(?:[ _-]+[A-Za-z0-9]{4,6}){2,4}$/.test(body);
-  const symbols = body.replace(/[ _-]/g, "");
-  if (!(grouped || /^[A-Za-z0-9]+$/.test(body)) || symbols.length < 16 || symbols.length > 24) return null;
-  return { body, tail, grouped, symbols };
-}
-
-// Something shaped like a code: a code, or what's wrong with it. One run of letters and digits could
-// also be a host's name, so where ssh could take it, that reading is offered too.
-function readCodeShaped(shape: NonNullable<ReturnType<typeof codeShape>>, rules: InputRules): FirstRunInput {
-  const orHost = rules.ssh && !shape.grouped && shape.tail === "" && isSshHost(shape.body) ? shape.body : null;
-  if (shape.tail !== "") return { kind: "not-code", why: `Looks like a pairing code with "${shape.tail}" after it. Take that off.`, orHost };
-  if (shape.body.includes("_")) return { kind: "not-code", why: "Looks like a pairing code, but a code has dashes, not underscores.", orHost };
-  if (shape.symbols.length !== CODE_LENGTH) {
-    return { kind: "not-code", why: `Looks like a pairing code, but it has ${shape.symbols.length} letters and digits, and a code has ${CODE_LENGTH}.`, orHost };
-  }
-  if (!rules.thisMachine) return { kind: "unknown", why: "A code pairs with the server that printed it. Type that server's address first." };
-  return { kind: "code", code: shape.symbols.toUpperCase().match(/.{5}/g)!.join("-"), orHost };
+// How text falls short of a code when it's nearly one: 12 to 28 symbols of the code's alphabet once
+// dashes, underscores and spaces are out. Null when it isn't code-like at all.
+function shortOfCode(text: string): string | null {
+  const symbols = text.replace(/[-_ ]/g, "").toUpperCase();
+  if (symbols.length < 12 || symbols.length > 28 || !CODE_ALPHABET.test(symbols)) return null;
+  if (symbols.length !== CODE_LENGTH) return `Not a pairing code: it has ${symbols.length} letters and digits, and a code has ${CODE_LENGTH}.`;
+  return "Not a pairing code: a code has dashes, not underscores.";
 }
 
 // Why a pairing link can't be used, from which half of it is wrong.
 const linkProblem = (hash: string) =>
   pairableAddress(new URLSearchParams(hash.slice(1)).get("address") ?? "") === null
-    ? "This pairing link's server address isn't one the app pairs with: https://, or http:// to 127.0.0.1 or localhost, with nothing after the host."
+    ? "A pairing link can only carry an https:// address, or http:// to 127.0.0.1 or localhost, with nothing after the host."
     : "This pairing link's code isn't one runnerbox pair prints.";
 
 const PORT = /^\d{1,5}$/;
@@ -93,9 +81,12 @@ export const accepted = (rules: InputRules) =>
       ? "Type an SSH host, an address starting with https://, or a pairing code."
       : "Type an address starting with https://, or a pairing code.";
 
-// Decides what the text is, before anything is contacted. A scheme makes it an address or a
-// pairing link; twenty letters and digits, grouped or not, a code; a bare name, an SSH host.
-export function readFirstRunInput(text: string, rules: InputRules): FirstRunInput {
+// Decides what the text is, before anything is contacted, in this order: a link or an address by
+// its scheme; then anything pairing would read as a code; then a host, if it has `@`, a dot or a
+// port, or is a name in the ssh config (`knownHosts`); then a word that's nearly a code, which
+// could be either, so nothing happens until the person picks; then any other word of a host
+// name's letters, digits, dashes and underscores, as a host.
+export function readFirstRunInput(text: string, rules: InputRules, knownHosts: ReadonlyArray<string> = []): FirstRunInput {
   const trimmed = text.trim();
   if (trimmed === "") return { kind: "empty" };
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
@@ -115,14 +106,23 @@ export function readFirstRunInput(text: string, rules: InputRules): FirstRunInpu
     // Elsewhere a path is dropped: the server answers at its origin whatever follows.
     return { kind: "address", address: url.origin, host: url.host };
   }
-  const shape = codeShape(trimmed);
-  if (shape !== null) return readCodeShaped(shape, rules);
-  if (rules.ssh && !/\s/.test(trimmed)) return readSshHost(trimmed) ?? { kind: "unknown", why: accepted(rules) };
+  // Text ssh could take, offered beside a code or a near one, never chosen for the person.
+  const orHost = rules.ssh && !/\s/.test(trimmed) && isSshHost(trimmed) ? trimmed : null;
+  const code = readCode(trimmed);
+  if (code !== null) {
+    if (!rules.thisMachine) return { kind: "unknown", why: "A code pairs with the server that printed it. Type that server's address first." };
+    return { kind: "code", code, orHost };
+  }
+  if (rules.ssh && (/[@.:]/.test(trimmed) || knownHosts.includes(trimmed))) return readSshHost(trimmed) ?? { kind: "unknown", why: accepted(rules) };
+  const short = shortOfCode(trimmed);
+  if (short !== null) return { kind: "not-code", why: short, orHost };
+  if (rules.ssh && /^[A-Za-z0-9_-]+$/.test(trimmed)) return readSshHost(trimmed) ?? { kind: "unknown", why: accepted(rules) };
   return { kind: "unknown", why: accepted(rules) };
 }
 
-// What an SSH pairing will do, naming the port it will really use.
-export const sshHint = (name: string, sshPort: number | null) => `SSH host${sshPort === null ? "" : `, port ${sshPort}`}. The app asks ${name} for a pairing code.`;
+// What an SSH pairing will do, naming the port it will really use, and where its code comes from.
+export const sshHint = (name: string, sshPort: number | null, withCode = false) =>
+  `SSH host${sshPort === null ? "" : `, port ${sshPort}`}. ${withCode ? `The app pairs with ${name} using the code you gave.` : `The app asks ${name} for a pairing code.`}`;
 
 // The line under the field: what the app will do with it, before anything happens.
 export function inputHint(input: FirstRunInput): string | null {

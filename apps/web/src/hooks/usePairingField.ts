@@ -1,6 +1,7 @@
 import type { PairProgress } from "@runnerbox/client-runtime";
 import { useRef, useState } from "react";
-import { type FirstRunInput, type InputRules, readCode, readFirstRunInput } from "../lib/firstRunInput.ts";
+import { type ChosenHost, readField } from "../lib/fieldReading.ts";
+import { type FirstRunInput, type InputRules, readCode } from "../lib/firstRunInput.ts";
 import { type Failure, pairingFailure } from "../lib/pairingFailure.ts";
 import type { PairTarget } from "../lib/pairTarget.ts";
 import { optionsAfterFailure, optionsAfterTyping, planSsh, type SshOptions } from "../lib/sshPlan.ts";
@@ -28,7 +29,7 @@ const linkPhase = (): FieldPhase => {
 
 // The first-run field: what's typed, what it's taken for, and pairing with it. Rows the page found
 // start a pairing here too, so the field always shows what's under way.
-export function usePairingField(rules: InputRules) {
+export function usePairingField(rules: InputRules, knownHosts: ReadonlyArray<string>) {
   const { show, hold } = useFirstRunPaired.getState();
   const [text, setText] = useState(() => pendingPairing()?.code ?? "");
   const [phase, setPhase] = useState<FieldPhase>(linkPhase);
@@ -38,7 +39,9 @@ export function usePairingField(rules: InputRules) {
   // The pairing under way, and whether it can still stop, read when Escape lands, which can be
   // before the screen has redrawn from the last step.
   const running = useRef<{ readonly controller: AbortController; cancellable: boolean } | null>(null);
-  const input = readFirstRunInput(text, rules);
+  // The SSH reading the person chose for the text, which holds until the text changes.
+  const [chosen, setChosen] = useState<ChosenHost | null>(null);
+  const input = readField(text, rules, knownHosts, chosen);
   const ssh = sshInput(input);
   const plan = ssh === null ? null : planSsh(ssh, options);
 
@@ -125,11 +128,12 @@ export function usePairingField(rules: InputRules) {
     input,
     // The SSH pairing Enter would start, for the line under the field to name.
     plan,
-    // The options stay only while the field names the host they're for.
+    // Changing the text ends a chosen reading, and the options stay only while it names their host.
     setText: (next: string) => {
       setText(next);
       setFailure(null);
-      setOptions((open) => optionsAfterTyping(open, sshInput(readFirstRunInput(next, rules))));
+      setChosen(null);
+      setOptions((open) => optionsAfterTyping(open, sshInput(readField(next, rules, knownHosts, null))));
     },
     setOptions,
     commit,
@@ -149,11 +153,15 @@ export function usePairingField(rules: InputRules) {
     // A host from the ssh config, with today's defaults; options left from another host don't apply.
     pickSsh: (name: string) => {
       setText(name);
+      setChosen({ text: name, host: name, name, sshPort: null });
       setOptions(null);
       startSsh({ host: name, name, sshPort: null }, null);
     },
-    // What looked like a code, taken as the SSH host it could also be.
-    useAsHost: (host: string) => startSsh({ host, name: host, sshPort: null }, options),
+    // What read as a code, or nearly one, taken as the SSH host the person says it is.
+    useAsHost: (host: string) => {
+      setChosen({ text, host, name: host, sshPort: null });
+      startSsh({ host, name: host, sshPort: null }, options);
+    },
     pickThisMachine: () => askForCode(THIS_MACHINE, "this machine", "this-machine"),
   };
 }

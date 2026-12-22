@@ -45,8 +45,8 @@ function moveFocus(event: KeyboardEvent<HTMLElement>) {
 // address, so it says so and takes that alone.
 function ConnectMachine() {
   const paired = useFirstRunPaired((state) => state.paired);
-  const field = usePairingField(PAGE.input);
   const found = useFoundMachines({ thisMachine: PAGE.input.thisMachine, sshConfig: PAGE.sshConfig });
+  const field = usePairingField(PAGE.input, found.sshHosts);
   const [settingUp, setSettingUp] = useState(false);
   const connecting = field.phase.kind === "connecting" ? field.phase : null;
   const anything = found.thisMachine !== null || found.sshHosts.length > 0 || PAGE.connect === "sign-in";
