@@ -1,5 +1,6 @@
 import type { PullRequest } from "@runnerbox/contracts";
 import type { ListedPull } from "./autoReview.ts";
+import type { MergedPull } from "./owedReviews.ts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { COMMIT_ID } from "./gitObjects.ts";
@@ -20,8 +21,10 @@ const Pulls = Schema.Array(
     labels: Schema.optionalKey(Schema.Array(Schema.Struct({ name: Schema.String }))),
     created_at: Schema.String,
     updated_at: Schema.String,
+    merged_at: Schema.optionalKey(Schema.NullOr(Schema.String)),
   }),
 );
+type ListedReply = (typeof Pulls.Type)[number];
 
 // One pull request as GitHub describes it alone, which adds what a review needs to what the list has.
 const Pull = Schema.Struct({
@@ -61,28 +64,39 @@ export const oneLine = (text: string, max: number) => {
   return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
 };
 
+const listedOf = (repo: string, pull: ListedReply): ListedPull => ({
+  repo,
+  number: pull.number,
+  title: oneLine(pull.title, TITLE_CHARS),
+  author: oneLine(pull.user?.login ?? "ghost", NAME_CHARS),
+  branch: oneLine(pull.head.ref, NAME_CHARS),
+  base: baseName(pull.base.ref),
+  headSha: COMMIT_ID.test(pull.head.sha) ? pull.head.sha : "",
+  draft: pull.draft ?? false,
+  openedAt: pull.created_at,
+  updatedAt: pull.updated_at,
+  bot: pull.user?.type === "Bot" || (pull.user?.login.endsWith("[bot]") ?? false),
+  // Only a head GitHub names as this repository's own isn't a fork's. One it doesn't name, or
+  // names as null once a fork was deleted, is treated as a fork's.
+  fork: pull.head.repo?.full_name !== repo,
+  labels: (pull.labels ?? []).map((label) => oneLine(label.name, NAME_CHARS)),
+});
+
 // The open pull requests in one repository's reply, or null when the reply isn't a list of them.
 export function pullsOf(repo: string, body: unknown): ReadonlyArray<ListedPull> | null {
+  return Option.match(Schema.decodeUnknownOption(Pulls)(body), { onNone: () => null, onSome: (pulls) => pulls.map((pull) => listedOf(repo, pull)) });
+}
+
+// One page of a repository's closed pull requests: the ones that merged, how many the page listed,
+// and when its last one changed. Null when the reply isn't a list of pull requests.
+export function mergedPullsOf(repo: string, body: unknown): { readonly merged: ReadonlyArray<MergedPull>; readonly listed: number; readonly lastUpdated: string | null } | null {
   return Option.match(Schema.decodeUnknownOption(Pulls)(body), {
     onNone: () => null,
-    onSome: (pulls) =>
-      pulls.map((pull) => ({
-        repo,
-        number: pull.number,
-        title: oneLine(pull.title, TITLE_CHARS),
-        author: oneLine(pull.user?.login ?? "ghost", NAME_CHARS),
-        branch: oneLine(pull.head.ref, NAME_CHARS),
-        base: baseName(pull.base.ref),
-        headSha: COMMIT_ID.test(pull.head.sha) ? pull.head.sha : "",
-        draft: pull.draft ?? false,
-        openedAt: pull.created_at,
-        updatedAt: pull.updated_at,
-        bot: pull.user?.type === "Bot" || (pull.user?.login.endsWith("[bot]") ?? false),
-        // Only a head GitHub names as this repository's own isn't a fork's. One it doesn't name, or
-        // names as null once a fork was deleted, is treated as a fork's.
-        fork: pull.head.repo?.full_name !== repo,
-        labels: (pull.labels ?? []).map((label) => oneLine(label.name, NAME_CHARS)),
-      })),
+    onSome: (pulls) => ({
+      merged: pulls.flatMap((pull) => (typeof pull.merged_at === "string" ? [{ ...listedOf(repo, pull), mergedAt: pull.merged_at }] : [])),
+      listed: pulls.length,
+      lastUpdated: pulls.at(-1)?.updated_at ?? null,
+    }),
   });
 }
 

@@ -52,8 +52,8 @@ import * as ReviewStatus from "./ReviewStatus.ts";
 // change, both from the base (reviewBrief.ts, ruleFiles.ts), the findings earlier reviews left
 // open and tools that read the head commit, and keeps what it hands in, with every open finding it
 // didn't say no longer holds and the owner didn't dismiss, so its summary and status agree with
-// the findings left on the pull request's lines. Pressing Review also reviews a pull request that
-// merged, at the head and base it merged with; the once-a-minute pass only ever starts open ones.
+// the findings left on the pull request's lines. A pull request that merged is reviewed too, at the
+// head and base it merged with, when Review is pressed on it or the once-a-minute pass owes it one.
 // The agent gets no checkout, no shell and none of runnerbox's other tools. A finished review is posted
 // on the pull request as one comment, on a repository the owner turned that on for, as the App or
 // under the owner's sign-in as PostingCredential.ts decides; the agent never writes to GitHub
@@ -114,12 +114,15 @@ export class ReviewRuns extends Context.Service<
     readonly diff: (repo: string, number: number, headSha: string) => Effect.Effect<ReviewDiff, ReviewError>;
     // Checks the pull request can be reviewed, records the review and returns it; the work goes on
     // in the background and ends in the store. `merged` lets a pull request that merged be
-    // reviewed too, which only pressing Review asks for. One closed without merging never is.
+    // reviewed too: pressing Review asks for it, and the pass for one it owes (owedReviews.ts). One
+    // closed without merging never is.
     readonly start: (repo: string, number: number, options?: { readonly merged?: boolean }) => Effect.Effect<Review, ReviewError>;
     // Returns once the review has ended and that's kept.
     readonly stop: (repo: string, number: number) => Effect.Effect<Review, ReviewError>;
     // Whether a review of the pull request is queued or running here. Until it ends, its status is its own to set.
     readonly running: (repo: string, number: number) => Effect.Effect<boolean>;
+    // Whether any review is queued or running here, so the pass starts an owed one only into an empty queue.
+    readonly busy: Effect.Effect<boolean>;
     // Posts the pull request's newest review when its comment waits for a bot pass and one can be
     // had now, or says posting is off when the owner turned it off since, and returns it as kept
     // then. Null otherwise.
@@ -593,6 +596,7 @@ const make = Effect.gen(function* () {
   });
 
   const running = (repo: string, number: number) => Effect.sync(() => runs.has(keyOf(repo, number)));
+  const busy = Effect.sync(() => runs.size > 0);
 
   // The pull request's newest review, when it's done and its comment waits for a bot pass.
   const waiting = (repo: string, number: number) =>
@@ -703,7 +707,7 @@ const make = Effect.gen(function* () {
     reading(sessionId).pipe(Effect.flatMap((found) => Effect.promise((signal) => listPaths(found.dir, found.commit, glob, signal))), Effect.flatMap(answer));
   const submit = (sessionId: string, review: SubmittedReview) => reading(sessionId).pipe(Effect.map((found) => void (found.submitted = review)));
 
-  return ReviewRuns.of({ read, diff, start, stop, running, repost, readFile, search, listFiles, submit });
+  return ReviewRuns.of({ read, diff, start, stop, running, busy, repost, readFile, search, listFiles, submit });
 });
 
 export const layer = Layer.effect(ReviewRuns, make);

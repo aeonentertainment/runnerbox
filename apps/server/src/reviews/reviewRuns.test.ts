@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -55,9 +55,13 @@ const forkHead = (index: number) => (0x1000 + index).toString(16).padStart(40, "
 // `listed` counts the times owner/name's open pull requests are listed, `listDown` fails that list
 // with 502, and `updatedAt` is when 7 last changed. `state` merges or closes 7, which then isn't
 // listed unless `listedAnyway`, as in a list read just before it merged, and `linesRefused`
-// refuses a review on its lines with 422. It answers only the signed-in user's token.
+// refuses a review on its lines with 422. A merged or closed 7 is in the list of closed pull
+// requests, merged at `mergedAt`, unless `closedLags`, as GitHub's list may a moment after the
+// merge; `closedDown` fails that list with 502. `eight`, when set, makes pull
+// request 8 the same author's, on the fixture's base commit, open or merged at `eightMergedAt`.
+// It answers only the signed-in user's token.
 async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
-  const script = { head: code.headSha, base: code.baseSha, baseRef: "main", openedAt: "2020-01-01T10:00:00Z", draft: false, bot: false, fork: false, twin: null as string | null, forks: 0, commentGone: false, statusRefused: false, statusDown: false, statusAsks: 0, onDiff: null as (() => void) | null, listed: 0, listDown: false, updatedAt: "2020-01-02T10:00:00Z", state: "open" as "open" | "merged" | "closed", listedAnyway: false, linesRefused: false };
+  const script = { head: code.headSha, base: code.baseSha, baseRef: "main", openedAt: "2020-01-01T10:00:00Z", draft: false, bot: false, fork: false, twin: null as string | null, forks: 0, commentGone: false, statusRefused: false, statusDown: false, statusAsks: 0, onDiff: null as (() => void) | null, listed: 0, listDown: false, updatedAt: "2020-01-02T10:00:00Z", state: "open" as "open" | "merged" | "closed", listedAnyway: false, linesRefused: false, mergedAt: "2020-01-03T10:00:00Z", closedDown: false, closedLags: false, eight: null as "open" | "merged" | null, eightMergedAt: "2020-01-03T10:00:00Z" };
   // Every comment written to pull request 7, as GitHub would see them: made, or rewritten by its ID.
   const comments: Array<{ readonly wrote: string; readonly body: string }> = [];
   // Every review left on pull request 7's lines, as sent.
@@ -66,7 +70,7 @@ async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
   const statuses: Array<{ readonly sha: string; readonly state: string; readonly context: string; readonly description: string; readonly target_url?: string }> = [];
   const server = createServer((request, response) => {
     const path = request.url ?? "";
-    const pull = { number: 7, title: "A job whose runner is gone waits again", state: script.state === "open" ? "open" : "closed", merged_at: script.state === "merged" ? "2020-01-03T10:00:00Z" : null, body: "It stayed assigned.", draft: script.draft, user: { login: script.bot ? "helper[bot]" : "someone" }, head: { ref: "fix/queue-gone-runner", sha: script.head, repo: { full_name: script.fork ? "someone/name" : "owner/name" } }, base: { ref: script.baseRef, sha: script.base }, additions: 7, deletions: 3, changed_files: 1, created_at: script.openedAt, updated_at: script.updatedAt };
+    const pull = { number: 7, title: "A job whose runner is gone waits again", state: script.state === "open" ? "open" : "closed", merged_at: script.state === "merged" ? script.mergedAt : null, body: "It stayed assigned.", draft: script.draft, user: { login: script.bot ? "helper[bot]" : "someone" }, head: { ref: "fix/queue-gone-runner", sha: script.head, repo: { full_name: script.fork ? "someone/name" : "owner/name" } }, base: { ref: script.baseRef, sha: script.base }, additions: 7, deletions: 3, changed_files: 1, created_at: script.openedAt, updated_at: script.updatedAt };
     const json = (status: number, body: unknown) => void response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
     if (request.headers.authorization !== `Bearer ${USER_TOKEN}`) return json(401, {});
     const rewrites = /^\/repos\/owner\/name\/issues\/comments\/(\d+)$/.exec(path);
@@ -107,16 +111,21 @@ async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
     if (path.startsWith("/user/installations?")) return json(200, { installations: [{ id: 11, repository_selection: "selected", account: { login: "owner" } }] });
     if (path.startsWith("/user/installations/11/repositories?")) return json(200, { total_count: 2, repositories: [{ full_name: "owner/name" }, { full_name: "owner/other" }] });
     if (path.startsWith("/repos/owner/other/pulls?")) return json(200, []);
+    const eight = { ...pull, number: 8, title: "Keep a waiting job when its runner goes", head: { ...pull.head, ref: "fix/keep-waiting-job", sha: code.baseSha }, state: script.eight === "open" ? "open" : "closed", merged_at: script.eight === "merged" ? script.eightMergedAt : null };
+    if (path.startsWith("/repos/owner/name/pulls?state=closed&")) {
+      if (script.closedDown) return json(502, {});
+      return json(200, [...(script.state === "open" || script.closedLags ? [] : [pull]), ...(script.eight === "merged" ? [eight] : [])]);
+    }
     if (path.startsWith("/repos/owner/name/pulls?")) {
       script.listed += 1;
       if (script.listDown) return json(502, {});
       const fork = (number: number, sha: string) => ({ ...pull, number, head: { ...pull.head, sha, repo: { full_name: "someone/name" } } });
-      const listed = [...(script.state === "open" || script.listedAnyway ? [pull] : []), ...(script.twin === null ? [] : [{ ...fork(8, pull.head.sha), base: { ...pull.base, ref: script.twin } }]), ...Array.from({ length: script.forks }, (_, index) => fork(100 + index, forkHead(index)))];
+      const listed = [...(script.state === "open" || script.listedAnyway ? [pull] : []), ...(script.eight === "open" ? [eight] : []), ...(script.twin === null ? [] : [{ ...fork(8, pull.head.sha), base: { ...pull.base, ref: script.twin } }]), ...Array.from({ length: script.forks }, (_, index) => fork(100 + index, forkHead(index)))];
       const page = Number(new URLSearchParams(path.split("?")[1]).get("page") ?? "1");
       return json(200, listed.slice((page - 1) * 100, page * 100));
     }
     if (path === "/repos/owner/name/pulls/7") return json(200, pull);
-    if (path === "/repos/owner/name/pulls/8") return json(200, { ...pull, number: 8, head: { ...pull.head, sha: code.baseSha } });
+    if (path === "/repos/owner/name/pulls/8") return json(200, script.eight === null ? { ...pull, number: 8, head: { ...pull.head, sha: code.baseSha } } : eight);
     if (path === `/repos/owner/name/compare/${script.base}...${script.head}` && request.headers.accept === "application/vnd.github.diff") {
       script.onDiff?.();
       return void response.writeHead(200).end(code.diff);
@@ -693,8 +702,9 @@ test("Review on a pull request that merged reads the head and base it merged wit
     github.script.state = "merged";
     // GitHub's documentation doesn't say whether it takes a review on a merged pull request's lines.
     github.script.linesRefused = true;
-    // The pass only reads open pull requests, so it never starts one, even one it listed open just
-    // before it merged, opened after reviews were on and so wanted reviewed.
+    // Opened after reviews were on, so the pass wanted it reviewed. Listed open just before it merged,
+    // it isn't started as an open one, and once it's listed merged it owes nothing: it merged long
+    // before the last week.
     github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
     github.script.listedAnyway = true;
     await server.checkReviews();
@@ -733,6 +743,247 @@ test("Review on a pull request that merged reads the head and base it merged wit
     assert.equal(refusal(await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }))), "pull_closed");
     assert.equal(provider.inputs.length, 1);
   } finally {
+    await close();
+  }
+});
+
+const OWED_WORDS = ["pending", "Merged before its review. It's reviewed within 7 days if there's room after open pull requests"];
+const hoursAgo = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
+
+// What the pass owes pull requests that merged before their review, on a server whose state is in
+// `stateDir`: how many automatic reviews it counted today, and the pull requests it has reviews of,
+// by when each was started.
+const startedToday = async (stateDir: string) => (JSON.parse(await readFile(join(stateDir, ".server", "review-auto.json"), "utf8")) as { readonly started: ReadonlyArray<string> }).started.length;
+const reviewedInOrder = async (stateDir: string) => {
+  const dir = join(stateDir, ".server", "reviews", "owner", "name");
+  // Only the pull requests' own files, not one a write is still putting in place.
+  const files = (existsSync(dir) ? await readdir(dir) : []).filter((file) => /^\d+\.json$/.test(file));
+  const reviews = await Promise.all(files.map(async (file) => (JSON.parse(await readFile(join(dir, file), "utf8")) as { readonly reviews: ReadonlyArray<Review> }).reviews));
+  return reviews.flat().toSorted((a, b) => a.startedAt.localeCompare(b.startedAt)).map((review) => review.number);
+};
+// Waits for no review of pull request `number` to be queued or running.
+const idle = async (server: Awaited<ReturnType<typeof startTestServer>>, number: number) => {
+  for (let tries = 0; tries < 200 && (await server.reviewing("owner/name", number)); tries += 1) await new Promise((resolve) => setTimeout(resolve, 25));
+};
+
+test("a pull request that merged before its review says so, and is reviewed after merging once fewer than half the day's limit have started, counted like any the pass starts, and only once", async () => {
+  const { code, github, provider, server, session, ended, close } = await start(REVIEW_SCRIPT);
+  const headStatuses = () => github.statuses.filter((status) => status.sha === code.headSha).map(({ state, description }) => [state, description]);
+  const limit = (autoPerDay: number) => session(ALL_SCOPES, (client) => client["reviews.setLimits"]({ limits: { ...DEFAULT_REVIEW_LIMITS, autoPerDay } }));
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    await limit(3);
+    await writeFile(join(server.stateDir, ".server", "review-auto.json"), JSON.stringify({ v: 1, started: Array.from({ length: 3 }, () => new Date().toISOString()) }));
+    // Opened after reviews were on, so the pass would have reviewed it, and merged an hour ago.
+    github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
+    github.script.state = "merged";
+    github.script.mergedAt = hoursAgo(1);
+    await server.checkReviews();
+    await server.checkReviews();
+    assert.deepEqual(headStatuses(), [OWED_WORDS]);
+    assert.equal(provider.inputs.length, 0);
+
+    // With 3 of 6 started an open pull request would be reviewed, but an owed one waits for fewer than half.
+    await limit(6);
+    await server.checkReviews();
+    assert.equal(provider.inputs.length, 0);
+    await limit(8);
+    await server.checkReviews();
+    const review = await ended();
+    assert.deepEqual([review.state, review.merged, review.headSha], ["done", true, code.headSha]);
+    assert.equal(await startedToday(server.stateDir), 4);
+    await until(() => headStatuses().length === 3);
+    assert.deepEqual(headStatuses().slice(1), [
+      ["pending", "Reviewing after merging"],
+      ["failure", "Reviewed after merging: fix 1, confidence 3 of 5"],
+    ]);
+    // Reviewed, it owes nothing more, however much room there is, and later passes leave its words.
+    await limit(40);
+    await server.checkReviews();
+    await server.checkReviews();
+    assert.deepEqual([provider.inputs.length, await startedToday(server.stateDir), headStatuses().length], [1, 4, 3]);
+  } finally {
+    await close();
+  }
+});
+
+test("open pull requests always have half the day's automatic reviews: an owed one waits while half have started, or while an open push waits out its minute", async () => {
+  const { code, github, server, session, close } = await start(REVIEW_SCRIPT);
+  const limit = (autoPerDay: number) => session(ALL_SCOPES, (client) => client["reviews.setLimits"]({ limits: { ...DEFAULT_REVIEW_LIMITS, autoPerDay } }));
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
+    github.script.state = "merged";
+    github.script.mergedAt = hoursAgo(1);
+    // A limit of 1 leaves owed reviews none.
+    await limit(1);
+    await server.checkReviews();
+    assert.deepEqual(await reviewedInOrder(server.stateDir), []);
+    assert.deepEqual(latest(github.statuses.filter((status) => status.sha === code.headSha)), { "RunnerBox review / main": OWED_WORDS });
+    // 8 opens and is pushed to seconds ago: nothing owed starts while it waits out its minute.
+    await limit(2);
+    github.script.eight = "open";
+    github.script.updatedAt = new Date(Date.now() - 10_000).toISOString();
+    await server.checkReviews();
+    assert.deepEqual(await reviewedInOrder(server.stateDir), []);
+    // Once quiet, 8 goes first. That's half of 2 started, so 7 still waits.
+    github.script.updatedAt = "2020-01-02T10:00:00Z";
+    await server.checkReviews();
+    await idle(server, 8);
+    await server.checkReviews();
+    assert.deepEqual(await reviewedInOrder(server.stateDir), [8]);
+    await limit(4);
+    await server.checkReviews();
+    assert.deepEqual(await reviewedInOrder(server.stateDir), [8, 7]);
+    assert.equal(await startedToday(server.stateDir), 2);
+  } finally {
+    await close();
+  }
+});
+
+test("of two pull requests that merged before their review, the one that merged first is reviewed first, and the other only once that review has ended", async () => {
+  const { github, provider, server, session, close } = await start([{ hang: true }]);
+  try {
+    github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
+    github.script.state = "merged";
+    github.script.mergedAt = hoursAgo(3);
+    github.script.eight = "merged";
+    github.script.eightMergedAt = hoursAgo(1);
+    await server.checkReviews();
+    await until(() => provider.inputs.length === 1);
+    // 7's review is still running, so the next pass starts nothing.
+    await server.checkReviews();
+    assert.deepEqual(await reviewedInOrder(server.stateDir), [7]);
+    await session(ALL_SCOPES, (client) => client["reviews.stop"]({ repo: "owner/name", number: 7 }));
+    await idle(server, 7);
+    await server.checkReviews();
+    assert.deepEqual(await reviewedInOrder(server.stateDir), [7, 8]);
+    assert.equal(await startedToday(server.stateDir), 2);
+  } finally {
+    await close();
+  }
+});
+
+test("a pull request that merged more than a week before a review freed up isn't reviewed, and its status says it merged without one", async () => {
+  const { code, github, provider, server, session, close } = await start(REVIEW_SCRIPT);
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
+    github.script.state = "merged";
+    github.script.mergedAt = hoursAgo(7.5 * 24);
+    await server.checkReviews();
+    await server.checkReviews();
+    assert.deepEqual(
+      github.statuses.map(({ sha, state, description }) => [sha === code.headSha ? "head" : sha, state, description]),
+      [["head", "error", "Merged without a review in 7 days. Review it in RunnerBox"]],
+    );
+    assert.equal(provider.inputs.length, 0);
+    assert.ok(!existsSync(join(server.stateDir, ".server", "review-auto.json")));
+  } finally {
+    await close();
+  }
+});
+
+test("a list of merged pull requests GitHub doesn't give changes nothing: no review starts and no status is set until it's read", async () => {
+  const { code, github, provider, server, session, ended, close } = await start(REVIEW_SCRIPT);
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
+    github.script.state = "merged";
+    github.script.mergedAt = hoursAgo(1);
+    github.script.closedDown = true;
+    await server.checkReviews();
+    await server.checkReviews();
+    assert.deepEqual([provider.inputs.length, github.statuses.length], [0, 0]);
+    assert.ok(!existsSync(join(server.stateDir, ".server", "review-auto.json")));
+    // A read GitHub didn't give is tried again 20 seconds on.
+    github.script.closedDown = false;
+    await server.checkReviewsLater(21_000);
+    assert.deepEqual([(await ended()).headSha, github.statuses[0]?.sha], [code.headSha, code.headSha]);
+  } finally {
+    await close();
+  }
+});
+
+test("a pending status on a pull request that merged isn't settled as not reviewed while its repository's merged pull requests can't be read, even two passes a minute apart", async () => {
+  const { code, github, server, session, close } = await start(REVIEW_SCRIPT);
+  const headStatuses = () => github.statuses.filter((status) => status.sha === code.headSha).map(({ state, description }) => [state, description]);
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    await session(ALL_SCOPES, (client) => client["reviews.setLimits"]({ limits: { ...DEFAULT_REVIEW_LIMITS, autoPerDay: 3 } }));
+    await writeFile(join(server.stateDir, ".server", "review-auto.json"), JSON.stringify({ v: 1, started: Array.from({ length: 3 }, () => new Date().toISOString()) }));
+    github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
+    await server.checkReviews();
+    const atLimit = ["pending", "Not reviewed yet: the day's 3 automatic reviews have all started"];
+    assert.deepEqual(headStatuses(), [atLimit]);
+    // It merges at the limit while GitHub won't give the merged ones.
+    github.script.state = "merged";
+    github.script.mergedAt = new Date().toISOString();
+    github.script.closedDown = true;
+    await server.checkReviews();
+    await server.checkReviewsLater(61_000);
+    assert.deepEqual(headStatuses(), [atLimit]);
+    github.script.closedDown = false;
+    await server.checkReviewsLater(122_000);
+    assert.deepEqual(headStatuses(), [atLimit, OWED_WORDS]);
+  } finally {
+    await close();
+  }
+});
+
+test("a pull request that merges at the limit is never settled as not reviewed while GitHub's list of merged ones catches up, or when it was last seen on a partly read open list", async () => {
+  for (const partly of [false, true]) {
+    const { code, github, server, session, close } = await start(REVIEW_SCRIPT);
+    const headStatuses = () => github.statuses.filter((status) => status.sha === code.headSha).map(({ state, description }) => [state, description]);
+    try {
+      await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+      await session(ALL_SCOPES, (client) => client["reviews.setLimits"]({ limits: { ...DEFAULT_REVIEW_LIMITS, autoPerDay: 3 } }));
+      await writeFile(join(server.stateDir, ".server", "review-auto.json"), JSON.stringify({ v: 1, started: Array.from({ length: 3 }, () => new Date().toISOString()) }));
+      github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
+      // 300 forks' pull requests after 7 fill every page, so the open list is only partly read.
+      if (partly) github.script.forks = 300;
+      await server.checkReviews();
+      const atLimit = ["pending", "Not reviewed yet: the day's 3 automatic reviews have all started"];
+      assert.deepEqual(headStatuses(), [atLimit]);
+      github.script.forks = 0;
+      github.script.state = "merged";
+      github.script.mergedAt = new Date().toISOString();
+      github.script.closedLags = !partly;
+      await server.checkReviews();
+      github.script.closedLags = false;
+      await server.checkReviewsLater(61_000);
+      assert.deepEqual(headStatuses(), [atLimit, OWED_WORDS]);
+    } finally {
+      await close();
+    }
+  }
+});
+
+test("what a restart cut short is worked out again: a pull request that merged before its review is still reviewed once the server is back", async () => {
+  const { code, github, provider, server, session, close } = await start(REVIEW_SCRIPT);
+  const auto = join(server.stateDir, ".server", "review-auto.json");
+  let back: Awaited<ReturnType<typeof startTestServer>> | null = null;
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    await session(ALL_SCOPES, (client) => client["reviews.setLimits"]({ limits: { ...DEFAULT_REVIEW_LIMITS, autoPerDay: 3 } }));
+    await writeFile(auto, JSON.stringify({ v: 1, started: Array.from({ length: 3 }, () => hoursAgo(23.9)) }));
+    github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
+    github.script.state = "merged";
+    github.script.mergedAt = hoursAgo(1);
+    await server.checkReviews();
+    assert.deepEqual(latest(github.statuses), { "RunnerBox review / main": OWED_WORDS });
+    await server.close(false);
+    // While it was down, the day's reviews freed up.
+    await writeFile(auto, JSON.stringify({ v: 1, started: [] }));
+    back = await startTestServer({ stateDir: server.stateDir, provider, queue: { apiBase: github.apiBase, gitBase: code.gitBase, app: TEST_APP, reportEnvPath: "/nonexistent/report.env", timing: TIMING } });
+    await back.checkReviews();
+    await until(() => provider.inputs.length === 1);
+    await idle(back, 7);
+    await until(() => latest(github.statuses)["RunnerBox review / main"]?.[0] === "failure");
+    assert.deepEqual(latest(github.statuses), { "RunnerBox review / main": ["failure", "Reviewed after merging: fix 1, confidence 3 of 5"] });
+    assert.equal(await startedToday(server.stateDir), 1);
+  } finally {
+    await back?.close(false);
     await close();
   }
 });

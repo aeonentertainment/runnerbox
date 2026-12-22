@@ -20,17 +20,20 @@ import { githubRequest } from "../github/githubRequest.ts";
 import { QueueConfig } from "../runners/QueueConfig.ts";
 import { type ListedPull, ruleSkipOf, skipOf } from "./autoReview.ts";
 import * as PullChecks from "./PullChecks.ts";
+import { type MergedRead, readMerged } from "./mergedPulls.ts";
+import { MERGED_LOOK_BACK_MS, type MergedPull } from "./owedReviews.ts";
 import { pullsOf } from "./pullRequests.ts";
 import { makeRecentPulls } from "./recentPulls.ts";
 import { reviewInsights } from "./reviewInsights.ts";
 import { DEFAULT_REVIEW_MODEL, offersReviewModel, REVIEW_MODELS } from "./reviewModels.ts";
+import { MISSING_FOR_MS } from "./ReviewStatus.ts";
 import * as ReviewStore from "./ReviewStore.ts";
 
 // Which repositories the owner turned reviews on for, the model that reviews, and the owner's rules
-// and limits, in `.server/reviews.json`, and the open pull requests on them, each with its newest review. GitHub
-// is asked when a client asks or the inbox lists, at most every 20 seconds, with the last ETag for each repository, so
-// a list that hasn't changed costs nothing against the owner's budget. Each pull request carries its
-// head commit's checks (PullChecks.ts).
+// and limits, in `.server/reviews.json`, and the open pull requests on them, each with its newest
+// review. GitHub is asked when a client asks or the inbox lists, at most every 20 seconds, with the
+// last ETag for each repository, so a list that hasn't changed costs nothing against the owner's
+// budget. Each pull request carries its head commit's checks (PullChecks.ts).
 
 // `since` is when each repository's reviews were turned on, which decides the pull requests reviewed unasked.
 // `post` is the repositories whose reviews are posted on their pull requests. Turning reviews on
@@ -51,6 +54,9 @@ export const PULLS_FRESH_MS = 20_000;
 // `partial` names the repositories whose open pull requests weren't all read: a page GitHub didn't
 // give, or every page full.
 type Looked = { readonly at: number; readonly repos: string; readonly pulls: ReadonlyArray<ListedPull>; readonly problem: string | null; readonly partial: ReadonlyArray<string> };
+// Nobody waits on the merged pull requests, so a repository's are read again only 5 minutes on,
+// 20 seconds after a read GitHub didn't give, or once an open one has left the open list since.
+const MERGED_FRESH_MS = 5 * 60_000;
 
 export type May = { readonly configure: boolean; readonly review: boolean };
 type Caller = Pick<Session, "proofKeyThumbprint" | "keyFrom">;
@@ -84,8 +90,13 @@ export class Reviews extends Context.Service<
     readonly settings: Effect.Effect<{ readonly repos: ReadonlyArray<string>; readonly post: ReadonlyArray<string>; readonly model: string; readonly rules: ReviewRules; readonly limits: ReviewLimits }, ReviewError>;
     // The open pull requests on the repositories with reviews on, asked of GitHub now, and when each
     // repository was turned on. Empty when the server isn't signed in. For the pass that reviews unasked.
-    // `whole` names the repositories whose open pull requests were all read.
-    readonly open: Effect.Effect<{ readonly pulls: ReadonlyArray<ListedPull>; readonly whole: ReadonlyArray<string>; readonly since: Readonly<Record<string, string>>; readonly rules: ReviewRules }, ReviewError>;
+    // `whole` names the repositories whose open pull requests were all read. `merged` is the pull
+    // requests that merged there in the last MERGED_LOOK_BACK_MS, and `mergedWhole` names the
+    // repositories each of whose merges was read.
+    readonly open: Effect.Effect<
+      { readonly pulls: ReadonlyArray<ListedPull>; readonly whole: ReadonlyArray<string>; readonly merged: ReadonlyArray<MergedPull>; readonly mergedWhole: ReadonlyArray<string>; readonly since: Readonly<Record<string, string>>; readonly rules: ReviewRules },
+      ReviewError
+    >;
     // The head commit of each open pull request, by repository with reviews on, from the same look
     // the view uses, without reviews or checks. Null without the sign-in or when the look missed a
     // repository, and a repository whose list may be cut short is left out. For the inbox, which
@@ -188,6 +199,39 @@ const make = Effect.gen(function* () {
     return looked;
   });
 
+  // Each repository's last read of its merges, its open pull requests in the last whole look, and
+  // when one last left them.
+  const mergedReads = new Map<string, { readonly at: number; readonly read: MergedRead }>();
+  const openBefore = new Map<string, ReadonlySet<number>>();
+  const leftAt = new Map<string, number>();
+
+  // A pull request that left the open list is read merged in that pass, and again every 20 seconds
+  // until a read a minute later, so ReviewStatus.ts never takes it for gone while GitHub catches up.
+  // A partly read list can't show one leaving, but what it saw is added, for the next whole one.
+  const lookMerged = Effect.fn("Reviews.lookMerged")(function* (reviewed: ReadonlyArray<string>, open: ReadonlyArray<ListedPull>, partial: ReadonlyArray<string>, token: string) {
+    const now = yield* Clock.currentTimeMillis;
+    for (const repo of [...mergedReads.keys(), ...openBefore.keys()]) if (!reviewed.includes(repo)) [mergedReads, openBefore, leftAt].forEach((each) => each.delete(repo));
+    for (const repo of reviewed) {
+      const numbers = new Set(open.filter((pull) => pull.repo === repo).map((pull) => pull.number));
+      const before = openBefore.get(repo) ?? new Set<number>();
+      if (partial.includes(repo)) openBefore.set(repo, before.union(numbers));
+      else {
+        if ([...before].some((number) => !numbers.has(number))) leftAt.set(repo, now);
+        openBefore.set(repo, numbers);
+      }
+    }
+    const reads: Array<MergedRead & { readonly repo: string }> = [];
+    for (const repo of reviewed) {
+      const last = mergedReads.get(repo);
+      const left = leftAt.get(repo) ?? Number.NEGATIVE_INFINITY;
+      const due = last === undefined || left > last.at || now - last.at >= MERGED_FRESH_MS || (now - last.at >= PULLS_FRESH_MS && (last.read.failed || last.at < left + MISSING_FOR_MS));
+      const read = due ? yield* readMerged((path) => githubRequest(apiBase, "GET", path, token), repo, now - MERGED_LOOK_BACK_MS) : last.read;
+      if (due) mergedReads.set(repo, { at: now, read });
+      reads.push({ repo, ...read });
+    }
+    return { merged: reads.flatMap((read) => read.pulls), whole: reads.filter((read) => read.whole).map((read) => read.repo) };
+  });
+
   const status = Effect.fn("Reviews.status")(function* (may: May) {
     const reached = yield* reach;
     const file = yield* read;
@@ -284,7 +328,7 @@ const make = Effect.gen(function* () {
 
   const open = Effect.gen(function* () {
     const reached = yield* reach;
-    if (reached === null) return { pulls: [], whole: [], since: {}, rules: DEFAULT_REVIEW_RULES };
+    if (reached === null) return { pulls: [], whole: [], merged: [], mergedWhole: [], since: {}, rules: DEFAULT_REVIEW_RULES };
     // A repository turned on before this was kept counts as turned on now, so nothing already open is reviewed unasked.
     const file = yield* lock.withPermits(1)(
       Effect.gen(function* () {
@@ -298,12 +342,13 @@ const make = Effect.gen(function* () {
       }),
     );
     // With no repository on, GitHub isn't asked anything.
-    if (file.repos.length === 0) return { pulls: [], whole: [], since: {}, rules: rulesOf(file) };
+    if (file.repos.length === 0) return { pulls: [], whole: [], merged: [], mergedWhole: [], since: {}, rules: rulesOf(file) };
     const reviewed = reached.repos.filter((repo) => file.repos.includes(repo));
     const { pulls, partial } = yield* look(reviewed, reached.token, true);
     // The repositories every open pull request of was read.
     const whole = reviewed.filter((repo) => !partial.includes(repo));
-    return { pulls, whole, since: file.since ?? {}, rules: rulesOf(file) };
+    const merged = yield* lookMerged(reviewed, pulls, partial, reached.token);
+    return { pulls, whole, merged: merged.merged, mergedWhole: merged.whole, since: file.since ?? {}, rules: rulesOf(file) };
   });
 
   const heads = Effect.gen(function* () {

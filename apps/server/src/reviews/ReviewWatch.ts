@@ -15,7 +15,8 @@ import * as ServerPaths from "../config/ServerPaths.ts";
 import * as GitHub from "../github/GitHub.ts";
 import * as GitHubEvents from "../github/GitHubEvents.ts";
 import { autoBudget, type ListedPull, QUIET_MS, reviewOf, whyNotReviewed } from "./autoReview.ts";
-import { type CommitStatus, dayLimit, refusedStatus, settledStatus, skippedStatus } from "./pullStatus.ts";
+import { type MergedPull, owedOf, owedRoom } from "./owedReviews.ts";
+import { type CommitStatus, dayLimit, OWED, OWED_ENDED, refusedStatus, settledStatus, skippedStatus } from "./pullStatus.ts";
 import { runEventPasses } from "../github/eventPasses.ts";
 import * as ReviewRuns from "./ReviewRuns.ts";
 import * as Reviews from "./Reviews.ts";
@@ -25,14 +26,19 @@ import * as ReviewStore from "./ReviewStore.ts";
 // Reviews a pull request when it opens and on every push, without anyone pressing Review. Once a
 // minute it reads the open pull requests on the repositories with reviews on and starts a review
 // of each commit that autoReview.ts says wants one. When it started each is kept in
-// `.server/review-auto.json`, so the day's limit holds across restarts. On a repository that posts
-// with its status on, every head it doesn't start a review of gets the status pullStatus.ts says,
-// so a branch rule requiring it is never left waiting. A pull request event from the linked relay
-// runs the pass early, and once more when the push it announced has been quiet long enough to review
-// (github/eventPasses.ts). A review whose comment waits for a bot pass is posted here once one can be
-// had, a merged pull request's included.
+// `.server/review-auto.json`, so the day's limit holds across restarts. Pull requests that merged
+// before their review (owedReviews.ts) get at most half that limit, rounded down. On a repository
+// that posts with its status on, every head it doesn't start a review of gets the status
+// pullStatus.ts says, so a branch rule requiring it is never left waiting. A pull request event from
+// the linked relay runs the pass early, and once more when the push it announced has been quiet long
+// enough to review (github/eventPasses.ts). A review whose comment waits for a bot pass is posted
+// here once one can be had, a merged pull request's included.
 
 const CHECK_EVERY = "1 minute";
+// An owed review refused for its own pull request is set aside this long, so the next goes ahead;
+// one refused for a reason they all share, such as Claude Code not ready, isn't.
+const SET_ASIDE_MS = 3_600_000;
+const SET_ASIDE_FOR: ReadonlyArray<ReviewError["reason"]> = ["pull_not_found", "pull_closed", "review_running", "github_unreachable"];
 const StartsFile = Schema.Struct({ v: Schema.Literal(1), started: Schema.Array(Schema.String) });
 const decodeFile = Schema.decodeUnknownOption(Schema.fromJsonString(StartsFile));
 
@@ -71,12 +77,17 @@ const make = Effect.gen(function* () {
     const { limits } = yield* reviews.settings;
     return { ...autoBudget(yield* started, yield* Clock.currentTimeMillis, limits.autoPerDay), perDay: limits.autoPerDay };
   });
+  // Every review the pass starts, open or merged, is counted alike.
+  const count = (recent: ReadonlyArray<string>, now: number) =>
+    fs.makeDirectory(serverDir, { recursive: true, mode: 0o700 }).pipe(Effect.andThen(writeFileAtomic(fs, path, `${JSON.stringify({ v: 1, started: [...recent, new Date(now).toISOString()] })}\n`)));
+  // Owed reviews set aside, by pull request, until when. In memory, so a restart tries each again.
+  const setAside = new Map<string, number>();
 
   // One pass. Returns the soonest moment a head still being pushed to will have been quiet long
   // enough to review, or null when none is.
   const pass = Effect.gen(function* () {
     let soonest: number | null = null;
-    const { pulls, whole, since, rules } = yield* reviews.open;
+    const { pulls, whole, merged, mergedWhole, since, rules } = yield* reviews.open;
     const settings = yield* reviews.settings;
     const token = (yield* github.reach.pipe(Effect.orElseSucceed(() => null)))?.token ?? null;
     const on = (repo: string) => settings.repos.includes(repo) && settings.post.includes(repo) && settings.rules.status;
@@ -90,6 +101,8 @@ const make = Effect.gen(function* () {
       loaded.flatMap(([, kept]) => Option.getOrElse(kept, () => [])),
       (review) => JSON.stringify([review.repo, review.headSha, review.base]),
     );
+    // The heads and bases this pass started a review of.
+    const startedNow = new Set<string>();
     const consider = (pull: ListedPull, kept: ReadonlyArray<Review>) =>
       Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
@@ -110,25 +123,75 @@ const make = Effect.gen(function* () {
         const { recent, room, perDay } = yield* budget;
         if (!room) return yield* mark(pull, dayLimit(perDay));
         // Counted only once it has started. One that couldn't, such as while an earlier commit's review
-        // still runs, with Claude signed out, or once it merged after it was listed, is tried again
-        // next pass, or never once it's gone, and doesn't hold up the rest.
-        const refused = yield* runs.start(pull.repo, pull.number).pipe(
+        // still runs, or with Claude signed out, is tried again next pass, and doesn't hold up the
+        // rest. One that merged after it was listed isn't started as open: it's owed, and waits its
+        // turn behind those that merged before it.
+        const refused = yield* runs.start(pull.repo, pull.number, { merged: false }).pipe(
           Effect.as(null),
           Effect.catch((error) => Effect.succeed({ status: refusedStatus(error.reason) })),
         );
         if (refused !== null) return yield* mark(pull, refused.status);
-        yield* fs.makeDirectory(serverDir, { recursive: true, mode: 0o700 }).pipe(Effect.andThen(writeFileAtomic(fs, path, `${JSON.stringify({ v: 1, started: [...recent, new Date(now).toISOString()] })}\n`)));
+        startedNow.add(JSON.stringify([pull.repo, pull.headSha, pull.base]));
+        yield* count(recent, now);
       });
+    // Merged ones are weighed before open ones start, so this never sits between a start and the
+    // settle. One whose reviews can't be read is held as it is, neither started nor settled as gone.
+    const everyReview = yield* store.all.pipe(Effect.option);
+    const byHead = Map.groupBy(Option.getOrElse(everyReview, (): ReadonlyArray<Review> => []), (review) => JSON.stringify([review.repo, review.headSha, review.base]));
+    const owed: MergedPull[] = [];
+    const held: MergedPull[] = [];
+    const now = yield* Clock.currentTimeMillis;
+    for (const pull of Option.isSome(everyReview) ? merged.toSorted((a, b) => Date.parse(a.mergedAt) - Date.parse(b.mergedAt)) : []) {
+      if (pull.headSha === "") continue;
+      const elsewhere = (byHead.get(JSON.stringify([pull.repo, pull.headSha, pull.base])) ?? []).toSorted((a, b) => b.startedAt.localeCompare(a.startedAt));
+      const review = reviewOf(pull, elsewhere);
+      if (review !== undefined) {
+        // A review after the merge is settled by the pass once it ends, as an open one's is; one from
+        // while it was open set its own, and the head is settled as any open one's that went.
+        const running = yield* runs.running(review.repo, review.number);
+        if (running || review.merged === true) held.push(pull);
+        if (!running && review.merged === true) yield* mark(pull, settledStatus(review), true);
+        continue;
+      }
+      const own = yield* store.list(pull.repo, pull.number).pipe(Effect.option);
+      if (Option.isNone(own)) {
+        held.push(pull);
+        continue;
+      }
+      const owes = owedOf(pull, { since: since[pull.repo], reviews: own.value, elsewhere, now, rules });
+      if (owes === null) continue;
+      held.push(pull);
+      yield* mark(pull, owes === "owed" ? OWED : OWED_ENDED);
+      if (owes === "owed") owed.push(pull);
+    }
     // One pull request whose reviews can't be read is left for the next pass, not the rest with it.
     yield* Effect.forEach(loaded, ([pull, kept]) => (Option.isSome(kept) ? consider(pull, kept.value).pipe(Effect.ignore) : Effect.void), { discard: true });
-    if (token !== null) yield* statuses.settle(token, pulls.filter((pull) => pull.headSha !== "").map(headOf), on, whole);
-    // A review pressed on a merged pull request, whose comment waits for a bot pass, is posted here
-    // too, since no open list has it. It's found in the kept reviews, so no closed pull request is
-    // listed or looked for; one whose comment waits is read from GitHub to post it, and nothing here
-    // ever starts a review. After the statuses are settled, so the time this takes never sits
-    // between a review the pass just started and that settle.
+
+    // The oldest owed starts only into an empty queue, with no open push waiting out its minute, so
+    // an open pull request that comes up waits behind at most that one. `startedNow` covers a review
+    // of the same head and base that ended before `busy` was asked.
+    for (const [key, until] of setAside) if (until <= now) setAside.delete(key);
+    const next = owed.find((pull) => !setAside.has(`${pull.repo}#${pull.number}`) && !startedNow.has(JSON.stringify([pull.repo, pull.headSha, pull.base])));
+    if (next !== undefined && soonest === null && !(yield* runs.busy)) {
+      yield* Effect.gen(function* () {
+        const { recent, perDay } = yield* budget;
+        if (!owedRoom(recent.length, perDay)) return;
+        const refused = yield* runs.start(next.repo, next.number, { merged: true }).pipe(
+          Effect.as(null),
+          Effect.catch((error) => Effect.succeed(error.reason)),
+        );
+        if (refused === null) return yield* count(recent, now);
+        if (SET_ASIDE_FOR.includes(refused)) setAside.set(`${next.repo}#${next.number}`, now + SET_ASIDE_MS);
+        yield* mark(next, refusedStatus(refused));
+      }).pipe(Effect.ignore);
+    }
+    // A repository counts as read whole only when its merges and the kept reviews were too.
+    const heads = (list: ReadonlyArray<ListedPull>) => list.filter((pull) => pull.headSha !== "").map(headOf);
+    if (token !== null) yield* statuses.settle(token, heads(pulls), heads(held), on, Option.isSome(everyReview) ? whole.filter((repo) => mergedWhole.includes(repo)) : []);
+    // A review after merging whose comment waits for a bot pass is posted here, found among the kept
+    // reviews; after the settle, so this never sits between a start and it.
     const listed = new Set(pulls.map((pull) => `${pull.repo}#${pull.number}`));
-    const afterMerge = (yield* store.all.pipe(Effect.orElseSucceed((): ReadonlyArray<Review> => []))).filter((review) => review.merged === true && review.commentWaits === true && !listed.has(`${review.repo}#${review.number}`));
+    const afterMerge = Option.getOrElse(everyReview, (): ReadonlyArray<Review> => []).filter((review) => review.merged === true && review.commentWaits === true && !listed.has(`${review.repo}#${review.number}`));
     yield* Effect.forEach(new Map(afterMerge.map((review) => [`${review.repo}#${review.number}`, review])).values(), (review) => runs.repost(review.repo, review.number), { discard: true });
     return soonest;
   });

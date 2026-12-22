@@ -28,9 +28,11 @@ import { statusContext } from "./statusContext.ts";
 // Commits whose last status is remembered. Past this the oldest are forgotten, which costs at most a repeat.
 const REMEMBERED = 5000;
 // Passes ask GitHub for at most this many statuses a minute, so a first pass over many open pull
-// requests, or one after a restart, spreads over the next minutes. Counted by time, not by pass,
-// since pull request events run passes as often as every few seconds.
+// requests or a week of merged ones, or one after a restart, spreads over the next minutes. Counted
+// by time, not by pass, since pull request events run passes as often as every few seconds.
 const POSTS_PER_MINUTE = 30;
+// Of those, merged pull requests' heads get at most this many, leaving open ones at least 10 a minute.
+const MERGED_PER_MINUTE = 20;
 const MINUTE_MS = 60_000;
 // A status GitHub didn't take waits 1, 2, 4, then at most 16 minutes before a pass asks again.
 const LONGEST_WAIT_MS = 16 * MINUTE_MS;
@@ -41,7 +43,7 @@ const FORBIDDEN_TIMES = 2;
 // A pending status a pass set is settled as without a pull request only once fully read lists of
 // open pull requests have missed it this far apart, a poll's interval, so a pull request that moved
 // between two pages of one listing, or two passes events ran seconds apart, doesn't settle it.
-const MISSING_FOR_MS = MINUTE_MS;
+export const MISSING_FOR_MS = MINUTE_MS;
 
 // A pull request's head, and the base it's into.
 export type Head = { readonly repo: string; readonly number: number; readonly sha: string; readonly base: string };
@@ -56,13 +58,14 @@ export class ReviewStatus extends Context.Service<
     readonly set: (head: Head, token: string, status: CommitStatus) => Effect.Effect<boolean>;
     // The pass's word on a head, sent at the pass's end. `reviewed` when it's what a review said.
     readonly claim: (head: Head, status: CommitStatus, reviewed: boolean) => Effect.Effect<void>;
-    // Ends a pass. `open` is every head it saw on a repository with reviews on; a word on any other
-    // is dropped. Each context whose word changed is set once. A pending status this server set since
-    // it started is settled as turned off on a repository where `on` is now false. One a pass set is
-    // settled as without a pull request once no open pull request has had that head and base in two
-    // passes MISSING_FOR_MS apart, each on a repository in `whole`, whose open pull requests were all
-    // read: as not reviewed, unless a review had a word on it. A review settles its own as it ends.
-    readonly settle: (token: string, open: ReadonlyArray<Head>, on: (repo: string) => boolean, whole: ReadonlyArray<string>) => Effect.Effect<void>;
+    // Ends a pass. `open` and `merged` are every head of an open or merged pull request it saw on a
+    // repository with reviews on; a word on any other is dropped. Each context whose word changed is
+    // set once. A pending status this server set since it started is settled as turned off on a
+    // repository where `on` is now false. One a pass set is settled as without a pull request once no
+    // open pull request has had that head and base in two passes MISSING_FOR_MS apart, each on a
+    // repository in `whole`, whose open pull requests were all read: as not reviewed, unless a review
+    // had a word on it. A review settles its own as it ends.
+    readonly settle: (token: string, open: ReadonlyArray<Head>, merged: ReadonlyArray<Head>, on: (repo: string) => boolean, whole: ReadonlyArray<string>) => Effect.Effect<void>;
     // The repositories where GitHub refuses every status, which aren't asked any more.
     readonly forbidden: Effect.Effect<ReadonlyArray<string>>;
   }
@@ -92,6 +95,7 @@ const make = Effect.gen(function* () {
   const dropped = new Map<string, string>();
   // When passes last asked GitHub for a status, within the last minute.
   let sent: ReadonlyArray<number> = [];
+  let sentMerged: ReadonlyArray<number> = [];
   // Contexts GitHub answered 403 for, and how often in a row.
   const refusals = new Map<string, number>();
   const stopped = new Set<string>();
@@ -152,9 +156,10 @@ const make = Effect.gen(function* () {
       if (reviewed) withReviewWord.add(targetOf(head));
     });
 
-  const settle = (token: string, open: ReadonlyArray<Head>, on: (repo: string) => boolean, whole: ReadonlyArray<string>) =>
+  const settle = (token: string, opened: ReadonlyArray<Head>, merged: ReadonlyArray<Head>, on: (repo: string) => boolean, whole: ReadonlyArray<string>) =>
     Effect.gen(function* () {
       const at = yield* Clock.currentTimeMillis;
+      const open = [...opened, ...merged];
       const now = [token, ...new Set(open.map((head) => head.repo).filter(on))].join("\n");
       if (now !== asked) stopped.clear();
       asked = now;
@@ -181,10 +186,19 @@ const make = Effect.gen(function* () {
       for (const key of dropped.keys()) if (!due.has(key)) dropped.delete(key);
       for (const key of waiting.keys()) if (!due.has(key)) waiting.delete(key);
       for (const key of refusals.keys()) if (!due.has(key)) refusals.delete(key);
-      const sends = [...due].filter(([key, { target, status }]) => !stopped.has(target.repo) && given.get(key)?.said !== JSON.stringify(status) && dropped.get(key) !== JSON.stringify(status) && (waiting.get(key)?.until ?? 0) <= at);
+      // Merged pull requests' heads go last, and only up to their share of the minute.
+      const openTargets = new Set(opened.map(targetOf));
+      const later = new Set(merged.map(targetOf).filter((key) => !openTargets.has(key)));
       sent = sent.filter((time) => at - time < MINUTE_MS);
-      const room = sends.slice(0, Math.max(0, POSTS_PER_MINUTE - sent.length));
+      sentMerged = sentMerged.filter((time) => at - time < MINUTE_MS);
+      let mergedRoom = MERGED_PER_MINUTE - sentMerged.length;
+      const room = [...due]
+        .filter(([key, { target, status }]) => !stopped.has(target.repo) && given.get(key)?.said !== JSON.stringify(status) && dropped.get(key) !== JSON.stringify(status) && (waiting.get(key)?.until ?? 0) <= at)
+        .toSorted(([a], [b]) => Number(later.has(a)) - Number(later.has(b)))
+        .filter(([key]) => !later.has(key) || mergedRoom-- > 0)
+        .slice(0, Math.max(0, POSTS_PER_MINUTE - sent.length));
       sent = [...sent, ...room.map(() => at)];
+      sentMerged = [...sentMerged, ...room.filter(([key]) => later.has(key)).map(() => at)];
       yield* Effect.forEach(room, ([, { target, status }]) => post(target, token, status, false), { discard: true });
       const byRepo = Map.groupBy(due, ([, { target }]) => target.repo);
       for (const [repo, entries] of byRepo) if (entries.every(([key]) => (refusals.get(key) ?? 0) >= FORBIDDEN_TIMES)) stopped.add(repo);
