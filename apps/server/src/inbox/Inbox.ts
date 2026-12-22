@@ -21,9 +21,7 @@ import type { InboxInput } from "./rules.ts";
 // home screen, each item's snooze or settle, and the fix a rule proposed for it. See rules.ts for
 // the judgement, derive.ts for how it's put together, InboxState.ts for the owner's choices and
 // RuleFixes.ts for the fixes. Open pull requests come from the reviews' list, so a failing check
-// can say how many it blocks. With `reviews`, it also lists what reviews ask of the owner
-// (reviewItems.ts), for a client that can read those kinds and for agents; the monitors and the
-// rules' fixes, which are about CI, never see them.
+// can say how many it blocks. With `reviews` it adds reviewItems.ts's, which monitors and rule fixes never see.
 export class Inbox extends Context.Service<
   Inbox,
   {
