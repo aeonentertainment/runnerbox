@@ -16,8 +16,8 @@ type Props = {
 
 const toggle = "px-2.5 py-1 disabled:cursor-not-allowed disabled:opacity-50";
 
-// Which pull requests the table shows: one repository or all, everyone's or the signed-in
-// account's, and all open ones or those in one standing.
+// Which pull requests the list shows, open and merged alike: one repository or all, everyone's or
+// the signed-in account's, and any standing or one.
 export function PullFilters({ filter, onChange, repos, canTellYours }: Props) {
   return (
     <div className="flex flex-wrap items-center gap-1.5 text-sm">
@@ -53,10 +53,10 @@ export function PullFilters({ filter, onChange, repos, canTellYours }: Props) {
       </span>
       <Select value={filter.standing ?? ALL} onValueChange={(value) => onChange({ ...filter, standing: STANDINGS.find((standing) => standing === value) ?? null })}>
         <SelectTrigger size="xs" variant="ghost" className="h-6 bg-accent text-xs sm:text-xs" aria-label="Standing">
-          <SelectValue>{() => (filter.standing === null ? "Open" : standingWords[filter.standing])}</SelectValue>
+          <SelectValue>{() => (filter.standing === null ? "Any standing" : standingWords[filter.standing])}</SelectValue>
         </SelectTrigger>
         <SelectPopup>
-          <SelectItem value={ALL}>Open</SelectItem>
+          <SelectItem value={ALL}>Any standing</SelectItem>
           {STANDINGS.map((standing) => (
             <SelectItem key={standing} value={standing}>
               {standingWords[standing]}

@@ -5,8 +5,23 @@ import type { Review, ReviewFinding } from "@runnerbox/contracts";
 const DAY_MS = 24 * 60 * 60_000;
 const finding = (priority: "P1" | "P2", title: string, path: string, startLine: number): ReviewFinding => ({ priority, title, path, startLine, endLine: startLine + 2, body: "What goes wrong, the case that shows it, and which way to fix it.", rule: null, code: [] });
 
+// Pull requests that merged lately, which fakeGitHub.ts lists closed, with the head each merged with
+// and how many hours ago it opened and merged. 42 opened after serve-fake.ts turned reviews on and
+// merged before any review, so it's owed one. The rest were reviewed only at an earlier head while
+// open: 36 merged before its newest push was reviewed and is owed a review, 35 and 33 were reviewed
+// after merging, and 28 went a week without one.
+const mergedHead = (number: number) => String(number).padStart(40, "c");
+export const MERGED_FIXTURE = [
+  { number: 42, title: "Keep the runner list sorted", author: "someone", head: mergedHead(42), opened: 1.5, hours: 1 },
+  { number: 36, title: "Show the wait per label", author: "someone", head: mergedHead(36), opened: 24 * 4, hours: 2 },
+  { number: 35, title: "Count retries per job", author: "octocat", head: mergedHead(35), opened: 24 * 3, hours: 20 },
+  { number: 33, title: "Name runners after their slot", author: "someone", head: mergedHead(33), opened: 24 * 4, hours: 30 },
+  { number: 28, title: "Drop the old queue file", author: "someone", head: mergedHead(28), opened: 24 * 9, hours: 24 * 7.3 },
+] as const;
+
 // Finished reviews of the fixture's older pull requests over the last two weeks, so Analytics has
-// days to draw and findings to list: some fixed by a later push, some still reported, some not yet reviewed again.
+// days to draw and findings to list: some fixed by a later push, some still reported, some not yet
+// reviewed again, and two reviewed after they merged.
 export async function writeReviewHistory(stateDir: string, now: number) {
   const at = (daysAgo: number) => new Date(now - daysAgo * DAY_MS).toISOString();
   const review = (number: number, title: string, daysAgo: number, findings: ReadonlyArray<ReviewFinding>, index: number): Review => ({
@@ -20,11 +35,27 @@ export async function writeReviewHistory(stateDir: string, now: number) {
     [34, "Rename the queue states", [[5, []]]],
     [36, "Show the wait per label", [[3, [finding("P2", "A label with no jobs divides by zero", "src/wait.ts", 21)]], [1, []]]],
     [37, "Stream job logs", [[1, [finding("P1", "A closed tab keeps the stream open", "src/logs.ts", 55), finding("P2", "Long lines are cut mid-character", "src/logs.ts", 90)]]]],
+    [35, "Count retries per job", [[2, [finding("P2", "A retry of a retry counts twice", "src/retries.ts", 31)]]]],
+    [33, "Name runners after their slot", [[3, []]]],
+    [28, "Drop the old queue file", [[7.8, []]]],
   ];
+  // Reviews after merging, of the head each merged with: 35's found something, 33's didn't.
+  const [, , retries, slots] = MERGED_FIXTURE;
+  const afterMerge = (merged: (typeof MERGED_FIXTURE)[number], hoursAgo: number, findings: ReadonlyArray<ReviewFinding>): Review => ({
+    ...review(merged.number, merged.title, hoursAgo / 24, findings, 9),
+    author: merged.author,
+    headSha: merged.head,
+    merged: true,
+    verdict: findings.length > 0 ? "Fix the finding on main." : "Nothing to fix.",
+  });
+  const late: ReadonlyMap<number, Review> = new Map([
+    [retries.number, afterMerge(retries, 18, [finding("P1", "A job retried by hand is never counted", "src/retries.ts", 52)])],
+    [slots.number, afterMerge(slots, 28, [])],
+  ]);
   const dir = join(stateDir, ".server", "reviews", "owner", "name");
   await mkdir(dir, { recursive: true, mode: 0o700 });
   for (const [number, title, runs] of pulls) {
-    const reviews = runs.map(([daysAgo, findings], index) => review(number, title, daysAgo, findings, index)).toReversed();
+    const reviews = [...[late.get(number)].filter((each) => each !== undefined), ...runs.map(([daysAgo, findings], index) => review(number, title, daysAgo, findings, index)).toReversed()];
     await writeFile(join(dir, `${number}.json`), `${JSON.stringify({ v: 1, reviews })}\n`, { mode: 0o600 });
   }
 }

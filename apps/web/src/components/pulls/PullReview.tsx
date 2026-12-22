@@ -32,6 +32,9 @@ type Props = {
   readonly stop: () => Promise<unknown>;
   // Merged or closed, so it has no checks to show and nobody still wants to merge it.
   readonly notOpen?: boolean;
+  // Known to have merged, before any review after merging says so, and what to say before a review.
+  readonly merged?: boolean;
+  readonly said?: { readonly tone: string; readonly words: string };
 };
 
 const ago = (iso: string) => (Date.now() - Date.parse(iso) < 60_000 ? "just now" : `${formatAge(iso)} ago`);
@@ -86,7 +89,7 @@ function ReviewFacts({ review, view }: { review: Review; view: ReviewsView }) {
 // An opened pull request: where it stands and what to do first, what the change does, its checks,
 // then what the review found in the diff itself, with the buttons held at the bottom. Older reviews
 // of it can be picked. A server that only lists pull requests has no review to show.
-export function PullReview({ pull, environmentId, view, start, stop, notOpen = false }: Props) {
+export function PullReview({ pull, environmentId, view, start, stop, notOpen = false, merged: knownMerged = false, said: shownSaid }: Props) {
   const kept = usePullReviews(environmentId, pull.repo, pull.number);
   const [pickedId, setPickedId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -105,8 +108,8 @@ export function PullReview({ pull, environmentId, view, start, stop, notOpen = f
   const copy = () => copyable && copyToClipboard(fixPrompt(review));
   const again = () => act(start());
   useKeys({ f: copyable ? copy : null, r: canReview && !going(newest) ? again : null });
-  const said = pullSaid(pull);
-  const merged = reviews.some((each) => each.merged === true);
+  const said = shownSaid ?? pullSaid(pull);
+  const merged = knownMerged || reviews.some((each) => each.merged === true);
   return (
     <div className="flex min-h-full flex-col">
       <Reading.Root className="enter @container/reading mx-0 max-w-6xl flex-1 gap-5 pt-5 lg:px-10">
@@ -121,6 +124,12 @@ export function PullReview({ pull, environmentId, view, start, stop, notOpen = f
           </Reading.Meta>
         </Reading.Header>
         {kept.error !== null && view.canReview !== undefined ? <p className="text-destructive">{kept.error instanceof Error ? kept.error.message : "Couldn't read the reviews."}</p> : null}
+        {/* A merged one whose newest review read an earlier head says first that the head it merged with wasn't reviewed. */}
+        {review !== undefined && behind && shownSaid ? (
+          <p className="text-[15px]">
+            <span className={`font-semibold ${said.tone}`}>{said.words}.</span>
+          </p>
+        ) : null}
         {review === undefined ? (
           <p className="text-[15px]">
             <span className={`font-semibold ${said.tone}`}>{said.words}.</span>
