@@ -44,6 +44,7 @@ const bridge: ClientPlatform = {
     openTunnel: (route) => invoke(CHANNELS.sshOpenTunnel, route),
     closeTunnel: (route) => invoke(CHANNELS.sshCloseTunnel, route),
     fetchPairingCode: (route) => invoke(CHANNELS.sshFetchPairingCode, route),
+    configHosts: () => invoke(CHANNELS.sshConfigHosts),
   },
   updates: {
     state: () => invoke(CHANNELS.updatesGetState),

@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import { opensInBrowser, SavedEnvironment, SshRoute, UpdateChannel } from "@runnerbox/client-runtime";
 import { OrgOwner } from "@runnerbox/contracts";
@@ -12,6 +13,7 @@ import { createCatalog, type TokenCipher } from "./catalog.ts";
 import { createConnect } from "./connect.ts";
 import { isHttpsPage } from "./httpsPage.ts";
 import { CHANNELS } from "./ipc/channels.ts";
+import { configHosts } from "./ssh/configHosts.ts";
 import { createTunnels } from "./ssh/tunnels.ts";
 import { DesktopUpdates, layer as desktopUpdatesLayer } from "./updates/DesktopUpdates.ts";
 import { layer as electronUpdaterLayer } from "./updates/electronUpdaterLive.ts";
@@ -197,6 +199,13 @@ function registerIpc() {
   ipcMain.handle(CHANNELS.sshFetchPairingCode, (event, route: unknown) => {
     fromApp(event);
     return tunnels.fetchPairingCode(decodeRoute(route));
+  });
+  // The names on the user's ssh config's Host lines and nothing else from it, read only when the
+  // first-run page asks. No config is no names.
+  ipcMain.handle(CHANNELS.sshConfigHosts, async (event) => {
+    fromApp(event);
+    const config = await readFile(join(homedir(), ".ssh", "config"), "utf8").catch(() => "");
+    return configHosts(config);
   });
   // Write only: no channel reads the clipboard, so the page can't see what else was copied.
   ipcMain.handle(CHANNELS.clipboardWrite, (event, text: unknown) => {

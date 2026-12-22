@@ -7,6 +7,7 @@ export const CHANNELS = {
   sshOpenTunnel: "runnerbox:ssh:open-tunnel",
   sshCloseTunnel: "runnerbox:ssh:close-tunnel",
   sshFetchPairingCode: "runnerbox:ssh:fetch-pairing-code",
+  sshConfigHosts: "runnerbox:ssh:config-hosts",
   connectStatus: "runnerbox:connect:status",
   connectSignIn: "runnerbox:connect:sign-in",
   connectSignOut: "runnerbox:connect:sign-out",

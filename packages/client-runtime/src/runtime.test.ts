@@ -613,3 +613,63 @@ test("pairing without a keychain is refused before the code is spent", async () 
   assert.equal(reason, "no_keychain");
   assert.deepEqual(pairs, []);
 });
+
+test("a pairing reports what it saw as it saw it, and one cancelled before the server proved itself spends no code and saves nothing", async () => {
+  const pairs: string[] = [];
+  const identity = stubIdentity("env-a");
+  let holdDescriptor = false;
+  const server = createServer((request, response) => {
+    const descriptor = identity.describe(request);
+    if (descriptor) return void (holdDescriptor ? undefined : response.end(descriptor));
+    pairs.push(request.url ?? "");
+    response.end(JSON.stringify({ environmentId: "env-a", token: "rbx_x", scopes: ["history:read"] }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const saved: SavedEnvironment[] = [];
+  const ssh = {
+    openTunnel: async () => ({ baseUrl: url }),
+    closeTunnel: async () => {},
+    fetchPairingCode: async () => ({ code: "AAAAA-BBBBB-CCCCC-DDDDD", environmentId: "env-a" }),
+  };
+  const runtime = createClientRuntime({ catalog: { list: async () => [], save: async (environment) => void saved.push(environment), remove: async () => {} }, ssh });
+  await runtime.load();
+
+  holdDescriptor = true;
+  const controller = new AbortController();
+  const seen: string[] = [];
+  const route = { kind: "ssh", host: "example", sshPort: null, remotePort: 4517, serverCommand: "runnerbox" } as const;
+  const cancelled = runtime.pairSsh(route, null, "test", { signal: controller.signal, onProgress: (progress) => seen.push(progress.step) });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  controller.abort();
+  await assert.rejects(cancelled);
+  assert.deepEqual(seen, ["code"]);
+  assert.deepEqual(pairs, []);
+  assert.deepEqual(saved, []);
+
+  holdDescriptor = false;
+  const progress: unknown[] = [];
+  const paired = await runtime.pairSsh(route, null, "test", { onProgress: (step) => progress.push(step) });
+  assert.deepEqual(progress, [{ step: "code" }, { step: "found", serverVersion: "0" }]);
+  assert.equal(paired.environmentId, "env-a");
+  assert.equal(pairs.length, 1);
+  await runtime.remove("env-a");
+  server.closeAllConnections();
+  server.close();
+});
+
+test("looking for a server sends no credential, and finds one only once it proves its key", async () => {
+  const seen: string[] = [];
+  const identity = stubIdentity("env-a");
+  const server = createServer((request, response) => {
+    seen.push(`${request.method} ${new URL(request.url ?? "/", "http://stub").pathname} ${request.headers.authorization ?? ""}`);
+    response.end(identity.describe(request) ?? "");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const runtime = createClientRuntime({ catalog: { list: async () => [], save: async () => {}, remove: async () => {} } });
+  assert.deepEqual(await runtime.lookFor(url, 1000), { serverVersion: "0" });
+  assert.deepEqual(seen, [`GET ${DESCRIPTOR_PATH} `]);
+  server.close();
+  assert.equal(await runtime.lookFor(url, 1000), null);
+});

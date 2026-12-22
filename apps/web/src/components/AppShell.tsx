@@ -8,6 +8,7 @@ import { FirstRunPage } from "../pages/FirstRunPage.tsx";
 import { PanelAnimationSuppressionProvider, usePanelAnimationSettings, usePanelNavigationSuppression } from "../panelAnimations.ts";
 import { appAtomRegistry } from "../rpc/atomRegistry.ts";
 import { runtime } from "../runtime.ts";
+import { useFirstRunPaired } from "../state/firstRunPaired.ts";
 import { BottomBar } from "./BottomBar.tsx";
 import { ChatDock } from "./ChatDock.tsx";
 import { CommandPalette } from "./CommandPalette.tsx";
@@ -25,6 +26,7 @@ export function AppShell() {
   const loaded = useStore(runtime.store, (state) => state.loaded);
   const { environment } = useActiveEnvironment();
   const path = useRouterState({ select: (state) => state.location.pathname });
+  const firstRunPaired = useFirstRunPaired((state) => state.paired !== null);
   const [commandOpen, setCommandOpen] = useAtom(commandPaletteOpenAtom);
   // As T3 Code's AppSidebarLayout: panels ease open and shut, except under reduced motion and for
   // the two frames after a route change, so a new page never animates in.
@@ -45,8 +47,9 @@ export function AppShell() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
   if (!loaded) return null;
-  // Pairing comes first: without an environment there's nothing to put in the sidebar.
-  if (!environment && !path.startsWith("/settings")) return <FirstRunPage />;
+  // Pairing comes first: without an environment there's nothing to put in the sidebar. One the
+  // first-run page just paired stays there until it's opened, so the page can say what it allows.
+  if ((!environment || firstRunPaired) && !path.startsWith("/settings")) return <FirstRunPage />;
   return (
     <Motion>
       <TooltipProvider>
