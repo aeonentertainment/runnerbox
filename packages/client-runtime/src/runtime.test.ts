@@ -673,3 +673,52 @@ test("looking for a server sends no credential, and finds one only once it prove
   server.close();
   assert.equal(await runtime.lookFor(url, 1000), null);
 });
+
+test("an SSH pairing that saves nothing, cancelled or failed, closes its forward, unless a saved environment uses the same one", async () => {
+  const identity = stubIdentity("env-a");
+  let holdDescriptor = false;
+  let acceptCode = false;
+  const server = createServer((request, response) => {
+    const descriptor = identity.describe(request);
+    if (descriptor) return void (holdDescriptor ? undefined : response.end(descriptor));
+    if (!acceptCode) {
+      response.statusCode = 401;
+      return void response.end(JSON.stringify({ error: "pairing_rejected" }));
+    }
+    response.end(JSON.stringify({ environmentId: "env-a", token: "rbx_x", scopes: ["history:read"] }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const closed: string[] = [];
+  const ssh = {
+    openTunnel: async () => ({ baseUrl: url }),
+    closeTunnel: async (route: { readonly host: string }) => void closed.push(route.host),
+    fetchPairingCode: async () => ({ code: "AAAAA-BBBBB-CCCCC-DDDDD", environmentId: "env-a" }),
+  };
+  const runtime = createClientRuntime({ catalog: { list: async () => [], save: async () => {}, remove: async () => {} }, ssh });
+  await runtime.load();
+  const route = { kind: "ssh", host: "example.invalid", sshPort: null, remotePort: 4517, serverCommand: "runnerbox" } as const;
+
+  // Cancelled while the server hasn't answered.
+  holdDescriptor = true;
+  const controller = new AbortController();
+  const cancelled = runtime.pairSsh(route, null, "test", { signal: controller.signal });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  controller.abort();
+  await assert.rejects(cancelled);
+  assert.deepEqual(closed, ["example.invalid"]);
+
+  // Failed once the code was refused.
+  holdDescriptor = false;
+  await assert.rejects(runtime.pairSsh(route, null, "test"));
+  assert.deepEqual(closed, ["example.invalid", "example.invalid"]);
+
+  // Paired, the forward stays for the saved environment, and pairing it again, which fails, leaves it.
+  acceptCode = true;
+  await runtime.pairSsh(route, null, "test");
+  await assert.rejects(runtime.pairSsh(route, null, "test"));
+  assert.equal(closed.length, 2);
+  await runtime.remove("env-a");
+  server.closeAllConnections();
+  server.close();
+});

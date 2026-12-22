@@ -1,5 +1,5 @@
 import { CheckIcon } from "lucide-react";
-import type { PairTarget } from "../../hooks/usePairingField.ts";
+import type { PairTarget } from "../../lib/pairTarget.ts";
 import type { PairProgress } from "@runnerbox/client-runtime";
 import { cn } from "../../lib/utils.ts";
 

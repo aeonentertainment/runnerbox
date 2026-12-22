@@ -267,15 +267,28 @@ export function createClientRuntime(platform: ClientPlatform) {
 
   // Reaching the server and having it prove its key can be cancelled; spending the code can't, so a
   // spent code is never left with a session nobody keeps.
+  // A pairing over SSH that ends with nothing saved, cancelled or failed, closes the forward it
+  // opened, unless a saved environment reaches its server through the same one.
   const pair = async (route: Exclude<Route, { kind: "connect" }>, code: string, label: string, watch: PairWatch = {}) => {
     const reached = Effect.gen(function* () {
       const baseUrl = yield* baseUrlFor(route);
       return { baseUrl, descriptor: yield* fetchProvenDescriptor(baseUrl) };
     });
-    const { baseUrl, descriptor } = await Effect.runPromise(reached, { signal: watch.signal });
-    watch.onProgress?.({ step: "found", serverVersion: descriptor.serverVersion });
-    return Effect.runPromise(spend(route, baseUrl, descriptor, code, label)).then(save);
+    try {
+      const { baseUrl, descriptor } = await Effect.runPromise(reached, { signal: watch.signal });
+      watch.onProgress?.({ step: "found", serverVersion: descriptor.serverVersion });
+      return await Effect.runPromise(spend(route, baseUrl, descriptor, code, label)).then(save);
+    } catch (failure) {
+      if (route.kind === "ssh" && !forwardInUse(route)) await platform.ssh?.closeTunnel(route).catch(() => undefined);
+      throw failure;
+    }
   };
+
+  // Whether a saved environment's SSH route uses the forward `route` opens: the same host and ports.
+  const forwardInUse = (route: SshRoute) =>
+    store.getState().environments.some((environment) =>
+      environment.routes.some((saved) => saved.kind === "ssh" && saved.host === route.host && saved.sshPort === route.sshPort && saved.remotePort === route.remotePort),
+    );
 
   // From a proven descriptor to a saved environment, spending the code.
   const spend = (route: Exclude<Route, { kind: "connect" }>, baseUrl: string, descriptor: Effect.Success<ReturnType<typeof fetchProvenDescriptor>>, code: string, label: string) =>

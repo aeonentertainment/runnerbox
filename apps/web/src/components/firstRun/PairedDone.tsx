@@ -1,5 +1,6 @@
 import { RPC_METHODS, type RpcMethod } from "@runnerbox/contracts";
 import { CheckIcon, MinusIcon } from "lucide-react";
+import { useEffect } from "react";
 import { useStore } from "zustand";
 import { useMay } from "../../hooks/useMay.ts";
 import { runtime } from "../../runtime.ts";
@@ -31,13 +32,18 @@ export function PairedDone({ environmentId, by }: { environmentId: string; by: P
     setActive(environmentId);
     done();
   };
+  // Forgotten meanwhile, as from Settings, there's nothing to say is connected.
+  useEffect(() => {
+    if (label === undefined) done();
+  }, [label, done]);
+  if (label === undefined) return null;
   return (
     <div className="flex flex-col items-center gap-6 text-center">
       <span aria-hidden className="grid size-14 place-items-center rounded-full bg-success/14 text-success">
         <CheckIcon className="size-6.5" strokeWidth={2.4} />
       </span>
       <div className="flex flex-col gap-2">
-        <h2 className="break-words font-semibold text-[27px] leading-tight tracking-[-0.025em] max-sm:text-[23px]">{label ?? "The machine"} is connected</h2>
+        <h2 className="break-words font-semibold text-[27px] leading-tight tracking-[-0.025em] max-sm:text-[23px]">{label} is connected</h2>
         <p className="text-muted-foreground">{HOW[by]} From here you can:</p>
       </div>
       <ul className="flex flex-col gap-2 text-left">
@@ -55,7 +61,7 @@ export function PairedDone({ environmentId, by }: { environmentId: string; by: P
         })}
       </ul>
       <Button size="lg" autoFocus className="px-5.5" onClick={open}>
-        Open {label ?? "it"}
+        Open {label}
       </Button>
     </div>
   );
