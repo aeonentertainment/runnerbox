@@ -91,8 +91,9 @@ const make = Effect.gen(function* () {
     const settings = yield* reviews.settings;
     const token = (yield* github.reach.pipe(Effect.orElseSucceed(() => null)))?.token ?? null;
     const on = (repo: string) => settings.repos.includes(repo) && settings.post.includes(repo) && settings.rules.status;
-    const headOf = (pull: ListedPull) => ({ repo: pull.repo, number: pull.number, sha: pull.headSha, base: pull.base });
-    const mark = (pull: ListedPull, status: CommitStatus | null, reviewed = false) => (status !== null && pull.headSha !== "" && on(pull.repo) ? statuses.claim(headOf(pull), status, reviewed) : Effect.void);
+    const headOf = (pull: ListedPull, merged = false) => ({ repo: pull.repo, number: pull.number, sha: pull.headSha, base: pull.base, merged });
+    // `merged` for a merged pull request, whose word never shows over an open one's.
+    const mark = (pull: ListedPull, status: CommitStatus | null, { reviewed = false, merged = false } = {}) => (status !== null && pull.headSha !== "" && on(pull.repo) ? statuses.claim(headOf(pull, merged), status, reviewed) : Effect.void);
     // Every open pull request's kept reviews. One whose file can't be read is left for the next pass.
     const loaded = yield* Effect.forEach(pulls, (pull) => store.list(pull.repo, pull.number).pipe(Effect.option, Effect.map((kept) => [pull, kept] as const)));
     // Every kept review, of open, merged and closed pull requests alike. A review of a head into a
@@ -114,19 +115,21 @@ const make = Effect.gen(function* () {
         const review = reviewOf(pull, [...kept, ...reviewsOf(pull)].toSorted((a, b) => b.startedAt.localeCompare(a.startedAt)));
         if (review !== undefined) {
           if (yield* runs.running(pull.repo, pull.number)) return;
-          // Another pull request's review still going sets its own words, which this one drops its
-          // own for, unless they're after merging: then this one says it's being reviewed.
-          if (review.number !== pull.number && (review.state === "queued" || review.state === "running")) {
-            return yield* review.merged === true ? mark(pull, review.state === "queued" ? QUEUED : REVIEWING, true) : statuses.forget(headOf(pull));
+          // Another pull request's review still going sets its own words, unless they're after
+          // merging, which aren't true for this one: then it says it's being reviewed.
+          if (review.number !== pull.number && review.merged === true && (review.state === "queued" || review.state === "running")) {
+            return yield* mark(pull, review.state === "queued" ? QUEUED : REVIEWING, { reviewed: true });
           }
           // A comment that waited for a bot pass is posted first, so the status links to it.
           const reposted = yield* runs.repost(pull.repo, pull.number);
-          yield* mark(pull, settledStatus(reposted?.id === review.id ? reposted : review, false), true);
+          yield* mark(pull, settledStatus(reposted?.id === review.id ? reposted : review, false), { reviewed: true });
           return;
         }
         const why = whyNotReviewed(pull, { since: since[pull.repo], reviews: kept, now, rules });
         if (why === "settling") soonest = Math.min(soonest ?? Number.POSITIVE_INFINITY, Date.parse(pull.updatedAt) + QUIET_MS);
         if (why !== null) return yield* mark(pull, skippedStatus(why));
+        // Another pull request of this head into this base started a review this pass, which speaks for both.
+        if (startedNow.has(JSON.stringify([pull.repo, pull.headSha, pull.base]))) return;
         const { recent, room, perDay } = yield* budget;
         if (!room) return yield* mark(pull, dayLimit(perDay));
         // Counted only once it has started. One that couldn't, such as while an earlier commit's review
@@ -154,7 +157,7 @@ const make = Effect.gen(function* () {
         // Settled by the pass once it ends, as an open one's is: also one that started while the pull
         // request was open, which nothing else settles once the server was killed in the middle of it.
         held.push(pull);
-        if (!(yield* runs.running(review.repo, review.number))) yield* mark(pull, settledStatus(review), true);
+        if (!(yield* runs.running(review.repo, review.number))) yield* mark(pull, settledStatus(review), { reviewed: true, merged: true });
         continue;
       }
       const own = yield* store.list(pull.repo, pull.number).pipe(Effect.option);
@@ -165,7 +168,7 @@ const make = Effect.gen(function* () {
       const owes = owedOf(pull, { since: since[pull.repo], reviews: own.value, elsewhere, now, rules });
       if (owes === null) continue;
       held.push(pull);
-      yield* mark(pull, owes === "owed" ? OWED : OWED_ENDED);
+      yield* mark(pull, owes === "owed" ? OWED : OWED_ENDED, { merged: true });
       if (owes === "owed") owed.push(pull);
     }
     // One pull request whose reviews can't be read is left for the next pass, not the rest with it.
@@ -186,11 +189,11 @@ const make = Effect.gen(function* () {
         );
         if (refused === null) return yield* count(recent, now);
         if (SET_ASIDE_FOR.includes(refused)) setAside.set(`${next.repo}#${next.number}`, now + SET_ASIDE_MS);
-        yield* mark(next, refusedStatus(refused));
+        yield* mark(next, refusedStatus(refused), { merged: true });
       }).pipe(Effect.ignore);
     }
     // A repository counts as read whole only when its merges and the kept reviews were too.
-    const heads = (list: ReadonlyArray<ListedPull>) => list.filter((pull) => pull.headSha !== "").map(headOf);
+    const heads = (list: ReadonlyArray<ListedPull>) => list.filter((pull) => pull.headSha !== "").map((pull) => headOf(pull));
     if (token !== null) yield* statuses.settle(token, heads(pulls), heads(held), on, Option.isSome(everyReview) ? whole.filter((repo) => mergedWhole.includes(repo)) : []);
     // A review after merging whose comment waits for a bot pass is posted here, found among the kept
     // reviews; after the settle, so this never sits between a start and it.

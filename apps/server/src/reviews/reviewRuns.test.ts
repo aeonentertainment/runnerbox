@@ -1183,6 +1183,72 @@ test("while a review after merging runs, a pull request open on the same head an
   }
 });
 
+test("Review pressed on a merged pull request the pass doesn't hold never shows after-merging words on one open on the same head and base", async () => {
+  const { github, server, session, close } = await start([{ hang: true }]);
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    // Opened before reviews were on, so 7 owes nothing and the pass doesn't hold it once merged.
+    github.script.state = "merged";
+    github.script.mergedAt = hoursAgo(1);
+    github.script.twin = "main";
+    github.script.twinFork = false;
+    await server.checkReviews();
+    assert.deepEqual(latest(github.statuses), { "RunnerBox review / main": ["error", "Not reviewed: opened before reviews were on. Review it in RunnerBox"] });
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    await server.checkReviews();
+    assert.deepEqual(latest(github.statuses), { "RunnerBox review / main": ["pending", "Reviewing"] });
+    await session(ALL_SCOPES, (client) => client["reviews.stop"]({ repo: "owner/name", number: 7 }));
+    await idle(server, 7);
+    await server.checkReviews();
+    assert.deepEqual(latest(github.statuses), { "RunnerBox review / main": ["error", "The review was stopped"] });
+    assert.ok(github.statuses.every((status) => !status.description.includes("after merging")));
+  } finally {
+    await close();
+  }
+});
+
+test("two pull requests of one head into one base that come up in the same pass get one review between them", async () => {
+  const { github, server, session, ended, close } = await start(CLEAN_SCRIPT);
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
+    github.script.twin = "main";
+    github.script.twinFork = false;
+    await server.checkReviews();
+    assert.equal((await ended()).state, "done");
+    await server.checkReviews();
+    assert.deepEqual(await reviewedInOrder(server.stateDir), [7]);
+    assert.deepEqual(latest(github.statuses), { "RunnerBox review / main": ["success", "Nothing to fix before merging, confidence 3 of 5"] });
+  } finally {
+    await close();
+  }
+});
+
+test("a pull request that merges during its own review keeps the review's words over the reason one open on its head wasn't reviewed", async () => {
+  const { github, provider, server, session, close } = await start([{ hang: true }]);
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
+    // A fork's 8 on the same head into main, which isn't reviewed unasked.
+    github.script.twin = "main";
+    await server.checkReviews();
+    await until(() => provider.inputs.length > 0);
+    await server.checkReviews();
+    assert.deepEqual(latest(github.statuses), { "RunnerBox review / main": ["pending", "Reviewing"] });
+    const before = github.statuses.length;
+    github.script.state = "merged";
+    github.script.mergedAt = new Date().toISOString();
+    await server.checkReviews();
+    await server.checkReviewsLater(61_000);
+    await session(ALL_SCOPES, (client) => client["reviews.stop"]({ repo: "owner/name", number: 7 }));
+    await idle(server, 7);
+    await server.checkReviews();
+    assert.deepEqual(github.statuses.slice(before).map(({ state, description }) => [state, description]), [["error", "The review was stopped"]]);
+  } finally {
+    await close();
+  }
+});
+
 test("a review that started while its pull request was open, which merged before the server was killed in the middle of it, is settled once the server is back", async () => {
   const { code, github, provider, server, session, close } = await start([{ hang: true }]);
   let back: Awaited<ReturnType<typeof startTestServer>> | null = null;

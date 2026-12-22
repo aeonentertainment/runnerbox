@@ -196,7 +196,7 @@ test("a pending status on a head a review had a word on, which GitHub didn't tak
 
 test("of an open and a merged pull request on one head and base, the open one's words show, and no merged one's word hides its error", async () => {
   const subject = await start();
-  const merged = { ...head(1), number: 2 };
+  const merged = { ...head(1), number: 2, merged: true };
   try {
     // Neither reviewed: two pending words, the merged one's recorded first.
     await subject.claim(merged, { state: "pending", description: "Merged before its review" });
