@@ -11,11 +11,12 @@ import { waitItems } from "./waits.ts";
 // Only items that need the owner carry a cost.
 const costOrder = (item: InboxItem) => (item.cost ? COST_ORDER[item.cost.level] : 0);
 
-// Every item, those that need the owner first, the most costly first among those, then newest first.
+// Those that need the owner first, the most costly first among those, then newest first.
+export const inboxOrder = (a: InboxItem, b: InboxItem) => (a.group !== b.group ? (a.group === "needs_you" ? -1 : 1) : costOrder(a) - costOrder(b) || Date.parse(b.at) - Date.parse(a.at));
+
+// Every CI item, in inboxOrder.
 export function deriveInbox(input: InboxInput): InboxItem[] {
-  return [...failureItems(input), ...waitItems(input), ...slotItems(input), ...slowItems(input)].toSorted((a, b) =>
-    a.group !== b.group ? (a.group === "needs_you" ? -1 : 1) : costOrder(a) - costOrder(b) || Date.parse(b.at) - Date.parse(a.at),
-  );
+  return [...failureItems(input), ...waitItems(input), ...slotItems(input), ...slowItems(input)].toSorted(inboxOrder);
 }
 
 // Quiet items are counted, not listed: one group per kind, in this order, titled by its count.

@@ -5,10 +5,11 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { openSession, pairWithCode } from "@runnerbox/client-runtime";
 import { createProof, createProofKey } from "@runnerbox/connect/dpop";
-import { ALL_SCOPES, type Review, type ReviewsView } from "@runnerbox/contracts";
+import { ALL_SCOPES, type Inbox, notAProblemRule, type Review, type ReviewFinding, type ReviewsView } from "@runnerbox/contracts";
 import * as Effect from "effect/Effect";
 import { TEST_GRANT, writeTestLink } from "../testing/connectGrant.ts";
 import { TEST_APP, USER_TOKEN, writeGitHubSession } from "../testing/githubSession.ts";
+import { mcpSession } from "../testing/mcpClient.ts";
 import { startTestServer } from "../testing/testServer.ts";
 
 const TIMING = { pollMs: 50, slowMs: 300, maxBackoffMs: 400, idleMs: 200, checkMs: 20 };
@@ -41,10 +42,11 @@ async function fakeGitHub() {
   return { apiBase: `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`, script, close: () => new Promise((resolve) => server.close(resolve)) };
 }
 
+const P1: ReviewFinding = { priority: "P1", title: "A gone runner keeps its job", path: "src/queue.ts", startLine: 4, endLine: 6, body: "It stays assigned.", rule: null, code: [] };
 const review = (number: number, merged: boolean): Review => ({
   id: `kept-${number}`, repo: "owner/name", number, title: `Change ${number}`, author: "someone", branch: `fix/${number}`, base: "main", headSha: sha(number), additions: 3, deletions: 1, changedFiles: 1,
   state: "done", startedAt: ago(0.5), finishedAt: ago(0.4), model: "opus", costUsd: null, filesRead: 2, score: 3, impact: "medium", reach: null, verdict: null,
-  findings: [{ priority: "P1", title: "A gone runner keeps its job", path: "src/queue.ts", startLine: 4, endLine: 6, body: "It stays assigned.", rule: null, code: [] }], problem: null,
+  findings: [P1], problem: null,
   ...(merged ? { merged: true as const } : {}),
 });
 
@@ -61,7 +63,7 @@ async function start() {
     },
     queue: { apiBase: github.apiBase, app: TEST_APP, reportEnvPath: "/nonexistent/report.env", timing: TIMING },
   });
-  const app = async (use: (client: Effect.Success<ReturnType<typeof openSession>>["client"]) => Effect.Effect<ReviewsView, unknown>) => {
+  const app = async <A>(use: (client: Effect.Success<ReturnType<typeof openSession>>["client"]) => Effect.Effect<A, unknown>) => {
     const { code } = await server.createPairingCode(ALL_SCOPES);
     const { token } = await Effect.runPromise(pairWithCode(server.baseUrl, code, "app"));
     return Effect.runPromise(Effect.scoped(Effect.flatMap(openSession(server.baseUrl, token), ({ client }) => use(client))));
@@ -120,6 +122,9 @@ test("when GitHub doesn't answer for what merged, the view keeps the rows from t
     const failed = await app((client) => client["reviews.status"]());
     assert.deepEqual(shown(failed), before);
     assert.equal(failed.problem, "Couldn't read what merged on owner/name just now, so those shown are from the read before.");
+    // The inbox keeps its items too, rather than dropping them until GitHub answers again.
+    const inbox = await app((client) => client["inbox.list"]({ days: 7, reviews: true }));
+    assert.deepEqual(reviewKinds(inbox).map(([id]) => id).toSorted(), ["late_finding:owner/name#4", "unreviewed_merges:owner/name", "unreviewed_merges:owner/other"]);
 
     // A folder of kept reviews it can't open: nothing can be said owed, so there's no list at all.
     // Root opens any folder, so there's nothing to show there.
@@ -135,6 +140,46 @@ test("when GitHub doesn't answer for what merged, the view keeps the rows from t
     } finally {
       await chmod(unreadable, 0o700);
     }
+  } finally {
+    await close();
+  }
+});
+
+const reviewKinds = (inbox: Inbox) => inbox.items.filter((item) => item.kind === "unreviewed_merges" || item.kind === "late_finding").map((item) => [item.id, (item.pulls ?? []).map((pull) => pull.number)]);
+
+test("the inbox names each repository's merges owed a review past 2 hours and each P1 a review after merging found, to a client that asks and to agents, and to no older client", async () => {
+  const { server, app, close } = await start();
+  try {
+    await server.checkReviews();
+    const expected = [
+      ["unreviewed_merges:owner/name", [6, 5]],
+      ["unreviewed_merges:owner/other", [11]],
+      ["late_finding:owner/name#4", [4]],
+    ];
+    const asked = await app((client) => client["inbox.list"]({ days: 7, reviews: true }));
+    assert.deepEqual(reviewKinds(asked).toSorted(), expected.toSorted());
+    // They need the owner, so the headline counts them.
+    assert.ok(asked.summary.needYou >= 3);
+    // A client from before these kinds doesn't ask, and gets none it couldn't read.
+    assert.deepEqual(reviewKinds(await app((client) => client["inbox.list"]({ days: 7 }))), []);
+    const { request } = await mcpSession(`${server.baseUrl}/mcp`, await server.mintMcpToken());
+    const { body } = await request("tools/call", { name: "ci_inbox", arguments: { days: 7 } });
+    const agent: Inbox = body.result.structuredContent ?? JSON.parse(body.result.content[0].text);
+    assert.deepEqual(reviewKinds(agent).toSorted(), expected.toSorted());
+
+    // Saying the P1 isn't a problem ends its item.
+    await app((client) => client["reviews.remember"]({ repo: "owner/name", text: notAProblemRule(P1), from: { number: 4 } }));
+    assert.deepEqual(reviewKinds(await app((client) => client["inbox.list"]({ days: 7, reviews: true }))).toSorted(), expected.slice(0, 2).toSorted());
+    // A repository turned off leaves the inbox at once, as it leaves the view, its reviews after merging included.
+    const [kept] = (await app((client) => client["reviews.memory"]())).flatMap((repo) => repo.rules);
+    await app((client) => client["reviews.forget"]({ repo: "owner/name", id: kept?.id ?? "" }));
+    assert.equal(reviewKinds(await app((client) => client["inbox.list"]({ days: 7, reviews: true }))).length, 3);
+    await app((client) => client["reviews.setRepo"]({ repo: "owner/name", review: false }));
+    assert.deepEqual(reviewKinds(await app((client) => client["inbox.list"]({ days: 7, reviews: true }))), [["unreviewed_merges:owner/other", [11]]]);
+    // Settling one hides it until another merge there goes overdue.
+    await app((client) => client["inbox.settle"]({ id: "unreviewed_merges:owner/other" }));
+    const settled = await app((client) => client["inbox.list"]({ days: 7, reviews: true }));
+    assert.equal(settled.items.find((item) => item.id === "unreviewed_merges:owner/other")?.state?.status, "settled");
   } finally {
     await close();
   }

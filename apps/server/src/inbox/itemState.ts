@@ -65,6 +65,11 @@ export function failedAt(item: InboxItem): string | null {
       return latestEnd(item.evidence.attempts, item.at);
     case "failing_slot":
       return item.at;
+    // When the newest merge went overdue, or the newest review after merging found something: a
+    // new one undoes a settle and ends a snooze, as a new failure does.
+    case "unreviewed_merges":
+    case "late_finding":
+      return item.at;
     case "slow_job":
       return null;
   }

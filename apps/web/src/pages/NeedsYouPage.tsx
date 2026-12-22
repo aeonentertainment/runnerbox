@@ -54,7 +54,7 @@ export function NeedsYouPage() {
         list={
           <>
             <ListHeader title="Needs you" note={<RangeMenu />} />
-            <RecentAlerts />
+            <RecentAlerts itemIds={new Set(rows.all.map((row) => row.item.id))} />
             <InboxList rows={rows} machines={machines} selectedId={shown?.id} />
             <ReadyToMerge />
           </>

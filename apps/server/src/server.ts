@@ -118,13 +118,14 @@ export const layerCore = (input: ServicesInput) =>
     Layer.provideMerge(ReviewStatus.layer.pipe(Layer.provideMerge(PostingCredential.layer), Layer.provideMerge(RelayGitHub.layer))),
     Layer.provideMerge(AccountStore.layer),
     Layer.provideMerge(Drivers.layer),
-    // Review memory keeps rules only for repositories with reviews on, so it sits above Reviews.
-    Layer.provideMerge(Layer.mergeAll(Reproduces.layer, Attachments.layer, RunnerRestarts.layer, ReviewMemory.layer)),
+    Layer.provideMerge(Layer.mergeAll(Reproduces.layer, Attachments.layer, RunnerRestarts.layer)),
     Layer.provide(input.provider ?? ClaudeAdapter.layer),
     Layer.provide(input.codex ?? Layer.empty),
     Layer.provide(LocalEndpoint.layer(input.host)),
     // The inbox counts the open pull requests a failing check blocks, from the reviews' list.
-    Layer.provideMerge(Inbox.layer.pipe(Layer.provideMerge(InboxState.layer))),
+    // Review memory keeps rules only for repositories with reviews on, so it sits above Reviews, and
+    // below the inbox, which leaves out a finding the owner said isn't a problem.
+    Layer.provideMerge(Inbox.layer.pipe(Layer.provideMerge(InboxState.layer), Layer.provideMerge(ReviewMemory.layer))),
     // The setup check's commands name the runnerbox.js the supervisor runs.
     Layer.provideMerge(MachineSetup.layer.pipe(Layer.provideMerge((input.updates ?? releaseUpdates).supervision))),
     Layer.provideMerge(RegistrarSocket.layer.pipe(Layer.provideMerge(RunnerRegistrar.layer))),

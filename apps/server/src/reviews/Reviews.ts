@@ -111,6 +111,10 @@ export class Reviews extends Context.Service<
     readonly recentPulls: (caller: Caller) => Effect.Effect<RecentPulls | null, ReviewError>;
     // What finished reviews found over the last `days`, from the reviews kept here.
     readonly insights: (days: number) => Effect.Effect<ReviewInsights, ReviewError>;
+    // For the inbox: the merged pull requests the view lists (null without the sign-in, or when the
+    // kept reviews couldn't be read), and every finished review kept here of one after it merged, on
+    // the same repositories, so the inbox shows no repository the view doesn't.
+    readonly afterMerging: Effect.Effect<{ readonly merged: ReadonlyArray<MergedPullRequest> | null; readonly reviewed: ReadonlyArray<Review> }, ReviewError>;
     // Counts up when the view may have changed here: a setting saved, or a look that read GitHub.
     readonly changed: Stream.Stream<number>;
   }
@@ -398,11 +402,20 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const afterMerging = Effect.gen(function* () {
+    const reached = yield* reach;
+    if (reached === null) return { merged: null, reviewed: [] };
+    const file = yield* read;
+    const on = reached.repos.filter((repo) => file.repos.includes(repo));
+    const reviewed = (yield* store.all).filter((review) => review.merged === true && review.state === "done" && on.includes(review.repo));
+    return { merged: (yield* mergedOf(on, yield* look(on, reached.token), file)) ?? null, reviewed };
+  });
+
   const insights = Effect.fn("Reviews.insights")(function* (days: number) {
     return reviewInsights(yield* store.all, yield* Clock.currentTimeMillis, days);
   });
 
-  return Reviews.of({ status, approved, setRepo, setPost, setModel, setRules, setLimits, settings, recentPulls, insights, open, heads, changed: SubscriptionRef.changes(changed) });
+  return Reviews.of({ status, approved, setRepo, setPost, setModel, setRules, setLimits, settings, recentPulls, insights, afterMerging, open, heads, changed: SubscriptionRef.changes(changed) });
 });
 
 export const layer = Layer.effect(Reviews, make);

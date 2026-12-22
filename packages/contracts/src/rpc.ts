@@ -234,7 +234,9 @@ export const RunnerboxRpcGroup = RpcGroup.make(
     success: WeeklySummary,
     error: ReadError,
   }),
-  Rpc.make(RPC_METHODS.inboxList, { payload: { days: Days }, success: Inbox, error: ReadError }),
+  // `reviews` asks for the review items too, which a client older than their kinds couldn't read.
+  // A server older than them ignores it.
+  Rpc.make(RPC_METHODS.inboxList, { payload: { days: Days, reviews: Schema.optionalKey(Schema.Boolean) }, success: Inbox, error: ReadError }),
   // Snooze and settle change only what the app shows for an item, never what runs. The next
   // inbox.list carries the item's new state.
   Rpc.make(RPC_METHODS.inboxSettle, { payload: { id: InboxItemId }, error: InboxStateFailure }),

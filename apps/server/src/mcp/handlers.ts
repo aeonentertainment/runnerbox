@@ -47,7 +47,8 @@ export const layer = RunnerboxToolkit.toLayer(
     const setup = yield* MachineSetup.MachineSetup;
     return {
       list_repos: () => history.repos.pipe(toFailure),
-      ci_inbox: ({ days }) => inbox.list(days).pipe(toFailure),
+      // An agent reads the review items too: it reads JSON, so a kind newer than it is just a word.
+      ci_inbox: ({ days }) => inbox.list(days, true).pipe(toFailure),
       ci_overview: ({ days }) => history.overview(days).pipe(toFailure),
       job_summaries: (input) => history.jobSummaries(input).pipe(toFailure),
       step_comparison: (input) => history.stepComparison(input).pipe(toFailure),
