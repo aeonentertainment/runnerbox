@@ -59,7 +59,7 @@ type Target = { readonly repo: string; readonly sha: string; readonly base: stri
 type Word = { readonly head: Head; readonly status: CommitStatus; readonly reviewed: boolean };
 type Given = { readonly target: Target; readonly said: string; readonly state: CommitStatus["state"]; readonly byReview: boolean };
 // What a pass would send to a context. `over` on a settled word: the pending status it settles.
-type Due = { readonly target: Target; readonly status: CommitStatus; readonly reviewed: boolean; readonly over?: Given };
+type Due = { readonly target: Target; readonly status: CommitStatus; readonly over?: Given };
 
 export class ReviewStatus extends Context.Service<
   ReviewStatus,
@@ -91,7 +91,7 @@ const make = Effect.gen(function* () {
   // Each pull request's word on each head, by `wordOf`.
   const words = new Map<string, Word>();
   // What GitHub took last for each context on a commit, by `targetOf`; only what it really took.
-  // `byReview` when it's a review's word, whoever sent it: the review settles its own pending status however it ends.
+  // `byReview` when a review set it, which settles its own pending status however it ends.
   const given = new Map<string, Given>();
   // Contexts GitHub refused or didn't answer for: how often in a row, and until when they wait.
   const waiting = new Map<string, { readonly failures: number; readonly until: number }>();
@@ -130,8 +130,7 @@ const make = Effect.gen(function* () {
         }),
     );
 
-  // What a context should show, and whether that's a review's word.
-  const wanted = (target: Target): { readonly status: CommitStatus; readonly reviewed: boolean } | null => {
+  const wanted = (target: Target) => {
     const key = targetOf(target);
     const all = [...words.values()].filter((word) => targetOf(word.head) === key);
     const open = all.filter((word) => word.head.merged !== true);
@@ -141,8 +140,7 @@ const make = Effect.gen(function* () {
       if (word.reviewed) reviewed = reviewed === null ? word.status : worse(reviewed, word.status);
       else unreviewed = unreviewed === null ? word.status : better(unreviewed, word.status);
     }
-    if (reviewed !== null) return { status: reviewed, reviewed: true };
-    return unreviewed === null ? null : { status: unreviewed, reviewed: false };
+    return reviewed ?? unreviewed;
   };
 
   const post = (target: Target, token: string, status: CommitStatus, byReview: boolean) =>
@@ -182,8 +180,8 @@ const make = Effect.gen(function* () {
       return inTurn(key, (lock) =>
         lock.withPermits(1)(
           Effect.suspend(() => {
-            const now = wanted(head) ?? { status, reviewed: true };
-            return given.get(key)?.said === JSON.stringify(now.status) ? Effect.succeed(true) : post(head, token, now.status, now.reviewed);
+            const now = wanted(head) ?? status;
+            return given.get(key)?.said === JSON.stringify(now) ? Effect.succeed(true) : post(head, token, now, true);
           }),
         ),
       );
@@ -206,17 +204,17 @@ const make = Effect.gen(function* () {
       for (const [key, word] of words) if (!seen.has(key) || !on(word.head.repo)) words.delete(key);
       const due = new Map<string, Due>();
       for (const { head } of words.values()) {
-        const now = wanted(head);
-        if (now !== null) due.set(targetOf(head), { target: head, ...now });
+        const status = wanted(head);
+        if (status !== null) due.set(targetOf(head), { target: head, status });
       }
       const targeted = new Set(open.map(targetOf));
       for (const [key, last] of given) {
         if (last.state !== "pending") continue;
-        if (!on(last.target.repo)) due.set(key, { target: last.target, status: TURNED_OFF, reviewed: false, over: last });
+        if (!on(last.target.repo)) due.set(key, { target: last.target, status: TURNED_OFF, over: last });
         else if (!last.byReview && !targeted.has(key) && whole.includes(last.target.repo)) {
           const since = missing.get(key);
           if (since === undefined) missing.set(key, at);
-          else if (at - since >= MISSING_FOR_MS) due.set(key, { target: last.target, status: withReviewWord.has(key) ? GONE_WHILE_PENDING : NO_PULL_REQUEST, reviewed: false, over: last });
+          else if (at - since >= MISSING_FOR_MS) due.set(key, { target: last.target, status: withReviewWord.has(key) ? GONE_WHILE_PENDING : NO_PULL_REQUEST, over: last });
         }
       }
       for (const key of missing.keys()) if (targeted.has(key) || given.get(key)?.state !== "pending") missing.delete(key);
@@ -233,7 +231,7 @@ const make = Effect.gen(function* () {
       const owed = (key: string, target: Target, status: CommitStatus) => !stopped.has(target.repo) && given.get(key)?.said !== JSON.stringify(status) && dropped.get(key) !== JSON.stringify(status) && (waiting.get(key)?.until ?? 0) <= at;
       // Read again once its turn is taken, since a review may have set the context while the pass ran:
       // a settled word stands only while GitHub still has the pending status it settles.
-      const still = (key: string, entry: Due) => (entry.over === undefined ? wanted(entry.target) : given.get(key) === entry.over ? entry : null);
+      const still = (key: string, entry: Due) => (entry.over === undefined ? wanted(entry.target) : given.get(key) === entry.over ? entry.status : null);
       const queue = [...due].filter(([key, { target, status }]) => owed(key, target, status)).toSorted(([a], [b]) => Number(later.has(a)) - Number(later.has(b)));
       // Counted as each goes out, so a context left to the next pass takes none of the minute's room.
       yield* Effect.forEach(
@@ -245,10 +243,10 @@ const make = Effect.gen(function* () {
                 lock.withPermitsIfAvailable(1)(
                   Effect.suspend(() => {
                     const now = still(key, entry);
-                    if (now === null || !owed(key, entry.target, now.status)) return Effect.void;
+                    if (now === null || !owed(key, entry.target, now)) return Effect.void;
                     sent = [...sent, at];
                     if (later.has(key)) sentMerged = [...sentMerged, at];
-                    return post(entry.target, token, now.status, now.reviewed);
+                    return post(entry.target, token, now, false);
                   }),
                 ),
               ),

@@ -70,6 +70,7 @@ async function start() {
     answer: () => github.held.shift()?.(),
     forbidden: () => run(statuses.forbidden),
     close: async () => {
+      for (const answer of github.held.splice(0)) answer();
       await Effect.runPromise(Scope.close(scope, Exit.void));
       await new Promise((resolve) => server.close(resolve));
     },
@@ -295,6 +296,46 @@ test("a review that ends while its first status is still in flight leaves GitHub
     while (subject.github.held.length > 0) subject.answer();
     await passing;
     assert.deepEqual(subject.github.took, ["Waiting", "Reviewing", "Nothing to fix"]);
+  } finally {
+    await subject.close();
+  }
+});
+
+test("a review's status GitHub didn't take, which a pass then set, is settled once its pull request closes, since the review won't settle it", async () => {
+  const subject = await start();
+  try {
+    subject.github.mode = "down";
+    assert.equal(await subject.set(head(1), REVIEWING), false);
+    subject.github.mode = "ok";
+    await subject.later(1);
+    await subject.settle([head(1)], []);
+    // It closes while the review runs, and the review, whose status GitHub never took, sets none as it ends.
+    await subject.settle([], []);
+    await subject.later(1);
+    await subject.settle([], []);
+    assert.deepEqual(subject.github.took, ["Reviewing", "Not settled: its pull request merged, closed, or moved to another commit or branch while this was pending"]);
+  } finally {
+    await subject.close();
+  }
+});
+
+test("a review's result waits for a pass's status in flight on its context, then goes out", async () => {
+  const subject = await start();
+  const done: CommitStatus = { state: "success", description: "Nothing to fix" };
+  try {
+    await subject.claim(head(1), WAITING);
+    subject.github.hold = true;
+    const passing = subject.settle([head(1)], []);
+    await askedOr(subject.github, 1, passing);
+    const ending = subject.set(head(1), done);
+    // Long enough for a second ask to reach the stand-in, were one sent.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(subject.github.asks, 1);
+    subject.github.hold = false;
+    subject.answer();
+    await passing;
+    assert.equal(await ending, true);
+    assert.deepEqual(subject.github.took, ["Waiting", "Nothing to fix"]);
   } finally {
     await subject.close();
   }
