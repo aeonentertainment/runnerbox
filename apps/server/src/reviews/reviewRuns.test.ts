@@ -672,7 +672,7 @@ test("on a repository that posts, every head ends with a status: a review's own,
     // Wanted, but all the automatic reviews the owner allows a day have started: it waits for room, and says no review has read it yet.
     await session(ALL_SCOPES, (client) => client["reviews.setLimits"]({ limits: { ...DEFAULT_REVIEW_LIMITS, autoPerDay: 3 } }));
     await writeFile(join(server.stateDir, ".server", "review-auto.json"), JSON.stringify({ v: 1, started: Array.from({ length: 3 }, () => new Date().toISOString()) }));
-    assert.deepEqual(await pass(), [["base", "pending", "Not reviewed yet: the day's 3 automatic reviews have started. It's reviewed when one frees up, merged or not"]]);
+    assert.deepEqual(await pass(), [["base", "pending", "Not reviewed yet: the day's 3 automatic reviews have all started"]]);
     await session(ALL_SCOPES, (client) => client["reviews.setRules"]({ rules: { ...DEFAULT_REVIEW_RULES, onPush: false } }));
     assert.deepEqual(await pass(), [["base", "error", "Not reviewed: reviews on push are off. Review it in RunnerBox"]]);
 
@@ -746,7 +746,7 @@ test("Review on a pull request that merged reads the head and base it merged wit
   }
 });
 
-const OWED_WORDS = ["pending", "Merged before its review. It's reviewed when one of the day's reviews frees up"];
+const OWED_WORDS = ["pending", "Merged before its review. It's reviewed when under half the day's automatic reviews have started"];
 const hoursAgo = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
 
 // What the pass owes pull requests that merged before their review, on a server whose state is in
@@ -765,7 +765,7 @@ const idle = async (server: Awaited<ReturnType<typeof startTestServer>>, number:
   for (let tries = 0; tries < 200 && (await server.reviewing("owner/name", number)); tries += 1) await new Promise((resolve) => setTimeout(resolve, 25));
 };
 
-test("a pull request that merged before its review says so while the day's reviews are used, and is reviewed after merging once one frees up, counted like any the pass starts, and only once", async () => {
+test("a pull request that merged before its review says so, and is reviewed after merging once under half the day's automatic reviews have started, counted like any the pass starts, and only once", async () => {
   const { code, github, provider, server, session, ended, close } = await start(REVIEW_SCRIPT);
   const headStatuses = () => github.statuses.filter((status) => status.sha === code.headSha).map(({ state, description }) => [state, description]);
   const limit = (autoPerDay: number) => session(ALL_SCOPES, (client) => client["reviews.setLimits"]({ limits: { ...DEFAULT_REVIEW_LIMITS, autoPerDay } }));
@@ -782,8 +782,11 @@ test("a pull request that merged before its review says so while the day's revie
     assert.deepEqual(headStatuses(), [OWED_WORDS]);
     assert.equal(provider.inputs.length, 0);
 
-    // A fourth review a day frees one up.
-    await limit(4);
+    // With 3 of 6 started an open pull request would be reviewed, but an owed one waits for under half.
+    await limit(6);
+    await server.checkReviews();
+    assert.equal(provider.inputs.length, 0);
+    await limit(8);
     await server.checkReviews();
     const review = await ended();
     assert.deepEqual([review.state, review.merged, review.headSha], ["done", true, code.headSha]);
@@ -803,22 +806,32 @@ test("a pull request that merged before its review says so while the day's revie
   }
 });
 
-test("the open pull requests get the day's room first, and of those that merged before their review the oldest goes next, one at a time", async () => {
+test("open pull requests always have half the day's automatic reviews: an owed one waits while half have started, or while an open push waits out its minute", async () => {
   const { code, github, server, session, close } = await start(REVIEW_SCRIPT);
   const limit = (autoPerDay: number) => session(ALL_SCOPES, (client) => client["reviews.setLimits"]({ limits: { ...DEFAULT_REVIEW_LIMITS, autoPerDay } }));
   try {
     await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
     github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
-    // 7 merged an hour ago and 8 is open: one review left today goes to 8, and 7 says it waits.
-    await limit(1);
     github.script.state = "merged";
     github.script.mergedAt = hoursAgo(1);
+    // A limit of 1 leaves owed reviews none.
+    await limit(1);
+    await server.checkReviews();
+    assert.deepEqual(await reviewedInOrder(server.stateDir), []);
+    assert.deepEqual(latest(github.statuses.filter((status) => status.sha === code.headSha)), { "RunnerBox review / main": OWED_WORDS });
+    // 8 opens and is pushed to seconds ago: nothing owed starts while it waits out its minute.
+    await limit(2);
     github.script.eight = "open";
+    github.script.updatedAt = new Date(Date.now() - 10_000).toISOString();
+    await server.checkReviews();
+    assert.deepEqual(await reviewedInOrder(server.stateDir), []);
+    // Once quiet, 8 goes first. That's half of 2 started, so 7 still waits.
+    github.script.updatedAt = "2020-01-02T10:00:00Z";
+    await server.checkReviews();
+    await idle(server, 8);
     await server.checkReviews();
     assert.deepEqual(await reviewedInOrder(server.stateDir), [8]);
-    assert.deepEqual(latest(github.statuses.filter((status) => status.sha === code.headSha)), { "RunnerBox review / main": OWED_WORDS });
-    await idle(server, 8);
-    await limit(2);
+    await limit(4);
     await server.checkReviews();
     assert.deepEqual(await reviewedInOrder(server.stateDir), [8, 7]);
     assert.equal(await startedToday(server.stateDir), 2);
@@ -827,19 +840,23 @@ test("the open pull requests get the day's room first, and of those that merged 
   }
 });
 
-test("of two pull requests that merged before their review, the one that merged first is reviewed first, and the other once that review has ended", async () => {
-  const { github, server, close } = await start(REVIEW_SCRIPT);
+test("of two pull requests that merged before their review, the one that merged first is reviewed first, and the other only once that review has ended", async () => {
+  const { github, provider, server, session, close } = await start([{ hang: true }]);
   try {
     github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
     github.script.state = "merged";
-    github.script.mergedAt = hoursAgo(1);
+    github.script.mergedAt = hoursAgo(3);
     github.script.eight = "merged";
-    github.script.eightMergedAt = hoursAgo(3);
+    github.script.eightMergedAt = hoursAgo(1);
     await server.checkReviews();
-    assert.deepEqual(await reviewedInOrder(server.stateDir), [8]);
-    await idle(server, 8);
+    await until(() => provider.inputs.length === 1);
+    // 7's review is still running, so the next pass starts nothing.
     await server.checkReviews();
-    assert.deepEqual(await reviewedInOrder(server.stateDir), [8, 7]);
+    assert.deepEqual(await reviewedInOrder(server.stateDir), [7]);
+    await session(ALL_SCOPES, (client) => client["reviews.stop"]({ repo: "owner/name", number: 7 }));
+    await idle(server, 7);
+    await server.checkReviews();
+    assert.deepEqual(await reviewedInOrder(server.stateDir), [7, 8]);
     assert.equal(await startedToday(server.stateDir), 2);
   } finally {
     await close();
@@ -857,7 +874,7 @@ test("a pull request that merged more than a week before a review freed up isn't
     await server.checkReviews();
     assert.deepEqual(
       github.statuses.map(({ sha, state, description }) => [sha === code.headSha ? "head" : sha, state, description]),
-      [["head", "error", "Merged without a review: none freed up in 7 days. Review it in RunnerBox"]],
+      [["head", "error", "Merged without a review in 7 days. Review it in RunnerBox"]],
     );
     assert.equal(provider.inputs.length, 0);
     assert.ok(!existsSync(join(server.stateDir, ".server", "review-auto.json")));
@@ -878,9 +895,36 @@ test("a list of merged pull requests GitHub doesn't give changes nothing: no rev
     await server.checkReviews();
     assert.deepEqual([provider.inputs.length, github.statuses.length], [0, 0]);
     assert.ok(!existsSync(join(server.stateDir, ".server", "review-auto.json")));
+    // A read GitHub didn't give is tried again 20 seconds on.
     github.script.closedDown = false;
-    await server.checkReviews();
+    await server.checkReviewsLater(21_000);
     assert.deepEqual([(await ended()).headSha, github.statuses[0]?.sha], [code.headSha, code.headSha]);
+  } finally {
+    await close();
+  }
+});
+
+test("a pending status on a pull request that merged isn't settled as not reviewed while its repository's merged pull requests can't be read, even two passes a minute apart", async () => {
+  const { code, github, server, session, close } = await start(REVIEW_SCRIPT);
+  const headStatuses = () => github.statuses.filter((status) => status.sha === code.headSha).map(({ state, description }) => [state, description]);
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    await session(ALL_SCOPES, (client) => client["reviews.setLimits"]({ limits: { ...DEFAULT_REVIEW_LIMITS, autoPerDay: 3 } }));
+    await writeFile(join(server.stateDir, ".server", "review-auto.json"), JSON.stringify({ v: 1, started: Array.from({ length: 3 }, () => new Date().toISOString()) }));
+    github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
+    await server.checkReviews();
+    const atLimit = ["pending", "Not reviewed yet: the day's 3 automatic reviews have all started"];
+    assert.deepEqual(headStatuses(), [atLimit]);
+    // It merges at the limit while GitHub won't give the merged ones.
+    github.script.state = "merged";
+    github.script.mergedAt = new Date().toISOString();
+    github.script.closedDown = true;
+    await server.checkReviews();
+    await server.checkReviewsLater(61_000);
+    assert.deepEqual(headStatuses(), [atLimit]);
+    github.script.closedDown = false;
+    await server.checkReviewsLater(122_000);
+    assert.deepEqual(headStatuses(), [atLimit, OWED_WORDS]);
   } finally {
     await close();
   }

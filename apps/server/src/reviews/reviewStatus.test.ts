@@ -49,7 +49,7 @@ async function start() {
   // open pull request read unless `whole` is false.
   const pass = async (heads: ReadonlyArray<ReturnType<typeof head>>, on = true, { whole = true, status = WAITING } = {}) => {
     for (const each of heads) await run(statuses.claim(each, status, false));
-    await run(statuses.settle("token", heads, () => on, whole ? ["owner/name"] : []));
+    await run(statuses.settle("token", heads, [], () => on, whole ? ["owner/name"] : []));
   };
   return {
     github,
@@ -57,7 +57,7 @@ async function start() {
     set: (each: ReturnType<typeof head>, status: CommitStatus) => run(statuses.set(each, "token", status)),
     // A pass's word on one head, and a pass's end that saw `heads`, in that order.
     claim: (each: ReturnType<typeof head>, status: CommitStatus) => run(statuses.claim(each, status, false)),
-    settle: (heads: ReadonlyArray<ReturnType<typeof head>>) => run(statuses.settle("token", heads, () => true, ["owner/name"])),
+    settle: (open: ReadonlyArray<ReturnType<typeof head>>, merged: ReadonlyArray<ReturnType<typeof head>>) => run(statuses.settle("token", open, merged, () => true, ["owner/name"])),
     later: (minutes: number) => run(TestClock.adjust(`${Math.round(minutes * 60_000)} millis`)),
     forbidden: () => run(statuses.forbidden),
     close: async () => {
@@ -86,22 +86,27 @@ test("passes ask GitHub for at most 30 statuses a minute, however often they run
   }
 });
 
-test("a first pass over a week of merged pull requests spreads their statuses over the next minutes, and an open pull request's goes out ahead of those still waiting", async () => {
+test("a first pass over a week of merged pull requests sets at most 20 of their statuses a minute, so an open pull request's is never held up", async () => {
   const subject = await start();
   try {
     const merged = Array.from({ length: 70 }, (_, index) => head(index));
     const opened = head(100);
     const asked: number[] = [];
-    for (let minute = 0; minute < 4; minute += 1) {
-      // The pass gives the open pull requests' heads first, the merged ones' after.
+    for (let minute = 0; minute < 5; minute += 1) {
       for (const each of merged) await subject.claim(each, WAITING);
       if (minute > 0) await subject.claim(opened, { state: "pending", description: "Open" });
-      await subject.settle(minute > 0 ? [opened, ...merged] : merged);
+      await subject.settle(minute > 0 ? [opened] : [], merged);
       asked.push(subject.github.asks);
+      // An open pull request comes up within the first minute, after the merged ones had their share.
+      if (minute === 0) {
+        await subject.claim(opened, { state: "pending", description: "Open" });
+        await subject.settle([opened], merged);
+        asked.push(subject.github.asks);
+      }
       await subject.later(1);
     }
-    assert.deepEqual(asked, [30, 60, 71, 71]);
-    assert.equal(subject.github.said[30], "Open");
+    assert.deepEqual(asked, [20, 21, 41, 61, 71, 71]);
+    assert.equal(subject.github.said[20], "Open");
   } finally {
     await subject.close();
   }

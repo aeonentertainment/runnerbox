@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DEFAULT_REVIEW_RULES, type Review } from "@runnerbox/contracts";
 import * as Effect from "effect/Effect";
-import type { Reply } from "../github/githubReader.ts";
+import type { GitHubReply } from "../github/githubRequest.ts";
 import { readMerged } from "./mergedPulls.ts";
 import { type MergedPull, owedOf } from "./owedReviews.ts";
 
@@ -41,12 +41,12 @@ test("a merged pull request is owed a review by the rules an open one is reviewe
 // GitHub's order or as a failure, and the paths asked for.
 const lister = (pages: ReadonlyArray<ReadonlyArray<{ readonly number: number; readonly updated: number; readonly merged: number | null }> | "down">) => {
   const asked: string[] = [];
-  const get = async (path: string): Promise<Reply> => {
+  const get = async (path: string): Promise<GitHubReply> => {
     asked.push(path);
     const page = pages[Number(new URLSearchParams(path.split("?")[1]).get("page")) - 1] ?? [];
-    if (page === "down") return { kind: "error", message: "GitHub answered 502" };
+    if (page === "down") return { kind: "error", message: "GitHub answered 502", status: 502 };
     const body = page.map(({ number, updated, merged }) => ({ number, title: "A change", user: { login: "someone" }, head: { ref: "b", sha: "a".repeat(40), repo: { full_name: "owner/name" } }, base: { ref: "main" }, created_at: ago(400), updated_at: ago(updated), merged_at: merged === null ? null : ago(merged) }));
-    return { kind: "ok", body, budget: null };
+    return { kind: "ok", body };
   };
   return { asked, read: (since: number) => Effect.runPromise(readMerged(get, "owner/name", now - since * HOUR)) };
 };
@@ -68,11 +68,11 @@ test("merged pull requests are read until a page reaches back past the look-back
   // A page GitHub doesn't give: only what merged after the last change read before it.
   const down = lister([page(0), "down"]);
   const cut = await down.read(150);
-  assert.deepEqual([cut.whole, cut.pulls.length, Math.min(...cut.pulls.map((pull) => now - Date.parse(pull.mergedAt))) >= 0, Math.max(...cut.pulls.map((pull) => (now - Date.parse(pull.mergedAt)) / HOUR))], [false, 90, true, 98]);
+  assert.deepEqual([cut.whole, cut.failed, cut.pulls.length, Math.min(...cut.pulls.map((pull) => now - Date.parse(pull.mergedAt))) >= 0, Math.max(...cut.pulls.map((pull) => (now - Date.parse(pull.mergedAt)) / HOUR))], [false, true, 90, true, 98]);
   // None at all when the first isn't given.
-  assert.deepEqual(await lister(["down"]).read(150), { pulls: [], whole: false });
+  assert.deepEqual(await lister(["down"]).read(150), { pulls: [], whole: false, failed: true });
   // Ten full pages that don't reach back far enough: cut short there.
   const busy = lister(Array.from({ length: 11 }, (_, index) => page(index * 100)));
   const capped = await busy.read(2000);
-  assert.deepEqual([busy.asked.length, capped.whole, capped.pulls.length], [10, false, 900]);
+  assert.deepEqual([busy.asked.length, capped.whole, capped.failed, capped.pulls.length], [10, false, false, 900]);
 });

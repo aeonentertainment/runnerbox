@@ -151,7 +151,7 @@ for (const refuseWith of [403, 404] as const) {
       const heads = [1, 2].map((number) => ({ repo: "owner/name", number, sha: number.toString(16).padStart(40, "0"), base: "main" }));
       for (let pass = 0; pass < 3; pass += 1) {
         for (const head of heads) await subject.run(subject.statuses.claim(head, { state: "pending", description: "Waiting" }, false));
-        await subject.run(subject.statuses.settle("owner", heads, () => true, ["owner/name"]));
+        await subject.run(subject.statuses.settle("owner", heads, [], () => true, ["owner/name"]));
         await subject.later(20);
       }
       // One try with the pass, then each status once with the owner's token, which GitHub took, and nothing after.

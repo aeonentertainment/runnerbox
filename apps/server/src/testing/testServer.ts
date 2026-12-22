@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -79,6 +80,24 @@ export async function startTestServer(
     checkMonitors: () => Effect.runPromise(monitors.check),
     // Runs the pass that reviews unasked now, instead of waiting for the next minute.
     checkReviews: () => Effect.runPromise(reviewWatch.check),
+    // The same pass, with its clock `ms` ahead, for what waits on time, such as a status settled only
+    // once two passes a minute apart missed its pull request.
+    checkReviewsLater: (ms: number) =>
+      Effect.runPromise(
+        Clock.clockWith((clock) =>
+          reviewWatch.check.pipe(
+            Effect.provideService(Clock.Clock, {
+              currentTimeMillisUnsafe: () => clock.currentTimeMillisUnsafe() + ms,
+              currentTimeMillis: Effect.map(clock.currentTimeMillis, (at) => at + ms),
+              currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe() + BigInt(ms) * 1_000_000n,
+              currentTimeNanos: Effect.map(clock.currentTimeNanos, (at) => at + BigInt(ms) * 1_000_000n),
+              monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
+              monotonicTimeNanos: clock.monotonicTimeNanos,
+              sleep: (duration) => clock.sleep(duration),
+            }),
+          ),
+        ),
+      ),
     // Whether the server still holds a review of the pull request: queued, running, or posting a
     // review already kept as done. Until it lets go, a pass or a start turns the next one away.
     reviewing: (repo: string, number: number) => Effect.runPromise(reviewRuns.running(repo, number)),
