@@ -28,7 +28,7 @@ export const dayLimit = (autoPerDay: number): CommitStatus => ({
 });
 // A merged head the pass would have reviewed while open, that no review has read (owedReviews.ts),
 // and the error it ends as a week after its merge.
-export const OWED: CommitStatus = { state: "pending", description: "Merged before its review. It's reviewed when under half the day's automatic reviews have started" };
+export const OWED: CommitStatus = { state: "pending", description: "Merged before its review. It's reviewed within 7 days if there's room after open pull requests" };
 export const OWED_ENDED: CommitStatus = { state: "error", description: `Merged without a review in 7 days. ${ASK}` };
 export const DIDNT_FINISH: CommitStatus = { state: "error", description: "The review didn't finish" };
 // A review after merging sets these over whatever the head showed. The pass settles the head from it

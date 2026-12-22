@@ -22,6 +22,6 @@ export function owedOf(pull: MergedPull, known: { readonly since: string | undef
   return age < MERGED_LOOK_BACK_MS ? ("ended" as const) : null;
 }
 
-// Owed reviews take only the first half of the day's automatic reviews, so open ones always have
-// the rest; a limit of 1 leaves them none.
+// Owed reviews start only while fewer than half the day's limit, rounded down, have started in 24
+// hours, so open ones always have at least the other half; a limit of 1 leaves owed ones none.
 export const owedRoom = (started: number, perDay: number) => started < Math.floor(perDay / 2);

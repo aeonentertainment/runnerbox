@@ -30,10 +30,10 @@ import { MISSING_FOR_MS } from "./ReviewStatus.ts";
 import * as ReviewStore from "./ReviewStore.ts";
 
 // Which repositories the owner turned reviews on for, the model that reviews, and the owner's rules
-// and limits, in `.server/reviews.json`, and the open pull requests on them, each with its newest review. GitHub
-// is asked when a client asks or the inbox lists, at most every 20 seconds, with the last ETag for each repository, so
-// a list that hasn't changed costs nothing against the owner's budget. Each pull request carries its
-// head commit's checks (PullChecks.ts).
+// and limits, in `.server/reviews.json`, and the open pull requests on them, each with its newest
+// review. GitHub is asked when a client asks or the inbox lists, at most every 20 seconds, with the
+// last ETag for each repository, so a list that hasn't changed costs nothing against the owner's
+// budget. Each pull request carries its head commit's checks (PullChecks.ts).
 
 // `since` is when each repository's reviews were turned on, which decides the pull requests reviewed unasked.
 // `post` is the repositories whose reviews are posted on their pull requests. Turning reviews on
@@ -205,15 +205,20 @@ const make = Effect.gen(function* () {
   const openBefore = new Map<string, ReadonlySet<number>>();
   const leftAt = new Map<string, number>();
 
-  // A pull request that left the open list is read merged in that pass, and again until a read a
-  // minute later, so ReviewStatus.ts never takes it for gone while GitHub's lists catch up.
+  // A pull request that left the open list is read merged in that pass, and again every 20 seconds
+  // until a read a minute later, so ReviewStatus.ts never takes it for gone while GitHub catches up.
+  // A partly read list can't show one leaving, but what it saw is added, for the next whole one.
   const lookMerged = Effect.fn("Reviews.lookMerged")(function* (reviewed: ReadonlyArray<string>, open: ReadonlyArray<ListedPull>, partial: ReadonlyArray<string>, token: string) {
     const now = yield* Clock.currentTimeMillis;
     for (const repo of [...mergedReads.keys(), ...openBefore.keys()]) if (!reviewed.includes(repo)) [mergedReads, openBefore, leftAt].forEach((each) => each.delete(repo));
-    for (const repo of reviewed.filter((each) => !partial.includes(each))) {
+    for (const repo of reviewed) {
       const numbers = new Set(open.filter((pull) => pull.repo === repo).map((pull) => pull.number));
-      if ([...(openBefore.get(repo) ?? [])].some((number) => !numbers.has(number))) leftAt.set(repo, now);
-      openBefore.set(repo, numbers);
+      const before = openBefore.get(repo) ?? new Set<number>();
+      if (partial.includes(repo)) openBefore.set(repo, before.union(numbers));
+      else {
+        if ([...before].some((number) => !numbers.has(number))) leftAt.set(repo, now);
+        openBefore.set(repo, numbers);
+      }
     }
     const reads: Array<MergedRead & { readonly repo: string }> = [];
     for (const repo of reviewed) {

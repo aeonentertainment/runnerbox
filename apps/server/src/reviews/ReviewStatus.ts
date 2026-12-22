@@ -31,7 +31,7 @@ const REMEMBERED = 5000;
 // requests or a week of merged ones, or one after a restart, spreads over the next minutes. Counted
 // by time, not by pass, since pull request events run passes as often as every few seconds.
 const POSTS_PER_MINUTE = 30;
-// Of those, merged pull requests' heads get at most this many, so open ones always have the rest.
+// Of those, merged pull requests' heads get at most this many, leaving open ones at least 10 a minute.
 const MERGED_PER_MINUTE = 20;
 const MINUTE_MS = 60_000;
 // A status GitHub didn't take waits 1, 2, 4, then at most 16 minutes before a pass asks again.
@@ -59,11 +59,12 @@ export class ReviewStatus extends Context.Service<
     // The pass's word on a head, sent at the pass's end. `reviewed` when it's what a review said.
     readonly claim: (head: Head, status: CommitStatus, reviewed: boolean) => Effect.Effect<void>;
     // Ends a pass. `open` and `merged` are every head of an open or merged pull request it saw on a
-    // repository with reviews on; a word on any other is dropped. Each context whose word changed is set once. A pending status this server set since
-    // it started is settled as turned off on a repository where `on` is now false. One a pass set is
-    // settled as without a pull request once no open pull request has had that head and base in two
-    // passes MISSING_FOR_MS apart, each on a repository in `whole`, whose open pull requests were all
-    // read: as not reviewed, unless a review had a word on it. A review settles its own as it ends.
+    // repository with reviews on; a word on any other is dropped. Each context whose word changed is
+    // set once. A pending status this server set since it started is settled as turned off on a
+    // repository where `on` is now false. One a pass set is settled as without a pull request once no
+    // open pull request has had that head and base in two passes MISSING_FOR_MS apart, each on a
+    // repository in `whole`, whose open pull requests were all read: as not reviewed, unless a review
+    // had a word on it. A review settles its own as it ends.
     readonly settle: (token: string, open: ReadonlyArray<Head>, merged: ReadonlyArray<Head>, on: (repo: string) => boolean, whole: ReadonlyArray<string>) => Effect.Effect<void>;
     // The repositories where GitHub refuses every status, which aren't asked any more.
     readonly forbidden: Effect.Effect<ReadonlyArray<string>>;

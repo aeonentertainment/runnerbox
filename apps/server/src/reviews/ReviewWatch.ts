@@ -27,12 +27,12 @@ import * as ReviewStore from "./ReviewStore.ts";
 // minute it reads the open pull requests on the repositories with reviews on and starts a review
 // of each commit that autoReview.ts says wants one. When it started each is kept in
 // `.server/review-auto.json`, so the day's limit holds across restarts. Pull requests that merged
-// before their review (owedReviews.ts) get only the first half of that limit. On a repository that
-// posts with its status on, every head it doesn't start a review of gets the status pullStatus.ts
-// says, so a branch rule requiring it is never left waiting. A pull request event from the linked relay runs the pass early, and once more
-// when the push it announced has been quiet long enough to review (github/eventPasses.ts). A review
-// whose comment waits for a bot pass is posted here once one can be had, a merged pull request's
-// included.
+// before their review (owedReviews.ts) get at most half that limit, rounded down. On a repository
+// that posts with its status on, every head it doesn't start a review of gets the status
+// pullStatus.ts says, so a branch rule requiring it is never left waiting. A pull request event from
+// the linked relay runs the pass early, and once more when the push it announced has been quiet long
+// enough to review (github/eventPasses.ts). A review whose comment waits for a bot pass is posted
+// here once one can be had, a merged pull request's included.
 
 const CHECK_EVERY = "1 minute";
 // An owed review refused for its own pull request is set aside this long, so the next goes ahead;
