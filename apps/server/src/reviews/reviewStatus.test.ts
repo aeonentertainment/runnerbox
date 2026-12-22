@@ -56,7 +56,7 @@ async function start() {
     pass,
     set: (each: ReturnType<typeof head>, status: CommitStatus) => run(statuses.set(each, "token", status)),
     // A pass's word on one head, and a pass's end that saw `heads`, in that order.
-    claim: (each: ReturnType<typeof head>, status: CommitStatus) => run(statuses.claim(each, status, false)),
+    claim: (each: ReturnType<typeof head>, status: CommitStatus, reviewed = false) => run(statuses.claim(each, status, reviewed)),
     settle: (open: ReadonlyArray<ReturnType<typeof head>>, merged: ReadonlyArray<ReturnType<typeof head>>) => run(statuses.settle("token", open, merged, () => true, ["owner/name"])),
     later: (minutes: number) => run(TestClock.adjust(`${Math.round(minutes * 60_000)} millis`)),
     forbidden: () => run(statuses.forbidden),
@@ -189,6 +189,24 @@ test("a pending status on a head a review had a word on, which GitHub didn't tak
     await subject.later(1);
     await subject.pass([]);
     assert.deepEqual(subject.github.said, ["Waiting", "Reviewing", "Not settled: its pull request merged, closed, or moved to another commit or branch while this was pending"]);
+  } finally {
+    await subject.close();
+  }
+});
+
+test("of an open and a merged pull request on one head and base, the open one's words show, and no merged one's word hides its error", async () => {
+  const subject = await start();
+  const merged = { ...head(1), number: 2, merged: true };
+  try {
+    // Neither reviewed: two pending words, the merged one's recorded first.
+    await subject.claim(merged, { state: "pending", description: "Merged before its review" });
+    await subject.claim(head(1), { state: "pending", description: "Not reviewed yet" });
+    await subject.settle([head(1)], [merged]);
+    await subject.claim(head(1), { state: "error", description: "Not reviewed: from a fork" });
+    await subject.settle([head(1)], [merged]);
+    await subject.claim(merged, { state: "success", description: "Reviewed after merging: nothing to fix" }, true);
+    await subject.settle([head(1)], [merged]);
+    assert.deepEqual(subject.github.said, ["Not reviewed yet", "Not reviewed: from a fork"]);
   } finally {
     await subject.close();
   }

@@ -200,7 +200,7 @@ const make = Effect.gen(function* () {
   const STATUS_REFUSED = "GitHub didn't take the status check. The GitHub App needs Commit statuses: Read and write.";
   const statusOn = (settings: Effect.Success<typeof reviews.settings>, repo: string) => settings.post.includes(repo) && settings.rules.status;
   // A review sets the status in the context of the base it reviewed into, whatever the pull request is into by then.
-  const headOf = (run: Run) => ({ repo: run.review.repo, number: run.review.number, sha: run.review.headSha, base: run.review.base });
+  const headOf = (run: Run) => ({ repo: run.review.repo, number: run.review.number, sha: run.review.headSha, base: run.review.base, merged: run.review.merged === true });
   // Sets it with `token`, which the run keeps once GitHub took it, so however the review ends its
   // check is settled. A refusal is said on the review, and the pass sets the status once it ends.
   const setStatus = (run: Run, token: string, status: CommitStatus) =>

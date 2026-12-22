@@ -47,10 +47,10 @@ const forkHead = (index: number) => (0x1000 + index).toString(16).padStart(40, "
 // A stand-in for GitHub's API: the App installed on owner/name, with pull request 7 open on the
 // fixture's branch, and 8, unlisted, on the base commit. `script` changes pull request 7 between
 // requests: its head commit, its base, when it was opened, whether it's a draft, a bot's or from a
-// fork. `twin` names a base for a fork's pull request 8 listed on 7's head, and `forks` lists that many
-// more forks' pull requests after 7, each on its own `forkHead`, 100 to a page. A status is refused
-// with 403, as to an App without the permission, under `statusRefused`, and fails with 502 under
-// `statusDown`; `statusAsks` counts the statuses asked for, taken or not. `onDiff` runs when a
+// fork. `twin` names a base for an open pull request 8 on 7's head, a fork's unless `twinFork` is
+// false, and `forks` lists that many more forks' pull requests after 7, each on its own `forkHead`,
+// 100 to a page. A status is refused with 403, as to an App without the permission, under
+// `statusRefused`, and fails with 502 under `statusDown`; `statusAsks` counts the statuses asked for, taken or not. `onDiff` runs when a
 // review asks for its diff. The App is installed on owner/other too, with nothing open there.
 // `listed` counts the times owner/name's open pull requests are listed, `listDown` fails that list
 // with 502, and `updatedAt` is when 7 last changed. `state` merges or closes 7, which then isn't
@@ -61,7 +61,7 @@ const forkHead = (index: number) => (0x1000 + index).toString(16).padStart(40, "
 // request 8 the same author's, on the fixture's base commit, open or merged at `eightMergedAt`.
 // It answers only the signed-in user's token.
 async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
-  const script = { head: code.headSha, base: code.baseSha, baseRef: "main", openedAt: "2020-01-01T10:00:00Z", draft: false, bot: false, fork: false, twin: null as string | null, forks: 0, commentGone: false, statusRefused: false, statusDown: false, statusAsks: 0, onDiff: null as (() => void) | null, listed: 0, listDown: false, updatedAt: "2020-01-02T10:00:00Z", state: "open" as "open" | "merged" | "closed", listedAnyway: false, linesRefused: false, mergedAt: "2020-01-03T10:00:00Z", closedDown: false, closedLags: false, eight: null as "open" | "merged" | null, eightMergedAt: "2020-01-03T10:00:00Z" };
+  const script = { head: code.headSha, base: code.baseSha, baseRef: "main", openedAt: "2020-01-01T10:00:00Z", draft: false, bot: false, fork: false, twin: null as string | null, twinFork: true, forks: 0, commentGone: false, statusRefused: false, statusDown: false, statusAsks: 0, onDiff: null as (() => void) | null, listed: 0, listDown: false, updatedAt: "2020-01-02T10:00:00Z", state: "open" as "open" | "merged" | "closed", listedAnyway: false, linesRefused: false, mergedAt: "2020-01-03T10:00:00Z", closedDown: false, closedLags: false, eight: null as "open" | "merged" | null, eightMergedAt: "2020-01-03T10:00:00Z" };
   // Every comment written to pull request 7, as GitHub would see them: made, or rewritten by its ID.
   const comments: Array<{ readonly wrote: string; readonly body: string }> = [];
   // Every review left on pull request 7's lines, as sent.
@@ -111,6 +111,8 @@ async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
     if (path.startsWith("/user/installations?")) return json(200, { installations: [{ id: 11, repository_selection: "selected", account: { login: "owner" } }] });
     if (path.startsWith("/user/installations/11/repositories?")) return json(200, { total_count: 2, repositories: [{ full_name: "owner/name" }, { full_name: "owner/other" }] });
     if (path.startsWith("/repos/owner/other/pulls?")) return json(200, []);
+    const fork = (number: number, sha: string) => ({ ...pull, number, head: { ...pull.head, sha, repo: { full_name: "someone/name" } } });
+    const twin = script.twin === null ? null : { ...(script.twinFork ? fork(8, pull.head.sha) : pull), number: 8, state: "open", merged_at: null, base: { ...pull.base, ref: script.twin } };
     const eight = { ...pull, number: 8, title: "Keep a waiting job when its runner goes", head: { ...pull.head, ref: "fix/keep-waiting-job", sha: code.baseSha }, state: script.eight === "open" ? "open" : "closed", merged_at: script.eight === "merged" ? script.eightMergedAt : null };
     if (path.startsWith("/repos/owner/name/pulls?state=closed&")) {
       if (script.closedDown) return json(502, {});
@@ -119,13 +121,12 @@ async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
     if (path.startsWith("/repos/owner/name/pulls?")) {
       script.listed += 1;
       if (script.listDown) return json(502, {});
-      const fork = (number: number, sha: string) => ({ ...pull, number, head: { ...pull.head, sha, repo: { full_name: "someone/name" } } });
-      const listed = [...(script.state === "open" || script.listedAnyway ? [pull] : []), ...(script.eight === "open" ? [eight] : []), ...(script.twin === null ? [] : [{ ...fork(8, pull.head.sha), base: { ...pull.base, ref: script.twin } }]), ...Array.from({ length: script.forks }, (_, index) => fork(100 + index, forkHead(index)))];
+      const listed = [...(script.state === "open" || script.listedAnyway ? [pull] : []), ...(script.eight === "open" ? [eight] : []), ...(twin === null ? [] : [twin]), ...Array.from({ length: script.forks }, (_, index) => fork(100 + index, forkHead(index)))];
       const page = Number(new URLSearchParams(path.split("?")[1]).get("page") ?? "1");
       return json(200, listed.slice((page - 1) * 100, page * 100));
     }
     if (path === "/repos/owner/name/pulls/7") return json(200, pull);
-    if (path === "/repos/owner/name/pulls/8") return json(200, script.eight === null ? { ...pull, number: 8, head: { ...pull.head, sha: code.baseSha } } : eight);
+    if (path === "/repos/owner/name/pulls/8") return json(200, twin ?? (script.eight === null ? { ...pull, number: 8, head: { ...pull.head, sha: code.baseSha } } : eight));
     if (path === `/repos/owner/name/compare/${script.base}...${script.head}` && request.headers.accept === "application/vnd.github.diff") {
       script.onDiff?.();
       return void response.writeHead(200).end(code.diff);
@@ -1108,6 +1109,165 @@ test("a fork's pull request opened on a commit already reviewed into the same ba
     assert.deepEqual(latest(github.statuses), { "RunnerBox review / main": ["success", "Nothing to fix before merging, confidence 3 of 5"] });
     assert.deepEqual([github.statuses.length, provider.inputs.length], [2, 1]);
   } finally {
+    await close();
+  }
+});
+
+test("a commit reviewed on a pull request that then closed stays reviewed for another open on it into the same base: no second review, and its check stays green", async () => {
+  const { github, server, session, ended, close } = await start(CLEAN_SCRIPT);
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    // Opened after reviews were on, so the pass reviews it unasked.
+    github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
+    await server.checkReviews();
+    assert.equal((await ended()).state, "done");
+    await until(() => github.statuses.length === 2);
+    // 8 opens on 7's head into main, then 7 closes without merging.
+    github.script.twin = "main";
+    github.script.twinFork = false;
+    await server.checkReviews();
+    github.script.state = "closed";
+    await server.checkReviews();
+    await server.checkReviews();
+    assert.deepEqual(await reviewedInOrder(server.stateDir), [7]);
+    assert.deepEqual(latest(github.statuses), { "RunnerBox review / main": ["success", "Nothing to fix before merging, confidence 3 of 5"] });
+  } finally {
+    await close();
+  }
+});
+
+test("a pull request opened on a commit the pass reviewed after another merged isn't reviewed again, and its check says what an open one's would", async () => {
+  const { github, server, session, ended, close } = await start(CLEAN_SCRIPT);
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
+    github.script.state = "merged";
+    github.script.mergedAt = hoursAgo(1);
+    await server.checkReviews();
+    assert.deepEqual(await ended().then((review) => [review.state, review.merged]), ["done", true]);
+    await until(() => latest(github.statuses)["RunnerBox review / main"]?.[0] === "success");
+    assert.deepEqual(latest(github.statuses), { "RunnerBox review / main": ["success", "Reviewed after merging: nothing to fix, confidence 3 of 5"] });
+    // 8 opens on the same head into main: the review speaks for it, in an open pull request's words.
+    github.script.twin = "main";
+    github.script.twinFork = false;
+    await server.checkReviews();
+    await server.checkReviews();
+    assert.deepEqual(await reviewedInOrder(server.stateDir), [7]);
+    assert.deepEqual(latest(github.statuses), { "RunnerBox review / main": ["success", "Nothing to fix before merging, confidence 3 of 5"] });
+  } finally {
+    await close();
+  }
+});
+
+test("while a review after merging runs, a pull request open on the same head and base says it's being reviewed, not that it merged", async () => {
+  const { github, server, session, close } = await start([{ hang: true }]);
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
+    github.script.state = "merged";
+    github.script.mergedAt = hoursAgo(1);
+    await server.checkReviews();
+    await until(() => latest(github.statuses)["RunnerBox review / main"]?.[1] === "Reviewing after merging");
+    github.script.twin = "main";
+    github.script.twinFork = false;
+    await server.checkReviews();
+    assert.deepEqual(latest(github.statuses), { "RunnerBox review / main": ["pending", "Reviewing"] });
+    // Stopped, it's settled in the open words by the next pass.
+    await session(ALL_SCOPES, (client) => client["reviews.stop"]({ repo: "owner/name", number: 7 }));
+    await idle(server, 7);
+    await server.checkReviews();
+    assert.deepEqual(latest(github.statuses), { "RunnerBox review / main": ["error", "The review was stopped"] });
+    assert.deepEqual(await reviewedInOrder(server.stateDir), [7]);
+  } finally {
+    await close();
+  }
+});
+
+test("Review pressed on a merged pull request the pass doesn't hold never shows after-merging words on one open on the same head and base", async () => {
+  const { github, server, session, close } = await start([{ hang: true }]);
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    // Opened before reviews were on, so 7 owes nothing and the pass doesn't hold it once merged.
+    github.script.state = "merged";
+    github.script.mergedAt = hoursAgo(1);
+    github.script.twin = "main";
+    github.script.twinFork = false;
+    await server.checkReviews();
+    assert.deepEqual(latest(github.statuses), { "RunnerBox review / main": ["error", "Not reviewed: opened before reviews were on. Review it in RunnerBox"] });
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    await server.checkReviews();
+    assert.deepEqual(latest(github.statuses), { "RunnerBox review / main": ["pending", "Reviewing"] });
+    await session(ALL_SCOPES, (client) => client["reviews.stop"]({ repo: "owner/name", number: 7 }));
+    await idle(server, 7);
+    await server.checkReviews();
+    assert.deepEqual(latest(github.statuses), { "RunnerBox review / main": ["error", "The review was stopped"] });
+    assert.ok(github.statuses.every((status) => !status.description.includes("after merging")));
+  } finally {
+    await close();
+  }
+});
+
+test("two pull requests of one head into one base that come up in the same pass get one review between them", async () => {
+  const { github, server, session, ended, close } = await start(CLEAN_SCRIPT);
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
+    github.script.twin = "main";
+    github.script.twinFork = false;
+    await server.checkReviews();
+    assert.equal((await ended()).state, "done");
+    await server.checkReviews();
+    assert.deepEqual(await reviewedInOrder(server.stateDir), [7]);
+    assert.deepEqual(latest(github.statuses), { "RunnerBox review / main": ["success", "Nothing to fix before merging, confidence 3 of 5"] });
+  } finally {
+    await close();
+  }
+});
+
+test("a pull request that merges during its own review keeps the review's words over the reason one open on its head wasn't reviewed", async () => {
+  const { github, provider, server, session, close } = await start([{ hang: true }]);
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
+    // A fork's 8 on the same head into main, which isn't reviewed unasked.
+    github.script.twin = "main";
+    await server.checkReviews();
+    await until(() => provider.inputs.length > 0);
+    await server.checkReviews();
+    assert.deepEqual(latest(github.statuses), { "RunnerBox review / main": ["pending", "Reviewing"] });
+    const before = github.statuses.length;
+    github.script.state = "merged";
+    github.script.mergedAt = new Date().toISOString();
+    await server.checkReviews();
+    await server.checkReviewsLater(61_000);
+    await session(ALL_SCOPES, (client) => client["reviews.stop"]({ repo: "owner/name", number: 7 }));
+    await idle(server, 7);
+    await server.checkReviews();
+    assert.deepEqual(github.statuses.slice(before).map(({ state, description }) => [state, description]), [["error", "The review was stopped"]]);
+  } finally {
+    await close();
+  }
+});
+
+test("a review that started while its pull request was open, which merged before the server was killed in the middle of it, is settled once the server is back", async () => {
+  const { code, github, provider, server, session, close } = await start([{ hang: true }]);
+  let back: Awaited<ReturnType<typeof startTestServer>> | null = null;
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    await until(() => provider.inputs.length > 0);
+    assert.deepEqual(latest(github.statuses), { "RunnerBox review / main": ["pending", "Reviewing"] });
+    github.script.state = "merged";
+    github.script.mergedAt = new Date().toISOString();
+    // Killed outright: what it says on the way down doesn't land.
+    github.script.statusRefused = true;
+    await server.close(false);
+    github.script.statusRefused = false;
+    back = await startTestServer({ stateDir: server.stateDir, provider, queue: { apiBase: github.apiBase, gitBase: code.gitBase, app: TEST_APP, reportEnvPath: "/nonexistent/report.env", timing: TIMING } });
+    await back.checkReviews();
+    assert.deepEqual(latest(github.statuses), { "RunnerBox review / main": ["error", "The review didn't finish"] });
+  } finally {
+    await back?.close(false);
     await close();
   }
 });

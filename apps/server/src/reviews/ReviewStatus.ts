@@ -16,7 +16,10 @@ import { statusContext } from "./statusContext.ts";
 // Pull requests that share a context share a head and a base, so they merge the same code into the
 // same branch. A review of that head into that base speaks for all of them: the context shows the
 // reviews' word, the worse of two. Without one, it shows the most favourable reason it wasn't
-// reviewed, since each says only who opened the pull request, never what the code does.
+// reviewed, since each says only who opened the pull request, never what the code does. Merged
+// words, a merged pull request's from the pass or a review after merging's own, count only where no
+// other word does, so once a pass has given an open pull request its word, it never reads as merged
+// and no merged word hides its failure or error.
 //
 // Each status goes out with the credential PostingCredential.ts picks, which never waits on the
 // relay: the App's pass when one is in hand, else the owner's sign-in at once, and the owner's again
@@ -45,8 +48,9 @@ const FORBIDDEN_TIMES = 2;
 // between two pages of one listing, or two passes events ran seconds apart, doesn't settle it.
 export const MISSING_FOR_MS = MINUTE_MS;
 
-// A pull request's head, and the base it's into.
-export type Head = { readonly repo: string; readonly number: number; readonly sha: string; readonly base: string };
+// A pull request's head, and the base it's into. `merged` on a merged pull request's word from the
+// pass, or the word of a review that ran after merging.
+export type Head = { readonly repo: string; readonly number: number; readonly sha: string; readonly base: string; readonly merged?: boolean };
 type Target = { readonly repo: string; readonly sha: string; readonly base: string };
 // `reviewed` is a review's word: one running, or what one that ended says.
 type Word = { readonly head: Head; readonly status: CommitStatus; readonly reviewed: boolean };
@@ -104,10 +108,11 @@ const make = Effect.gen(function* () {
 
   const wanted = (target: Target) => {
     const key = targetOf(target);
+    const all = [...words.values()].filter((word) => targetOf(word.head) === key);
+    const open = all.filter((word) => word.head.merged !== true);
     let reviewed: CommitStatus | null = null;
     let unreviewed: CommitStatus | null = null;
-    for (const word of words.values()) {
-      if (targetOf(word.head) !== key) continue;
+    for (const word of open.length > 0 ? open : all) {
       if (word.reviewed) reviewed = reviewed === null ? word.status : worse(reviewed, word.status);
       else unreviewed = unreviewed === null ? word.status : better(unreviewed, word.status);
     }
