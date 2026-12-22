@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
+import { MERGED_FIXTURE } from "./reviewHistory.ts";
 
 // A stand-in for GitHub's Actions and releases API, for the fake server: owner/name has two runs queued, one
 // holding a job for example-linux and one for example-docker, and one job for a hosted label. It
 // answers with ETags like GitHub, so a repeated look is a 304. It also answers as GitHub with the
 // App installed on owner/name and owner/other, with three pull requests open on owner/name, the
-// second with a run going, and owner/name's and owner/other's workflows and variables for Move CI, to any token, and signs a server in as octocat a few seconds after it
+// second with a run going, and the ones reviewHistory.ts says merged lately, and owner/name's and owner/other's workflows and variables for Move CI, to any token, and signs a server in as octocat a few seconds after it
 // asks for a code. owner/other isn't set up for Move CI until something POSTs `/fake/commit`, which
 // commits its patch as someone would; posting again takes it back out.
 // `code` is the first pull request's real commits and diff, from reviewFixture.ts, so it can be reviewed.
@@ -83,6 +84,11 @@ export async function startFakeGitHub(now: number, code?: { readonly baseSha: st
       pull(40, "Restart runners from About", "feat/restart-from-about", 1500, 95),
       pull(38, "Try a smaller image for lint", "experiment/lint-image", 4300, 2900, true),
     ],
+    // Closed, the newest change first: the merges reviewHistory.ts keeps reviews of, and 39 and 37.
+    "/repos/owner/name/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=1": [
+      ...MERGED_FIXTURE.map((merged) => ({ ...pull(merged.number, merged.title, `fix/${merged.number}`, merged.opened * 60, merged.hours * 60), user: { login: merged.author }, head: { ref: `fix/${merged.number}`, sha: merged.head, repo: { full_name: "owner/name" } }, merged_at: ago(merged.hours * 60) })),
+      ...(code ? [{ ...first, number: 39, title: "Keep a waiting job when its runner goes", updated_at: ago(30), merged_at: ago(30) }, { ...first, number: 37, title: "Stream job logs", updated_at: ago(1440), merged_at: null }] : []),
+    ].toSorted((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at)),
     ...(code
       ? {
           "/repos/owner/name/pulls/41": { ...first, state: "open", body: "A job stayed assigned to a runner that had gone.\n\nNow it waits again.", base: { ref: "main", sha: code.baseSha }, additions: 7, deletions: 3, changed_files: 1 },

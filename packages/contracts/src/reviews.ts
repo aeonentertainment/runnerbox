@@ -252,6 +252,23 @@ export const PullRequest = Schema.Struct({
 });
 export type PullRequest = typeof PullRequest.Type;
 
+// A pull request merged in the last week with no review of its merged head, or reviewed after merging
+// (`review`). `ended`: a week passed without one, so only pressing Review reviews it now.
+export const MergedPullRequest = Schema.Struct({
+  repo: RepoName,
+  number: Schema.Int,
+  title: Schema.String,
+  author: Schema.String,
+  branch: Schema.String,
+  base: Schema.String,
+  headSha: Schema.String,
+  openedAt: Schema.String,
+  mergedAt: Schema.String,
+  review: Schema.optionalKey(ReviewSummary),
+  ended: Schema.optionalKey(Schema.Literal(true)),
+});
+export type MergedPullRequest = typeof MergedPullRequest.Type;
+
 export const ReviewsView = Schema.Struct({
   // The App reviews read through, or null until the server is signed in to GitHub.
   app: Schema.NullOr(GitHubAppName),
@@ -273,8 +290,12 @@ export const ReviewsView = Schema.Struct({
   rules: Schema.optionalKey(ReviewRules),
   // A server older than limits leaves them out.
   limits: Schema.optionalKey(ReviewLimits),
+  // On the same repositories as `pulls`, newest merge first, at most MERGED_SHOWN for each. A server
+  // older than reviews after merging leaves it out.
+  merged: Schema.optionalKey(Schema.Array(MergedPullRequest)),
 });
 export type ReviewsView = typeof ReviewsView.Type;
+export const MERGED_SHOWN = 100;
 
 // What reviews found over a window, from the reviews the server keeps. Days are UTC dates.
 export const ReviewInsightsDay = Schema.Struct({ day: Schema.String, first: Schema.Int, again: Schema.Int, p1: Schema.Int, p2: Schema.Int });

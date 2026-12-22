@@ -59,12 +59,13 @@ export const reviewsEverywhereAtom = Atom.readable((get) =>
 
 type PullKey = { readonly environmentId: string; readonly repo: string; readonly number: number };
 
-// One pull request's newest review as its machine's view lists it, as one string, so its reviews
-// are asked again when a review starts or finishes there, and not on every answer.
+// One pull request's newest review as its machine's view lists it, open or merged, as one string,
+// so its reviews are asked again when a review starts or finishes there, and not on every answer.
 const newestListedAtom = Atom.family(({ environmentId, repo, number }: PullKey) =>
   Atom.readable((get) => {
     const view = Option.getOrUndefined(AsyncResult.value(get(reviewsAtom(environmentId))));
-    const review = view?.pulls.find((pull) => pull.repo === repo && pull.number === number)?.review;
+    const listed = [...(view?.pulls ?? []), ...(view?.merged ?? [])];
+    const review = listed.find((pull) => pull.repo === repo && pull.number === number)?.review;
     return review === undefined ? "" : `${review.id} ${review.state}`;
   }),
 );

@@ -74,10 +74,10 @@ const reviewed = makeReviewFixture(join(resolve(target), "git"));
 const fakeGitHub = await startFakeGitHub(Date.now(), reviewed, runners?.running);
 const fakeReportEnv = join(resolve(target), "report.env");
 await writeFile(fakeReportEnv, "GITHUB_TOKEN=not-a-real-token\n", { mode: 0o600 });
-// It starts signed in to the stand-in as octocat, with reviews on for owner/name. Signing out and
-// in again goes through the stand-in's device flow.
+// It starts signed in to the stand-in as octocat, with reviews on for owner/name since two hours ago,
+// so nothing open is reviewed unasked. Signing in again goes through the stand-in's device flow.
 await writeGitHubSession(stateDir);
-await writeFile(join(stateDir, ".server", "reviews.json"), JSON.stringify({ v: 1, repos: ["owner/name"] }), { mode: 0o600 });
+await writeFile(join(stateDir, ".server", "reviews.json"), JSON.stringify({ v: 1, repos: ["owner/name"], since: { "owner/name": new Date(Date.now() - 2 * 3_600_000).toISOString() } }), { mode: 0o600 });
 await writeReviewHistory(stateDir, Date.now());
 const FAKE_GITHUB = { apiBase: fakeGitHub.apiBase, gitBase: reviewed.gitBase, loginBase: fakeGitHub.apiBase, app: TEST_APP, reportEnvPath: fakeReportEnv, timing: { pollMs: 20_000, slowMs: 120_000, maxBackoffMs: 300_000, idleMs: 60_000, checkMs: 1_000 } };
 

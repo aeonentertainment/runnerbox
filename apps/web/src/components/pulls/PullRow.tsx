@@ -1,13 +1,15 @@
 import type { PullRequest } from "@runnerbox/contracts";
 import { Link } from "@tanstack/react-router";
+import type { LucideIcon } from "lucide-react";
 import { formatAge } from "../../lib/format.ts";
 import { pullSaid } from "../../lib/pullWords.ts";
 import type { RootSearch } from "../../lib/search.ts";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from "../ui/item.tsx";
 
 // One pull request in the list: where it stands as a mark and in words, its title and its age.
-export function PullRow({ pull, active }: { pull: PullRequest; active: boolean }) {
-  const { icon: Mark, tone, words } = pullSaid(pull);
+// `said` stands in for what an open one's review and checks say, as for one that merged.
+export function PullRow({ pull, active, said = pullSaid(pull) }: { pull: PullRequest; active: boolean; said?: { readonly icon: LucideIcon; readonly tone: string; readonly words: string } }) {
+  const { icon: Mark, tone, words } = said;
   const [owner = "", name = ""] = pull.repo.split("/");
   return (
     <li className="list-none">
