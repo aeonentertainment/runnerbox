@@ -15,7 +15,7 @@ const late = (number: number, finishedAgo: number, findings: ReadonlyArray<Revie
   id: `r-${number}-${finishedAgo}`, repo: "owner/name", number, title: `Change ${number}`, author: "someone", branch: `fix/${number}`, base: "main", headSha: "c".repeat(40), additions: 1, deletions: 1, changedFiles: 1,
   state: "done", startedAt: ago(finishedAgo + MINUTE), finishedAt: ago(finishedAgo), model: "opus", costUsd: null, filesRead: 0, score: 3, impact: "low", reach: null, verdict: null, findings, problem: null, merged: true,
 });
-const items = (input: Partial<Parameters<typeof reviewItems>[0]>) => reviewItems({ merged: [], reviewed: [], memory: [], now: NOW, days: 7, ...input });
+const items = (input: Partial<Parameters<typeof reviewItems>[0]>) => reviewItems({ merged: [], kept: [], memory: [], now: NOW, days: 7, ...input });
 
 test("a merge waiting its turn for a review raises nothing; one still owed past 2 hours, or past its week, raises one item for its repository", () => {
   assert.deepEqual(items({ merged: [merged(5, 10 * MINUTE), merged(6, OVERDUE_MS - MINUTE)] }), []);
@@ -27,6 +27,10 @@ test("a merge waiting its turn for a review raises nothing; one still owed past 
   assert.deepEqual(owed?.pulls?.map((pull) => pull.number), [8, 7]);
   assert.equal(owed?.title, "2 pull requests merged on owner/name without a review");
   assert.equal(owed?.happened, "#7 waited over 2 hours. #8 went 7 days, so only Review reviews it now.");
+  assert.match(owed?.action ?? "", /raise the daily limit/);
+  // With nothing left waiting its turn, a higher limit wouldn't help, so it isn't offered.
+  const [past] = items({ merged: [merged(8, 8 * 24 * 60 * MINUTE, { ended: true })] });
+  assert.equal(past?.action, "Press Review on each.");
   // However many, all are counted: the view's cap never reaches the inbox.
   const many = Array.from({ length: 83 }, (_, index) => merged(200 + index, OVERDUE_MS + index * MINUTE));
   assert.equal(items({ merged: many })[0]?.title, "83 pull requests merged on owner/name without a review");
@@ -35,24 +39,33 @@ test("a merge waiting its turn for a review raises nothing; one still owed past 
 
 test("a P1 a review after merging found stays until every one is said not to be a problem or a newer review after merging finds none, and only inside the window", () => {
   const both = [finding("P1", "A gone runner keeps its job"), finding("P1", "The wait never ends")];
-  assert.deepEqual(items({ reviewed: [late(4, 60 * MINUTE, [finding("P2", "A slow sort")])] }), []);
-  const [item] = items({ reviewed: [late(4, 60 * MINUTE, both)] });
+  assert.deepEqual(items({ kept: [late(4, 60 * MINUTE, [finding("P2", "A slow sort")])] }), []);
+  const [item] = items({ kept: [late(4, 60 * MINUTE, both)] });
   assert.equal(item?.id, "late_finding:owner/name#4");
   assert.equal(item?.title, "A review after merging found 2 to fix in owner/name #4");
   const rule = (title: string, from = 4) => ({ id: title, text: `"${title}" (P1) in src/queue.ts isn't a problem; don't report it.`, addedAt: ago(0), from: { number: from } });
   // A rule kept from another pull request is only told to the reviewer; it dismisses nothing here.
-  assert.equal(items({ reviewed: [late(4, 60 * MINUTE, both)], memory: [{ repo: "owner/name", rules: [rule("A gone runner keeps its job", 9), rule("The wait never ends", 9)] }] })[0]?.title, "A review after merging found 2 to fix in owner/name #4");
-  assert.equal(items({ reviewed: [late(4, 60 * MINUTE, both)], memory: [{ repo: "owner/name", rules: [rule("A gone runner keeps its job")] }] })[0]?.title, "A review after merging found 1 to fix in owner/name #4");
-  assert.deepEqual(items({ reviewed: [late(4, 60 * MINUTE, both)], memory: [{ repo: "owner/name", rules: [rule("A gone runner keeps its job"), rule("The wait never ends")] }] }), []);
-  assert.deepEqual(items({ reviewed: [late(4, 60 * MINUTE, both), late(4, MINUTE, [])] }), []);
-  assert.deepEqual(items({ reviewed: [late(4, 8 * 24 * 60 * MINUTE, both)] }), []);
+  assert.equal(items({ kept: [late(4, 60 * MINUTE, both)], memory: [{ repo: "owner/name", rules: [rule("A gone runner keeps its job", 9), rule("The wait never ends", 9)] }] })[0]?.title, "A review after merging found 2 to fix in owner/name #4");
+  assert.equal(items({ kept: [late(4, 60 * MINUTE, both)], memory: [{ repo: "owner/name", rules: [rule("A gone runner keeps its job")] }] })[0]?.title, "A review after merging found 1 to fix in owner/name #4");
+  assert.deepEqual(items({ kept: [late(4, 60 * MINUTE, both)], memory: [{ repo: "owner/name", rules: [rule("A gone runner keeps its job"), rule("The wait never ends")] }] }), []);
+  assert.deepEqual(items({ kept: [late(4, 60 * MINUTE, both), late(4, MINUTE, [])] }), []);
+  assert.deepEqual(items({ kept: [late(4, 8 * 24 * 60 * MINUTE, both)] }), []);
 });
 
 test("a settled review item comes back when a newer review after merging finds a P1 again", () => {
   const settledAt = ago(30 * MINUTE);
   const stored = { settledOverride: "settled" as const, settledAt, unsettledAt: null, snoozedUntil: null, snoozedAt: null, seenAt: settledAt };
-  const [before] = items({ reviewed: [late(4, 60 * MINUTE, [finding("P1", "A gone runner keeps its job")])] });
-  const [again] = items({ reviewed: [late(4, 60 * MINUTE, [finding("P1", "A gone runner keeps its job")]), late(4, 10 * MINUTE, [finding("P1", "A gone runner keeps its job")])] });
+  const [before] = items({ kept: [late(4, 60 * MINUTE, [finding("P1", "A gone runner keeps its job")])] });
+  const [again] = items({ kept: [late(4, 60 * MINUTE, [finding("P1", "A gone runner keeps its job")]), late(4, 10 * MINUTE, [finding("P1", "A gone runner keeps its job")])] });
   assert.equal(before && itemState(stored, before, NOW).status, "settled");
   assert.equal(again && itemState(stored, again, NOW).status, "active");
+});
+
+test("two pull requests of one head into one base are one late item, from the newest review of that code, as the view reads it", () => {
+  const p1 = [finding("P1", "A gone runner keeps its job")];
+  // The first merge's review found a P1, and the second's, of the same code, found none.
+  assert.deepEqual(items({ kept: [late(4, 60 * MINUTE, p1), late(5, 10 * MINUTE, [])] }), []);
+  assert.deepEqual(items({ kept: [late(4, 60 * MINUTE, p1), late(5, 10 * MINUTE, p1)] }).map((item) => item.id), ["late_finding:owner/name#5"]);
+  // A newer review of that code still going: the view says it's being reviewed, and so the inbox waits.
+  assert.deepEqual(items({ kept: [late(4, 60 * MINUTE, p1), { ...late(5, 0, []), state: "running", finishedAt: null }] }), []);
 });

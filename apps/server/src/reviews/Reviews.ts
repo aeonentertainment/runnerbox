@@ -112,8 +112,8 @@ export class Reviews extends Context.Service<
     // What finished reviews found over the last `days`, from the reviews kept here.
     readonly insights: (days: number) => Effect.Effect<ReviewInsights, ReviewError>;
     // For the inbox, on the view's repositories: its merged rows, uncapped (null when unknown), and
-    // the finished reviews after merging.
-    readonly afterMerging: Effect.Effect<{ readonly merged: ReadonlyArray<MergedPullRequest> | null; readonly reviewed: ReadonlyArray<Review> }, ReviewError>;
+    // every review kept there.
+    readonly afterMerging: Effect.Effect<{ readonly merged: ReadonlyArray<MergedPullRequest> | null; readonly kept: ReadonlyArray<Review> }, ReviewError>;
     // Counts up when the view may have changed here: a setting saved, or a look that read GitHub.
     readonly changed: Stream.Stream<number>;
   }
@@ -403,11 +403,11 @@ const make = Effect.gen(function* () {
 
   const afterMerging = Effect.gen(function* () {
     const reached = yield* reach;
-    if (reached === null) return { merged: null, reviewed: [] };
+    if (reached === null) return { merged: null, kept: [] };
     const file = yield* read;
     const on = reached.repos.filter((repo) => file.repos.includes(repo));
-    const reviewed = (yield* store.all).filter((review) => review.merged === true && review.state === "done" && on.includes(review.repo));
-    return { merged: (yield* mergedOf(on, yield* look(on, reached.token), file)) ?? null, reviewed };
+    const kept = (yield* store.all).filter((review) => on.includes(review.repo));
+    return { merged: (yield* mergedOf(on, yield* look(on, reached.token), file)) ?? null, kept };
   });
 
   const insights = Effect.fn("Reviews.insights")(function* (days: number) {

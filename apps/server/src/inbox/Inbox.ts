@@ -47,8 +47,8 @@ const make = Effect.gen(function* () {
 
   // Without the sign-in or the kept reviews, there are none, rather than the inbox failing.
   const reviewing = Effect.fn("Inbox.reviewing")(function* (now: number, days: number) {
-    const { merged, reviewed } = yield* reviews.afterMerging.pipe(Effect.orElseSucceed(() => ({ merged: null, reviewed: [] })));
-    return reviewItems({ merged, reviewed, memory: yield* memory.all.pipe(Effect.orElseSucceed(() => [])), now, days });
+    const { merged, kept } = yield* reviews.afterMerging.pipe(Effect.orElseSucceed(() => ({ merged: null, kept: [] })));
+    return reviewItems({ merged, kept, memory: yield* memory.all.pipe(Effect.orElseSucceed(() => [])), now, days });
   });
 
   // State for an item is attached in one call with every item shown, so a review item's snooze is

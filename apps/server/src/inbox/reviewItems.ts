@@ -27,6 +27,8 @@ function owedItems(merged: ReadonlyArray<MergedPullRequest>, now: number): Inbox
     const waiting = oldestFirst.filter((row) => row.ended !== true).map((row) => row.number);
     const ended = oldestFirst.filter((row) => row.ended === true).map((row) => row.number);
     const happened = [waiting.length > 0 ? `${named(waiting)} waited over 2 hours.` : null, ended.length > 0 ? `${named(ended)} went 7 days, so only Review reviews ${ended.length === 1 ? "it" : "them"} now.` : null];
+    // The daily limit only helps what still waits its turn.
+    const waits = waiting.length > 0;
     return {
       id: `unreviewed_merges:${repo}`,
       kind: "unreviewed_merges",
@@ -37,8 +39,8 @@ function owedItems(merged: ReadonlyArray<MergedPullRequest>, now: number): Inbox
       install: null,
       title: rows.length === 1 ? `A pull request merged on ${repo} without a review` : `${rows.length} pull requests merged on ${repo} without a review`,
       happened: happened.filter((line) => line !== null).join(" "),
-      why: "Reviews after merging get at most half the day's limit, after open pull requests.",
-      action: "Press Review on each, or raise the daily limit in Settings, Reviews.",
+      why: waits ? "Reviews after merging get at most half the day's limit, after open pull requests." : "None started within the 7 days merges are reviewed for.",
+      action: waits ? "Press Review on each, or raise the daily limit in Settings, Reviews." : "Press Review on each.",
       cost: { level: "nothing_yet", text: "Merged without a review" },
       at: iso(Math.max(...rows.map((row) => Date.parse(row.mergedAt) + OVERDUE_MS))),
       evidence: { ...NO_EVIDENCE, reasons: oldestFirst.map((row) => `#${row.number} merged ${row.mergedAt} at ${row.headSha.slice(0, 7)} into ${row.base}${row.ended === true ? ", 7 days without a review" : ""}`) },
@@ -47,12 +49,13 @@ function owedItems(merged: ReadonlyArray<MergedPullRequest>, now: number): Inbox
   });
 }
 
-// Each pull request whose newest review after merging, inside `days`, has a P1 not dismissed on it.
-// Nothing here can see a fix land elsewhere, so otherwise only the owner's settle ends it.
-function lateItems(reviewed: ReadonlyArray<Review>, memory: ReadonlyArray<RepoMemory>, now: number, days: number): InboxItem[] {
+// Each head and base whose newest review, as the view reads it, ran after merging, inside `days`, and
+// has a P1 not dismissed on its pull request. Otherwise only the owner's settle ends it.
+function lateItems(kept: ReadonlyArray<Review>, memory: ReadonlyArray<RepoMemory>, now: number, days: number): InboxItem[] {
   const rules = new Map(memory.map((repo) => [repo.repo, repo.rules]));
-  const newest = [...Map.groupBy(reviewed, (review) => `${review.repo}#${review.number}`).values()].flatMap((reviews) => reviews.toSorted((a, b) => b.startedAt.localeCompare(a.startedAt)).slice(0, 1));
+  const newest = [...Map.groupBy(kept, (review) => JSON.stringify([review.repo, review.headSha, review.base])).values()].flatMap((reviews) => reviews.toSorted((a, b) => b.startedAt.localeCompare(a.startedAt)).slice(0, 1));
   return newest.flatMap((review) => {
+    if (review.merged !== true || review.state !== "done") return [];
     const at = review.finishedAt ?? review.startedAt;
     if (now - Date.parse(at) >= days * DAY_MS) return [];
     const dismissed = dismissedOn(review.number, rules.get(review.repo) ?? []);
@@ -80,6 +83,6 @@ function lateItems(reviewed: ReadonlyArray<Review>, memory: ReadonlyArray<RepoMe
   });
 }
 
-export function reviewItems(input: { readonly merged: ReadonlyArray<MergedPullRequest> | null; readonly reviewed: ReadonlyArray<Review>; readonly memory: ReadonlyArray<RepoMemory>; readonly now: number; readonly days: number }): InboxItem[] {
-  return [...owedItems(input.merged ?? [], input.now), ...lateItems(input.reviewed, input.memory, input.now, input.days)];
+export function reviewItems(input: { readonly merged: ReadonlyArray<MergedPullRequest> | null; readonly kept: ReadonlyArray<Review>; readonly memory: ReadonlyArray<RepoMemory>; readonly now: number; readonly days: number }): InboxItem[] {
+  return [...owedItems(input.merged ?? [], input.now), ...lateItems(input.kept, input.memory, input.now, input.days)];
 }
