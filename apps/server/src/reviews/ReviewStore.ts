@@ -41,8 +41,6 @@ export class ReviewStore extends Context.Service<
     readonly live: <A, E, R>(id: string, work: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
     // Counts up after each put, as a review is queued, starts, ends or stops, now and as it changes.
     readonly changed: Stream.Stream<number>;
-    // That count now, so what's worked out from every review can be kept until it moves.
-    readonly version: Effect.Effect<number>;
   }
 >()("runnerbox/server/reviews/ReviewStore") {}
 
@@ -123,7 +121,7 @@ const make = Effect.gen(function* () {
         }),
     );
 
-  return ReviewStore.of({ list, all, put, live, changed: SubscriptionRef.changes(puts), version: SubscriptionRef.get(puts) });
+  return ReviewStore.of({ list, all, put, live, changed: SubscriptionRef.changes(puts) });
 });
 
 export const layer = Layer.effect(ReviewStore, make);

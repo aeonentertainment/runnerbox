@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -16,12 +16,10 @@ const HOUR_MS = 3_600_000;
 const ago = (hours: number) => new Date(Date.now() - hours * HOUR_MS).toISOString();
 const sha = (digit: number) => String(digit).repeat(40);
 
-// A stand-in for GitHub with the App on owner/name and owner/other, reviews on for both since a
-// month ago. Open on owner/name: 7. Merged there: 5, never reviewed; 4, reviewed after it merged;
-// 3, reviewed while open; 2, a bot's; 6, merged 7 and a half days ago, never reviewed. 1 closed
-// without merging. Merged on owner/other: 11, never reviewed. No pull request's own page is served,
-// so the pass can't start a review of any.
+// GitHub with owner/name (open 7; merged 5 and 6 unreviewed, 4 reviewed after, 3 before, 2 a bot's) and
+// owner/other (merged 11), serving no pull request's page. `closedDown` fails owner/name's closed list.
 async function fakeGitHub() {
+  const script = { closedDown: false };
   const pull = (repo: string, number: number, mergedAt: string | null, login = "someone") => ({ number, title: `Change ${number}`, draft: false, user: { login }, head: { ref: `fix/${number}`, sha: sha(number % 10), repo: { full_name: repo } }, base: { ref: "main" }, created_at: ago(24 * 20), updated_at: mergedAt ?? ago(1), merged_at: mergedAt });
   const server = createServer((request, response) => {
     const path = request.url ?? "";
@@ -30,6 +28,7 @@ async function fakeGitHub() {
     if (path.startsWith("/user/installations?")) return json(200, { installations: [{ id: 11, repository_selection: "selected", account: { login: "owner" } }] });
     if (path.startsWith("/user/installations/11/repositories?")) return json(200, { total_count: 2, repositories: [{ full_name: "owner/name" }, { full_name: "owner/other" }] });
     if (path.startsWith("/repos/owner/name/pulls?state=closed&")) {
+      if (script.closedDown) return json(502, {});
       return json(200, [pull("owner/name", 4, ago(1)), pull("owner/name", 5, ago(2)), pull("owner/name", 3, ago(3)), pull("owner/name", 2, ago(4), "helper[bot]"), pull("owner/name", 1, null), pull("owner/name", 6, ago(24 * 7.5))]);
     }
     if (path.startsWith("/repos/owner/other/pulls?state=closed&")) return json(200, [pull("owner/other", 11, ago(5))]);
@@ -39,7 +38,7 @@ async function fakeGitHub() {
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
-  return { apiBase: `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`, close: () => new Promise((resolve) => server.close(resolve)) };
+  return { apiBase: `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`, script, close: () => new Promise((resolve) => server.close(resolve)) };
 }
 
 const review = (number: number, merged: boolean): Review => ({
@@ -76,7 +75,7 @@ async function start() {
     const { token } = await Effect.runPromise(pairWithCode(server.tunnelBaseUrl, bound.code, "connect", prove));
     return Effect.runPromise(Effect.scoped(Effect.flatMap(openSession(server.tunnelBaseUrl, token, prove), ({ client }) => client["reviews.status"]())));
   };
-  return { server, app, connected, close: () => Promise.all([server.close(), github.close()]) };
+  return { github, server, app, connected, close: () => Promise.all([server.close(), github.close()]) };
 }
 
 const shown = (view: ReviewsView) => (view.merged ?? []).map((row) => [row.repo, row.number, row.ended === true ? "ended" : row.review === undefined ? "owed" : `reviewed, ${row.review.p1} P1`]);
@@ -104,6 +103,38 @@ test("the view lists what merged owing a review, what went a week without one, a
     await app((client) => client["reviews.setRepo"]({ repo: "owner/other", review: false }));
     assert.deepEqual(shown(await connected()), expected.filter(([repo]) => repo === "owner/name"));
     assert.deepEqual(shown(await app((client) => client["reviews.status"]())), expected.filter(([repo]) => repo === "owner/name"));
+  } finally {
+    await close();
+  }
+});
+
+test("when GitHub doesn't answer for what merged, the view keeps the rows from the read before and says so, and kept reviews it can't read leave the list out rather than empty", async () => {
+  const { github, server, app, close } = await start();
+  try {
+    await server.checkReviews();
+    const before = shown(await app((client) => client["reviews.status"]()));
+    assert.equal(before.length, 4);
+    // The pass reads what merged again 5 minutes on, and GitHub answers 502.
+    github.script.closedDown = true;
+    await server.checkReviewsLater(6 * 60_000);
+    const failed = await app((client) => client["reviews.status"]());
+    assert.deepEqual(shown(failed), before);
+    assert.match(failed.problem ?? "", /Couldn't read what merged on owner\/name/);
+
+    // A folder of kept reviews it can't open: nothing can be said owed, so there's no list at all.
+    // Root opens any folder, so there's nothing to show there.
+    if (process.getuid?.() === 0) return;
+    const unreadable = join(server.stateDir, ".server", "reviews", "owner", "other");
+    await mkdir(unreadable, { recursive: true });
+    await chmod(unreadable, 0);
+    try {
+      await server.checkReviewsLater(7 * 60_000);
+      const view = await app((client) => client["reviews.status"]());
+      assert.equal(view.merged, undefined);
+      assert.deepEqual(view.pulls.map((pull) => pull.number), [7]);
+    } finally {
+      await chmod(unreadable, 0o700);
+    }
   } finally {
     await close();
   }

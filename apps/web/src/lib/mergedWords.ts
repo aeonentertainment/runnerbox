@@ -4,10 +4,8 @@ import type { Standing } from "./pullStanding.ts";
 
 type Said = { readonly icon: LucideIcon; readonly tone: string; readonly words: string; readonly standing: Standing | null };
 
-// Where a merged pull request stands, in the words its review status on GitHub uses: fix counts P1s
-// only, since the code is already on its base. For the standing filter, one owed a review or whose
-// review didn't finish is unreviewed, and one reviewed with nothing to fix fits none: it merged,
-// so it isn't safe to merge.
+// A merged pull request's standing, in its GitHub status's words (fix counts P1s). Reviewed with nothing
+// to fix fits no standing filter: it isn't "safe to merge", it merged.
 export function mergedSaid(row: MergedPullRequest): Said {
   const review = row.review;
   if (review === undefined) {

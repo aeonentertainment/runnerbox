@@ -252,9 +252,8 @@ export const PullRequest = Schema.Struct({
 });
 export type PullRequest = typeof PullRequest.Type;
 
-// A pull request that merged in the last week without a review of the head it merged with, or that
-// was reviewed after it merged. `review` is that review, newest first. Without one it's still owed a
-// review, unless `ended`: a week went by and none started, so only pressing Review reviews it now.
+// A pull request merged in the last week with no review of its merged head, or reviewed after merging
+// (`review`). `ended`: a week passed without one, so only pressing Review reviews it now.
 export const MergedPullRequest = Schema.Struct({
   repo: RepoName,
   number: Schema.Int,
@@ -291,8 +290,8 @@ export const ReviewsView = Schema.Struct({
   rules: Schema.optionalKey(ReviewRules),
   // A server older than limits leaves them out.
   limits: Schema.optionalKey(ReviewLimits),
-  // On the same repositories as `pulls`, the newest merge first, at most MERGED_SHOWN. A server older
-  // than reviews after merging leaves it out.
+  // On the same repositories as `pulls`, newest merge first, at most MERGED_SHOWN for each. A server
+  // older than reviews after merging leaves it out.
   merged: Schema.optionalKey(Schema.Array(MergedPullRequest)),
 });
 export type ReviewsView = typeof ReviewsView.Type;

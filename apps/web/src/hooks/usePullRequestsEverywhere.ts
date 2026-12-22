@@ -5,9 +5,8 @@ import { appAtomRegistry } from "../rpc/atomRegistry.ts";
 import { runtime } from "../runtime.ts";
 import { reviewsAtom, reviewsEverywhereAtom } from "../state/reviews.ts";
 
-// Every connected machine's reviews view, their open pull requests as one list, and those that
-// merged owing a review or were reviewed after merging as another. Each machine's view is the one
-// Settings reads, so the two never disagree.
+// Every connected machine's reviews view, and their open and merged pull requests, each as one list.
+// Each machine's view is the one Settings reads, so the two never disagree.
 export function usePullRequestsEverywhere() {
   const answers = useAtomValue(reviewsEverywhereAtom);
   const machines = answers.flatMap(({ environment, view }) => (view === undefined ? [] : [{ environmentId: environment.environmentId, label: environment.label, view }]));

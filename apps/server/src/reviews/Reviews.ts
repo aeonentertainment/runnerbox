@@ -21,7 +21,7 @@ import { QueueConfig } from "../runners/QueueConfig.ts";
 import { type ListedPull, ruleSkipOf, skipOf } from "./autoReview.ts";
 import * as PullChecks from "./PullChecks.ts";
 import { type MergedRead, readMerged } from "./mergedPulls.ts";
-import { mergedShown } from "./mergedShown.ts";
+import { cappedMerged, mergedShown } from "./mergedShown.ts";
 import { MERGED_LOOK_BACK_MS, type MergedPull } from "./owedReviews.ts";
 import { pullsOf } from "./pullRequests.ts";
 import { makeRecentPulls } from "./recentPulls.ts";
@@ -35,9 +35,8 @@ import * as ReviewStore from "./ReviewStore.ts";
 // and limits, in `.server/reviews.json`, and the open pull requests on them, each with its newest
 // review. GitHub is asked when a client asks or the inbox lists, at most every 20 seconds, with the
 // last ETag for each repository, so a list that hasn't changed costs nothing against the owner's
-// budget. Each pull request carries its head commit's checks (PullChecks.ts). Beside them are the
-// ones that merged owing a review or were reviewed after merging (mergedShown.ts), from what the
-// pass last read, so showing them asks GitHub nothing more.
+// budget. Each pull request carries its head commit's checks (PullChecks.ts). What merged owing a
+// review comes from the pass's own reads (mergedShown.ts).
 
 // `since` is when each repository's reviews were turned on, which decides the pull requests reviewed unasked.
 // `post` is the repositories whose reviews are posted on their pull requests. Turning reviews on
@@ -195,6 +194,8 @@ const make = Effect.gen(function* () {
   // Each repository's last read of its merges, its open pull requests in the last whole look, and
   // when one last left them.
   const mergedReads = new Map<string, { readonly at: number; readonly read: MergedRead }>();
+  // Each repository's last read GitHub answered, which the view shows, so one that fails hides nothing.
+  const answeredReads = new Map<string, { readonly at: number; readonly pulls: ReadonlyArray<MergedPull> }>();
   const openBefore = new Map<string, ReadonlySet<number>>();
   const leftAt = new Map<string, number>();
 
@@ -203,7 +204,7 @@ const make = Effect.gen(function* () {
   // A partly read list can't show one leaving, but what it saw is added, for the next whole one.
   const lookMerged = Effect.fn("Reviews.lookMerged")(function* (reviewed: ReadonlyArray<string>, open: ReadonlyArray<ListedPull>, partial: ReadonlyArray<string>, token: string) {
     const now = yield* Clock.currentTimeMillis;
-    for (const repo of [...mergedReads.keys(), ...openBefore.keys()]) if (!reviewed.includes(repo)) [mergedReads, openBefore, leftAt].forEach((each) => each.delete(repo));
+    for (const repo of [...mergedReads.keys(), ...openBefore.keys()]) if (!reviewed.includes(repo)) [mergedReads, answeredReads, openBefore, leftAt].forEach((each) => each.delete(repo));
     for (const repo of reviewed) {
       const numbers = new Set(open.filter((pull) => pull.repo === repo).map((pull) => pull.number));
       const before = openBefore.get(repo) ?? new Set<number>();
@@ -220,30 +221,27 @@ const make = Effect.gen(function* () {
       const due = last === undefined || left > last.at || now - last.at >= MERGED_FRESH_MS || (now - last.at >= PULLS_FRESH_MS && (last.read.failed || last.at < left + MISSING_FOR_MS));
       const read = due ? yield* readMerged((path) => githubRequest(apiBase, "GET", path, token), repo, now - MERGED_LOOK_BACK_MS) : last.read;
       if (due) mergedReads.set(repo, { at: now, read });
+      if (due && !read.failed) answeredReads.set(repo, { at: now, pulls: read.pulls });
       reads.push({ repo, ...read });
     }
     return { merged: reads.flatMap((read) => read.pulls), whole: reads.filter((read) => read.whole).map((read) => read.repo) };
   });
 
-  // The merged rows, worked out from every kept review, so kept until a review is written, the pass
-  // reads again, a setting changes or PULLS_FRESH_MS passes, however many clients ask.
+  // The merged rows, uncapped, reused for PULLS_FRESH_MS while nothing they're read from changed.
   let shownMerged: { readonly key: string; readonly at: number; readonly rows: ReadonlyArray<MergedPullRequest> } | null = null;
   const mergedOf = Effect.fn("Reviews.mergedOf")(function* (reviewed: ReadonlyArray<string>, open: Looked, file: SettingsFile) {
     const now = yield* Clock.currentTimeMillis;
     // Only repositories the open list is read for, so a session sees none it couldn't already.
     const reads = reviewed.flatMap((repo) => {
-      const last = mergedReads.get(repo);
+      const last = answeredReads.get(repo);
       return last === undefined ? [] : [{ repo, ...last }];
     });
-    const key = JSON.stringify([reads.map(({ repo, at }) => [repo, at]), open.at, yield* store.version, file.since ?? {}, rulesOf(file)]);
+    const key = JSON.stringify([reads.map(({ repo, at }) => [repo, at]), open.at, file.since ?? {}, rulesOf(file)]);
     if (shownMerged !== null && shownMerged.key === key && now - shownMerged.at < PULLS_FRESH_MS) return shownMerged.rows;
     // Without the kept reviews nothing can be said owed, so the rows are left out rather than shown none.
     const reviews = yield* store.all.pipe(Effect.option);
     if (Option.isNone(reviews)) return undefined;
-    const rows = mergedShown(
-      reads.flatMap(({ read }) => read.pulls),
-      { reviews: reviews.value, since: file.since ?? {}, rules: rulesOf(file), now, open: new Set(open.pulls.map((pull) => `${pull.repo}#${pull.number}`)) },
-    );
+    const rows = mergedShown(reads.flatMap(({ pulls }) => pulls), { reviews: reviews.value, since: file.since ?? {}, rules: rulesOf(file), now, open: new Set(open.pulls.map((pull) => `${pull.repo}#${pull.number}`)) });
     shownMerged = { key, at: now, rows };
     return rows;
   });
@@ -260,14 +258,15 @@ const make = Effect.gen(function* () {
     const { pulls, problem, at } = seen;
     const checksOf = yield* checks.of(pulls, reached.token, at);
     const merged = yield* mergedOf(reviewed, seen, file);
+    const unanswered = reviewed.find((repo) => mergedReads.get(repo)?.read.failed === true);
     return {
       app: reached.app,
       repos: reached.repos.map((repo) => ({ repo, review: on.has(repo), post: posts.has(repo) })),
       // Each pull request's review is read now, so a running review shows as it changes between looks at GitHub.
       pulls: yield* Effect.forEach(pulls, (listed) => withReview(listed, rulesOf(file)).pipe(Effect.map((pull) => ({ ...pull, checks: checksOf(pull) })))),
-      problem: reached.problem ?? problem,
+      problem: reached.problem ?? problem ?? (unanswered === undefined ? null : `Couldn't read what merged on ${unanswered} just now, so those shown are from the read before.`),
       checkedAt: new Date(at).toISOString(),
-      ...(merged === undefined ? {} : { merged }),
+      ...(merged === undefined ? {} : { merged: cappedMerged(merged) }),
       ...shared,
     };
   });

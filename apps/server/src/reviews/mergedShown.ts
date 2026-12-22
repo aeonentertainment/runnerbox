@@ -5,9 +5,8 @@ import { summaryOf } from "./reviewSummary.ts";
 
 const newestFirst = (reviews: ReadonlyArray<Review>) => reviews.toSorted((a, b) => b.startedAt.localeCompare(a.startedAt));
 
-// The merged pull requests the reviews view lists, from what the pass last read: each one owedOf
-// says is owed a review or ended without one, and each reviewed after merging in the week since.
-// `open` names those also listed open, by repository and number, which the open list shows instead.
+// What merged owing a review, by owedOf, or was reviewed after merging in the week since, newest first.
+// `open` names those also listed open, as `owner/name#number`, which the open list shows instead.
 export function mergedShown(
   merged: ReadonlyArray<MergedPull>,
   known: { readonly reviews: ReadonlyArray<Review>; readonly since: Readonly<Record<string, string>>; readonly rules: ReviewRules; readonly now: number; readonly open: ReadonlySet<string> },
@@ -32,5 +31,13 @@ export function mergedShown(
     const owes = owedOf(pull, { since: known.since[pull.repo], reviews: newestFirst(byPull.get(key) ?? []), elsewhere, now: known.now, rules: known.rules });
     if (owes !== null) rows.push(owes === "ended" ? { ...row, ended: true } : row);
   }
-  return rows.toSorted((a, b) => Date.parse(b.mergedAt) - Date.parse(a.mergedAt)).slice(0, MERGED_SHOWN);
+  return rows.toSorted((a, b) => Date.parse(b.mergedAt) - Date.parse(a.mergedAt));
 }
+
+// What still waits on a review first, longest first, then what was reviewed, newest first.
+const rank = (row: MergedPullRequest) => (row.ended === true ? 0 : row.review === undefined ? 1 : 2);
+const byRank = (a: MergedPullRequest, b: MergedPullRequest) => rank(a) - rank(b) || (rank(a) < 2 ? Date.parse(a.mergedAt) - Date.parse(b.mergedAt) : Date.parse(b.mergedAt) - Date.parse(a.mergedAt));
+
+// At most MERGED_SHOWN for each repository, so a busy one never crowds out a quiet one's, newest merge first.
+export const cappedMerged = (rows: ReadonlyArray<MergedPullRequest>) =>
+  [...Map.groupBy(rows, (row) => row.repo).values()].flatMap((inRepo) => inRepo.toSorted(byRank).slice(0, MERGED_SHOWN)).toSorted((a, b) => Date.parse(b.mergedAt) - Date.parse(a.mergedAt));

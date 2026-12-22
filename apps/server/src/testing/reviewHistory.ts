@@ -5,11 +5,8 @@ import type { Review, ReviewFinding } from "@runnerbox/contracts";
 const DAY_MS = 24 * 60 * 60_000;
 const finding = (priority: "P1" | "P2", title: string, path: string, startLine: number): ReviewFinding => ({ priority, title, path, startLine, endLine: startLine + 2, body: "What goes wrong, the case that shows it, and which way to fix it.", rule: null, code: [] });
 
-// Pull requests that merged lately, which fakeGitHub.ts lists closed, with the head each merged with
-// and how many hours ago it opened and merged. 42 opened after serve-fake.ts turned reviews on and
-// merged before any review, so it's owed one. The rest were reviewed only at an earlier head while
-// open: 36 merged before its newest push was reviewed and is owed a review, 35 and 33 were reviewed
-// after merging, and 28 went a week without one.
+// Merges fakeGitHub.ts lists closed, hours ago: 42 and 36 owe a review, 35 and 33 were reviewed after
+// merging, 28 went a week without one. All but 42 were reviewed at an earlier head while open.
 const mergedHead = (number: number) => String(number).padStart(40, "c");
 export const MERGED_FIXTURE = [
   { number: 42, title: "Keep the runner list sorted", author: "someone", head: mergedHead(42), opened: 1.5, hours: 1 },

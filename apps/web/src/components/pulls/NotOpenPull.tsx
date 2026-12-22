@@ -21,9 +21,9 @@ type Props = {
   readonly stop: (environmentId: string) => Promise<unknown>;
 };
 
-// A pull request no machine lists open. It's shown from the machine holding its newest review, as an
-// open one is, or else the first that may review it, and only once every one of them has answered,
-// so Review never starts on one machine without another's earlier findings.
+// A pull request no machine lists, as it isn't open. It's shown from the machine holding its newest
+// review, as an open one is, or else the first that may review it, and only once every one of them
+// has answered, so Review never starts on one machine without another's earlier findings.
 export function NotOpenPull({ machines, repo, number, row, start, stop }: Props) {
   const { holder, answered } = useAtomValue(newestHolderAtom({ environmentIds: machines.map((machine) => machine.environmentId).join(" "), repo, number }));
   if (!answered) return null;

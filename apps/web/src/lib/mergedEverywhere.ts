@@ -5,10 +5,8 @@ export type MachineMerged = { readonly row: MergedPullRequest; readonly environm
 
 const reviewedAt = (row: MergedPullRequest) => (row.review ? Date.parse(row.review.startedAt) : Number.NEGATIVE_INFINITY);
 
-// Every machine's merged pull requests that owe a review or were reviewed after merging, as one
-// list matched on repository and number, each from the machine with its newest review, or else
-// one that can review, as pullsEverywhere.ts picks. One any machine still lists open, keyed in
-// `open` as `owner/name#number`, is left to the open list. Newest merge first.
+// Every machine's merged rows as one list, each from the machine with its newest review, as
+// pullsEverywhere.ts picks, leaving out any in `open` (`owner/name#number`). Newest merge first.
 export function mergedEverywhere(answers: ReadonlyArray<{ readonly environmentId: string; readonly view: ReviewsView | undefined }>, open: ReadonlySet<string>): MachineMerged[] {
   const byPull = new Map<string, MachineMerged[]>();
   for (const { environmentId, view } of answers) {
