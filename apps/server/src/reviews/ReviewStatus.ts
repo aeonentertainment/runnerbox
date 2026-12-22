@@ -28,8 +28,8 @@ import { statusContext } from "./statusContext.ts";
 // Commits whose last status is remembered. Past this the oldest are forgotten, which costs at most a repeat.
 const REMEMBERED = 5000;
 // Passes ask GitHub for at most this many statuses a minute, so a first pass over many open pull
-// requests, or one after a restart, spreads over the next minutes. Counted by time, not by pass,
-// since pull request events run passes as often as every few seconds.
+// requests or a week of merged ones, or one after a restart, spreads over the next minutes. Counted
+// by time, not by pass, since pull request events run passes as often as every few seconds.
 const POSTS_PER_MINUTE = 30;
 const MINUTE_MS = 60_000;
 // A status GitHub didn't take waits 1, 2, 4, then at most 16 minutes before a pass asks again.
@@ -62,6 +62,7 @@ export class ReviewStatus extends Context.Service<
     // settled as without a pull request once no open pull request has had that head and base in two
     // passes MISSING_FOR_MS apart, each on a repository in `whole`, whose open pull requests were all
     // read: as not reviewed, unless a review had a word on it. A review settles its own as it ends.
+    // Past the minute's room, heads earlier in `open` go first.
     readonly settle: (token: string, open: ReadonlyArray<Head>, on: (repo: string) => boolean, whole: ReadonlyArray<string>) => Effect.Effect<void>;
     // The repositories where GitHub refuses every status, which aren't asked any more.
     readonly forbidden: Effect.Effect<ReadonlyArray<string>>;
@@ -181,7 +182,13 @@ const make = Effect.gen(function* () {
       for (const key of dropped.keys()) if (!due.has(key)) dropped.delete(key);
       for (const key of waiting.keys()) if (!due.has(key)) waiting.delete(key);
       for (const key of refusals.keys()) if (!due.has(key)) refusals.delete(key);
-      const sends = [...due].filter(([key, { target, status }]) => !stopped.has(target.repo) && given.get(key)?.said !== JSON.stringify(status) && dropped.get(key) !== JSON.stringify(status) && (waiting.get(key)?.until ?? 0) <= at);
+      // In the order the pass gave the heads, so an open pull request's word never waits behind a
+      // backlog of merged ones'; the stable sort keeps the rest as they were.
+      const rank = new Map<string, number>();
+      open.forEach((head, index) => rank.set(targetOf(head), Math.min(rank.get(targetOf(head)) ?? index, index)));
+      const sends = [...due]
+        .filter(([key, { target, status }]) => !stopped.has(target.repo) && given.get(key)?.said !== JSON.stringify(status) && dropped.get(key) !== JSON.stringify(status) && (waiting.get(key)?.until ?? 0) <= at)
+        .toSorted(([a], [b]) => (rank.get(a) ?? open.length) - (rank.get(b) ?? open.length));
       sent = sent.filter((time) => at - time < MINUTE_MS);
       const room = sends.slice(0, Math.max(0, POSTS_PER_MINUTE - sent.length));
       sent = [...sent, ...room.map(() => at)];

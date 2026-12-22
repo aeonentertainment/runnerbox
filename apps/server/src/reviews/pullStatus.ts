@@ -6,10 +6,12 @@ import type { NotReviewed } from "./autoReview.ts";
 // head nothing will settle, and never passes one the owner would expect reviewed. Descriptions are
 // the server's own words, never text from the pull request.
 //
-// pending: this server settles it on its own, soon. success: reviewed with nothing to fix, or
-// written by an author the owner's rules skip, the one choice that names who may pass unreviewed.
-// failure: a P1 to fix. error: not settled by a review, and nothing will review it unless the owner
-// presses Review, on its pull request open or merged. A review of a merged one says so in its words.
+// pending: this server settles it on its own, soon, or for a head the day's limit holds back, once
+// one of the day's reviews frees up, merged or not, or a week after its merge. success: reviewed
+// with nothing to fix, or written by an author the owner's rules skip, the one choice that names who
+// may pass unreviewed. failure: a P1 to fix. error: not settled by a review, and nothing will review
+// it unless the owner presses Review, on its pull request open or merged. A review of a merged one
+// says so in its words.
 
 export type CommitStatus = { readonly state: "pending" | "success" | "failure" | "error"; readonly description: string; readonly url?: string };
 
@@ -21,15 +23,22 @@ const ASK = "Review it in RunnerBox";
 export const QUEUED: CommitStatus = { state: "pending", description: "Queued behind another review" };
 export const REVIEWING: CommitStatus = { state: "pending", description: "Reviewing" };
 // A head the pass would review but for the owner's daily limit. It says no review has read it, since
-// the next may be a day away, and stays pending: the pass starts one once there's room, if it's still open.
+// the next may be a day away, and stays pending: the pass starts one once there's room, and a merge
+// doesn't cancel it (owedReviews.ts).
 export const dayLimit = (autoPerDay: number): CommitStatus => ({
   state: "pending",
-  description: `Not reviewed yet: the day's ${autoPerDay === 1 ? "1 automatic review has" : `${autoPerDay} automatic reviews have all`} started`,
+  description: `Not reviewed yet: the day's ${autoPerDay === 1 ? "1 automatic review has" : `${autoPerDay} automatic reviews have`} started. It's reviewed when one frees up, merged or not`,
 });
+// A merged head the pass would have reviewed while it was open, that no review has read. It waits
+// for room under the day's limit, behind the open pull requests and the ones that merged before it,
+// for a week, and then ends as an error. A review of it then sets the after-merging words below.
+export const OWED: CommitStatus = { state: "pending", description: "Merged before its review. It's reviewed when one of the day's reviews frees up" };
+export const OWED_ENDED: CommitStatus = { state: "error", description: `Merged without a review: none freed up in 7 days. ${ASK}` };
 export const DIDNT_FINISH: CommitStatus = { state: "error", description: "The review didn't finish" };
-// A merged pull request's head usually carries NO_PULL_REQUEST or GONE_WHILE_PENDING by the time
-// Review is pressed on it. Its review sets these over that, and nothing settles them again: the
-// pass drops a word on a head no open pull request has, and leaves a review's own status alone.
+// A merged pull request's head usually carries OWED, OWED_ENDED, NO_PULL_REQUEST or
+// GONE_WHILE_PENDING by the time it's reviewed. Its review sets these over that. Until its merge is
+// MERGED_LOOK_BACK_MS old, the pass also settles the head from that review once it has ended, as it
+// does an open one's, so one a restart cut short isn't left pending; after that, nothing does.
 const REVIEWING_AFTER_MERGE: CommitStatus = { state: "pending", description: "Reviewing after merging" };
 const DIDNT_FINISH_AFTER_MERGE: CommitStatus = { state: "error", description: "The review after merging didn't finish" };
 export const reviewing = (review: Review) => (review.merged ? REVIEWING_AFTER_MERGE : REVIEWING);
