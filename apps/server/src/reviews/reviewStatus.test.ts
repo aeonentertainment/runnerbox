@@ -16,7 +16,8 @@ import * as ReviewStatus from "./ReviewStatus.ts";
 
 // The statuses passes send, on a fake clock, against a stand-in for GitHub's status endpoint that
 // takes them, fails with 502 (`down`), refuses them with 403 (`refused`), doesn't have the commit
-// (404, `gone`) or won't take the status (422, `invalid`).
+// (404, `gone`) or won't take the status (422, `invalid`). While `hold` is on it answers nothing
+// until `answer` lets the oldest held one go; `took` is what it answered, in that order.
 
 const WAITING: CommitStatus = { state: "pending", description: "Waiting" };
 const ANSWERS = { ok: 201, down: 502, refused: 403, gone: 404, invalid: 422 };
@@ -27,14 +28,20 @@ const head = (index: number) => ({ repo: "owner/name", number: index, sha: sha(i
 const unlinked = Layer.succeed(RelayGitHub.RelayGitHub, { target: Effect.succeed(null), ready: () => Effect.fail("not_linked"), prove: () => Effect.fail("not_linked") });
 
 async function start() {
-  const github: { mode: keyof typeof ANSWERS; asks: number; said: Array<string> } = { mode: "ok", asks: 0, said: [] };
+  const github: { mode: keyof typeof ANSWERS; asks: number; said: Array<string>; took: Array<string>; hold: boolean; held: Array<() => void> } = { mode: "ok", asks: 0, said: [], took: [], hold: false, held: [] };
   const server = createServer((request, response) => {
     const chunks: Buffer[] = [];
     request.on("data", (chunk: Buffer) => chunks.push(chunk));
     request.on("end", () => {
       github.asks += 1;
-      github.said.push(String(JSON.parse(Buffer.concat(chunks).toString()).description));
-      response.writeHead(ANSWERS[github.mode], { "content-type": "application/json" }).end("{}");
+      const description = String(JSON.parse(Buffer.concat(chunks).toString()).description);
+      github.said.push(description);
+      const answer = () => {
+        if (github.mode === "ok") github.took.push(description);
+        response.writeHead(ANSWERS[github.mode], { "content-type": "application/json" }).end("{}");
+      };
+      if (github.hold) github.held.push(answer);
+      else answer();
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -59,8 +66,11 @@ async function start() {
     claim: (each: ReturnType<typeof head>, status: CommitStatus, reviewed = false) => run(statuses.claim(each, status, reviewed)),
     settle: (open: ReadonlyArray<ReturnType<typeof head>>, merged: ReadonlyArray<ReturnType<typeof head>>) => run(statuses.settle("token", open, merged, () => true, ["owner/name"])),
     later: (minutes: number) => run(TestClock.adjust(`${Math.round(minutes * 60_000)} millis`)),
+    // Lets the oldest held answer go.
+    answer: () => github.held.shift()?.(),
     forbidden: () => run(statuses.forbidden),
     close: async () => {
+      for (const answer of github.held.splice(0)) answer();
       await Effect.runPromise(Scope.close(scope, Exit.void));
       await new Promise((resolve) => server.close(resolve));
     },
@@ -228,6 +238,104 @@ test("a review pressed on a merged pull request while its pending status waits t
       await subject.pass([]);
     }
     assert.deepEqual(subject.github.said, ["Waiting", "Reviewing after merging", "Reviewed after merging: nothing to fix, confidence 5 of 5"]);
+  } finally {
+    await subject.close();
+  }
+});
+
+// Until GitHub has been asked `count` times, or `done` settles, whichever is first.
+const askedOr = async (github: { readonly said: ReadonlyArray<string> }, count: number, done: Promise<unknown>) => {
+  let settled = false;
+  void done.then(() => (settled = true));
+  while (!settled && github.said.length < count) await new Promise((resolve) => setTimeout(resolve, 5));
+};
+
+const REVIEWING: CommitStatus = { state: "pending", description: "Reviewing" };
+
+test("a pass leaves a context whose review status is in flight alone, so it goes out once and stays the review's, which a merge doesn't settle", async () => {
+  const subject = await start();
+  try {
+    await subject.pass([head(1)]);
+    subject.github.hold = true;
+    const reviewing = subject.set(head(1), REVIEWING);
+    await askedOr(subject.github, 2, reviewing);
+    // A pass while it's in flight, which leaves a running review's pull request its own word: it
+    // asks GitHub a third time, or ends without asking.
+    const passing = subject.settle([head(1)], []);
+    await askedOr(subject.github, 3, passing);
+    // The review's answer first, so a copy the pass sent would be what was taken last.
+    subject.github.hold = false;
+    subject.answer();
+    assert.equal(await reviewing, true);
+    while (subject.github.held.length > 0) subject.answer();
+    await passing;
+    // Its pull request merges mid-review: two fully read passes a minute apart miss it.
+    await subject.pass([]);
+    await subject.later(1);
+    await subject.pass([]);
+    assert.deepEqual(subject.github.said, ["Waiting", "Reviewing"]);
+  } finally {
+    await subject.close();
+  }
+});
+
+test("a review that ends while its first status is still in flight leaves GitHub on its result", async () => {
+  const subject = await start();
+  const done: CommitStatus = { state: "success", description: "Nothing to fix" };
+  try {
+    await subject.pass([head(1)]);
+    subject.github.hold = true;
+    const reviewing = subject.set(head(1), REVIEWING);
+    await askedOr(subject.github, 2, reviewing);
+    const passing = subject.settle([head(1)], []);
+    await askedOr(subject.github, 3, passing);
+    subject.github.hold = false;
+    const ending = subject.set(head(1), done);
+    subject.answer();
+    assert.deepEqual([await reviewing, await ending], [true, true]);
+    while (subject.github.held.length > 0) subject.answer();
+    await passing;
+    assert.deepEqual(subject.github.took, ["Waiting", "Reviewing", "Nothing to fix"]);
+  } finally {
+    await subject.close();
+  }
+});
+
+test("a review's status GitHub didn't take, which a pass then set, is settled once its pull request closes, since the review won't settle it", async () => {
+  const subject = await start();
+  try {
+    subject.github.mode = "down";
+    assert.equal(await subject.set(head(1), REVIEWING), false);
+    subject.github.mode = "ok";
+    await subject.later(1);
+    await subject.settle([head(1)], []);
+    // It closes while the review runs, and the review, whose status GitHub never took, sets none as it ends.
+    await subject.settle([], []);
+    await subject.later(1);
+    await subject.settle([], []);
+    assert.deepEqual(subject.github.took, ["Reviewing", "Not settled: its pull request merged, closed, or moved to another commit or branch while this was pending"]);
+  } finally {
+    await subject.close();
+  }
+});
+
+test("a review's result waits for a pass's status in flight on its context, then goes out", async () => {
+  const subject = await start();
+  const done: CommitStatus = { state: "success", description: "Nothing to fix" };
+  try {
+    await subject.claim(head(1), WAITING);
+    subject.github.hold = true;
+    const passing = subject.settle([head(1)], []);
+    await askedOr(subject.github, 1, passing);
+    const ending = subject.set(head(1), done);
+    // Long enough for a second ask to reach the stand-in, were one sent.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(subject.github.asks, 1);
+    subject.github.hold = false;
+    subject.answer();
+    await passing;
+    assert.equal(await ending, true);
+    assert.deepEqual(subject.github.took, ["Waiting", "Nothing to fix"]);
   } finally {
     await subject.close();
   }
