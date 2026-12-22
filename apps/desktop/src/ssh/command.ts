@@ -1,4 +1,4 @@
-import type { SshRoute } from "@runnerbox/client-runtime";
+import { isSshHost, type SshRoute } from "@runnerbox/client-runtime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
@@ -11,8 +11,7 @@ export class SshRouteError extends Error {}
 const PORT = (value: number | null) => value === null || (Number.isInteger(value) && value > 0 && value < 65536);
 
 function hostArgs(route: SshRoute) {
-  // A host starting with `-` would be read as an option, such as -oProxyCommand.
-  if (!/^[A-Za-z0-9_.@:[\]%-]+$/.test(route.host) || route.host.startsWith("-")) throw new SshRouteError(`Not an SSH host: ${route.host}`);
+  if (!isSshHost(route.host)) throw new SshRouteError(`Not an SSH host: ${route.host}`);
   if (!PORT(route.sshPort) || !PORT(route.remotePort)) throw new SshRouteError("Ports must be between 1 and 65535.");
   return [
     "-o", "BatchMode=yes",

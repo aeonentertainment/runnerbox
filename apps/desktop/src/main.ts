@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { userInfo } from "node:os";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import { opensInBrowser, SavedEnvironment, SshRoute, UpdateChannel } from "@runnerbox/client-runtime";
 import { OrgOwner } from "@runnerbox/contracts";
@@ -12,6 +13,7 @@ import { createCatalog, type TokenCipher } from "./catalog.ts";
 import { createConnect } from "./connect.ts";
 import { isHttpsPage } from "./httpsPage.ts";
 import { CHANNELS } from "./ipc/channels.ts";
+import { configHosts } from "./ssh/configHosts.ts";
 import { createTunnels } from "./ssh/tunnels.ts";
 import { DesktopUpdates, layer as desktopUpdatesLayer } from "./updates/DesktopUpdates.ts";
 import { layer as electronUpdaterLayer } from "./updates/electronUpdaterLive.ts";
@@ -61,6 +63,11 @@ const decodeProofRequest = Schema.decodeUnknownSync(Schema.Struct({ method: Sche
 // The longest copy is a workflow patch or a chat message; a million characters is far past either.
 const decodeClipboardText = Schema.decodeUnknownSync(Schema.String.check(Schema.isMaxLength(1_000_000)));
 const tunnels = createTunnels();
+// The config ssh itself reads: it takes the home from the passwd entry, never `$HOME`, so the names
+// listed are ones ssh resolves the same way. A run from a checkout may name a fixture config
+// instead, so a hand test never shows the real one; a packaged app ignores that. Asked when the
+// page asks, since with no passwd entry `userInfo` throws, which then means no names.
+const sshConfigPath = () => (!app.isPackaged && process.env.RUNNERBOX_DESKTOP_SSH_CONFIG) || join(userInfo().homedir, ".ssh", "config");
 
 // Why this build never updates itself, or null when it has a feed to check. A release build
 // carries `app-update.yml`, naming its feed; one from a checkout, or an unsigned macOS build, has none.
@@ -197,6 +204,15 @@ function registerIpc() {
   ipcMain.handle(CHANNELS.sshFetchPairingCode, (event, route: unknown) => {
     fromApp(event);
     return tunnels.fetchPairingCode(decodeRoute(route));
+  });
+  // The names on the user's ssh config's Host lines and nothing else from it, read only when the
+  // first-run page asks. No config is no names.
+  ipcMain.handle(CHANNELS.sshConfigHosts, async (event) => {
+    fromApp(event);
+    const config = await Promise.resolve()
+      .then(() => readFile(sshConfigPath(), "utf8"))
+      .catch(() => "");
+    return configHosts(config);
   });
   // Write only: no channel reads the clipboard, so the page can't see what else was copied.
   ipcMain.handle(CHANNELS.clipboardWrite, (event, text: unknown) => {

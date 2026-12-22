@@ -6,20 +6,27 @@ import { firstRun } from "./firstRun.ts";
 
 const serve = (body: string, status = 200) => async () => new Response(body, { status, headers: { "content-type": "application/json" } });
 
-test("with no relay, the first run offers the steps and pairing and nothing about an account", async () => {
-  assert.deepEqual(firstRun(await choosePlatform(undefined, serve("not found", 404), true)), { setup: "commands", ssh: false, connect: "none" });
+test("with no relay, the first run offers the steps, an address or a code for this machine, and nothing about an account", async () => {
+  assert.deepEqual(firstRun(await choosePlatform(undefined, serve("not found", 404), true)), {
+    setup: "commands",
+    input: { ssh: false, thisMachine: true, hosted: false },
+    sshConfig: false,
+    connect: "none",
+  });
 });
 
-test("a hosted deploy skips the setup steps and has no SSH, and leaves a Connect sign-in to the relay it names", async () => {
-  assert.deepEqual(firstRun(await choosePlatform(undefined, serve("{}"), false)), { setup: "note", ssh: false, connect: "none" });
+test("a hosted deploy skips the setup steps, has no SSH and no server on this machine, and leaves a Connect sign-in to the relay it names", async () => {
+  const hostedInput = { ssh: false, thisMachine: false, hosted: true };
+  assert.deepEqual(firstRun(await choosePlatform(undefined, serve("{}"), false)), { setup: "note", input: hostedInput, sshConfig: false, connect: "none" });
   assert.deepEqual(firstRun(await choosePlatform(undefined, serve(JSON.stringify({ relayUrl: "https://relay.example.com" })), false)), {
     setup: "note",
-    ssh: false,
+    input: hostedInput,
+    sshConfig: false,
     connect: "if-relay-allows",
   });
 });
 
-test("the desktop app offers SSH, and a Connect sign-in", async () => {
+test("the desktop app offers SSH, the hosts in the ssh config, and a Connect sign-in", async () => {
   const connect: NonNullable<ClientPlatform["connect"]> = {
     status: async () => ({ relayUrl: null, signedIn: false }),
     signIn: async () => {},
@@ -34,7 +41,13 @@ test("the desktop app offers SSH, and a Connect sign-in", async () => {
     openTunnel: async () => assert.fail("not asked"),
     closeTunnel: async () => assert.fail("not asked"),
     fetchPairingCode: async () => assert.fail("not asked"),
+    configHosts: async () => assert.fail("not asked"),
   };
   const bridge: ClientPlatform = { catalog: { list: async () => [], save: async () => {}, remove: async () => {} }, ssh, connect };
-  assert.deepEqual(firstRun(await choosePlatform(bridge, () => assert.fail("config.json was fetched"), false)), { setup: "commands", ssh: true, connect: "sign-in" });
+  assert.deepEqual(firstRun(await choosePlatform(bridge, () => assert.fail("config.json was fetched"), false)), {
+    setup: "commands",
+    input: { ssh: true, thisMachine: true, hosted: false },
+    sshConfig: true,
+    connect: "sign-in",
+  });
 });

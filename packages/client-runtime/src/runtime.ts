@@ -24,6 +24,13 @@ export type ConnectionState =
   | { readonly status: "connected"; readonly client: RunnerboxClient; readonly since: number; readonly route: Route; readonly baseUrl: string; readonly scopes: ReadonlyArray<AuthScope> }
   | ({ readonly status: "disconnected"; readonly reason: ConnectionError["reason"]; readonly message: string; readonly retryAt: number | null } & HeldScopes);
 
+// What a pairing has seen so far, for a screen that shows only what happened: the code came back
+// over SSH, then the server answered and proved its key. Past `found` the code is being spent, so a
+// pairing can no longer be cancelled.
+export type PairProgress = { readonly step: "code" } | { readonly step: "found"; readonly serverVersion: string };
+// `signal` cancels a pairing until it reports `found`; after that it runs to the end.
+export type PairWatch = { readonly onProgress?: (progress: PairProgress) => void; readonly signal?: AbortSignal };
+
 export type ClientState = {
   readonly loaded: boolean;
   readonly environments: ReadonlyArray<SavedEnvironment>;
@@ -42,6 +49,17 @@ const FINAL_REFUSALS: ReadonlyMap<string, ConnectionError["reason"]> = new Map([
   ["environment_link_not_found", "link_gone"],
 ]);
 const refused = (cause: unknown) => new ConnectionError({ reason: FINAL_REFUSALS.get(refusalCode(cause) ?? "") ?? "relay_refused", cause });
+
+// `promise`, or a rejection as soon as `signal` aborts.
+const untilAborted = <A>(promise: Promise<A>, signal: AbortSignal | undefined) =>
+  signal === undefined
+    ? promise
+    : new Promise<A>((resolve, reject) => {
+        const abort = () => reject(signal.reason);
+        if (signal.aborted) return abort();
+        signal.addEventListener("abort", abort, { once: true });
+        promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+      });
 
 const asConnectionError = (error: unknown) =>
   error instanceof ConnectionError ? error : new ConnectionError({ reason: "unreachable", cause: error });
@@ -247,45 +265,68 @@ export function createClientRuntime(platform: ClientPlatform) {
     throw new ConnectionError({ reason: "key_unconfirmed" });
   };
 
-  const pair = (route: Exclude<Route, { kind: "connect" }>, code: string, label: string) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const baseUrl = yield* baseUrlFor(route);
-        const descriptor = yield* fetchProvenDescriptor(baseUrl);
-        // A server can name any environment ID, so pairing never replaces a saved one: forgetting it
-        // first is the way to pair it again.
-        // One saved with another key is a second machine claiming its identity, not the same one again.
-        const saved = store.getState().environments.find((environment) => environment.environmentId === descriptor.environmentId);
-        if (saved !== undefined) return yield* new ConnectionError({ reason: pinConflict(saved, { environmentPublicKey: descriptor.publicKey }) ? "pin_conflict" : "already_paired" });
-        // Checked before the code is spent, so a pairing that can't be saved leaves no session behind.
-        const canSave = yield* Effect.promise(() => platform.catalog.canSaveTokens?.() ?? Promise.resolve(true));
-        if (!canSave) return yield* new ConnectionError({ reason: platform.pairingKeys === undefined ? "no_keychain" : "no_storage" });
-        // Where the session must be bound to a key, a server that can't bind one is refused before
-        // the code is spent, and a session that comes back unbound isn't kept.
-        const keys = platform.pairingKeys;
-        if (keys !== undefined && descriptor.pairsKeyBound !== true) return yield* new ConnectionError({ reason: "pairing_unbound" });
-        const key = keys === undefined ? undefined : yield* Effect.tryPromise({ try: () => keys.create(), catch: (cause) => new ConnectionError({ reason: "key_failed", cause }) });
-        const prove: ProveRequest | undefined = key === undefined || keys === undefined ? undefined : (request) => keys.prove(key.keyId, request);
-        const paired = yield* pairWithCode(baseUrl, code, label, prove);
-        if (key !== undefined && paired.proofBound !== true) return yield* new ConnectionError({ reason: "pairing_unbound" });
-        // The session must be for the environment that answered, not another it names.
-        if (paired.environmentId !== descriptor.environmentId) return yield* new ConnectionError({ reason: "wrong_environment" });
-        return {
-          environmentId: paired.environmentId,
-          label: descriptor.label,
-          routes: [route],
-          token: paired.token,
-          scopes: paired.scopes,
-          pairedAt: new Date().toISOString(),
-          serverPublicKey: descriptor.publicKey,
-          ...(key === undefined ? {} : { proofKeyId: key.keyId }),
-        } satisfies SavedEnvironment;
-      }),
-    ).then(save);
+  // Reaching the server and having it prove its key can be cancelled; spending the code can't, so a
+  // spent code is never left with a session nobody keeps.
+  // A pairing over SSH that ends with nothing saved, cancelled or failed, closes the forward it
+  // opened, unless a saved environment reaches its server through the same one.
+  const pair = async (route: Exclude<Route, { kind: "connect" }>, code: string, label: string, watch: PairWatch = {}) => {
+    const reached = Effect.gen(function* () {
+      const baseUrl = yield* baseUrlFor(route);
+      return { baseUrl, descriptor: yield* fetchProvenDescriptor(baseUrl) };
+    });
+    try {
+      const { baseUrl, descriptor } = await Effect.runPromise(reached, { signal: watch.signal });
+      watch.onProgress?.({ step: "found", serverVersion: descriptor.serverVersion });
+      return await Effect.runPromise(spend(route, baseUrl, descriptor, code, label)).then(save);
+    } catch (failure) {
+      if (route.kind === "ssh" && !forwardInUse(route)) await platform.ssh?.closeTunnel(route).catch(() => undefined);
+      throw failure;
+    }
+  };
+
+  // Whether a saved environment's SSH route uses the forward `route` opens: the same host and ports.
+  const forwardInUse = (route: SshRoute) =>
+    store.getState().environments.some((environment) =>
+      environment.routes.some((saved) => saved.kind === "ssh" && saved.host === route.host && saved.sshPort === route.sshPort && saved.remotePort === route.remotePort),
+    );
+
+  // From a proven descriptor to a saved environment, spending the code.
+  const spend = (route: Exclude<Route, { kind: "connect" }>, baseUrl: string, descriptor: Effect.Success<ReturnType<typeof fetchProvenDescriptor>>, code: string, label: string) =>
+    Effect.gen(function* () {
+      // A server can name any environment ID, so pairing never replaces a saved one: forgetting it
+      // first is the way to pair it again.
+      // One saved with another key is a second machine claiming its identity, not the same one again.
+      const saved = store.getState().environments.find((environment) => environment.environmentId === descriptor.environmentId);
+      if (saved !== undefined) return yield* new ConnectionError({ reason: pinConflict(saved, { environmentPublicKey: descriptor.publicKey }) ? "pin_conflict" : "already_paired" });
+      // Checked before the code is spent, so a pairing that can't be saved leaves no session behind.
+      const canSave = yield* Effect.promise(() => platform.catalog.canSaveTokens?.() ?? Promise.resolve(true));
+      if (!canSave) return yield* new ConnectionError({ reason: platform.pairingKeys === undefined ? "no_keychain" : "no_storage" });
+      // Where the session must be bound to a key, a server that can't bind one is refused before
+      // the code is spent, and a session that comes back unbound isn't kept.
+      const keys = platform.pairingKeys;
+      if (keys !== undefined && descriptor.pairsKeyBound !== true) return yield* new ConnectionError({ reason: "pairing_unbound" });
+      const key = keys === undefined ? undefined : yield* Effect.tryPromise({ try: () => keys.create(), catch: (cause) => new ConnectionError({ reason: "key_failed", cause }) });
+      const prove: ProveRequest | undefined = key === undefined || keys === undefined ? undefined : (request) => keys.prove(key.keyId, request);
+      const paired = yield* pairWithCode(baseUrl, code, label, prove);
+      if (key !== undefined && paired.proofBound !== true) return yield* new ConnectionError({ reason: "pairing_unbound" });
+      // The session must be for the environment that answered, not another it names.
+      if (paired.environmentId !== descriptor.environmentId) return yield* new ConnectionError({ reason: "wrong_environment" });
+      return {
+        environmentId: paired.environmentId,
+        label: descriptor.label,
+        routes: [route],
+        token: paired.token,
+        scopes: paired.scopes,
+        pairedAt: new Date().toISOString(),
+        serverPublicKey: descriptor.publicKey,
+        ...(key === undefined ? {} : { proofKeyId: key.keyId }),
+      } satisfies SavedEnvironment;
+    });
 
   return {
     store,
     canUseSsh: platform.ssh !== undefined,
+    sshConfigHosts: platform.ssh?.configHosts,
     connect: platform.connect,
 
     // Adds a Connect route through `linked`'s owner to an environment, after any routes it already
@@ -354,12 +395,21 @@ export function createClientRuntime(platform: ClientPlatform) {
       platform.catalog.onForgotten?.(drop);
     },
 
-    pairDirect: (url: string, code: string, label: string) => pair({ kind: "direct", url }, code, label),
+    pairDirect: (url: string, code: string, label: string, watch?: PairWatch) => pair({ kind: "direct", url }, code, label, watch),
 
-    // With no code, fetches one by running the server's `pair` command over SSH.
-    async pairSsh(route: SshRoute, code: string | null, label: string) {
-      const fetched = code ?? (await platform.ssh!.fetchPairingCode(route)).code;
-      return pair(route, fetched, label);
+    // With no code, fetches one by running the server's `pair` command over SSH. A cancel while ssh
+    // runs stops the wait; the code it then prints goes unused and expires.
+    async pairSsh(route: SshRoute, code: string | null, label: string, watch: PairWatch = {}) {
+      const fetched = code ?? (await untilAborted(platform.ssh!.fetchPairingCode(route), watch.signal)).code;
+      if (code === null) watch.onProgress?.({ step: "code" });
+      return pair(route, fetched, label, watch);
+    },
+
+    // Whether a runnerbox server answers at `url` within `timeoutMs`, asked without any credential:
+    // its version once it has proved its key, or null. Nothing is saved or sent but the nonce.
+    async lookFor(url: string, timeoutMs: number) {
+      const found = await Effect.runPromise(fetchProvenDescriptor(url).pipe(Effect.timeout(Duration.millis(timeoutMs)), Effect.option));
+      return found._tag === "Some" ? { serverVersion: found.value.serverVersion } : null;
     },
 
     remove,

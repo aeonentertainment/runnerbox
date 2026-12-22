@@ -162,6 +162,9 @@ export interface ClientPlatform {
     readonly closeTunnel: (route: SshRoute) => Promise<void>;
     // Runs `<serverCommand> pair --json` over SSH, so pairing needs no code typed by hand.
     readonly fetchPairingCode: (route: SshRoute) => Promise<{ readonly code: string; readonly environmentId: string }>;
+    // The host names in the user's `~/.ssh/config`, for the first-run page to offer. Names only,
+    // read on asking; no host is contacted.
+    readonly configHosts?: () => Promise<ReadonlyArray<string>>;
   };
   // The desktop app updating itself. Absent in a browser, which the server's own release updates.
   readonly updates?: {

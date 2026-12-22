@@ -8,3 +8,4 @@ export * from "./session.ts";
 export * from "./runtime.ts";
 export * from "./updates.ts";
 export * from "./externalLinks.ts";
+export * from "./sshHost.ts";
