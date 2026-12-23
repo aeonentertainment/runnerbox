@@ -12,8 +12,9 @@ export type AnnounceRecord = { readonly name: string; readonly port: number; rea
 
 const DNS_LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
 
-// The record for a machine named `hostname`, or null when its first label isn't a plain DNS label
-// that SSH could reach as `<label>.local`, or is `localhost`, which names every machine.
+// The record for a machine whose responder answers for `hostname`, or null when its first label
+// isn't a plain DNS label that SSH could reach as `<label>.local`, or is `localhost`, which names
+// every machine.
 export function announceRecord(hostname: string): AnnounceRecord | null {
   const name = hostname.split(".")[0] ?? "";
   if (!DNS_LABEL.test(name) || name.toLowerCase() === "localhost") return null;

@@ -38,11 +38,11 @@ serve: answers the desktop app over HTTP and WebSocket. Binds 127.0.0.1:4517 by 
   it from another machine over SSH, or through an HTTPS proxy such as tailscale serve, rather
   than binding a public address.
   While it runs, it announces this machine on the local network (mDNS, as _runnerbox._tcp) so the
-  desktop app on another computer there lists it: its name and that it's runnerbox, pointing at
-  SSH's port 22. Any network with a private address counts, a cafe's or an office's as much as
-  home. It sends only on ports a device backs with private addresses alone, never a VM or
-  container bridge, VPN or tailnet, and only where Avahi, systemd-resolved or mDNSResponder already
-  answers for <name>.local. Connecting still goes over SSH. --no-announce turns it off for this
+  desktop app on another computer there lists it: the name this machine's mDNS responder answers
+  for (Avahi on Linux, Bonjour on macOS), that it's runnerbox, and SSH's port 22. Any network with
+  a private address counts, a cafe's or an office's as much as home. It sends only on ports a
+  device backs with private addresses alone, never a VM or container bridge, VPN or tailnet, and on
+  Linux only while Avahi runs. Connecting still goes over SSH. --no-announce turns it off for this
   run; an app paired with access:write turns it off for good.
 pair: prints a one-time code, valid for 15 minutes, that pairs one client. --scopes is a
   comma-separated subset of ${ALL_SCOPES.join(",")} (default: all). With --address, where a

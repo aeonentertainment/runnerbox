@@ -15,8 +15,9 @@ const PTR = 12;
 const TXT = 16;
 const SRV = 33;
 
-// The service type as it appears in any packet asking about it, lower-cased: `\x0a_runnerbox\x04_tcp`.
-export const SERVICE_BYTES = encodeName(SERVICE_TYPE).subarray(0, -7);
+// The service's own label as it appears in any packet asking about it, lower-cased:
+// `\x0a_runnerbox`. Alone, since a query naming several services may compress the `_tcp` after it.
+export const SERVICE_BYTES = encodeName(SERVICE_TYPE).subarray(0, 11);
 
 function encodeName(name: string) {
   const labels = `${name}.local`.split(".").map((label) => Buffer.from(label, "utf8"));

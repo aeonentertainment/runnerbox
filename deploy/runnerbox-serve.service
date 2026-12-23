@@ -4,6 +4,8 @@
 # Run `loginctl enable-linger` once so it starts at boot without a login.
 # `node` must be on the user service manager's PATH, which a version manager's shell setup doesn't reach.
 # It listens on 127.0.0.1:4517 only; reach it from another machine over SSH or Runnerbox Connect.
+# It also announces this machine on the local network over mDNS, from UDP 5353, so the desktop
+# app there lists it; add --no-announce to ExecStart, or turn it off in the app, to stop that.
 # `serve` runs the server as its own child, under a small supervisor; stopping the unit stops both.
 # An update from the app downloads beside runnerbox.js, in .runnerbox-update, and keeps the file it
 # replaced as runnerbox.js.previous. If a new runnerbox.js ever won't start, move that one back.

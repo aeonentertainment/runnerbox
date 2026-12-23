@@ -1,16 +1,20 @@
-import { existsSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
-import { hostname, networkInterfaces } from "node:os";
+import { execFile } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { connect } from "node:net";
+import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { announceInterfaces, type LinkFacts } from "./interfaces.ts";
 import type { HostFacts } from "./plan.ts";
-import { announceRecord } from "./record.ts";
 
-// Reads what the plan needs from this machine. Every read is a local file or the OS, and any that
-// fails counts as the answer that announces less.
+// Reads what the plan needs from this machine. Every read is a local file, the OS or this machine's
+// own mDNS responder, and any that fails counts as the answer that announces less.
+
+const ASK_MS = 2_000;
+const AVAHI_SOCKET = "/run/avahi-daemon/socket";
 
 const linuxLink = (name: string): LinkFacts | null => {
   // Names come from the OS, but one with a path in it is never read.
-  if (!/^[\w.:-]+$/.test(name)) return null;
+  if (!/^[\w.-]+$/.test(name)) return null;
   const dir = join("/sys/class/net", name);
   try {
     const read = (file: string) => readFileSync(join(dir, file), "utf8").trim();
@@ -23,44 +27,41 @@ const linuxLink = (name: string): LinkFacts | null => {
 // Docker and Podman each leave a marker file at the root of a container.
 const inContainer = () => existsSync("/.dockerenv") || existsSync("/run/.containerenv");
 
-// The inodes of this process's own sockets, so its announcer never counts as the system's responder.
-const ownSockets = () => {
-  try {
-    return new Set(readdirSync("/proc/self/fd").flatMap((fd) => /^socket:\[(\d+)\]$/.exec(readlinkSync(join("/proc/self/fd", fd)))?.[1] ?? []));
-  } catch {
-    return new Set<string>();
-  }
-};
+// Avahi's answer to RESOLVE-ADDRESS on its local socket, "+ <interface> <protocol> <name>", read as
+// the name it publishes for that address, or null for anything else.
+export function avahiName(reply: string) {
+  const name = /^\+ -?\d+ -?\d+ (\S+)$/.exec(reply.split("\n")[0] ?? "")?.[1];
+  return name?.toLowerCase().endsWith(".local") ? name.slice(0, -".local".length) : null;
+}
 
-// Whether a responder of this machine's own answers for its name: always on macOS, and on Linux
-// when some other program holds UDP port 5353, as Avahi or systemd-resolved with mDNS on do.
-export const linuxResponder = (tables: ReadonlyArray<string>, own: ReadonlySet<string>) =>
-  tables.some((table) =>
-    table
-      .split("\n")
-      .slice(1)
-      .some((line) => {
-        const fields = line.trim().split(/\s+/);
-        return /:14E9$/.test(fields[1] ?? "") && !own.has(fields[9] ?? "");
-      }),
+// The name Avahi publishes for one of this machine's addresses, after any rename on a conflict,
+// asked on its local socket. Null when Avahi isn't running or doesn't answer within 2 seconds.
+export const askAvahi = (address: string) =>
+  new Promise<string | null>((resolve) => {
+    const socket = connect(AVAHI_SOCKET);
+    let reply = "";
+    const done = (name: string | null) => {
+      socket.destroy();
+      resolve(name);
+    };
+    socket.setTimeout(ASK_MS, () => done(null));
+    socket.on("error", () => done(null));
+    socket.on("connect", () => socket.write(`RESOLVE-ADDRESS ${address}\n`));
+    socket.on("data", (chunk) => {
+      reply += chunk.toString("utf8");
+      if (reply.includes("\n") || reply.length > 1024) done(avahiName(reply));
+    });
+  });
+
+// The Bonjour name mDNSResponder answers for, which can differ from the host name.
+const askMacOs = () =>
+  new Promise<string | null>((resolve) =>
+    execFile("/usr/sbin/scutil", ["--get", "LocalHostName"], { timeout: ASK_MS }, (error, stdout) => resolve(error ? null : stdout.trim() || null)),
   );
 
-const systemResponder = () => {
-  if (process.platform === "darwin") return true;
-  if (process.platform !== "linux") return false;
-  const read = (path: string) => {
-    try {
-      return readFileSync(path, "utf8");
-    } catch {
-      return "";
-    }
-  };
-  return linuxResponder([read("/proc/net/udp"), read("/proc/net/udp6")], ownSockets());
+export const readHostFacts = async (): Promise<HostFacts> => {
+  const interfaces = announceInterfaces(process.platform, networkInterfaces(), linuxLink);
+  const first = interfaces[0];
+  const responderName = process.platform === "darwin" ? await askMacOs() : process.platform === "linux" && first !== undefined ? await askAvahi(first.address) : null;
+  return { inContainer: inContainer(), responderName, interfaces };
 };
-
-export const readHostFacts = (): HostFacts => ({
-  inContainer: inContainer(),
-  record: announceRecord(hostname()),
-  systemResponder: systemResponder(),
-  interfaces: announceInterfaces(process.platform, networkInterfaces(), linuxLink),
-});

@@ -37,12 +37,12 @@ export class Announcement extends Context.Service<
 
 // What a server announces with. `serve` uses the machine and its own sockets; tests and the fixture server
 // pass stand-ins, so nothing they run reaches a real network.
-export type AnnounceWiring = { readonly optionOff: boolean; readonly host: () => HostFacts; readonly publisher: Publisher };
+export type AnnounceWiring = { readonly optionOff: boolean; readonly host: () => Promise<HostFacts>; readonly publisher: Publisher };
 export const serveWiring = (optionOff: boolean): AnnounceWiring => ({ optionOff, host: readHostFacts, publisher: mdnsPublisher });
 // Announces nothing and says so as `--no-announce` would.
 export const quietWiring: AnnounceWiring = {
   optionOff: true,
-  host: () => ({ inContainer: false, record: null, systemResponder: false, interfaces: [] }),
+  host: async () => ({ inContainer: false, responderName: null, interfaces: [] }),
   publisher: () => {
     throw new Error("never published");
   },
@@ -68,6 +68,8 @@ const make = (wiring: AnnounceWiring) =>
 
     let current: { readonly key: string; readonly published: Published } | null = null;
     let state: AnnouncementState = "off";
+    // Ports chosen that couldn't be used while it announces on the rest.
+    let notOn: ReadonlyArray<string> = [];
     const logged = new Set<string>();
     const logOnce = (cause: string) => (logged.has(cause) ? Effect.void : Effect.sync(() => logged.add(cause)).pipe(Effect.andThen(Effect.logWarning(`Not announcing on the local network: ${cause}`))));
 
@@ -88,19 +90,18 @@ const make = (wiring: AnnounceWiring) =>
           state = "unreadable";
           return yield* logOnce("the setting couldn't be read, so it counts as off.");
         }
-        const host = yield* Effect.try(() => wiring.host()).pipe(Effect.orElseSucceed((): HostFacts => ({ inContainer: false, record: null, systemResponder: false, interfaces: [] })));
+        const host = yield* Effect.tryPromise(() => wiring.host()).pipe(Effect.orElseSucceed((): HostFacts => ({ inContainer: false, responderName: null, interfaces: [] })));
         const plan = announcePlan({ enabled: enabled.value, optionOff: wiring.optionOff, host });
         const key = planKey(plan);
         // A socket that failed since is withdrawn and tried again on this pass.
-        if (current !== null && current.key === key && current.published.healthy()) return;
-        if (current !== null && !current.published.healthy()) {
-          state = "failed";
-          yield* logOnce("a socket stopped sending.");
-        }
+        const problem = current?.published.problem() ?? null;
+        if (current !== null && current.key === key && problem === null) return;
+        if (problem !== null) yield* logOnce(`${problem}.`);
         yield* withdraw;
         if (plan.kind === "quiet" || key === null) {
           state = plan.kind === "quiet" ? plan.state : "failed";
-          if (state === "failed") yield* logOnce("this machine's name isn't one SSH could reach as <name>.local.");
+          notOn = [];
+          if (state === "no_name") yield* logOnce("this machine's mDNS name isn't one SSH could reach as <name>.local.");
           return;
         }
         const published = yield* Effect.try(() => wiring.publisher(plan.record, plan.interfaces)).pipe(Effect.option);
@@ -114,9 +115,12 @@ const make = (wiring: AnnounceWiring) =>
         const ready = yield* Effect.tryPromise(() => published.value.ready).pipe(Effect.timeout(READY_WITHIN), Effect.result);
         if (ready._tag === "Failure") {
           state = "failed";
+          notOn = [];
           yield* withdraw;
           return yield* logOnce(ready.failure._tag === "UnknownError" && ready.failure.cause instanceof Error ? `${ready.failure.cause.message}.` : "it didn't start in time.");
         }
+        notOn = ready.success.map((port) => port.name);
+        for (const port of ready.success) yield* logOnce(`couldn't use ${port.name}: ${port.reason}.`);
       }),
     ).pipe(Effect.catchCause(() => Effect.void));
 
@@ -126,7 +130,7 @@ const make = (wiring: AnnounceWiring) =>
     const view = Effect.gen(function* () {
       yield* Deferred.await(planned);
       const enabled = yield* readEnabled.pipe(Effect.orElseSucceed(() => false));
-      return { enabled, state } satisfies AnnouncementView;
+      return { enabled, state, ...(notOn.length === 0 ? {} : { notOn }) } satisfies AnnouncementView;
     });
 
     const setEnabled = Effect.fn("Announcement.setEnabled")(function* (enabled: boolean) {

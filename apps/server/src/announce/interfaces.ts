@@ -46,10 +46,15 @@ export function announceInterfaces(
     const facts = link(name);
     return facts !== null && facts.physical && (facts.flags & (IFF_UP | IFF_MULTICAST)) === (IFF_UP | IFF_MULTICAST) && facts.operstate === "up";
   };
-  return Object.keys(interfaces)
-    .sort()
-    .flatMap((name) => {
-      const ipv4 = privateOnly(interfaces[name] ?? []);
-      return ipv4 !== null && fits(name) ? [{ name, address: ipv4.address, netmask: ipv4.netmask }] : [];
-    });
+  // Linux lists a labelled address (`eth0:1`) apart from its port, so the addresses are gathered
+  // under the port's own name first, and a public one under any label rules the port out.
+  const ports = new Map<string, NetworkInterfaceInfo[]>();
+  for (const [name, infos] of Object.entries(interfaces)) {
+    const port = name.split(":")[0]!;
+    ports.set(port, [...(ports.get(port) ?? []), ...(infos ?? [])]);
+  }
+  return [...ports.keys()].sort().flatMap((name) => {
+    const ipv4 = privateOnly(ports.get(name)!);
+    return ipv4 !== null && fits(name) ? [{ name, address: ipv4.address, netmask: ipv4.netmask }] : [];
+  });
 }
