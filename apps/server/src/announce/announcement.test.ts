@@ -37,7 +37,8 @@ const run = async <A>(wiring: Announcement.AnnounceWiring, use: (service: Announ
   const layer = Announcement.layer(wiring).pipe(
     Layer.provide(ServerPaths.layer(stateDir)),
     Layer.provide(NodeServices.layer),
-    Layer.provide(Logger.layer([Logger.make(({ message }) => void logs.push(String(message)))])),
+    // Merged, so what a call re-plans is captured as well as the background passes.
+    Layer.provideMerge(Logger.layer([Logger.make(({ message }) => void logs.push(String(message)))])),
   );
   const result = await Effect.runPromise(Effect.flatMap(Announcement.Announcement, use).pipe(Effect.provide(layer)));
   return { result, logs, stateDir };
@@ -183,7 +184,7 @@ test("a port that can't be used doesn't silence the others, and is named", async
   const partly = standIn(async () => [{ name: "en1", reason: "bind EADDRNOTAVAIL" }]);
   const { result, logs } = await run({ optionOff: false, host: async () => ({ ...LAN, interfaces: [port("en0"), port("en1")] }), publisher: partly.publisher }, (service) => service.status);
   assert.deepEqual(result, { enabled: true, state: "announcing", notOn: ["en1"] });
-  assert.deepEqual(logs, ["Not announcing on the local network: couldn't use en1: bind EADDRNOTAVAIL."]);
+  assert.deepEqual(logs, ["Not announcing on en1: bind EADDRNOTAVAIL."]);
 });
 
 test("the announced name is the one the responder answers for, and one SSH can't reach says why", async () => {

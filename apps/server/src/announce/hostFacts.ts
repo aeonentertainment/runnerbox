@@ -35,17 +35,21 @@ export function avahiName(reply: string) {
 }
 
 // The name Avahi publishes for one of this machine's addresses, after any rename on a conflict,
-// asked on its local socket. Null when Avahi isn't running or doesn't answer within 2 seconds.
-export const askAvahi = (address: string) =>
+// asked on its local socket. Null when Avahi isn't running, hangs up, or hasn't answered in full
+// within the deadline, however it dribbles. A test passes its own socket and a shorter deadline.
+export const askAvahi = (address: string, path = AVAHI_SOCKET, withinMs = ASK_MS) =>
   new Promise<string | null>((resolve) => {
-    const socket = connect(AVAHI_SOCKET);
+    const socket = connect(path);
     let reply = "";
+    const deadline = setTimeout(() => done(null), withinMs);
     const done = (name: string | null) => {
+      clearTimeout(deadline);
       socket.destroy();
       resolve(name);
     };
-    socket.setTimeout(ASK_MS, () => done(null));
     socket.on("error", () => done(null));
+    // Avahi stopping mid-question closes without an error.
+    socket.on("close", () => done(null));
     socket.on("connect", () => socket.write(`RESOLVE-ADDRESS ${address}\n`));
     socket.on("data", (chunk) => {
       reply += chunk.toString("utf8");

@@ -71,7 +71,10 @@ const make = (wiring: AnnounceWiring) =>
     // Ports chosen that couldn't be used while it announces on the rest.
     let notOn: ReadonlyArray<string> = [];
     const logged = new Set<string>();
-    const logOnce = (cause: string) => (logged.has(cause) ? Effect.void : Effect.sync(() => logged.add(cause)).pipe(Effect.andThen(Effect.logWarning(`Not announcing on the local network: ${cause}`))));
+    const logOnce = (cause: string, where = "the local network") => {
+      const line = `Not announcing on ${where}: ${cause}`;
+      return logged.has(line) ? Effect.void : Effect.sync(() => logged.add(line)).pipe(Effect.andThen(Effect.logWarning(line)));
+    };
 
     const withdraw = Effect.gen(function* () {
       if (current === null) return;
@@ -120,7 +123,7 @@ const make = (wiring: AnnounceWiring) =>
           return yield* logOnce(ready.failure._tag === "UnknownError" && ready.failure.cause instanceof Error ? `${ready.failure.cause.message}.` : "it didn't start in time.");
         }
         notOn = ready.success.map((port) => port.name);
-        for (const port of ready.success) yield* logOnce(`couldn't use ${port.name}: ${port.reason}.`);
+        for (const port of ready.success) yield* logOnce(`${port.reason}.`, port.name);
       }),
     ).pipe(Effect.catchCause(() => Effect.void));
 

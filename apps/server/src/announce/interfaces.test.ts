@@ -55,6 +55,15 @@ test("on Linux only a device-backed port that's up, takes multicast and holds on
   ]);
 });
 
+test("on Linux a public address under a label rules out the port it's on, and a private one doesn't list it twice", () => {
+  const facts = () => ({ physical: true, ...LIVE });
+  assert.deepEqual(announceInterfaces("linux", { eth0: [v4("192.168.1.10")], "eth0:1": [v4("203.0.113.5")] }, facts), []);
+  assert.deepEqual(
+    announceInterfaces("linux", { eth0: [v4("192.168.1.10")], "eth0:1": [v4("192.168.1.11")] }, facts).map((chosen) => chosen.name),
+    ["eth0"],
+  );
+});
+
 test("on Linux an interface whose facts can't be read is left out", () => {
   assert.deepEqual(announceInterfaces("linux", { eth0: [v4("192.168.1.10")] }, () => null), []);
 });

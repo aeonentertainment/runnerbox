@@ -14,7 +14,7 @@ const SAID: Record<AnnouncementState, string> = {
   serve_option: "Off for this run: serve was started with --no-announce.",
   container: "Off: the server runs inside a container.",
   no_network: "Not shown: no network port it announces on right now. A bond, VLAN or bridged port isn't used.",
-  no_responder: "Not shown: Avahi isn't running to answer for its .local name. Install avahi-daemon to be found.",
+  no_responder: "Not shown: nothing here answered for its .local name. On Linux, install or start avahi-daemon.",
   no_name: "Not shown: its .local name isn't one SSH could reach.",
   failed: "It couldn't announce here. It tries again every 30 seconds. Connecting over SSH still works.",
   unreadable: "Off: its setting couldn't be read. Turning it on or off saves it again.",

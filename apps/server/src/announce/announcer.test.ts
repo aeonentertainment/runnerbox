@@ -122,6 +122,8 @@ test("a port that binds but can't be set to send only out of itself never answer
   };
   const published = mdnsPublisherWith(() => socket, "linux")(record, [lan]);
   await assert.rejects(published.ready, /ENODEV/);
+  // An error with no listener would be thrown.
+  for (let more = 0; more < 2; more++) socket.emit("error", new Error("recvmsg ENETDOWN"));
   socket.receive(QUERY, "192.168.1.20");
   await published.stop();
   assert.deepEqual(socket.sent, []);

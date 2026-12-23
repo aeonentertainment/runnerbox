@@ -41,8 +41,6 @@ export type UdpSocket = {
   close(callback: () => void): unknown;
   on(event: "message", listener: (packet: Buffer, from: RemoteInfo) => void): unknown;
   on(event: "error", listener: (error: Error) => void): unknown;
-  once(event: "error", listener: (error: Error) => void): unknown;
-  off(event: "error", listener: (error: Error) => void): unknown;
 };
 const openSocket = (): UdpSocket => createSocket({ type: "udp4", reuseAddr: true });
 
@@ -77,7 +75,11 @@ function sender(socket: UdpSocket, iface: AnnounceInterface, bindAddress: string
     void send(hello);
   };
   const bound = new Promise<void>((resolve, reject) => {
-    socket.once("error", reject);
+    // For the socket's whole life, since an error nobody listens for would be thrown.
+    socket.on("error", (error) => {
+      failed(error);
+      reject(error);
+    });
     socket.bind({ port: PORT, address: bindAddress }, () => {
       try {
         socket.addMembership(GROUP, iface.address);
@@ -87,8 +89,6 @@ function sender(socket: UdpSocket, iface: AnnounceInterface, bindAddress: string
         socket.setMulticastTTL(255);
         // So a browser on this machine sees it too.
         socket.setMulticastLoopback(true);
-        socket.off("error", reject);
-        socket.on("error", failed);
         // Only once it can send nowhere but this port.
         socket.on("message", answer);
         resolve();

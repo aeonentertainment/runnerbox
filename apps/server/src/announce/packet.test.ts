@@ -62,3 +62,10 @@ test("a query naming the service, in any case, asks for it; a response, another 
   assert.equal(asksForService(query("_ssh._tcp.local")), false);
   assert.equal(asksForService(Buffer.from("_runnerbox")), false);
 });
+
+test("a query for several services, whose later names point back at the first's _tcp, still asks for it", () => {
+  const first = query("_ssh._tcp.local");
+  // `_tcp` starts after the 12-byte header and `_ssh`'s 5 bytes.
+  const second = Buffer.from("\x0a_runnerbox\xc0\x11\x00\x0c\x00\x01", "latin1");
+  assert.equal(asksForService(Buffer.concat([first, second])), true);
+});
