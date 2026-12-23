@@ -3,6 +3,7 @@ import { useEffect, useEffectEvent, useRef } from "react";
 import type { PairingField } from "../../hooks/usePairingField.ts";
 import { type InputRules, inputHint, sshHint } from "../../lib/firstRunInput.ts";
 import { cn } from "../../lib/utils.ts";
+import { FailureText } from "../FailureText.tsx";
 import { Button } from "../ui/button.tsx";
 import { PairingProgress } from "./PairingProgress.tsx";
 import { SshOptions } from "./SshOptions.tsx";
@@ -76,8 +77,11 @@ export function ConnectField({ field, rules }: { field: PairingField; rules: Inp
     return () => window.removeEventListener("keydown", onKey);
   }, []);
   // The field takes focus at each step and after each failure, so it's never left on a row's button
-  // that has gone, or on the page.
-  useEffect(() => input.current?.focus({ preventScroll: true }), [phase.kind, failure]);
+  // that has gone, or on the page. A failure ending as an SSH option is typed leaves focus there.
+  useEffect(() => input.current?.focus({ preventScroll: true }), [phase.kind]);
+  useEffect(() => {
+    if (failure !== null) input.current?.focus({ preventScroll: true });
+  }, [failure]);
   return (
     <form
       className="flex flex-col gap-2.5"
@@ -121,12 +125,7 @@ export function ConnectField({ field, rules }: { field: PairingField; rules: Inp
       <p id="first-run-hint" aria-live="polite" className="min-h-5 px-1 text-muted-foreground">
         <Hint field={field} />
       </p>
-      {failure ? (
-        <div role="alert" className="flex flex-col gap-1 px-1">
-          <p className="text-destructive">{failure.message}</p>
-          {failure.detail ? <p className="break-words font-mono text-muted-foreground text-xs">{failure.detail}</p> : null}
-        </div>
-      ) : null}
+      {failure ? <FailureText failure={failure} className="px-1" /> : null}
       {connecting ? <PairingProgress target={connecting.target} seen={connecting.seen} /> : <SshOptions field={field} />}
     </form>
   );

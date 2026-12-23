@@ -1,10 +1,11 @@
-import { type ChildProcess, execFile, spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { connect, createServer } from "node:net";
-import type { SshRoute } from "@runnerbox/client-runtime";
+import { type SshRoute, sshRefusalMessage } from "@runnerbox/client-runtime";
 import { pairArgs, parsePairOutput, SshRouteError, tunnelArgs } from "./command.ts";
+import { type SshEnd, sshRefusalReader } from "./refusalReader.ts";
 
-const READY_TIMEOUT_MS = 15_000;
-const PAIR_TIMEOUT_MS = 30_000;
+// How long a forward has to listen, and the pairing command to finish.
+const TIMEOUTS = { readyMs: 15_000, pairMs: 30_000 };
 const SSH = process.platform === "win32" ? "ssh.exe" : "ssh";
 
 type Tunnel = { child: ChildProcess; baseUrl: string; ready: Promise<void> };
@@ -33,37 +34,55 @@ const accepts = (port: number) =>
     socket.once("error", () => resolve(false));
   });
 
-// Starts `ssh` with these arguments; a test passes a stand-in.
-export type SpawnSsh = (args: ReadonlyArray<string>) => ChildProcess;
-const spawnSsh: SpawnSsh = (args) => spawn(SSH, args, { stdio: ["ignore", "ignore", "pipe"] });
+// The pairing command prints one JSON line; anything past this is no pairing code.
+const MOST_STDOUT = 64 * 1024;
+
+// Starts `ssh` with these arguments, with its stdout piped when `output` says so; a test passes a stand-in.
+export type SpawnSsh = (args: ReadonlyArray<string>, output: boolean) => ChildProcess;
+const spawnSsh: SpawnSsh = (args, output) => spawn(SSH, args, { stdio: ["ignore", output ? "pipe" : "ignore", "pipe"] });
+
+// Why ssh failed, decided from all of its stderr as it arrives, as the error the page reads.
+const refusalOf = (child: ChildProcess) => {
+  const reader = sshRefusalReader(process.platform);
+  child.stderr?.setEncoding("utf8");
+  child.stderr?.on("data", (chunk: string) => reader.push(chunk));
+  return (how: SshEnd) => new SshRouteError(sshRefusalMessage(reader.end(how)));
+};
+
+// ssh itself is missing or can't be run.
+const cantStart = (error: Error) => new SshRouteError(`ssh couldn't start: ${error.message}`);
 
 // SSH port forwards owned by the desktop app's main process. The renderer only ever sees the local
 // URL a forward gives it; the remote server keeps binding loopback. A forward is listed from the
 // moment it's asked for, so a second open joins it and a close stops it even while it's starting.
-export function createTunnels(run: SpawnSsh = spawnSsh) {
+export function createTunnels(run: SpawnSsh = spawnSsh, { readyMs, pairMs } = TIMEOUTS) {
   const tunnels = new Map<string, Promise<Tunnel>>();
 
   async function start(route: SshRoute): Promise<Tunnel> {
     const port = await freePort();
-    const child = run(tunnelArgs(route, port));
-    let stderr = "";
+    const child = run(tunnelArgs(route, port), false);
+    const refused = refusalOf(child);
     let gone = false;
-    child.stderr?.on("data", (chunk: Buffer) => (stderr = (stderr + chunk.toString()).slice(-2000)));
-    const exited = new Promise<never>((_, reject) =>
-      child.once("exit", (code) => {
+    child.once("exit", () => (gone = true));
+    // Once its output has closed too, so the reason is read from all of it.
+    const exited = new Promise<never>((_, reject) => {
+      child.on("error", (error) => {
         gone = true;
-        reject(new SshRouteError(stderr.trim() || `ssh exited ${code}`));
-      }),
-    );
+        reject(cantStart(error));
+      });
+      child.once("close", () => reject(refused("ssh_failed")));
+    });
     const listening = (async () => {
-      const deadline = Date.now() + READY_TIMEOUT_MS;
+      const deadline = Date.now() + readyMs;
       while (!gone && Date.now() < deadline) {
         if (await accepts(port)) return;
         await new Promise((resolve) => setTimeout(resolve, 200));
       }
-      if (gone) return;
+      // Gone before it listened: the reason comes once its output closes.
+      if (gone) return exited;
       child.kill();
-      throw new SshRouteError("The SSH forward didn't open in time.");
+      // A changed key ssh warned of before stalling is still the reason.
+      throw refused("timed_out");
     })();
     return { child, baseUrl: `http://127.0.0.1:${port}`, ready: Promise.race([listening, exited]) };
   }
@@ -83,7 +102,11 @@ export function createTunnels(run: SpawnSsh = spawnSsh) {
         const forget = () => {
           if (tunnels.get(id) === starting) tunnels.delete(id);
         };
-        starting.then((tunnel) => tunnel.child.once("exit", forget), forget);
+        // An ssh that never started has no exit, only a forward that never became ready.
+        starting.then((tunnel) => {
+          tunnel.child.once("exit", forget);
+          tunnel.ready.catch(forget);
+        }, forget);
       }
       const tunnel = await entry;
       await tunnel.ready;
@@ -99,8 +122,22 @@ export function createTunnels(run: SpawnSsh = spawnSsh) {
     },
     fetchPairingCode: (route: SshRoute) =>
       new Promise<{ code: string; environmentId: string }>((resolve, reject) => {
-        execFile(SSH, pairArgs(route), { timeout: PAIR_TIMEOUT_MS }, (error, stdout, stderr) => {
-          if (error) return reject(new SshRouteError(stderr.trim().split("\n").at(-1) || error.message));
+        const child = run(pairArgs(route), true);
+        const refused = refusalOf(child);
+        let stdout = "";
+        child.stdout?.setEncoding("utf8");
+        child.stdout?.on("data", (chunk: string) => (stdout = (stdout + chunk).slice(0, MOST_STDOUT)));
+        const timer = setTimeout(() => {
+          child.kill();
+          reject(refused("timed_out"));
+        }, pairMs);
+        child.once("error", (error) => {
+          clearTimeout(timer);
+          reject(cantStart(error));
+        });
+        child.once("close", (code) => {
+          clearTimeout(timer);
+          if (code !== 0) return reject(refused(code === null || code === 255 ? "ssh_failed" : { remoteExit: code }));
           try {
             resolve(parsePairOutput(stdout));
           } catch (failure) {

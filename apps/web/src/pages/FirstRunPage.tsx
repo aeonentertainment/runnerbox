@@ -45,11 +45,11 @@ function moveFocus(event: KeyboardEvent<HTMLElement>) {
 // address, so it says so and takes that alone.
 function ConnectMachine() {
   const paired = useFirstRunPaired((state) => state.paired);
-  const found = useFoundMachines({ thisMachine: PAGE.input.thisMachine, sshConfig: PAGE.sshConfig });
+  const found = useFoundMachines({ thisMachine: PAGE.input.thisMachine, sshConfig: PAGE.sshConfig, network: PAGE.network });
   const field = usePairingField(PAGE.input, found.sshHosts);
   const [settingUp, setSettingUp] = useState(false);
   const connecting = field.phase.kind === "connecting" ? field.phase : null;
-  const anything = found.thisMachine !== null || found.sshHosts.length > 0 || PAGE.connect === "sign-in";
+  const anything = found.thisMachine !== null || found.sshHosts.length > 0 || found.networkHosts.length > 0 || PAGE.connect === "sign-in";
   const name = connecting === null ? null : connecting.target.kind === "ssh" ? connecting.target.name : connecting.target.host;
   return (
     <div className="flex min-h-svh flex-col">

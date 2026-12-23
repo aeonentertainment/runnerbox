@@ -88,6 +88,12 @@ try {
         ...base(),
         mac: {
           category: "public.app-category.developer-tools",
+          // The first-run page browses for runnerbox machines, and ssh, which macOS holds the app
+          // responsible for, connects to them: both need Local Network access.
+          extendInfo: {
+            NSLocalNetworkUsageDescription: "runnerbox finds and connects to runnerbox machines on your network.",
+            NSBonjourServices: ["_runnerbox._tcp"],
+          },
           ...(signed
             ? { hardenedRuntime: true, entitlements: join(here, "build", "entitlements.mac.plist"), entitlementsInherit: join(here, "build", "entitlements.mac.plist"), notarize: true }
             : { identity: null }),

@@ -135,7 +135,11 @@ export function usePairingField(rules: InputRules, knownHosts: ReadonlyArray<str
       setChosen(null);
       setOptions((open) => optionsAfterTyping(open, sshInput(readField(next, rules, knownHosts, null))));
     },
-    setOptions,
+    // A failure's command names the port and host tried, so changing an option ends it.
+    setOptions: (next: SshOptions) => {
+      setOptions(next);
+      setFailure(null);
+    },
     commit,
     // Escape or the field's X: stops a pairing that can still stop, or steps back from the code to
     // the address it was for.

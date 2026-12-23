@@ -13,6 +13,7 @@ import { createCatalog, type TokenCipher } from "./catalog.ts";
 import { createConnect } from "./connect.ts";
 import { isHttpsPage } from "./httpsPage.ts";
 import { CHANNELS } from "./ipc/channels.ts";
+import { browse } from "./network/browser.ts";
 import { configHosts } from "./ssh/configHosts.ts";
 import { createTunnels } from "./ssh/tunnels.ts";
 import { DesktopUpdates, layer as desktopUpdatesLayer } from "./updates/DesktopUpdates.ts";
@@ -68,6 +69,15 @@ const tunnels = createTunnels();
 // instead, so a hand test never shows the real one; a packaged app ignores that. Asked when the
 // page asks, since with no passwd entry `userInfo` throws, which then means no names.
 const sshConfigPath = () => (!app.isPackaged && process.env.RUNNERBOX_DESKTOP_SSH_CONFIG) || join(userInfo().homedir, ".ssh", "config");
+// Each window's browse for machines on the network, while its first-run page is open. A run from a
+// checkout may see only this machine's own registrations, so a hand test never browses a real network.
+const browsing = new Map<number, () => void>();
+const watched = new Set<number>();
+const browseLocalOnly = () => !app.isPackaged && process.env.RUNNERBOX_DESKTOP_BROWSE_LOCAL_ONLY === "1";
+const stopBrowsing = (id: number) => {
+  browsing.get(id)?.();
+  browsing.delete(id);
+};
 
 // Why this build never updates itself, or null when it has a feed to check. A release build
 // carries `app-update.yml`, naming its feed; one from a checkout, or an unsigned macOS build, has none.
@@ -214,6 +224,28 @@ function registerIpc() {
       .catch(() => "");
     return configHosts(config);
   });
+  // Starts browsing for the window that asked, replacing its last browse; it ends on stop, when a
+  // new page loads, the page crashes, or the window goes. What's sent is host names that passed `hostFor`.
+  ipcMain.handle(CHANNELS.networkBrowseStart, (event) => {
+    fromApp(event);
+    const contents = event.sender;
+    stopBrowsing(contents.id);
+    browsing.set(contents.id, browse((hosts) => void (contents.isDestroyed() || contents.send(CHANNELS.networkHosts, hosts)), { platform: process.platform, localOnly: browseLocalOnly() }));
+    if (watched.has(contents.id)) return;
+    watched.add(contents.id);
+    const id = contents.id;
+    // A new document, not an in-page URL change such as the app's own routes, which leave the page running.
+    contents.on("did-navigate", () => stopBrowsing(id));
+    contents.on("render-process-gone", () => stopBrowsing(id));
+    contents.once("destroyed", () => {
+      stopBrowsing(id);
+      watched.delete(id);
+    });
+  });
+  ipcMain.handle(CHANNELS.networkBrowseStop, (event) => {
+    fromApp(event);
+    stopBrowsing(event.sender.id);
+  });
   // Write only: no channel reads the clipboard, so the page can't see what else was copied.
   ipcMain.handle(CHANNELS.clipboardWrite, (event, text: unknown) => {
     fromApp(event);
@@ -297,7 +329,10 @@ app.whenReady().then(() => {
 });
 
 // Forwards die with the app; the servers they reach keep running.
-app.on("will-quit", () => tunnels.closeAll());
+app.on("will-quit", () => {
+  tunnels.closeAll();
+  for (const id of [...browsing.keys()]) stopBrowsing(id);
+});
 
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();

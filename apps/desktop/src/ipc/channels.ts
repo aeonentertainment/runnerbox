@@ -8,6 +8,8 @@ export const CHANNELS = {
   sshCloseTunnel: "runnerbox:ssh:close-tunnel",
   sshFetchPairingCode: "runnerbox:ssh:fetch-pairing-code",
   sshConfigHosts: "runnerbox:ssh:config-hosts",
+  networkBrowseStart: "runnerbox:network:browse-start",
+  networkBrowseStop: "runnerbox:network:browse-stop",
   connectStatus: "runnerbox:connect:status",
   connectSignIn: "runnerbox:connect:sign-in",
   connectSignOut: "runnerbox:connect:sign-out",
@@ -29,4 +31,6 @@ export const CHANNELS = {
   clipboardWrite: "runnerbox:clipboard:write",
   // Main to the page: the update state, whenever it changes.
   updatesState: "runnerbox:updates:state",
+  // Main to the page: the runnerbox machines found on the network, whenever they change.
+  networkHosts: "runnerbox:network:hosts",
 } as const;

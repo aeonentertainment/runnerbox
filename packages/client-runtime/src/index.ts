@@ -9,3 +9,4 @@ export * from "./runtime.ts";
 export * from "./updates.ts";
 export * from "./externalLinks.ts";
 export * from "./sshHost.ts";
+export * from "./sshRefusal.ts";

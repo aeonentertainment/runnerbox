@@ -18,10 +18,11 @@ test("on this machine, no runnerbox server answering and a failure after the ser
   assert.equal(pairingFailure(thisMachine, [{ step: "found", serverVersion: "1.0.0" }], new ConnectionError({ reason: "pairing_rejected" })).message, "That pairing code is wrong, used or expired.");
 });
 
-test("over SSH, a failure before a code came back says so, with ssh's own line under it", () => {
-  assert.deepEqual(pairingFailure(overSsh, [], new Error("ssh: Could not resolve hostname example.invalid")), {
+test("over SSH, a failure before a code came back says so, with the app's own line under it", () => {
+  assert.deepEqual(pairingFailure(overSsh, [], new Error("The server's pair command printed no pairing code.")), {
     message: "Couldn't get a pairing code from example.invalid over SSH.",
-    detail: "ssh: Could not resolve hostname example.invalid",
+    detail: "The server's pair command printed no pairing code.",
+    mono: true,
   });
   assert.deepEqual(pairingFailure(overSsh, [{ step: "code" }], new ConnectionError({ reason: "tunnel_failed" })), { message: "The SSH forward couldn't be opened.", detail: null });
 });
