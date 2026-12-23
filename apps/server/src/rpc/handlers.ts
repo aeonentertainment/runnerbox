@@ -1,5 +1,6 @@
 import { ConnectPolicyError, RelayGitHubAccessError, RPC_METHODS, RPC_SCOPES, RunnerboxRpcGroup, StateReadError, type TurnRequest } from "@runnerbox/contracts";
 import * as Alerts from "../alerts/Alerts.ts";
+import * as Announcement from "../announce/Announcement.ts";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import type { Session } from "../auth/AuthStore.ts";
@@ -92,6 +93,7 @@ export const layer = (session: Session, answered: ReadonlyArray<string> = Object
       const identity = yield* EnvironmentIdentity.EnvironmentIdentity;
       const serverUpdate = yield* ServerUpdate.ServerUpdate;
       const restarts = yield* RunnerRestarts.RunnerRestarts;
+      const announcement = yield* Announcement.Announcement;
       // A turn's files are the ones this session staged, and its tools follow this session's scopes.
       const turnOptions = ({ attachments: ids, ...rest }: Omit<TurnRequest, "id" | "text">): Threads.TurnOptions => ({
         ...rest,
@@ -206,6 +208,8 @@ export const layer = (session: Session, answered: ReadonlyArray<string> = Object
         "server.updateStatus": () => serverUpdate.status,
         "server.update": ({ version }) => serverUpdate.update(version),
         "server.checkRelease": ({ version }) => serverUpdate.checkRelease(version),
+        "server.announcement": () => announcement.status,
+        "server.setAnnouncement": ({ enabled }) => announcement.setEnabled(enabled),
         "runners.restartStatus": ({ install }) => restarts.status(install),
         // Who asked, as `up` logs it: the session, never its token.
         "runners.restartWhenIdle": ({ install }) => restarts.restartWhenIdle(install, { session: session.id, label: session.label }),

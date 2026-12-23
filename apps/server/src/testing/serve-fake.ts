@@ -27,6 +27,7 @@ import * as Layer from "effect/Layer";
 import * as AuthStore from "../auth/AuthStore.ts";
 import * as QueueConfig from "../runners/QueueConfig.ts";
 import { layerApp } from "../server.ts";
+import { fakeAnnounceWiring } from "./fakeAnnounce.ts";
 import * as CodexAdapter from "../threads/provider/CodexAdapter.ts";
 import { makeFakeProvider } from "./FakeProvider.ts";
 import { fakeUpdates } from "./fakeUpdates.ts";
@@ -141,7 +142,7 @@ const serve = (first: boolean) =>
   Effect.scoped(
     Effect.gen(function* () {
       const context = yield* Layer.build(
-        layerApp({ host: "127.0.0.1", port: Number(values.port), tunnelPort: null, stateDir, label: "example", provider: fake.layer, ...(values.codex ? { codex: CodexAdapter.layer } : {}), withoutMethods: values.older ? OLDER_SERVER_LACKS : [], queue: QueueConfig.layerTest(FAKE_GITHUB), ...(updates ? { updates } : {}) }),
+        layerApp({ host: "127.0.0.1", port: Number(values.port), tunnelPort: null, stateDir, label: "example", provider: fake.layer, ...(values.codex ? { codex: CodexAdapter.layer } : {}), withoutMethods: values.older ? OLDER_SERVER_LACKS : [], queue: QueueConfig.layerTest(FAKE_GITHUB), announce: fakeAnnounceWiring, ...(updates ? { updates } : {}) }),
       );
       if (first) {
         const { code } = yield* Context.get(context, AuthStore.AuthStore).createPairingCode(ALL_SCOPES);
