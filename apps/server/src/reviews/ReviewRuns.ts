@@ -23,7 +23,8 @@ import { GITHUB_REQUEST_TIMEOUT_MS, type GitHubReply, githubRequest } from "../g
 import { MAX_EARLIER, type SubmittedReview } from "../mcp/reviewTool.ts";
 import { QueueConfig } from "../runners/QueueConfig.ts";
 import { Drivers } from "../threads/provider/Drivers.ts";
-import type { TurnAccount } from "../threads/provider/ProviderAdapter.ts";
+import { type AccountProblem, ProviderError, type TurnAccount } from "../threads/provider/ProviderAdapter.ts";
+import { type AccountPause, pausedAfter, pausedSaid, waitAfter } from "./accountPause.ts";
 import { type FileLines, fetchCommits, type GitResult, type Listed, listPaths, type Matches, MAX_READ_LINES, readLines, searchLines } from "./gitObjects.ts";
 import { plainReplacement } from "./plainReplacement.ts";
 import { pullDiff } from "./pullDiff.ts";
@@ -40,7 +41,7 @@ import { findingComment, reviewComment } from "./reviewComment.ts";
 import { anchorOf, commentableLines } from "./diffLines.ts";
 import { dismissedOn, earlierOpen, findingKey, openFindings, scoreWith } from "./openFindings.ts";
 import { matchesAny } from "./pathPatterns.ts";
-import { type CommitStatus, didntFinish, QUEUED, reviewing, settledStatus, tooLarge } from "./pullStatus.ts";
+import { ACCOUNT_PAUSED, type CommitStatus, didntFinish, QUEUED, reviewing, settledStatus, tooLarge } from "./pullStatus.ts";
 import { reviewPrompt, reviewSystemPrompt } from "./reviewPrompt.ts";
 import * as Reviews from "./Reviews.ts";
 import * as ReviewMemory from "./ReviewMemory.ts";
@@ -58,7 +59,8 @@ import * as ReviewStatus from "./ReviewStatus.ts";
 // on the pull request as one comment, on a repository the owner turned that on for, as the App or
 // under the owner's sign-in as PostingCredential.ts decides; the agent never writes to GitHub
 // itself. Everything is read under the owner's sign-in. One review runs at a time; the rest wait
-// their turn.
+// their turn. A review the Claude account couldn't run isn't one: it's dropped, and reviews that
+// start on their own wait for the account (accountPause.ts).
 
 const GITHUB_GIT = "https://github.com";
 // More changed lines than the owner's limit is too much to review well in one pass, and the review
@@ -98,13 +100,19 @@ const handedInNothing = (said: string) => {
 };
 
 class ReviewFailed extends Schema.TaggedError<ReviewFailed>()("ReviewFailed", { why: Schema.String }) {}
+// An automatic review that came up while reviews wait for the account, and wasn't its try.
+class NotTried extends Schema.TaggedError<NotTried>()("NotTried", {}) {}
+// A press of Review this soon after a try failed on the account is told so rather than tried again.
+const PRESSED_AGAIN_MS = 60_000;
+const DAY_MS = 24 * 3_600_000;
 export type ToolRefused = { readonly message: string };
 
 // What a review's turn may read, and what it handed in.
 type Reading = { readonly dir: string; readonly commit: string; readonly opened: Set<string>; submitted: SubmittedReview | null };
 // `checked` holds the token a status check was set with, so however the review ends its check is
-// settled and never left pending on the commit.
-type Run = { review: Review; stopped: boolean; fiber?: Fiber.Fiber<void, unknown>; checked: string | null };
+// settled and never left pending on the commit. `auto` when the pass started it, and `account` the
+// review account it runs on, as accountKey names it.
+type Run = { review: Review; stopped: boolean; fiber?: Fiber.Fiber<void, unknown>; checked: string | null; auto: boolean; account: string };
 
 export class ReviewRuns extends Context.Service<
   ReviewRuns,
@@ -115,14 +123,21 @@ export class ReviewRuns extends Context.Service<
     // Checks the pull request can be reviewed, records the review and returns it; the work goes on
     // in the background and ends in the store. `merged` lets a pull request that merged be
     // reviewed too: pressing Review asks for it, and the pass for one it owes (owedReviews.ts). One
-    // closed without merging never is.
-    readonly start: (repo: string, number: number, options?: { readonly merged?: boolean }) => Effect.Effect<Review, ReviewError>;
+    // closed without merging never is. `auto` when the pass starts it, which then waits while the
+    // account is paused; pressing Review tries at once.
+    readonly start: (repo: string, number: number, options?: { readonly merged?: boolean; readonly auto?: boolean }) => Effect.Effect<Review, ReviewError>;
     // Returns once the review has ended and that's kept.
     readonly stop: (repo: string, number: number) => Effect.Effect<Review, ReviewError>;
     // Whether a review of the pull request is queued or running here. Until it ends, its status is its own to set.
     readonly running: (repo: string, number: number) => Effect.Effect<boolean>;
     // Whether any review is queued or running here, so the pass starts an owed one only into an empty queue.
     readonly busy: Effect.Effect<boolean>;
+    // Why reviews wait for the Claude account, and whether a try is due, or null when they don't. A
+    // pause ends once a review finishes, the review account changes, or Claude Code reads as signed
+    // out, which `start` then refuses on its own until it's signed in again.
+    readonly paused: Effect.Effect<{ readonly problem: AccountProblem; readonly due: boolean } | null>;
+    // When each review that wasn't one started, in the last day, so the day's limit doesn't count it.
+    readonly uncounted: Effect.Effect<ReadonlySet<string>>;
     // Posts the pull request's newest review when its comment waits for a bot pass and one can be
     // had now, or says posting is off when the owner turned it off since, and returns it as kept
     // then. Null otherwise.
@@ -172,6 +187,8 @@ const make = Effect.gen(function* () {
   const keyOf = (repo: string, number: number) => `${repo}#${number}`;
 
   const runs = new Map<string, Run>();
+  let pause: AccountPause | null = null;
+  const notReviews = new Set<string>();
   const readings = new Map<string, Reading>();
   const lock = yield* Semaphore.make(1);
   const oneAtATime = yield* Semaphore.make(1);
@@ -187,6 +204,8 @@ const make = Effect.gen(function* () {
     const preferred = yield* accounts.resolve(undefined);
     return preferred.driver === "claude" ? preferred : yield* accounts.resolve(BUILT_IN_ACCOUNT_ID);
   }).pipe(Effect.mapError(() => new ReviewError({ reason: "unreadable" })));
+  // Names a review account by what it runs as, so a pause holds only while it's the same one.
+  const accountKey = (account: Effect.Success<typeof reviewer>) => createHash("sha256").update(JSON.stringify([account.id, account.home, account.apiKey])).digest("hex");
 
   const gitFailure = <A>(result: GitResult<A>): Effect.Effect<A, ReviewFailed> => (result.ok ? Effect.succeed(result.value) : Effect.fail(new ReviewFailed({ why: result.why })));
 
@@ -509,20 +528,63 @@ const make = Effect.gen(function* () {
   // However the work ended, the review says so. A stop by the server leaves it to read as cut short.
   // The run is let go only once its check is settled, so the pass that settles every head (ReviewWatch.ts)
   // never sets one while the review still might.
-  const ended = (run: Run, exit: Exit.Exit<void, ReviewFailed | ReviewError | { readonly message: string }>) =>
+  // One the account couldn't run, or that waited for it, isn't kept, so the head's earlier review
+  // still speaks and the head is reviewed once the account works, and isn't counted.
+  const ended = (run: Run, exit: Exit.Exit<void, ReviewFailed | ReviewError | NotTried | { readonly message: string }>) =>
     Effect.gen(function* () {
-      if (Exit.isFailure(exit)) {
+      const failed = Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause);
+      const error = Exit.isFailure(exit) ? Cause.squash(exit.cause) : null;
+      const account = failed && error instanceof ProviderError ? error.account : undefined;
+      const unreviewed = account !== undefined || (failed && error instanceof NotTried);
+      const now = yield* Clock.currentTimeMillis;
+      if (Exit.isSuccess(exit)) pause = null;
+      if (account !== undefined) pause = pausedAfter(pause, account, run.account, now);
+      if (unreviewed) {
+        for (const at of notReviews) if (now - Date.parse(at) > DAY_MS) notReviews.delete(at);
+        notReviews.add(run.review.startedAt);
+        yield* store.remove(run.review).pipe(Effect.ignore);
+      } else if (Exit.isFailure(exit)) {
         const finishedAt = yield* nowIso;
-        const error = Cause.squash(exit.cause);
         const problem = error instanceof ReviewFailed ? error.why : error instanceof Error ? error.message : "The review failed.";
-        if (!Cause.hasInterruptsOnly(exit.cause)) yield* keep(run, { state: "failed", finishedAt, problem }).pipe(Effect.ignore);
+        if (failed) yield* keep(run, { state: "failed", finishedAt, problem }).pipe(Effect.ignore);
         else if (run.stopped) yield* keep(run, { state: "stopped", finishedAt }).pipe(Effect.ignore);
       }
-      // A check set pending is never left that way, which a required check would turn into a merge nobody can make.
-      if (run.checked !== null) yield* setStatus(run, run.checked, settledStatus(run.review) ?? didntFinish(run.review)).pipe(Effect.ignore);
+      // A check set pending is never left that way, which a required check would turn into a merge
+      // nobody can make. One that wasn't a review gives back the word of the head's earlier review, if any.
+      if (run.checked !== null) {
+        const earlier = unreviewed ? (yield* store.list(run.review.repo, run.review.number).pipe(Effect.orElseSucceed((): ReadonlyArray<Review> => []))).find((each) => each.headSha === run.review.headSha && each.base === run.review.base) : undefined;
+        const word = unreviewed ? ((earlier === undefined ? null : settledStatus(earlier)) ?? ACCOUNT_PAUSED) : (settledStatus(run.review) ?? didntFinish(run.review));
+        yield* setStatus(run, run.checked, word).pipe(Effect.ignore);
+      }
     }).pipe(Effect.ensuring(Effect.sync(() => runs.delete(keyOf(run.review.repo, run.review.number)))));
 
-  const start = Effect.fn("ReviewRuns.start")(function* (repo: string, number: number, options?: { readonly merged?: boolean }) {
+  // An automatic review waits while the account is paused, unless a try is due, which it then is.
+  const gate = (run: Run) =>
+    Effect.gen(function* () {
+      if (!run.auto || pause === null) return;
+      const now = yield* Clock.currentTimeMillis;
+      if (now < pause.next) return yield* new NotTried();
+      pause = { ...pause, next: now + waitAfter(pause.tries) };
+    });
+
+  // The pause, unless it no longer holds: lifted here once the review account changed or Claude Code
+  // reads as signed out.
+  const holding = Effect.gen(function* () {
+    if (pause === null) return null;
+    const held = pause;
+    const account = yield* reviewer.pipe(Effect.option);
+    const same = Option.isSome(account) && accountKey(account.value) === held.account && (yield* claude.status({ hasKey: account.value.apiKey !== null, home: account.value.home })).available;
+    if (same) return held;
+    if (pause === held) pause = null;
+    return null;
+  });
+  const paused = Effect.gen(function* () {
+    const held = yield* holding;
+    return held === null ? null : { problem: held.problem, due: (yield* Clock.currentTimeMillis) >= held.next };
+  });
+  const uncounted = Effect.sync((): ReadonlySet<string> => new Set(notReviews));
+
+  const start = Effect.fn("ReviewRuns.start")(function* (repo: string, number: number, options?: { readonly merged?: boolean; readonly auto?: boolean }) {
     const reached = yield* reach;
     if (reached === null) return yield* new ReviewError({ reason: "not_connected" });
     const settings = yield* reviews.settings;
@@ -530,6 +592,9 @@ const make = Effect.gen(function* () {
     const account = yield* reviewer;
     const status = yield* claude.status({ hasKey: account.apiKey !== null, home: account.home });
     if (!status.available) return yield* new ReviewError({ reason: "provider_unavailable" });
+    const auto = options?.auto === true;
+    const held = auto ? null : yield* holding;
+    if (held !== null && (yield* Clock.currentTimeMillis) - held.failedAt < PRESSED_AGAIN_MS) return yield* new ReviewError({ reason: "account_unusable", said: pausedSaid(held.problem) });
     if (!reached.repos.includes(repo)) return yield* new ReviewError({ reason: reached.problem === null ? "unknown_repo" : "github_unreachable" });
     const reply = yield* Effect.promise(() => githubRequest(config.apiBase, "GET", `repos/${repo}/pulls/${number}`, reached.token));
     if (reply.kind === "error") return yield* new ReviewError({ reason: "github_unreachable" });
@@ -567,7 +632,7 @@ const make = Effect.gen(function* () {
           problem: null,
           ...(pull.state === "merged" ? { merged: true as const } : {}),
         };
-        const run: Run = { review, stopped: false, checked: null };
+        const run: Run = { review, stopped: false, checked: null, auto, account: accountKey(account) };
         // Marked as worked on before it's written, and held until its work has marked it too, so a
         // read in between never takes a queued review for one a restart cut short.
         yield* store.live(
@@ -579,7 +644,7 @@ const make = Effect.gen(function* () {
             runs.set(key, run);
             // Forked into the service's scope, so stopping the server interrupts it. Started at once, so
             // its own mark is in place before the one around it ends.
-            run.fiber = yield* store.live(review.id, queue.pipe(Effect.andThen(oneAtATime.withPermits(1)(work(run, pull, { label: account.label, model: settings.model, apiKey: account.apiKey, home: account.home }, settings.rules)))).pipe(Effect.onExit((exit) => ended(run, exit)))).pipe(Effect.forkIn(scope, { startImmediately: true }));
+            run.fiber = yield* store.live(review.id, queue.pipe(Effect.andThen(oneAtATime.withPermits(1)(gate(run).pipe(Effect.andThen(work(run, pull, { label: account.label, model: settings.model, apiKey: account.apiKey, home: account.home }, settings.rules)))))).pipe(Effect.onExit((exit) => ended(run, exit)))).pipe(Effect.forkIn(scope, { startImmediately: true }));
           }),
         );
         return review;
@@ -633,7 +698,7 @@ const make = Effect.gen(function* () {
         if (poster.by === "owner" && !poster.chosen) return null;
       }
       const key = keyOf(repo, number);
-      const run: Run = { review: seen, stopped: false, checked: null };
+      const run: Run = { review: seen, stopped: false, checked: null, auto: false, account: "" };
       const held = yield* lock.withPermits(1)(
         Effect.sync(() => {
           if (runs.has(key)) return false;
@@ -707,7 +772,7 @@ const make = Effect.gen(function* () {
     reading(sessionId).pipe(Effect.flatMap((found) => Effect.promise((signal) => listPaths(found.dir, found.commit, glob, signal))), Effect.flatMap(answer));
   const submit = (sessionId: string, review: SubmittedReview) => reading(sessionId).pipe(Effect.map((found) => void (found.submitted = review)));
 
-  return ReviewRuns.of({ read, diff, start, stop, running, busy, repost, readFile, search, listFiles, submit });
+  return ReviewRuns.of({ read, diff, start, stop, running, busy, paused, uncounted, repost, readFile, search, listFiles, submit });
 });
 
 export const layer = Layer.effect(ReviewRuns, make);

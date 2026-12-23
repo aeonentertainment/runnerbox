@@ -348,6 +348,7 @@ const REVIEW_ERROR_SAYS = {
   not_reviewed: "No review of that pull request read that commit.",
   no_review: "No review of that pull request is running.",
   provider_unavailable: "Claude Code isn't ready on the server's machine. Check Settings, Providers.",
+  account_unusable: "The Claude account on the server can't be used right now. Reviews start again once it works.",
   model_not_offered: "Reviews can't run on that model.",
   memory_full: "That repository already has as many rules as it can keep. Remove one first.",
   account_not_approved: "The machine's owner hasn't approved that repository's account for Connect.",

@@ -16,7 +16,8 @@ import * as GitHub from "../github/GitHub.ts";
 import * as GitHubEvents from "../github/GitHubEvents.ts";
 import { autoBudget, type ListedPull, QUIET_MS, reviewOf, whyNotReviewed } from "./autoReview.ts";
 import { type MergedPull, owedOf, owedRoom } from "./owedReviews.ts";
-import { type CommitStatus, dayLimit, OWED, OWED_ENDED, QUEUED, REVIEWING, refusedStatus, settledStatus, skippedStatus } from "./pullStatus.ts";
+import { pausedSaid } from "./accountPause.ts";
+import { ACCOUNT_PAUSED, type CommitStatus, dayLimit, OWED, OWED_ENDED, QUEUED, REVIEWING, refusedStatus, settledStatus, skippedStatus } from "./pullStatus.ts";
 import { runEventPasses } from "../github/eventPasses.ts";
 import * as ReviewRuns from "./ReviewRuns.ts";
 import * as Reviews from "./Reviews.ts";
@@ -32,7 +33,9 @@ import * as ReviewStore from "./ReviewStore.ts";
 // pullStatus.ts says, so a branch rule requiring it is never left waiting. A pull request event from
 // the linked relay runs the pass early, and once more when the push it announced has been quiet long
 // enough to review (github/eventPasses.ts). A review whose comment waits for a bot pass is posted
-// here once one can be had, a merged pull request's included.
+// here once one can be had, a merged pull request's included. While the Claude account reviews run on
+// can't be used, the pass starts one review when a try is due (accountPause.ts), an open pull
+// request's before an owed one, and says why on every head it would have reviewed.
 
 const CHECK_EVERY = "1 minute";
 // An owed review refused for its own pull request is set aside this long, so the next goes ahead;
@@ -73,13 +76,16 @@ const make = Effect.gen(function* () {
     Effect.map((text) => Option.match(decodeFile(text), { onNone: () => [], onSome: (file) => file.started })),
     Effect.orElseSucceed((): ReadonlyArray<string> => []),
   );
+  // A start that turned out not to be a review, as the account couldn't run it, isn't counted, and
+  // leaves the file at the next count.
   const budget = Effect.gen(function* () {
     const { limits } = yield* reviews.settings;
-    return { ...autoBudget(yield* started, yield* Clock.currentTimeMillis, limits.autoPerDay), perDay: limits.autoPerDay };
+    const uncounted = yield* runs.uncounted;
+    return { ...autoBudget((yield* started).filter((at) => !uncounted.has(at)), yield* Clock.currentTimeMillis, limits.autoPerDay), perDay: limits.autoPerDay };
   });
-  // Every review the pass starts, open or merged, is counted alike.
-  const count = (recent: ReadonlyArray<string>, now: number) =>
-    fs.makeDirectory(serverDir, { recursive: true, mode: 0o700 }).pipe(Effect.andThen(writeFileAtomic(fs, path, `${JSON.stringify({ v: 1, started: [...recent, new Date(now).toISOString()] })}\n`)));
+  // Every review the pass starts, open or merged, is counted alike, by when it started.
+  const count = (recent: ReadonlyArray<string>, review: Review) =>
+    fs.makeDirectory(serverDir, { recursive: true, mode: 0o700 }).pipe(Effect.andThen(writeFileAtomic(fs, path, `${JSON.stringify({ v: 1, started: [...recent, review.startedAt] })}\n`)));
   // Owed reviews set aside, by pull request, until when. In memory, so a restart tries each again.
   const setAside = new Map<string, number>();
 
@@ -89,6 +95,10 @@ const make = Effect.gen(function* () {
     let soonest: number | null = null;
     const { pulls, whole, merged, mergedWhole, since, rules } = yield* reviews.open;
     const settings = yield* reviews.settings;
+    // While reviews wait for the account, at most one starts a pass, and only once a try is due.
+    const pause = yield* runs.paused;
+    let tried = false;
+    const waiting = () => pause !== null && (!pause.due || tried);
     const token = (yield* github.reach.pipe(Effect.orElseSucceed(() => null)))?.token ?? null;
     const on = (repo: string) => settings.repos.includes(repo) && settings.post.includes(repo) && settings.rules.status;
     const headOf = (pull: ListedPull, merged = false) => ({ repo: pull.repo, number: pull.number, sha: pull.headSha, base: pull.base, merged });
@@ -130,19 +140,20 @@ const make = Effect.gen(function* () {
         if (why !== null) return yield* mark(pull, skippedStatus(why));
         // Another pull request of this head into this base started a review this pass, which speaks for both.
         if (startedNow.has(JSON.stringify([pull.repo, pull.headSha, pull.base]))) return;
+        if (waiting()) return yield* mark(pull, ACCOUNT_PAUSED);
         const { recent, room, perDay } = yield* budget;
         if (!room) return yield* mark(pull, dayLimit(perDay));
         // Counted only once it has started. One that couldn't, such as while an earlier commit's review
         // still runs, or with Claude signed out, is tried again next pass, and doesn't hold up the
         // rest. One that merged after it was listed isn't started as open: it's owed, and waits its
         // turn behind those that merged before it.
-        const refused = yield* runs.start(pull.repo, pull.number, { merged: false }).pipe(
-          Effect.as(null),
+        const started = yield* runs.start(pull.repo, pull.number, { merged: false, auto: true }).pipe(
           Effect.catch((error) => Effect.succeed({ status: refusedStatus(error.reason) })),
         );
-        if (refused !== null) return yield* mark(pull, refused.status);
+        if ("status" in started) return yield* mark(pull, started.status);
+        tried = true;
         startedNow.add(JSON.stringify([pull.repo, pull.headSha, pull.base]));
-        yield* count(recent, now);
+        yield* count(recent, started);
       });
     // Merged ones are weighed before open ones start, so this never sits between a start and the
     // settle. One whose reviews can't be read is held as it is, neither started nor settled as gone.
@@ -168,7 +179,7 @@ const make = Effect.gen(function* () {
       const owes = owedOf(pull, { since: since[pull.repo], reviews: own.value, elsewhere, now, rules });
       if (owes === null) continue;
       held.push(pull);
-      yield* mark(pull, owes === "owed" ? OWED : OWED_ENDED, { merged: true });
+      yield* mark(pull, owes === "ended" ? OWED_ENDED : pause === null ? OWED : ACCOUNT_PAUSED, { merged: true });
       if (owes === "owed") owed.push(pull);
     }
     // One pull request whose reviews can't be read is left for the next pass, not the rest with it.
@@ -179,17 +190,14 @@ const make = Effect.gen(function* () {
     // of the same head and base that ended before `busy` was asked.
     for (const [key, until] of setAside) if (until <= now) setAside.delete(key);
     const next = owed.find((pull) => !setAside.has(`${pull.repo}#${pull.number}`) && !startedNow.has(JSON.stringify([pull.repo, pull.headSha, pull.base])));
-    if (next !== undefined && soonest === null && !(yield* runs.busy)) {
+    if (next !== undefined && soonest === null && !waiting() && !(yield* runs.busy)) {
       yield* Effect.gen(function* () {
         const { recent, perDay } = yield* budget;
         if (!owedRoom(recent.length, perDay)) return;
-        const refused = yield* runs.start(next.repo, next.number, { merged: true }).pipe(
-          Effect.as(null),
-          Effect.catch((error) => Effect.succeed(error.reason)),
-        );
-        if (refused === null) return yield* count(recent, now);
-        if (SET_ASIDE_FOR.includes(refused)) setAside.set(`${next.repo}#${next.number}`, now + SET_ASIDE_MS);
-        yield* mark(next, refusedStatus(refused), { merged: true });
+        const started = yield* runs.start(next.repo, next.number, { merged: true, auto: true }).pipe(Effect.catch((error) => Effect.succeed(error.reason)));
+        if (typeof started !== "string") return yield* count(recent, started);
+        if (SET_ASIDE_FOR.includes(started)) setAside.set(`${next.repo}#${next.number}`, now + SET_ASIDE_MS);
+        yield* mark(next, refusedStatus(started), { merged: true });
       }).pipe(Effect.ignore);
     }
     // A repository counts as read whole only when its merges and the kept reviews were too.
@@ -210,7 +218,7 @@ const make = Effect.gen(function* () {
   // something else already is, such as GitHub not answering.
   const refusedOn = (repos: ReadonlyArray<string>) => (repos.length === 0 ? null : `GitHub refuses the RunnerBox review statuses on ${repos.join(", ")}, so they aren't set there until the server restarts, its GitHub sign-in changes, or the status is turned off and on. The GitHub App needs Commit statuses: Read and write.`);
   const status = (may: Reviews.May) =>
-    Effect.all([reviews.status(may), budget, statuses.forbidden]).pipe(Effect.map(([view, { room }, forbidden]) => ({ ...view, autoPaused: !room, problem: view.problem ?? refusedOn(forbidden) })));
+    Effect.all([reviews.status(may), budget, statuses.forbidden, runs.paused]).pipe(Effect.map(([view, { room }, forbidden, pause]) => ({ ...view, autoPaused: !room, problem: view.problem ?? (pause === null ? null : pausedSaid(pause.problem)) ?? refusedOn(forbidden) })));
 
   // Each watcher also asks on its own, as often as the view's pull requests stay fresh, so its ask
   // reads GitHub once the last look has gone stale.

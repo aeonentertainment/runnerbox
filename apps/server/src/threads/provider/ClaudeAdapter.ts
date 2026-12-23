@@ -15,7 +15,7 @@ import { claudeArgs, claudeEnv, mcpConfig, promptLine } from "./claudeCommand.ts
 import { decodeLine } from "./claudeMessages.ts";
 import { HARNESSES } from "./harnesses.ts";
 import { loginHomeProblem } from "./loginHome.ts";
-import { ProviderAdapter, ProviderError, type ProviderEvent, type TurnInput } from "./ProviderAdapter.ts";
+import { type AccountProblem, ProviderAdapter, ProviderError, type ProviderEvent, type TurnInput } from "./ProviderAdapter.ts";
 
 const PROVIDER = "Claude";
 const INSTALL_FIX = "Install Claude Code on this machine and run `claude` once to sign in.";
@@ -151,19 +151,25 @@ const make = Effect.gen(function* () {
         child.stdin?.end(promptLine(input.prompt, input.images));
 
         let finished = false;
+        // What the turn's lines said of the account, so the error that ends it says it's the account's.
+        let account: AccountProblem["kind"] | null = null;
+        let resetsAt: number | null = null;
+        const failedOn = (message: string) => (account === null ? failed(message) : new ProviderError({ message, account: { kind: account, resetsAt: account === "limit" ? resetsAt : null } }));
         const lines = Stream.fromAsyncIterable(createInterface({ input: child.stdout! }), () => failed("Couldn't read Claude Code's output."));
         // A turn that ends without a result line ended because `claude` did: say how.
         const outcome = Stream.fromEffect(
           Effect.promise(() => exit).pipe(
             Effect.flatMap((code) =>
-              finished ? Effect.void : Effect.fail(failed(`Claude Code ${typeof code === "string" ? `couldn't start: ${code}` : `exited ${code}`}. ${stderr.trim().split("\n").at(-1) ?? ""}`.trim())),
+              finished ? Effect.void : Effect.fail(failedOn(`Claude Code ${typeof code === "string" ? `couldn't start: ${code}` : `exited ${code}`}. ${stderr.trim().split("\n").at(-1) ?? ""}`.trim())),
             ),
           ),
         ).pipe(Stream.drain);
         return lines.pipe(
           Stream.mapEffect((line) => {
-            const { events, error } = decodeLine(line);
-            if (error !== null) return Effect.fail(failed(input.account.apiKey !== null && KEY_REFUSED.test(error) ? `The API key for "${input.account.label}" was refused. Replace it in Settings, Providers.` : error));
+            const { events, error, ...said } = decodeLine(line);
+            if (said.account !== undefined) account = said.account;
+            if (said.resetsAt !== undefined) resetsAt = said.resetsAt;
+            if (error !== null) return Effect.fail(failedOn(input.account.apiKey !== null && KEY_REFUSED.test(error) ? `The API key for "${input.account.label}" was refused. Replace it in Settings, Providers.` : error));
             if (events.some((event) => event._tag === "Done")) finished = true;
             return Effect.succeed<ReadonlyArray<ProviderEvent>>(events);
           }),

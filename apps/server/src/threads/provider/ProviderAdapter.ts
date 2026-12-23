@@ -4,7 +4,13 @@ import type * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as Stream from "effect/Stream";
 
-export class ProviderError extends Schema.TaggedError<ProviderError>()("ProviderError", { message: Schema.String }) {}
+// Why a turn failed when the account it ran on can't be used for now, rather than the turn itself:
+// a plan ended or a payment past due, a sign-in that's gone, or a usage limit, with when it resets
+// in epoch milliseconds when the provider said. A caller can wait for the account instead of retrying.
+export const AccountProblem = Schema.Struct({ kind: Schema.Literals(["plan", "sign_in", "limit"]), resetsAt: Schema.NullOr(Schema.Number) });
+export type AccountProblem = typeof AccountProblem.Type;
+
+export class ProviderError extends Schema.TaggedError<ProviderError>()("ProviderError", { message: Schema.String, account: Schema.optionalKey(AccountProblem) }) {}
 
 // What one turn produces, in order. `Text` closes the text its deltas streamed.
 export type ProviderEvent =

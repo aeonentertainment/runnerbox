@@ -31,6 +31,9 @@ export const dayLimit = (autoPerDay: number): CommitStatus => ({
 export const OWED: CommitStatus = { state: "pending", description: "Merged before its review. It's reviewed within 7 days if there's room after open pull requests" };
 export const OWED_ENDED: CommitStatus = { state: "error", description: `Merged without a review in 7 days. ${ASK}` };
 export const DIDNT_FINISH: CommitStatus = { state: "error", description: "The review didn't finish" };
+// A head the pass would review, or whose review was cut short, while the Claude account reviews run
+// on can't be used. Pending: the pass reviews it once the account works (accountPause.ts).
+export const ACCOUNT_PAUSED: CommitStatus = { state: "pending", description: "Not reviewed yet: the Claude account on the server can't be used" };
 // A review after merging sets these over whatever the head showed. The pass settles a merged head from
 // its review once it ends while the merge is under 8 days old, and nothing does after that. An open
 // pull request on the same head and base shows the same review in the open words.

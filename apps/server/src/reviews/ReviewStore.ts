@@ -36,6 +36,8 @@ export class ReviewStore extends Context.Service<
     readonly all: Effect.Effect<ReadonlyArray<Review>, ReviewError>;
     // Adds the review, or replaces the one with its ID.
     readonly put: (review: Review) => Effect.Effect<void, ReviewError>;
+    // Drops the review with this one's ID, as one that wasn't one: the account it ran on couldn't be used.
+    readonly remove: (review: Review) => Effect.Effect<void, ReviewError>;
     // Marks a review as one a fiber in this process is working on, until the effect it wraps ends.
     // Marks may overlap: it counts as worked on until the last one ends.
     readonly live: <A, E, R>(id: string, work: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
@@ -95,11 +97,12 @@ const make = Effect.gen(function* () {
     Effect.map((lists) => lists.flat()),
   );
 
-  const put = (review: Review) =>
+  // Writes the pull request's reviews as `change` leaves the others, those without `review`'s ID.
+  const write = (review: Review, change: (others: ReadonlyArray<Review>) => ReadonlyArray<Review>) =>
     lock.withPermits(1)(
       Effect.gen(function* () {
         const others = (yield* read(review.repo, review.number)).filter((each) => each.id !== review.id);
-        const reviews = pruned([review, ...others].toSorted((a, b) => b.startedAt.localeCompare(a.startedAt)));
+        const reviews = change(others);
         const dir = yield* dirOf(review.repo);
         yield* fs.makeDirectory(dir, { recursive: true, mode: 0o700 }).pipe(
           Effect.andThen(writeFileAtomic(fs, join(dir, `${review.number}.json`), `${JSON.stringify({ v: 1, reviews })}\n`)),
@@ -108,6 +111,8 @@ const make = Effect.gen(function* () {
         yield* SubscriptionRef.update(puts, (count) => count + 1);
       }),
     );
+  const put = (review: Review) => write(review, (others) => pruned([review, ...others].toSorted((a, b) => b.startedAt.localeCompare(a.startedAt))));
+  const remove = (review: Review) => write(review, (others) => others);
 
   const live = <A, E, R>(id: string, work: Effect.Effect<A, E, R>) =>
     Effect.acquireUseRelease(
@@ -121,7 +126,7 @@ const make = Effect.gen(function* () {
         }),
     );
 
-  return ReviewStore.of({ list, all, put, live, changed: SubscriptionRef.changes(puts) });
+  return ReviewStore.of({ list, all, put, remove, live, changed: SubscriptionRef.changes(puts) });
 });
 
 export const layer = Layer.effect(ReviewStore, make);
