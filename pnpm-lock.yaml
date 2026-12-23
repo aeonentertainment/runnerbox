@@ -76,6 +76,9 @@ importers:
       '@effect/platform-node':
         specifier: 4.1.2
         version: 4.1.2(effect@4.2.1)(redis@6.3.1)
+      '@homebridge/ciao':
+        specifier: 1.4.2
+        version: 1.4.2
       '@runnerbox/client-runtime':
         specifier: workspace:*
         version: link:../../packages/client-runtime
@@ -727,6 +730,11 @@ packages:
 
   '@formkit/auto-animate@0.8.4':
     resolution: {integrity: sha512-DHHC01EJ1p70Q0z/ZFRBIY8NDnmfKccQoyoM84Tgb6omLMat6jivCdf272Y8k3nf4Lzdin/Y4R9q8uFtU0GbnA==}
+
+  '@homebridge/ciao@1.4.2':
+    resolution: {integrity: sha512-8MNFOk6P7QIg7HypbQSv3t7gQk0AOEcNO06UV3sbbI3Xpy2G7GfsJ5F00xU5oQWyWn51HZ4YyZTh4EqJ7DciqQ==}
+    engines: {node: ^22.12.0 || ^24 || ^26}
+    hasBin: true
 
   '@isaacs/nonrecursive-glob-match@1.1.0':
     resolution: {integrity: sha512-GPm/Dbvk5RLmhRnxXIa7nTpK0xtl4E0wj0MslsuNiJ1FIROU+2+9lgUC/dgF7Ey4QCWhfEsgxilMRMCdHPfDfw==}
@@ -4170,6 +4178,15 @@ snapshots:
   '@fontsource-variable/inter@5.3.1': {}
 
   '@formkit/auto-animate@0.8.4': {}
+
+  '@homebridge/ciao@1.4.2':
+    dependencies:
+      debug: 4.4.3
+      fast-deep-equal: 3.1.3
+      source-map-support: 0.5.21
+      tslib: 2.9.1
+    transitivePeerDependencies:
+      - supports-color
 
   '@isaacs/nonrecursive-glob-match@1.1.0': {}
 

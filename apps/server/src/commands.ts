@@ -25,7 +25,7 @@ import { findCodex } from "./threads/provider/CodexAdapter.ts";
 import { codexEnv, codexHome } from "./threads/provider/codexCommand.ts";
 
 const USAGE = `Usage:
-  runnerbox serve [--host <address>] [--port <n>] [--label <name>]
+  runnerbox serve [--host <address>] [--port <n>] [--label <name>] [--no-announce]
   runnerbox pair [--scopes <list>] [--address <url> --app <url>] [--json]
   runnerbox mcp-token [--label <name>]
   runnerbox link --relay <url> [--org <id or name>] [--members-only] [--github-account <login>]...
@@ -37,6 +37,11 @@ const USAGE = `Usage:
 serve: answers the desktop app over HTTP and WebSocket. Binds 127.0.0.1:4517 by default; reach
   it from another machine over SSH, or through an HTTPS proxy such as tailscale serve, rather
   than binding a public address.
+  While it runs, it announces this machine on the local network (mDNS, as _runnerbox._tcp) so the
+  desktop app on another computer there lists it: its name and that it's runnerbox, pointing at
+  SSH's port 22, on private-address network ports only, never a VM bridge, VPN or tailnet.
+  Connecting still goes over SSH. --no-announce turns that off for this run; an app paired with
+  access:write turns it off for good.
 pair: prints a one-time code, valid for 15 minutes, that pairs one client. --scopes is a
   comma-separated subset of ${ALL_SCOPES.join(",")} (default: all). With --address, where a
   browser reaches this server, and --app, where the hosted web app is served, it also prints a
@@ -91,6 +96,7 @@ export function runServerCommand(args: string[]) {
       "members-only": { type: "boolean", default: false },
       "github-account": { type: "string", multiple: true },
       "sign-out": { type: "boolean", default: false },
+      "no-announce": { type: "boolean", default: false },
       help: { type: "boolean", default: false },
     },
   });
@@ -208,7 +214,7 @@ export function runServerCommand(args: string[]) {
   // runMain lets go of the signal once the server has stopped, before the process is gone, and the
   // second landing then killed it by signal, so a clean stop exited 143. These keep it handled.
   for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => undefined);
-  NodeRuntime.runMain(Layer.launch(layerServer({ host: values.host, port, stateDir: dir, ...(values.label ? { label: values.label } : {}) }, announce)));
+  NodeRuntime.runMain(Layer.launch(layerServer({ host: values.host, port, stateDir: dir, noAnnounce: values["no-announce"], ...(values.label ? { label: values.label } : {}) }, announce)));
 }
 
 // Runs `codex login` or `codex logout` against Runnerbox's own Codex home, with the same

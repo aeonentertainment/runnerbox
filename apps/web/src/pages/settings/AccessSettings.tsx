@@ -2,6 +2,7 @@ import { Waiting } from "../../components/Waiting.tsx";
 import { useAtomValue } from "@effect/atom-react";
 import { RPC_METHODS } from "@runnerbox/contracts";
 import { AccessGrid } from "../../components/settings/AccessGrid.tsx";
+import { AnnouncementSetting } from "../../components/settings/AnnouncementSetting.tsx";
 import { SettingsIntro } from "../../components/settings/SettingsIntro.tsx";
 import { SettingsPageContainer } from "../../components/settings/settingsLayout.tsx";
 import { useActiveEnvironment } from "../../hooks/useEnvironment.ts";
@@ -31,6 +32,7 @@ export function AccessSettings() {
     <SettingsPageContainer>
       <SettingsIntro>Every app and agent that can reach {label}, and what each may do.</SettingsIntro>
       <AccessGrid key={environmentId} environmentId={environmentId} label={label} sessions={sessions.data} onChanged={() => appAtomRegistry.refresh(sessionsAtom(environmentId))} />
+      <AnnouncementSetting key={`announce-${environmentId}`} environmentId={environmentId} label={label} />
     </SettingsPageContainer>
   );
 }

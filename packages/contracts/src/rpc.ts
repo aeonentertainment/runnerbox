@@ -1,6 +1,7 @@
 import { CpuUser, MachineSetupStatus } from "./setup.ts";
 import { FlakyTests } from "./flakyTests.ts";
 import { AlertRule, AlertsError, AlertsView } from "./alerts.ts";
+import { Announcement, AnnouncementError } from "./announcement.ts";
 import { RerunError } from "./jobRerun.ts";
 import { JobFailure, JobLog, JobLogError } from "./jobLog.ts";
 import * as Schema from "effect/Schema";
@@ -136,6 +137,8 @@ export const RPC_METHODS = {
   serverAbout: "server.about",
   serverMethods: "server.methods",
   serverUpdateStatus: "server.updateStatus",
+  serverAnnouncement: "server.announcement",
+  serverSetAnnouncement: "server.setAnnouncement",
   serverUpdate: "server.update",
   serverCheckRelease: "server.checkRelease",
   runnersRestartStatus: "runners.restartStatus",
@@ -420,6 +423,9 @@ export const RunnerboxRpcGroup = RpcGroup.make(
   Rpc.make(RPC_METHODS.serverAbout, { success: Schema.Struct({ label: Schema.String, serverVersion: Schema.String, protocolVersion: Schema.Int }), error: AuthorizationError }),
   // Whether this server can update now, and how its last update went.
   Rpc.make(RPC_METHODS.serverUpdateStatus, { success: UpdateStatus, error: AuthorizationError }),
+  // Whether this machine announces itself on the local network, and turning that on or off.
+  Rpc.make(RPC_METHODS.serverAnnouncement, { success: Announcement, error: Schema.Union([AuthorizationError, AnnouncementError]) }),
+  Rpc.make(RPC_METHODS.serverSetAnnouncement, { payload: { enabled: Schema.Boolean }, success: Announcement, error: Schema.Union([AuthorizationError, AnnouncementError]) }),
   // Moves this server to `version`, a newer release of the repository it was built from, and
   // restarts it there. A second call for the same version while one runs follows the same steps.
   Rpc.make(RPC_METHODS.serverUpdate, { payload: { version: ReleaseVersion }, success: UpdateProgress, error: Schema.Union([AuthorizationError, ServerUpdateError]), stream: true }),
@@ -528,6 +534,10 @@ export const RPC_SCOPES = {
   [RPC_METHODS.serverUpdateStatus]: ACCESS,
   [RPC_METHODS.serverUpdate]: ACCESS,
   [RPC_METHODS.serverCheckRelease]: ACCESS,
+  // What the machine says about itself on its local network: only a device the owner paired by
+  // address or SSH, never a Connect session, whose route runs through a relay.
+  [RPC_METHODS.serverAnnouncement]: ACCESS,
+  [RPC_METHODS.serverSetAnnouncement]: ACCESS,
   // Moving runners to code the owner already installed: the same bar as updating the server.
   [RPC_METHODS.runnersRestartStatus]: ACCESS,
   [RPC_METHODS.runnersRestartWhenIdle]: ACCESS,

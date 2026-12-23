@@ -3,6 +3,7 @@ import * as RegistrarSocket from "./registrar/RegistrarSocket.ts";
 import * as RunnerRegistrar from "./registrar/RunnerRegistrar.ts";
 import * as AlertDelivery from "./alerts/AlertDelivery.ts";
 import * as Alerts from "./alerts/Alerts.ts";
+import * as Announcement from "./announce/Announcement.ts";
 import { createServer } from "node:http";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -80,7 +81,7 @@ import { builtInReleaseKeys } from "./update/supervisor/releaseKeys.ts";
 import type { ReleaseKey } from "./update/supervisor/signature.ts";
 import * as Supervision from "./update/Supervision.ts";
 
-export type ServeOptions = { readonly host: string; readonly port: number; readonly stateDir: string; readonly label?: string };
+export type ServeOptions = { readonly host: string; readonly port: number; readonly stateDir: string; readonly label?: string; readonly noAnnounce?: boolean };
 
 // Which agent provider threads use. Tests swap in a scripted one.
 type Provider = Layer.Layer<ProviderAdapter, never, ServerPaths.ServerPaths>;
@@ -103,6 +104,8 @@ type ServicesInput = {
   // Only tests replace where the queue poll sends requests and reads its token.
   queue?: Layer.Layer<QueueConfig.QueueConfig> | undefined;
   updates?: UpdateWiring | undefined;
+  // Only `serve` announces on the network; everything else gets the quiet stand-in unless it passes one.
+  announce?: Announcement.AnnounceWiring | undefined;
 };
 
 // Every service, shared by the RPC socket and MCP. Built outside `HttpRouter.serve` so all routes
@@ -136,7 +139,7 @@ export const layerCore = (input: ServicesInput) =>
     Layer.provideMerge(Proposals.layer.pipe(Layer.provideMerge(UpSocket.layer))),
     Layer.provideMerge(Layer.mergeAll(StateLogs.layer, RunnerState.layer, ReviewStore.layer, PullSummaries.layer, PoolScopes.layer)),
     Layer.provideMerge(ToolReleases.layer.pipe(Layer.provideMerge(input.queue ?? QueueConfig.layer))),
-    Layer.provideMerge(Layer.mergeAll(AuthStore.layer, EnvironmentIdentity.layer(input.label))),
+    Layer.provideMerge(Layer.mergeAll(AuthStore.layer, EnvironmentIdentity.layer(input.label), Announcement.layer(input.announce ?? Announcement.quietWiring))),
     Layer.provideMerge(ServerPaths.layer(input.stateDir)),
     Layer.provideMerge(ListeningPorts.layer({ port: input.port, tunnelPort: input.tunnelPort ?? null })),
     Layer.provideMerge(NodeServices.layer),
@@ -193,13 +196,14 @@ export const layerApp = (input: {
   withoutMethods?: ReadonlyArray<RpcMethod>;
   queue?: Layer.Layer<QueueConfig.QueueConfig>;
   updates?: UpdateWiring;
+  announce?: Announcement.AnnounceWiring;
 }) =>
   layerListeners(input).pipe(Layer.provideMerge(layerServices(input)));
 
 // `serve`: the listeners, with the tunnel one on the port the link chose, and for a linked
 // environment its connector, all over one set of services. `announce` runs over the same ones,
 // so the environment's identity is read or made once.
-export const layerServer = <E>({ host, port, stateDir, label }: ServeOptions, announce: Effect.Effect<void, E, AuthStore.AuthStore | EnvironmentIdentity.EnvironmentIdentity>) =>
+export const layerServer = <E>({ host, port, stateDir, label, noAnnounce }: ServeOptions, announce: Effect.Effect<void, E, AuthStore.AuthStore | EnvironmentIdentity.EnvironmentIdentity>) =>
   Layer.unwrap(
     Effect.gen(function* () {
       const link = yield* CloudLink.CloudLink;
@@ -207,7 +211,7 @@ export const layerServer = <E>({ host, port, stateDir, label }: ServeOptions, an
       const tunnelPort = state?.tunnelPort ?? null;
       return Layer.mergeAll(layerListeners({ host, port, tunnelPort }), Connector.layer, layerReady(tunnelPort !== null), Layer.effectDiscard(announce));
     }),
-  ).pipe(Layer.provide(layerServices({ stateDir, host, port, label, codex: CodexAdapter.layer })));
+  ).pipe(Layer.provide(layerServices({ stateDir, host, port, label, codex: CodexAdapter.layer, announce: Announcement.serveWiring(noAnnounce === true) })));
 
 // Tells the supervisor once every listener this server opens is accepting, which is what puts a
 // new version in place after an update.
