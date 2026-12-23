@@ -182,7 +182,7 @@ const make = Effect.gen(function* () {
         lock.withPermits(1)(
           Effect.suspend(() => {
             const now = wanted(head) ?? status;
-            return given.get(key)?.said === JSON.stringify(now) && given.get(key)?.byReview === byReview ? Effect.succeed(true) : post(head, token, now, byReview);
+            return given.get(key)?.said === JSON.stringify(now) ? Effect.succeed(true) : post(head, token, now, byReview);
           }),
         ),
       );
