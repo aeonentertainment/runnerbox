@@ -77,10 +77,13 @@ test("merges owed a review while the Claude account can't be used say that's why
   assert.deepEqual([owed?.why, owed?.action], [paused, "They're reviewed once the account works, or press Review on each then."]);
 });
 
-test("reviews paused on the Claude account are one item, in the notice's words, dated from when they paused", () => {
+test("reviews paused on the Claude account are one item, in the notice's words, known by when they paused across its tries", () => {
   const first = pausedAfter(null, { kind: "billing", resetsAt: null }, "account", NOW - 30 * MINUTE, 0);
   const item = pausedItem(pausedAfter(first, { kind: "billing", resetsAt: null }, "account", NOW, 60_000));
-  assert.deepEqual([item.id, item.kind, item.group, item.at], ["reviews_paused", "reviews_paused", "needs_you", ago(30 * MINUTE)]);
+  assert.deepEqual([item.id, item.kind, item.group, item.at], [`reviews_paused:${ago(30 * MINUTE)}`, "reviews_paused", "needs_you", ago(30 * MINUTE)]);
+  assert.equal(pausedItem(first).id, item.id);
+  // A pause after one ended is a new item, which a device announces again.
+  assert.notEqual(pausedItem(pausedAfter(null, { kind: "billing", resetsAt: null }, "account", NOW, 60_000)).id, item.id);
   // The same sentences the Pull requests page's notice shows, split into what happened and what to do.
   assert.equal(`Reviews are paused: ${item.happened.charAt(0).toLowerCase()}${item.happened.slice(1)} ${item.action}`, pausedSaid(first.problem));
 });

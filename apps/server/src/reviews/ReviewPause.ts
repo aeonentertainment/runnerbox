@@ -19,6 +19,9 @@ export class ReviewPause extends Context.Service<
     readonly failed: (problem: AccountProblem, account: string) => Effect.Effect<void>;
     // The account works, or the pause no longer holds. With `held`, only while it's still that pause.
     readonly lift: (held?: AccountPause) => Effect.Effect<void>;
+    // Claude Code reads as signed out on the paused account: reviews wait for a sign-in, and are
+    // tried as soon as one is back. Returns the pause as it then is.
+    readonly signedOut: (held: AccountPause) => Effect.Effect<AccountPause | null>;
     // For an automatic review about to run: "go" with no pause, "try" when its try is due, which
     // this review then is, else "wait".
     readonly take: Effect.Effect<"go" | "try" | "wait">;
@@ -40,6 +43,12 @@ const make = Effect.sync(() => {
     lift: (held) =>
       Effect.sync(() => {
         if (held === undefined || pause === held) pause = null;
+      }),
+    signedOut: (held) =>
+      Effect.gen(function* () {
+        if (pause !== held) return pause;
+        pause = { ...held, problem: { kind: "sign_in", resetsAt: null }, next: Math.min(held.next, yield* monotonicMs) };
+        return pause;
       }),
     take: Effect.gen(function* () {
       if (pause === null) return "go" as const;

@@ -139,11 +139,12 @@ async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
 }
 
 // `relay`, when given, is the stand-in relay the server is linked to, with the owner's consent to its GitHub checks.
-async function start(steps: NonNullable<Parameters<typeof makeFakeProvider>[0]["review"]>, files: Parameters<typeof makeReviewFixture>[1] = {}, relay?: Awaited<ReturnType<typeof startStandInRelay>>) {
+// `available`, when given, says at each status whether Claude Code reads as signed in.
+async function start(steps: NonNullable<Parameters<typeof makeFakeProvider>[0]["review"]>, files: Parameters<typeof makeReviewFixture>[1] = {}, relay?: Awaited<ReturnType<typeof startStandInRelay>>, available?: () => boolean) {
   const root = await mkdtemp(join(tmpdir(), "runnerbox-review-test-"));
   const code = makeReviewFixture(root, files);
   const github = await fakeGitHub(code);
-  const provider = makeFakeProvider({ turns: [], review: steps });
+  const provider = makeFakeProvider({ turns: [], review: steps, ...(available === undefined ? {} : { available }) });
   const prepare = async (stateDir: string) => {
     await writeGitHubSession(stateDir);
     await relay?.linkTo(stateDir, { relayChecksGitHubAccess: true });
@@ -1810,14 +1811,17 @@ test("a review the Claude account can't run isn't kept or counted, pauses the pa
     assert.match(view.value.problem ?? "", /^Reviews are paused: the server's Claude account reached a usage limit\./);
     assert.equal(view.value.paused, view.value.problem);
     // The Inbox says so in one item, for a client that asks for it and for agents.
-    const pausedIds = (inbox: { readonly items: ReadonlyArray<{ readonly id: string }> }) => inbox.items.map((item) => item.id).filter((id) => id === "reviews_paused");
+    const pausedIds = (inbox: { readonly items: ReadonlyArray<{ readonly id: string }> }) => inbox.items.map((item) => item.id).filter((id) => id.startsWith("reviews_paused:"));
     const asked = await session(["history:read", "runners:read"], (client) => client["inbox.list"]({ days: 7, reviews: true, paused: true }));
     const older = await session(["history:read", "runners:read"], (client) => client["inbox.list"]({ days: 7, reviews: true }));
     assert.ok(Exit.isSuccess(asked) && Exit.isSuccess(older));
-    assert.deepEqual([pausedIds(asked.value), pausedIds(older.value)], [["reviews_paused"], []]);
+    const [pausedId] = pausedIds(asked.value);
+    assert.deepEqual([pausedIds(asked.value).length, pausedIds(older.value)], [1, []]);
+    // Ask about this starts a thread on it.
+    assert.ok(Exit.isSuccess(await session(ALL_SCOPES, (client) => client["threads.create"]({ subject: { _tag: "inbox", itemId: pausedId ?? "" }, days: 7 }))));
     const { request } = await mcpSession(`${server.baseUrl}/mcp`, await server.mintMcpToken());
     const { body } = await request("tools/call", { name: "ci_inbox", arguments: { days: 7 } });
-    assert.deepEqual(pausedIds(body.result.structuredContent ?? JSON.parse(body.result.content[0].text)), ["reviews_paused"]);
+    assert.deepEqual(pausedIds(body.result.structuredContent ?? JSON.parse(body.result.content[0].text)), [pausedId]);
     // Pressing Review right after says the account is why.
     const pressed = await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
     assert.ok(Exit.isFailure(pressed));
@@ -1961,6 +1965,30 @@ test("a pause lifts only on a sign the account works: not for a push still waiti
     await idle(server, 7);
     assert.equal(provider.inputs.length, 1);
     assert.match((await paused()) ?? "", /usage limit/);
+  } finally {
+    await close();
+  }
+});
+
+test("reviews paused while Claude Code reads as signed out stay paused and say to sign in, and are tried as soon as it's signed in again", async () => {
+  let signedIn = true;
+  const { github, provider, server, session, ended, close } = await start((turn) => (turn === 0 ? [REFUSED] : REVIEW_SCRIPT), {}, undefined, () => signedIn);
+  const pausedItem = async () => {
+    const inbox = await session(["history:read", "runners:read"], (client) => client["inbox.list"]({ days: 7, reviews: true, paused: true }));
+    return Exit.isSuccess(inbox) ? inbox.value.items.find((item) => item.kind === "reviews_paused") : undefined;
+  };
+  try {
+    github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
+    await server.checkReviews();
+    await idle(server, 7);
+    signedIn = false;
+    await server.checkReviews();
+    assert.match((await pausedItem())?.happened ?? "", /sign-in no longer works/);
+    signedIn = true;
+    await server.checkReviews();
+    assert.equal((await ended()).state, "done");
+    assert.equal(provider.inputs.length, 2);
+    assert.equal(await pausedItem(), undefined);
   } finally {
     await close();
   }

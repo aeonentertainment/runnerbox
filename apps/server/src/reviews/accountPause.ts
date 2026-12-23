@@ -33,6 +33,8 @@ const CAUSES: Record<Exclude<AccountProblem["kind"], "limit">, { readonly cause:
   no_credit: { cause: "the server's Claude API key has no credit left.", fix: "Check its billing in the Claude Console." },
 };
 const ANOTHER = "Or pick another account under Settings, Providers.";
+// Said alone where the cause is told nearby, as beside the Inbox's own item.
+export const PAUSED = "Reviews are paused: the Claude account on the server can't be used";
 
 // Why reviews are paused and what to do, in the server's own words, never the provider's. A reset
 // is only ever one pausedAfter believed.

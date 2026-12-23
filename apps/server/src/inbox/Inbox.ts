@@ -6,7 +6,7 @@ import * as Layer from "effect/Layer";
 import { machineLookup } from "../history/machineLookup.ts";
 import * as StateLogs from "../history/StateLogs.ts";
 import { Proposals } from "../proposals/Proposals.ts";
-import { pausedSaid } from "../reviews/accountPause.ts";
+import { PAUSED } from "../reviews/accountPause.ts";
 import * as ReviewMemory from "../reviews/ReviewMemory.ts";
 import * as ReviewPause from "../reviews/ReviewPause.ts";
 import * as Reviews from "../reviews/Reviews.ts";
@@ -53,7 +53,7 @@ const make = Effect.gen(function* () {
   const reviewing = Effect.fn("Inbox.reviewing")(function* (now: number, days: number, withPaused: boolean) {
     const { merged, kept } = yield* reviews.afterMerging.pipe(Effect.orElseSucceed(() => ({ merged: null, kept: [] })));
     const pause = yield* pauses.current;
-    const items = reviewItems({ merged, kept, memory: yield* memory.all.pipe(Effect.orElseSucceed(() => [])), now, days, paused: pause === null ? null : pausedSaid(pause.problem) });
+    const items = reviewItems({ merged, kept, memory: yield* memory.all.pipe(Effect.orElseSucceed(() => [])), now, days, paused: pause === null ? null : `${PAUSED}.` });
     return withPaused && pause !== null ? [pausedItem(pause), ...items] : items;
   });
 

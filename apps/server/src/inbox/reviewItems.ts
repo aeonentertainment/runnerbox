@@ -1,5 +1,5 @@
 import { type Evidence, type InboxItem, lateFindingId, type MergedPullRequest, type RepoMemory, type Review } from "@runnerbox/contracts";
-import { type AccountPause, pausedWords } from "../reviews/accountPause.ts";
+import { type AccountPause, PAUSED, pausedWords } from "../reviews/accountPause.ts";
 import { dismissedOn } from "../reviews/openFindings.ts";
 import { DAY_MS, plural } from "./jobs.ts";
 
@@ -87,20 +87,21 @@ function lateItems(kept: ReadonlyArray<Review>, memory: ReadonlyArray<RepoMemory
   });
 }
 
-// One item while reviews are paused, in the notice's words, gone once they resume. A new pause
-// after one ended is a new `at`, which undoes a settle.
+// One item while reviews are paused, in the notice's words, gone once they resume. Its id and `at`
+// are when the pause began, the same across its tries, so a new pause after one ended is a new item
+// that a device announces again and that undoes a settle.
 export function pausedItem(pause: AccountPause): InboxItem {
   const { cause, fix } = pausedWords(pause.problem);
   const said = `${cause.charAt(0).toUpperCase()}${cause.slice(1)}`;
   return {
-    id: "reviews_paused",
+    id: `reviews_paused:${iso(pause.since)}`,
     kind: "reviews_paused",
     group: "needs_you",
     quiet: null,
     verdict: null,
     repo: null,
     install: null,
-    title: "Reviews are paused: the Claude account on the server can't be used",
+    title: PAUSED,
     happened: said,
     why: "No review starts on its own until the account works; then they start again by themselves.",
     action: fix,
