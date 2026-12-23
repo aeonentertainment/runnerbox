@@ -6,7 +6,7 @@ import * as Layer from "effect/Layer";
 import { machineLookup } from "../history/machineLookup.ts";
 import * as StateLogs from "../history/StateLogs.ts";
 import { Proposals } from "../proposals/Proposals.ts";
-import { pausedSaid } from "../reviews/accountPause.ts";
+import { PAUSED } from "../reviews/accountPause.ts";
 import * as ReviewMemory from "../reviews/ReviewMemory.ts";
 import * as ReviewPause from "../reviews/ReviewPause.ts";
 import * as Reviews from "../reviews/Reviews.ts";
@@ -16,7 +16,7 @@ import { withFixes } from "./fixes.ts";
 import * as InboxState from "./InboxState.ts";
 import { DAY_MS } from "./jobs.ts";
 import { isMachineFailure } from "./memoryTrouble.ts";
-import { reviewItems } from "./reviewItems.ts";
+import { pausedItem, reviewItems } from "./reviewItems.ts";
 import type { InboxInput } from "./rules.ts";
 
 // What CI needs from the runner owner, across every repo with a job log, with a headline for the
@@ -27,7 +27,8 @@ import type { InboxInput } from "./rules.ts";
 export class Inbox extends Context.Service<
   Inbox,
   {
-    readonly list: (days: number, reviews?: boolean) => Effect.Effect<InboxView, StateLogs.LogReadError>;
+    // `paused` adds the reviews_paused item to `reviews`' kinds, for a client that knows it.
+    readonly list: (days: number, reviews?: boolean, paused?: boolean) => Effect.Effect<InboxView, StateLogs.LogReadError>;
     // The items with their snooze and settle, and what they were derived from, for the server's
     // own rules.
     readonly derived: (days: number, reviews?: boolean) => Effect.Effect<{ readonly input: InboxInput; readonly items: InboxItem[] }, StateLogs.LogReadError>;
@@ -49,15 +50,16 @@ const make = Effect.gen(function* () {
   );
 
   // Without the sign-in or the kept reviews, there are none, rather than the inbox failing.
-  const reviewing = Effect.fn("Inbox.reviewing")(function* (now: number, days: number) {
+  const reviewing = Effect.fn("Inbox.reviewing")(function* (now: number, days: number, withPaused: boolean) {
     const { merged, kept } = yield* reviews.afterMerging.pipe(Effect.orElseSucceed(() => ({ merged: null, kept: [] })));
     const pause = yield* pauses.current;
-    return reviewItems({ merged, kept, memory: yield* memory.all.pipe(Effect.orElseSucceed(() => [])), now, days, paused: pause === null ? null : pausedSaid(pause.problem) });
+    const items = reviewItems({ merged, kept, memory: yield* memory.all.pipe(Effect.orElseSucceed(() => [])), now, days, paused: pause === null ? null : `${PAUSED}.` });
+    return withPaused && pause !== null ? [pausedItem(pause), ...items] : items;
   });
 
   // State for an item is attached in one call with every item shown, so a review item's snooze is
   // noted as seen when it's listed; RuleFixes.ts, which lists none, sees it only as not shown lately.
-  const derived = Effect.fn("Inbox.derived")(function* (days: number, withReviews = false) {
+  const derived = Effect.fn("Inbox.derived")(function* (days: number, withReviews = false, withPaused = false) {
     const now = yield* Clock.currentTimeMillis;
     const since = now - days * DAY_MS;
     const input = {
@@ -68,12 +70,12 @@ const make = Effect.gen(function* () {
       installs: yield* runners.current,
       openPulls: yield* openPulls,
     };
-    const all = withReviews ? [...deriveInbox(input), ...(yield* reviewing(now, days))].toSorted(inboxOrder) : deriveInbox(input);
+    const all = withReviews ? [...deriveInbox(input), ...(yield* reviewing(now, days, withPaused))].toSorted(inboxOrder) : deriveInbox(input);
     return { input, items: yield* state.attach(all) };
   });
 
-  const list = Effect.fn("Inbox.list")(function* (days: number, withReviews = false) {
-    const { input, items } = yield* derived(days, withReviews);
+  const list = Effect.fn("Inbox.list")(function* (days: number, withReviews = false, withPaused = false) {
+    const { input, items } = yield* derived(days, withReviews, withPaused);
     // Proposals are read only when an item could have a rule's fix.
     const open = items.some(isMachineFailure)
       ? yield* proposals.list.pipe(Effect.catch((error) => Effect.logWarning(`inbox: listed without fixes: ${error.why}`).pipe(Effect.as([]))))

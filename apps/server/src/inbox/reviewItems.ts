@@ -1,8 +1,10 @@
 import { type Evidence, type InboxItem, lateFindingId, type MergedPullRequest, type RepoMemory, type Review } from "@runnerbox/contracts";
+import { type AccountPause, PAUSED, pausedWords } from "../reviews/accountPause.ts";
 import { dismissedOn } from "../reviews/openFindings.ts";
 import { DAY_MS, plural } from "./jobs.ts";
 
-// What reviews ask of the owner: merges owed a review for hours, by repository, and P1s found after merging.
+// What reviews ask of the owner: merges owed a review for hours, by repository, P1s found after
+// merging, and reviews paused while the Claude account on the server can't be used.
 
 // Owed reviews start one at a time, about a quarter of an hour each, so a few merges clear well inside this.
 export const OVERDUE_MS = 2 * 3_600_000;
@@ -83,6 +85,30 @@ function lateItems(kept: ReadonlyArray<Review>, memory: ReadonlyArray<RepoMemory
       } satisfies InboxItem,
     ];
   });
+}
+
+// One item while reviews are paused, in the notice's words, gone once they resume. Its id and `at`
+// are when the pause began, the same across its tries, so a new pause after one ended is a new item
+// that a device announces again and that undoes a settle.
+export function pausedItem(pause: AccountPause): InboxItem {
+  const { cause, fix } = pausedWords(pause.problem);
+  const said = `${cause.charAt(0).toUpperCase()}${cause.slice(1)}`;
+  return {
+    id: `reviews_paused:${iso(pause.since)}`,
+    kind: "reviews_paused",
+    group: "needs_you",
+    quiet: null,
+    verdict: null,
+    repo: null,
+    install: null,
+    title: PAUSED,
+    happened: said,
+    why: "No review starts on its own until the account works; then they start again by themselves.",
+    action: fix,
+    cost: { level: "slower", text: "No reviews" },
+    at: iso(pause.since),
+    evidence: { ...NO_EVIDENCE, reasons: [`Reviews paused since ${iso(pause.since)}, tried ${plural(pause.tries, "time")}`] },
+  };
 }
 
 export function reviewItems(input: { readonly merged: ReadonlyArray<MergedPullRequest> | null; readonly kept: ReadonlyArray<Review>; readonly memory: ReadonlyArray<RepoMemory>; readonly now: number; readonly days: number; readonly paused?: string | null }): InboxItem[] {

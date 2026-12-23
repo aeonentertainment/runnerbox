@@ -136,8 +136,8 @@ export class ReviewRuns extends Context.Service<
     // Whether any review is queued or running here, so the pass starts an owed one only into an empty queue.
     readonly busy: Effect.Effect<boolean>;
     // Why reviews wait for the Claude account, and whether a try is due, or null when they don't. A
-    // pause ends once a review finishes or fails for a reason of its own, the review account changes,
-    // or Claude Code reads as signed out, which `start` then refuses on its own until it's signed in again.
+    // pause ends once a review finishes or its turn fails for a reason of its own, or the review
+    // account changes. While Claude Code reads as signed out it's one for a sign-in, tried once it's back.
     readonly paused: Effect.Effect<{ readonly problem: AccountProblem; readonly due: boolean; readonly held: AccountPause } | null>;
     // When each review that wasn't one started, in the last day, so the day's limit doesn't count it.
     readonly uncounted: Effect.Effect<ReadonlySet<string>>;
@@ -579,16 +579,18 @@ const make = Effect.gen(function* () {
       run.quiet = taken === "try";
     });
 
-  // The pause, unless it no longer holds: lifted here once the review account changed or Claude Code
-  // reads as signed out.
+  // The pause, unless it no longer holds: lifted here once the review account changed. While Claude
+  // Code reads as signed out it waits for a sign-in, which `start` refuses on its own until then.
   const holding = Effect.gen(function* () {
     const held = yield* pauses.current;
     if (held === null) return null;
     const account = yield* reviewer.pipe(Effect.option);
-    const same = Option.isSome(account) && accountKey(account.value) === held.account && (yield* claude.status({ hasKey: account.value.apiKey !== null, home: account.value.home })).available;
-    if (same) return held;
-    yield* pauses.lift(held);
-    return null;
+    if (Option.isNone(account) || accountKey(account.value) !== held.account) {
+      yield* pauses.lift(held);
+      return null;
+    }
+    const { available } = yield* claude.status({ hasKey: account.value.apiKey !== null, home: account.value.home });
+    return available ? held : yield* pauses.signedOut(held);
   });
   const paused = Effect.gen(function* () {
     const held = yield* holding;

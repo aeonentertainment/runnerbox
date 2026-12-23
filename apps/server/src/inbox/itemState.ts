@@ -69,6 +69,7 @@ export function failedAt(item: InboxItem): string | null {
     // new one undoes a settle and ends a snooze, as a new failure does.
     case "unreviewed_merges":
     case "late_finding":
+    case "reviews_paused":
       return item.at;
     case "slow_job":
       return null;

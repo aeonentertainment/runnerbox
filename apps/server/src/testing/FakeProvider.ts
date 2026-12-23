@@ -30,7 +30,8 @@ export type FakeStep =
 // `review` answers a review's turns: the same steps each time, or the steps for each one, counted from 0.
 export function makeFakeProvider(options: {
   readonly turns: ReadonlyArray<ReadonlyArray<FakeStep>>;
-  readonly available?: boolean;
+  // Asked at each status, so a test can sign it out and back in.
+  readonly available?: boolean | (() => boolean);
   readonly delayMs?: number;
   // How long `status` takes, like a `claude auth status` that isn't cached.
   readonly statusDelayMs?: number;
@@ -68,7 +69,7 @@ export function makeFakeProvider(options: {
 
   const adapter: ProviderAdapter["Service"] = {
     models: Effect.succeed(options.models ?? HARNESSES.claude.models),
-    status: () => Effect.sleep(options.statusDelayMs ?? 0).pipe(Effect.as(options.available === false ? { provider: "Fake", available: false, fix: "Install Claude Code on this machine and run `claude` once to sign in." } : { provider: "Fake", available: true, fix: null })),
+    status: () => Effect.sleep(options.statusDelayMs ?? 0).pipe(Effect.as((typeof options.available === "function" ? options.available() : options.available) === false ? { provider: "Fake", available: false, fix: "Install Claude Code on this machine and run `claude` once to sign in." } : { provider: "Fake", available: true, fix: null })),
     runTurn: (input) =>
       Stream.suspend(() => {
         const monitor = !input.propose && !input.review ? options.monitor : undefined;

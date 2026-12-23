@@ -2,9 +2,10 @@ import * as Schema from "effect/Schema";
 import { Step, Verdict } from "./history.ts";
 import { LauncherEvent } from "./runners.ts";
 
-// The last two are about reviews, not CI: merges a review is owed for hours, and a review after
-// merging that found something to fix. A client older than them doesn't ask for them (inbox.list).
-export const InboxKind = Schema.Literals(["failure", "no_runner", "failing_slot", "slow_job", "unreviewed_merges", "late_finding"]);
+// The last three are about reviews, not CI: merges a review is owed for hours, a review after
+// merging that found something to fix, and reviews paused because the Claude account on the server
+// can't be used. A client older than them doesn't ask for them (inbox.list).
+export const InboxKind = Schema.Literals(["failure", "no_runner", "failing_slot", "slow_job", "unreviewed_merges", "late_finding", "reviews_paused"]);
 export type InboxKind = typeof InboxKind.Type;
 export const InboxGroup = Schema.Literals(["needs_you", "quiet"]);
 export type InboxGroup = typeof InboxGroup.Type;
