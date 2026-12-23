@@ -113,8 +113,9 @@ type Reading = { readonly dir: string; readonly commit: string; readonly opened:
 // `checked` holds the token a status check was set with, so however the review ends its check is
 // settled and never left pending on the commit. `auto` when the pass started it, and `account` the
 // review account it runs on, as accountKey names it. `quiet` for one run while reviews wait for the
-// account, a try, which sets no status: the pass gives the head its word once it ends.
-type Run = { review: Review; stopped: boolean; fiber?: Fiber.Fiber<void, unknown>; checked: string | null; auto: boolean; account: string; quiet: boolean };
+// account, a try, which sets no status: the pass gives the head its word once it ends. `asked` once
+// a turn of it has ended, which only then says whether the account works.
+type Run = { review: Review; stopped: boolean; fiber?: Fiber.Fiber<void, unknown>; checked: string | null; auto: boolean; account: string; quiet: boolean; asked: boolean };
 
 export class ReviewRuns extends Context.Service<
   ReviewRuns,
@@ -497,6 +498,7 @@ const make = Effect.gen(function* () {
         );
       };
       const first = yield* turn(prompt);
+      run.asked = true;
       const last = reading.submitted !== null || Exit.isFailure(first.exit) ? first : yield* turn(`${prompt}\n\n${HAND_IN_AGAIN}`);
       // A review that was handed in is kept however the turn ended after it, such as out of steps on
       // its last call. Only a turn that handed nothing in fails, with its own reason when it has one.
@@ -539,9 +541,10 @@ const make = Effect.gen(function* () {
       const account = failed && error instanceof ProviderError ? error.account : undefined;
       const unreviewed = account !== undefined || (failed && error instanceof NotTried);
       const now = yield* Clock.currentTimeMillis;
-      // A review that ran, or failed for a reason of its own, shows the account works.
+      // A review that finished, or whose turn ran and failed for a reason of its own, shows the
+      // account works. One that failed before asking Claude, as too large, shows nothing.
       if (account !== undefined) yield* pauses.failed(account, run.account);
-      else if (!unreviewed && (Exit.isSuccess(exit) || failed)) yield* pauses.lift();
+      else if (Exit.isSuccess(exit) || (failed && !unreviewed && run.asked)) yield* pauses.lift();
       if (unreviewed) {
         for (const at of notReviews) if (now - Date.parse(at) > DAY_MS) notReviews.delete(at);
         notReviews.add(run.review.startedAt);
@@ -563,12 +566,17 @@ const make = Effect.gen(function* () {
     }).pipe(Effect.ensuring(Effect.sync(() => runs.delete(keyOf(run.review.repo, run.review.number)))));
 
   // An automatic review waits while the account is paused, unless a try is due, which it then is.
+  // Whether it's quiet is decided here, as it comes up, so one queued in a pause that has lifted since
+  // sets its status as any review does. Pressing Review always runs, quiet only while paused.
   const gate = (run: Run) =>
     Effect.gen(function* () {
-      if (!run.auto) return;
+      if (!run.auto) {
+        run.quiet = (yield* pauses.current) !== null;
+        return;
+      }
       const taken = yield* pauses.take;
       if (taken === "wait") return yield* new NotTried();
-      if (taken === "try") run.quiet = true;
+      run.quiet = taken === "try";
     });
 
   // The pause, unless it no longer holds: lifted here once the review account changed or Claude Code
@@ -636,7 +644,7 @@ const make = Effect.gen(function* () {
           problem: null,
           ...(pull.state === "merged" ? { merged: true as const } : {}),
         };
-        const run: Run = { review, stopped: false, checked: null, auto, account: accountKey(account), quiet: held !== null };
+        const run: Run = { review, stopped: false, checked: null, auto, account: accountKey(account), quiet: held !== null, asked: false };
         // Marked as worked on before it's written, and held until its work has marked it too, so a
         // read in between never takes a queued review for one a restart cut short.
         yield* store.live(
@@ -702,7 +710,7 @@ const make = Effect.gen(function* () {
         if (poster.by === "owner" && !poster.chosen) return null;
       }
       const key = keyOf(repo, number);
-      const run: Run = { review: seen, stopped: false, checked: null, auto: false, account: "", quiet: false };
+      const run: Run = { review: seen, stopped: false, checked: null, auto: false, account: "", quiet: false, asked: false };
       const held = yield* lock.withPermits(1)(
         Effect.sync(() => {
           if (runs.has(key)) return false;

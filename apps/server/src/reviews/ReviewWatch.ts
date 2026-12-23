@@ -97,10 +97,13 @@ const make = Effect.gen(function* () {
     let soonest: number | null = null;
     const { pulls, whole, merged, mergedWhole, since, rules } = yield* reviews.open;
     const settings = yield* reviews.settings;
-    // While reviews wait for the account, at most one starts a pass, and only once a try is due.
+    // While reviews wait for the account, at most one starts a pass, and only once a try is due and no
+    // review is queued or running, which may be the last try.
     const pause = yield* runs.paused;
+    const queued = pause !== null && (yield* runs.busy);
     let tried = false;
-    const waiting = () => pause !== null && (!pause.due || tried);
+    let refused = false;
+    const waiting = () => pause !== null && (!pause.due || tried || queued);
     const token = (yield* github.reach.pipe(Effect.orElseSucceed(() => null)))?.token ?? null;
     const on = (repo: string) => settings.repos.includes(repo) && settings.post.includes(repo) && settings.rules.status;
     const headOf = (pull: ListedPull, merged = false) => ({ repo: pull.repo, number: pull.number, sha: pull.headSha, base: pull.base, merged });
@@ -152,7 +155,10 @@ const make = Effect.gen(function* () {
         const started = yield* runs.start(pull.repo, pull.number, { merged: false, auto: true }).pipe(
           Effect.catch((error) => Effect.succeed({ status: refusedStatus(error.reason) })),
         );
-        if ("status" in started) return yield* mark(pull, started.status);
+        if ("status" in started) {
+          refused = true;
+          return yield* mark(pull, started.status);
+        }
         tried = true;
         startedNow.add(JSON.stringify([pull.repo, pull.headSha, pull.base]));
         yield* count(recent, started);
@@ -201,13 +207,16 @@ const make = Effect.gen(function* () {
           tried = true;
           return yield* count(recent, started);
         }
+        refused = true;
         if (SET_ASIDE_FOR.includes(started)) setAside.set(`${next.repo}#${next.number}`, now + SET_ASIDE_MS);
         yield* mark(next, refusedStatus(started), { merged: true });
       }).pipe(Effect.ignore);
     }
     // A try that came due with nothing to try lifts the pause, so its notice doesn't outlast the
-    // problem; the next review that can't run pauses them again.
-    if (pause?.due === true && !tried) yield* pauses.lift(pause.held);
+    // problem; the next review that can't run pauses them again. Only when that's known: every list
+    // read whole, no push waiting out its minute, no start refused and no review queued or running.
+    const readWhole = Option.isSome(everyReview) && settings.repos.every((repo) => whole.includes(repo) && mergedWhole.includes(repo));
+    if (pause?.due === true && !tried && !refused && !queued && soonest === null && readWhole) yield* pauses.lift(pause.held);
     // A repository counts as read whole only when its merges and the kept reviews were too.
     const heads = (list: ReadonlyArray<ListedPull>) => list.filter((pull) => pull.headSha !== "").map((pull) => headOf(pull));
     if (token !== null) yield* statuses.settle(token, heads(pulls), heads(held), on, Option.isSome(everyReview) ? whole.filter((repo) => mergedWhole.includes(repo)) : []);

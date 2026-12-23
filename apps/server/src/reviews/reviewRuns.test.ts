@@ -1925,3 +1925,31 @@ test("a review the Claude account can't run gives the head back its earlier revi
     await close();
   }
 });
+
+test("a pause lifts only on a sign the account works: not for a push still waiting out its minute, nor a try that fails before Claude is asked", async () => {
+  const resetsAt = Date.now() + 1_500;
+  const { github, provider, server, session, close } = await start((turn) => (turn === 0 ? [{ fail: "Claude Code can't use your Claude subscription", account: { kind: "limit", resetsAt } }] : REVIEW_SCRIPT));
+  const paused = async () => {
+    const view = await session(["history:read"], (client) => client["reviews.status"]());
+    return Exit.isSuccess(view) ? view.value.paused : "unread";
+  };
+  try {
+    github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
+    await server.checkReviews();
+    await idle(server, 7);
+    // A push to a commit git can't fetch, still inside its quiet minute once the limit resets.
+    github.script.head = forkHead(0);
+    github.script.updatedAt = new Date().toISOString();
+    await new Promise((resolve) => setTimeout(resolve, resetsAt - Date.now() + 50));
+    await server.checkReviews();
+    assert.match((await paused()) ?? "", /usage limit/);
+    // Once quiet it's tried, and fails fetching the commit before Claude is asked.
+    github.script.updatedAt = "2020-01-02T10:00:00Z";
+    await server.checkReviews();
+    await idle(server, 7);
+    assert.equal(provider.inputs.length, 1);
+    assert.match((await paused()) ?? "", /usage limit/);
+  } finally {
+    await close();
+  }
+});

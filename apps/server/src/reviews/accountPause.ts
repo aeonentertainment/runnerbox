@@ -26,7 +26,7 @@ const CAUSES: Record<Exclude<AccountProblem["kind"], "limit">, string> = {
   refused: "Claude refused the server's account. Usually its plan has ended or a payment is past due. Check the plan at claude.ai, or ask the organization's owner.",
   billing: "the server's Claude account has a billing problem. Check its billing.",
   sign_in: "the server's Claude sign-in no longer works. Sign in again on the server.",
-  verify: "Claude wants the server's account verified. Run `claude` on the server to see what it asks.",
+  verify: "Claude wants the server's account verified. Run `claude` with that account's login on the server to see what it asks.",
   key_refused: "the server's Claude API key was refused. Replace it in Settings, Providers.",
   no_credit: "the server's Claude API key has no credit left. Check its billing in the Claude Console.",
 };
