@@ -105,3 +105,15 @@ test("an unknown host key reads as one, and a code still comes back when ssh suc
   const paired = await createTunnels(failingSsh("", 0, `Welcome\n{"code":"ABCDE-FGHJK-LMNPQ-RSTUV","environmentId":"env_example"}\n`)).fetchPairingCode(route);
   assert.deepEqual(paired, { code: "ABCDE-FGHJK-LMNPQ-RSTUV", environmentId: "env_example" });
 });
+
+test("with no ssh to run, a code fetch and a forward both say so, and a later open tries again", async () => {
+  let runs = 0;
+  const tunnels = createTunnels((_args, output) => {
+    runs++;
+    return spawn("/nonexistent/ssh", [], { stdio: ["ignore", output ? "pipe" : "ignore", "pipe"] });
+  });
+  await assert.rejects(tunnels.fetchPairingCode(route), /ssh couldn't start: .*ENOENT/);
+  await assert.rejects(tunnels.open(route), /ssh couldn't start: .*ENOENT/);
+  await assert.rejects(tunnels.open(route), /ssh couldn't start: .*ENOENT/);
+  assert.equal(runs, 3);
+});

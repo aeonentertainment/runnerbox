@@ -49,6 +49,9 @@ const refusalOf = (child: ChildProcess) => {
   return (how: SshEnd) => new SshRouteError(sshRefusalMessage(reader.end(how)));
 };
 
+// ssh itself is missing or can't be run.
+const cantStart = (error: Error) => new SshRouteError(`ssh couldn't start: ${error.message}`);
+
 // SSH port forwards owned by the desktop app's main process. The renderer only ever sees the local
 // URL a forward gives it; the remote server keeps binding loopback. A forward is listed from the
 // moment it's asked for, so a second open joins it and a close stops it even while it's starting.
@@ -62,7 +65,13 @@ export function createTunnels(run: SpawnSsh = spawnSsh, { readyMs, pairMs } = TI
     let gone = false;
     child.once("exit", () => (gone = true));
     // Once its output has closed too, so the reason is read from all of it.
-    const exited = new Promise<never>((_, reject) => child.once("close", () => reject(refused("ssh_failed"))));
+    const exited = new Promise<never>((_, reject) => {
+      child.on("error", (error) => {
+        gone = true;
+        reject(cantStart(error));
+      });
+      child.once("close", () => reject(refused("ssh_failed")));
+    });
     const listening = (async () => {
       const deadline = Date.now() + readyMs;
       while (!gone && Date.now() < deadline) {
@@ -93,7 +102,11 @@ export function createTunnels(run: SpawnSsh = spawnSsh, { readyMs, pairMs } = TI
         const forget = () => {
           if (tunnels.get(id) === starting) tunnels.delete(id);
         };
-        starting.then((tunnel) => tunnel.child.once("exit", forget), forget);
+        // An ssh that never started has no exit, only a forward that never became ready.
+        starting.then((tunnel) => {
+          tunnel.child.once("exit", forget);
+          tunnel.ready.catch(forget);
+        }, forget);
       }
       const tunnel = await entry;
       await tunnel.ready;
@@ -120,7 +133,7 @@ export function createTunnels(run: SpawnSsh = spawnSsh, { readyMs, pairMs } = TI
         }, pairMs);
         child.once("error", (error) => {
           clearTimeout(timer);
-          reject(new SshRouteError(`ssh couldn't start: ${error.message}`));
+          reject(cantStart(error));
         });
         child.once("close", (code) => {
           clearTimeout(timer);

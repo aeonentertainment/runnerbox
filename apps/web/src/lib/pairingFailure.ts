@@ -32,9 +32,9 @@ export function sshPairingFailure(name: string, route: Pick<SshRoute, "host" | "
     case "too_many_keys":
       return { message: `${name} was offered too many SSH keys.`, detail: "Name the one it takes in ~/.ssh/config, with IdentityFile and IdentitiesOnly yes." };
     case "jump_host":
-      return { message: `SSH couldn't get through to ${name}.`, detail: null };
+      return { message: `SSH couldn't get through to ${name}.`, detail: "Check the jump host in ~/.ssh/config." };
     case "unresolved":
-      return { message: `No machine called ${name} was found.`, detail: "Check the name, or that it's on and on this network." };
+      return { message: `No machine called ${name} was found.`, detail: "Check the name, and that the machine is on and on this network." };
     case "refused":
       return { message: `${name} isn't taking SSH connections.`, detail: "Turn on SSH there, or check the port." };
     case "unreachable":

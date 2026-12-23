@@ -29,6 +29,7 @@ export function PairForm({ onPaired }: { onPaired: (environmentId: string) => vo
   // An SSH failure shows in full under the form, any other as one line beside the button.
   const [failed, setFailed] = useState<FailedTry<typeof form, { readonly error: string } | { readonly ssh: Failure }> | null>(null);
   const failure = standingFailure(failed, form);
+  // The form holds still while pairing, so a failure always lands under what was tried.
   const [busy, setBusy] = useState(false);
   // Filled in from a link, the server it pairs with is spelled out in full, wrapping rather than
   // cut, so a long lookalike name can't hide its end.
@@ -67,15 +68,15 @@ export function PairForm({ onPaired }: { onPaired: (environmentId: string) => vo
     <form onSubmit={submit}>
       {runtime.canUseSsh ? (
         <div className="flex gap-4 pb-2">
-          <Button size="sm" variant={mode === "direct" ? "secondary" : "ghost-muted"} onClick={() => setMode("direct")}>By address</Button>
-          <Button size="sm" variant={mode === "ssh" ? "secondary" : "ghost-muted"} onClick={() => setMode("ssh")}>Over SSH</Button>
+          <Button size="sm" disabled={busy} variant={mode === "direct" ? "secondary" : "ghost-muted"} onClick={() => setMode("direct")}>By address</Button>
+          <Button size="sm" disabled={busy} variant={mode === "ssh" ? "secondary" : "ghost-muted"} onClick={() => setMode("ssh")}>Over SSH</Button>
         </div>
       ) : null}
       <div className="grid max-w-xl grid-cols-[9rem_1fr] items-center gap-x-3 gap-y-1.5">
         {mode === "direct" ? (
           <>
             <label htmlFor="url" className="text-muted-foreground">Server address</label>
-            <Input id="url" value={url} placeholder={HOSTED ? "https://example.com" : undefined} onChange={(event) => setUrl(event.target.value)} />
+            <Input id="url" value={url} readOnly={busy} placeholder={HOSTED ? "https://example.com" : undefined} onChange={(event) => setUrl(event.target.value)} />
             {fromLink ? (
               <>
                 <span className="text-muted-foreground">Pairs with</span>
@@ -92,17 +93,17 @@ export function PairForm({ onPaired }: { onPaired: (environmentId: string) => vo
         ) : (
           <>
             <label htmlFor="host" className="text-muted-foreground">SSH host</label>
-            <Input id="host" value={host} placeholder="example, or user@example" onChange={(event) => setHost(event.target.value)} />
+            <Input id="host" value={host} readOnly={busy} placeholder="example, or user@example" onChange={(event) => setHost(event.target.value)} />
             <label htmlFor="sshPort" className="text-muted-foreground">SSH port</label>
-            <Input id="sshPort" value={sshPort} placeholder="from ~/.ssh/config, or 22" onChange={(event) => setSshPort(event.target.value)} />
+            <Input id="sshPort" value={sshPort} readOnly={busy} placeholder="from ~/.ssh/config, or 22" onChange={(event) => setSshPort(event.target.value)} />
             <label htmlFor="remotePort" className="text-muted-foreground">Server port there</label>
-            <Input id="remotePort" value={remotePort} onChange={(event) => setRemotePort(event.target.value)} />
+            <Input id="remotePort" value={remotePort} readOnly={busy} onChange={(event) => setRemotePort(event.target.value)} />
             <label htmlFor="serverCommand" className="text-muted-foreground">Server command</label>
-            <Input id="serverCommand" value={serverCommand} onChange={(event) => setServerCommand(event.target.value)} />
+            <Input id="serverCommand" value={serverCommand} readOnly={busy} onChange={(event) => setServerCommand(event.target.value)} />
           </>
         )}
         <label htmlFor="code" className="text-muted-foreground">Pairing code</label>
-        <Input id="code" font="mono" value={code} placeholder={mode === "ssh" ? "leave empty to fetch one over SSH" : "XXXXX-XXXXX-XXXXX-XXXXX"} onChange={(event) => setCode(event.target.value)} />
+        <Input id="code" font="mono" value={code} readOnly={busy} placeholder={mode === "ssh" ? "leave empty to fetch one over SSH" : "XXXXX-XXXXX-XXXXX-XXXXX"} onChange={(event) => setCode(event.target.value)} />
         <span />
         <div className="flex items-center gap-3 pt-1">
           <Button type="submit" disabled={busy}>{busy ? "Pairing" : "Pair"}</Button>
