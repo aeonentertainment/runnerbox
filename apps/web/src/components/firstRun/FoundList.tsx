@@ -8,7 +8,7 @@ import { Button } from "../ui/button.tsx";
 import { ConnectFoundRow } from "./ConnectFoundRow.tsx";
 import { FoundRow } from "./FoundRow.tsx";
 
-const DETAIL = { network: "On your network", config: "From your SSH config", both: "On your network, in your SSH config" } as const;
+const DETAIL = { network: "On your network", config: "In your SSH config" } as const;
 
 // What the app found without asking anyone, most likely first: a server answering on this machine,
 // runnerbox machines announcing themselves on the network, the hosts named in the ssh config, then

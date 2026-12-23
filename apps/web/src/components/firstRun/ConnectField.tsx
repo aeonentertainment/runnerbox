@@ -77,8 +77,11 @@ export function ConnectField({ field, rules }: { field: PairingField; rules: Inp
     return () => window.removeEventListener("keydown", onKey);
   }, []);
   // The field takes focus at each step and after each failure, so it's never left on a row's button
-  // that has gone, or on the page.
-  useEffect(() => input.current?.focus({ preventScroll: true }), [phase.kind, failure]);
+  // that has gone, or on the page. A failure ending as an SSH option is typed leaves focus there.
+  useEffect(() => input.current?.focus({ preventScroll: true }), [phase.kind]);
+  useEffect(() => {
+    if (failure !== null) input.current?.focus({ preventScroll: true });
+  }, [failure]);
   return (
     <form
       className="flex flex-col gap-2.5"

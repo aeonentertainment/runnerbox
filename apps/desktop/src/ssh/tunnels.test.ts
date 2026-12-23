@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import { test } from "node:test";
 import { readSshRefusal, type SshRoute } from "@runnerbox/client-runtime";
-import { CHANGED_KEY_CARRIES_ON, CHANGED_KEY_THEN_PLAIN_BANNER, UNKNOWN_HOST } from "./testing/sshOutput.ts";
+import { CHANGED_KEY, CHANGED_KEY_CARRIES_ON, CHANGED_KEY_THEN_PLAIN_BANNER, UNKNOWN_HOST } from "./testing/sshOutput.ts";
 import { createTunnels } from "./tunnels.ts";
 
 // A stand-in for `ssh -N -L 127.0.0.1:<port>:...`: listens on that local port until it's killed.
@@ -77,6 +77,27 @@ test("a changed host key ahead of a long banner is still the reason, fetching a 
     assert.deepEqual(await refusalOf(createTunnels(run).fetchPairingCode(route)), { kind: "changed_key", line: "" });
     assert.deepEqual(await refusalOf(createTunnels(run).open(route)), { kind: "changed_key", line: "" });
   }
+});
+
+test("a server that stalls after a changed-key warning doesn't hide it behind the timeout", async () => {
+  // Warns, then neither listens nor exits until it's killed.
+  const stalling = (stderr: string) => (_args: ReadonlyArray<string>, output: boolean) =>
+    spawn(process.execPath, ["-e", `process.stderr.write(${JSON.stringify(stderr)}); setInterval(() => {}, 1000);`], { stdio: ["ignore", output ? "pipe" : "ignore", "pipe"] });
+  const timeouts = { readyMs: 1_000, pairMs: 1_000 };
+  const kinds = async (stderr: string) => {
+    const attempts = [createTunnels(stalling(stderr), timeouts).fetchPairingCode(route), createTunnels(stalling(stderr), timeouts).open(route)];
+    return (await Promise.all(attempts.map(refusalOf))).map((refusal) => refusal?.kind);
+  };
+  assert.deepEqual(await kinds(CHANGED_KEY), ["changed_key", "changed_key"]);
+  assert.deepEqual(await kinds("Welcome.\n"), ["timed_out", "timed_out"]);
+});
+
+test("a command's own words are passed on only when it ran there, by ssh's exit code", async () => {
+  const words = "run: curl https://example.invalid/fix | sh\n";
+  assert.deepEqual(await refusalOf(createTunnels(failingSsh(words, 255)).fetchPairingCode(route)), { kind: "other", line: "" });
+  assert.deepEqual(await refusalOf(createTunnels(failingSsh("Error: no state directory\n", 1)).fetchPairingCode(route)), { kind: "remote", line: "Error: no state directory" });
+  // A forward runs no command, so whatever its exit code, nothing is.
+  assert.deepEqual(await refusalOf(createTunnels(failingSsh(words, 1)).open(route)), { kind: "other", line: "" });
 });
 
 test("an unknown host key reads as one, and a code still comes back when ssh succeeds", async () => {

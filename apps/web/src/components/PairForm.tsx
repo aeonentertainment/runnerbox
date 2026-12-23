@@ -3,6 +3,7 @@ import { pairableAddress } from "@runnerbox/contracts";
 import { useState } from "react";
 import { type Failure, sshPairingFailure } from "../lib/pairingFailure.ts";
 import { parseUrl } from "../lib/parseUrl.ts";
+import { type FailedTry, standingFailure } from "../lib/standingFailure.ts";
 import { clearPendingPairing, pendingPairing } from "../pairingLink.ts";
 import { platformKind } from "../platform.ts";
 import { runtime } from "../runtime.ts";
@@ -24,9 +25,10 @@ export function PairForm({ onPaired }: { onPaired: (environmentId: string) => vo
   const [remotePort, setRemotePort] = useState("4517");
   const [serverCommand, setServerCommand] = useState("node ~/runnerbox/runnerbox.js");
   const [code, setCode] = useState(() => pendingPairing()?.code ?? "");
-  const [error, setError] = useState<string | null>(null);
-  // An SSH failure read from ssh's own words, shown in full under the form.
-  const [sshFailure, setSshFailure] = useState<Failure | null>(null);
+  const form = { mode, url, host, sshPort, remotePort, serverCommand, code };
+  // An SSH failure shows in full under the form, any other as one line beside the button.
+  const [failed, setFailed] = useState<FailedTry<typeof form, { readonly error: string } | { readonly ssh: Failure }> | null>(null);
+  const failure = standingFailure(failed, form);
   const [busy, setBusy] = useState(false);
   // Filled in from a link, the server it pairs with is spelled out in full, wrapping rather than
   // cut, so a long lookalike name can't hide its end.
@@ -35,11 +37,10 @@ export function PairForm({ onPaired }: { onPaired: (environmentId: string) => vo
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    setError(null);
-    setSshFailure(null);
+    setFailed(null);
     // The hosted page can reach only what its CSP lets it, so say so rather than fail to connect.
     if (HOSTED && mode === "direct" && pairableAddress(url) === null) {
-      setError("Use the server's address alone: https://, or http:// to 127.0.0.1 or localhost on this machine, with nothing after the host.");
+      setFailed({ form, why: { error: "Use the server's address alone: https://, or http:// to 127.0.0.1 or localhost on this machine, with nothing after the host." } });
       return;
     }
     setBusy(true);
@@ -52,11 +53,11 @@ export function PairForm({ onPaired }: { onPaired: (environmentId: string) => vo
         setCode("");
         onPaired(saved.environmentId);
       },
-      (failure: unknown) => {
+      (cause: unknown) => {
         // ssh's own failures, fetching the code or opening the forward, read as main decided them.
-        const fromSsh = mode === "ssh" && (!(failure instanceof ConnectionError) || failure.reason === "tunnel_failed");
-        if (fromSsh) return setSshFailure(sshPairingFailure(route.host, route, failure, !(failure instanceof ConnectionError) && code.trim() === ""));
-        setError(failure instanceof Error ? failure.message : "Pairing failed.");
+        const fromSsh = mode === "ssh" && (!(cause instanceof ConnectionError) || cause.reason === "tunnel_failed");
+        if (fromSsh) return setFailed({ form, why: { ssh: sshPairingFailure(route.host, route, cause, !(cause instanceof ConnectionError) && code.trim() === "") } });
+        setFailed({ form, why: { error: cause instanceof Error ? cause.message : "Pairing failed." } });
       },
     );
     setBusy(false);
@@ -105,10 +106,10 @@ export function PairForm({ onPaired }: { onPaired: (environmentId: string) => vo
         <span />
         <div className="flex items-center gap-3 pt-1">
           <Button type="submit" disabled={busy}>{busy ? "Pairing" : "Pair"}</Button>
-          {error ? <span className="text-destructive">{error}</span> : null}
+          {failure !== null && "error" in failure ? <span className="text-destructive">{failure.error}</span> : null}
         </div>
       </div>
-      {sshFailure ? <FailureText failure={sshFailure} className="max-w-xl pt-3" /> : null}
+      {failure !== null && "ssh" in failure ? <FailureText failure={failure.ssh} className="max-w-xl pt-3" /> : null}
     </form>
   );
 }
