@@ -24,7 +24,11 @@ test("dns-sd's browse lines become adds and removes, and its other lines nothing
     { kind: "remove", where: "4", instance: "example" },
   ]);
   assert.deepEqual(readDnsSdLine("20:48:33.185  Add        2   4 local.               _runnerbox._tcp.     Office Mac (2)"), { kind: "add", where: "4", instance: "Office Mac (2)" });
-  assert.equal(readDnsSdLine("20:48:33.185  Add        2   4 local.               _ssh._tcp.     example"), null);
+  assert.equal(readDnsSdLine("20:48:33.185  Add        2   4 local.               _ssh._tcp.           example"), null);
+  // Anything out of dns-sd's columns is no line of its: a name's tail after a newline, loosely spaced.
+  for (const forged of ["Add 2 4 local. _runnerbox._tcp. other", "20:48:33.185 Add 2 4 local. _runnerbox._tcp. other", "20:48:33.185  Add        2   4 local.  _runnerbox._tcp.     other", "x20:48:33.185  Add        2   4 local.               _runnerbox._tcp.     other"]) {
+    assert.equal(readDnsSdLine(forged), null, forged);
+  }
 });
 
 test("avahi-browse's parsable lines become adds and removes", () => {
@@ -53,7 +57,31 @@ test("a host stays while any interface announces it, and hostile or excess names
   assert.deepEqual(found.hosts(), []);
   assert.equal(found.apply({ kind: "remove", where: "14", instance: "example" }), false);
 
+  // Two spellings of one name are one host, which stays until both go.
+  const spellings = foundHosts();
+  spellings.apply({ kind: "add", where: "4", instance: "Example" });
+  spellings.apply({ kind: "add", where: "4", instance: "example" });
+  assert.equal(spellings.apply({ kind: "remove", where: "4", instance: "Example" }), false);
+  assert.deepEqual(spellings.hosts(), ["example.local"]);
+  assert.equal(spellings.apply({ kind: "remove", where: "4", instance: "example" }), true);
+
   const flooded = foundHosts();
   for (let index = 0; index < MOST + 10; index++) flooded.apply({ kind: "add", where: "4", instance: `example${index}` });
   assert.equal(flooded.hosts().length, MOST);
+});
+
+test("serve's own announcement, as macOS's dns-sd and Linux's avahi-browse printed it, is found and goes", () => {
+  const found = foundHosts();
+  const lines = [
+    readDnsSdLine("21:27:48.732  Add        2   1 local.               _runnerbox._tcp.     example"),
+    readAvahiLine("+;eth0;IPv4;example;_runnerbox._tcp;local"),
+  ];
+  for (const event of lines) {
+    assert.ok(event !== null);
+    found.apply(event);
+  }
+  assert.deepEqual(found.hosts(), ["example.local"]);
+  found.apply(readDnsSdLine("21:27:54.852  Rmv        0   1 local.               _runnerbox._tcp.     example")!);
+  found.apply(readAvahiLine("-;eth0;IPv4;example;_runnerbox._tcp;local")!);
+  assert.deepEqual(found.hosts(), []);
 });

@@ -224,8 +224,8 @@ function registerIpc() {
       .catch(() => "");
     return configHosts(config);
   });
-  // Starts browsing for the window that asked, replacing its last browse; it ends on stop, when the
-  // page loads again or when the window goes. What's sent is host names that passed `hostFor`.
+  // Starts browsing for the window that asked, replacing its last browse; it ends on stop, when a
+  // new page loads, the page crashes, or the window goes. What's sent is host names that passed `hostFor`.
   ipcMain.handle(CHANNELS.networkBrowseStart, (event) => {
     fromApp(event);
     const contents = event.sender;
@@ -234,7 +234,9 @@ function registerIpc() {
     if (watched.has(contents.id)) return;
     watched.add(contents.id);
     const id = contents.id;
-    contents.on("did-start-loading", () => stopBrowsing(id));
+    // A new document, not an in-page URL change such as the app's own routes, which leave the page running.
+    contents.on("did-navigate", () => stopBrowsing(id));
+    contents.on("render-process-gone", () => stopBrowsing(id));
     contents.once("destroyed", () => {
       stopBrowsing(id);
       watched.delete(id);

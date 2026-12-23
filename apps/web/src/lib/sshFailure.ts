@@ -1,26 +1,43 @@
-// What ssh's own words say went wrong, for the two failures a new computer meets first and the one
-// that must never be softened. The desktop runs ssh with BatchMode, so it neither asks to trust an
-// unknown host nor for a password: both end with this computer not let in, which one command fixes.
-// A changed host key could be someone in the middle, so it's shown as ssh says it, with no fix.
-export type SshFailure =
-  | { readonly kind: "not_allowed"; readonly host: string; readonly command: string }
-  | { readonly kind: "changed_key"; readonly warning: string }
-  | { readonly kind: "other"; readonly line: string };
+import { readSshRefusal, SSH_REFUSAL_LINE_MAX } from "@runnerbox/client-runtime";
 
-const CHANGED = /REMOTE HOST IDENTIFICATION HAS CHANGED|POSSIBLE DNS SPOOFING|host key for \S+ has changed/i;
-const UNKNOWN = /Host key verification failed\.|No \S+ host key is known for/;
-const DENIED = /Permission denied \(/;
+// Why an SSH attempt failed, from the case desktop main decided while ssh's output streamed. The
+// page never reads ssh's output for a case itself, since a server's banner is part of it, and shows
+// at most one plain line of it.
+export type SshFailure =
+  | { readonly kind: "not_allowed"; readonly command: string }
+  | { readonly kind: "changed_key"; readonly command: string }
+  | { readonly kind: "jump_host" | "local_network" | "other"; readonly line: string };
+
+type Route = { readonly host: string; readonly sshPort: number | null };
 
 // A host shown in a command as typed when it's plain, and in single quotes when a shell could read
 // any of it otherwise, as an IPv6 address's brackets.
 const shellWord = (word: string) => (/^[\w.@-]+$/.test(word) ? word : `'${word}'`);
+const portArg = (sshPort: number | null) => (sshPort === null || sshPort === 22 ? "" : `-p ${sshPort} `);
 
 // `ssh-copy-id` asks to trust the host and for the password once, then installs this computer's key.
-export const copyIdCommand = (host: string, sshPort: number | null) => `ssh-copy-id ${sshPort === null || sshPort === 22 ? "" : `-p ${sshPort} `}${shellWord(host)}`;
+export const copyIdCommand = ({ host, sshPort }: Route) => `ssh-copy-id ${portArg(sshPort)}${shellWord(host)}`;
+// Plain `ssh`, which shows ssh's own warning about a changed key in the person's terminal.
+export const sshCommand = ({ host, sshPort }: Route) => `ssh ${portArg(sshPort)}${shellWord(host)}`;
 
-export function readSshFailure(output: string, route: { readonly host: string; readonly sshPort: number | null }): SshFailure {
-  const text = output.trim();
-  if (CHANGED.test(text)) return { kind: "changed_key", warning: text };
-  if (UNKNOWN.test(text) || DENIED.test(text)) return { kind: "not_allowed", host: route.host, command: copyIdCommand(route.host, route.sshPort) };
-  return { kind: "other", line: text.split(/\r?\n/).at(-1) ?? text };
+// The last line of a message that isn't a refusal, such as the app's own, kept to one plain line.
+const oneLine = (text: string) =>
+  (text.trim().split(/\r?\n/).at(-1) ?? "")
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, "")
+    .slice(0, SSH_REFUSAL_LINE_MAX);
+
+export function readSshFailure(message: string, route: Route): SshFailure {
+  const refusal = readSshRefusal(message);
+  if (refusal === null) return { kind: "other", line: oneLine(message) };
+  switch (refusal.kind) {
+    case "changed_key":
+      return { kind: "changed_key", command: sshCommand(route) };
+    case "unknown_host":
+    case "denied":
+      return { kind: "not_allowed", command: copyIdCommand(route) };
+    case "jump_host":
+    case "local_network":
+    case "other":
+      return { kind: refusal.kind, line: oneLine(refusal.line) };
+  }
 }

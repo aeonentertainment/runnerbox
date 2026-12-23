@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import { test } from "node:test";
-import type { SshRoute } from "@runnerbox/client-runtime";
+import { readSshRefusal, type SshRoute } from "@runnerbox/client-runtime";
+import { CHANGED_KEY_CARRIES_ON, CHANGED_KEY_THEN_PLAIN_BANNER, UNKNOWN_HOST } from "./testing/sshOutput.ts";
 import { createTunnels } from "./tunnels.ts";
 
 // A stand-in for `ssh -N -L 127.0.0.1:<port>:...`: listens on that local port until it's killed.
@@ -46,4 +47,40 @@ test("a forward closed while it's still starting is stopped once it starts, and 
   assert.equal(ssh.started.length, 2);
   tunnels.closeAll();
   await ssh.exited(ssh.started[1]!);
+});
+
+// A stand-in ssh that writes `stderr` in pieces, prints `stdout`, and exits with `code`.
+function failingSsh(stderr: string, code: number, stdout = "") {
+  const script = `
+const out = ${JSON.stringify(stderr)};
+let at = 0;
+const next = () => {
+  if (at >= out.length) { process.stdout.write(${JSON.stringify(stdout)}); return process.exit(${code}); }
+  process.stderr.write(out.slice(at, at + 512), next);
+  at += 512;
+};
+next();`;
+  return (_args: ReadonlyArray<string>, output: boolean) => spawn(process.execPath, ["-e", script], { stdio: ["ignore", output ? "pipe" : "ignore", "pipe"] });
+}
+
+const refusalOf = async (attempt: Promise<unknown>) => {
+  const failure = await attempt.then(
+    () => assert.fail("ssh succeeded"),
+    (error: unknown) => error,
+  );
+  return readSshRefusal(failure instanceof Error ? failure.message : "");
+};
+
+test("a changed host key ahead of a long banner is still the reason, fetching a code or forwarding", async () => {
+  for (const output of [CHANGED_KEY_THEN_PLAIN_BANNER, CHANGED_KEY_CARRIES_ON]) {
+    const run = failingSsh(output, 255);
+    assert.deepEqual(await refusalOf(createTunnels(run).fetchPairingCode(route)), { kind: "changed_key", line: "" });
+    assert.deepEqual(await refusalOf(createTunnels(run).open(route)), { kind: "changed_key", line: "" });
+  }
+});
+
+test("an unknown host key reads as one, and a code still comes back when ssh succeeds", async () => {
+  assert.deepEqual(await refusalOf(createTunnels(failingSsh(UNKNOWN_HOST, 255)).fetchPairingCode(route)), { kind: "unknown_host", line: "" });
+  const paired = await createTunnels(failingSsh("", 0, `Welcome\n{"code":"ABCDE-FGHJK-LMNPQ-RSTUV","environmentId":"env_example"}\n`)).fetchPairingCode(route);
+  assert.deepEqual(paired, { code: "ABCDE-FGHJK-LMNPQ-RSTUV", environmentId: "env_example" });
 });

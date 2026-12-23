@@ -3,7 +3,7 @@ import { useEffect, useEffectEvent, useRef } from "react";
 import type { PairingField } from "../../hooks/usePairingField.ts";
 import { type InputRules, inputHint, sshHint } from "../../lib/firstRunInput.ts";
 import { cn } from "../../lib/utils.ts";
-import { CommandToCopy } from "../CommandToCopy.tsx";
+import { FailureText } from "../FailureText.tsx";
 import { Button } from "../ui/button.tsx";
 import { PairingProgress } from "./PairingProgress.tsx";
 import { SshOptions } from "./SshOptions.tsx";
@@ -122,20 +122,7 @@ export function ConnectField({ field, rules }: { field: PairingField; rules: Inp
       <p id="first-run-hint" aria-live="polite" className="min-h-5 px-1 text-muted-foreground">
         <Hint field={field} />
       </p>
-      {failure ? (
-        <div role="alert" className="flex flex-col gap-1 px-1">
-          <p className="text-destructive">{failure.message}</p>
-          {failure.command ? <CommandToCopy command={failure.command} name="the command" oneLine /> : null}
-          {failure.detail ? (
-            failure.verbatim ? (
-              // As a terminal shows it, so ssh's banner keeps its shape.
-              <pre className="overflow-x-auto font-mono text-[11px] text-muted-foreground leading-snug">{failure.detail}</pre>
-            ) : (
-              <p className={cn("break-words text-muted-foreground text-xs", !failure.command && "font-mono")}>{failure.detail}</p>
-            )
-          ) : null}
-        </div>
-      ) : null}
+      {failure ? <FailureText failure={failure} className="px-1" /> : null}
       {connecting ? <PairingProgress target={connecting.target} seen={connecting.seen} /> : <SshOptions field={field} />}
     </form>
   );

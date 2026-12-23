@@ -46,7 +46,7 @@ export function useFoundMachines({ thisMachine, sshConfig, network }: { thisMach
   }, [sshConfig]);
   useEffect(() => {
     if (!network || !runtime.browseNetwork) return;
-    // A refused Local Network permission, or no browser, finds nothing; nothing else changes.
+    // A refused Local Network permission, or no browser, lists nothing here; the typed field still works.
     return runtime.browseNetwork(setNetworkHosts);
   }, [network]);
   return { thisMachine: local, sshHosts, networkHosts };

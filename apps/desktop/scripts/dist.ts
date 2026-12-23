@@ -88,9 +88,10 @@ try {
         ...base(),
         mac: {
           category: "public.app-category.developer-tools",
-          // The first-run page browses for runnerbox machines, which asks for Local Network access.
+          // The first-run page browses for runnerbox machines, and ssh, which macOS holds the app
+          // responsible for, connects to them: both need Local Network access.
           extendInfo: {
-            NSLocalNetworkUsageDescription: "runnerbox looks for runnerbox machines on your network so you can connect to one.",
+            NSLocalNetworkUsageDescription: "runnerbox finds and connects to runnerbox machines on your network.",
             NSBonjourServices: ["_runnerbox._tcp"],
           },
           ...(signed

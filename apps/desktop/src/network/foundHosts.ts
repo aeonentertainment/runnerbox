@@ -19,12 +19,16 @@ export function hostFor(instance: string) {
   return isSshHost(host) ? host : null;
 }
 
-// One line of `dns-sd -B`: "20:48:33.185  Add  2  4 local.  _runnerbox._tcp.  example". The
-// instance name is the rest of the line, spaces and all.
+// One line of `dns-sd -B`, in its exact columns ("%s  %-4s %8X %3d %-20s %-20s %s"):
+// "20:48:33.185  Add        2   4 local.               _runnerbox._tcp.     example". The instance
+// name is the rest of the line, spaces and all. A name holding a newline could still forge a whole
+// line, which could list or drop only what announcing that name directly could.
+const DNS_SD_LINE = /^\d\d:\d\d:\d\d\.\d{3}  (Add|Rmv) (.{8}) (.{3}) local\. {14} _runnerbox\._tcp\. {4} (.+)$/;
 export function readDnsSdLine(line: string): BrowseEvent | null {
-  const match = /^\S+\s+(Add|Rmv)\s+\d+\s+(-?\d+)\s+local\.\s+_runnerbox\._tcp\.\s+(.+)$/.exec(line.trimEnd());
-  if (match === null) return null;
-  return { kind: match[1] === "Add" ? "add" : "remove", where: match[2]!, instance: match[3]! };
+  const match = DNS_SD_LINE.exec(line);
+  // The flags in hex and the interface index, each right-aligned in its column.
+  if (match === null || !/^ *[0-9A-F]+$/.test(match[2]!) || !/^ *-?\d+$/.test(match[3]!)) return null;
+  return { kind: match[1] === "Add" ? "add" : "remove", where: match[3]!.trim(), instance: match[4]! };
 }
 
 // One line of `avahi-browse --parsable --no-db-lookup`: "+;eth0;IPv4;example;_runnerbox._tcp;local".
@@ -35,8 +39,8 @@ export function readAvahiLine(line: string): BrowseEvent | null {
   return { kind: fields[0] === "+" ? "add" : "remove", where: `${fields[1]}/${fields[2]}`, instance: fields[3]! };
 }
 
-// The hosts announced now: a host stays while any interface or protocol still announces it, and
-// past MOST further names are ignored until one goes.
+// The hosts announced now: a host stays while any spelling of its name is still announced on any
+// interface or protocol, and past MOST further names are ignored until one goes.
 export function foundHosts() {
   const seen = new Map<string, Set<string>>();
   return {
@@ -44,16 +48,18 @@ export function foundHosts() {
       const host = hostFor(event.instance);
       if (host === null) return false;
       const where = seen.get(host);
+      // `Example` and `example` are one host, each announcement its own.
+      const one = JSON.stringify([event.where, event.instance]);
       if (event.kind === "add") {
         if (where === undefined) {
           if (seen.size >= MOST) return false;
-          seen.set(host, new Set([event.where]));
+          seen.set(host, new Set([one]));
           return true;
         }
-        where.add(event.where);
+        where.add(one);
         return false;
       }
-      if (where === undefined || !where.delete(event.where)) return false;
+      if (where === undefined || !where.delete(one)) return false;
       if (where.size === 0) seen.delete(host);
       return where.size === 0;
     },

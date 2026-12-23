@@ -1,4 +1,4 @@
-import type { SshRoute } from "@runnerbox/client-runtime";
+import { ConnectionError, type SshRoute } from "@runnerbox/client-runtime";
 import { pairableAddress } from "@runnerbox/contracts";
 import { useState } from "react";
 import { type Failure, sshPairingFailure } from "../lib/pairingFailure.ts";
@@ -6,7 +6,7 @@ import { parseUrl } from "../lib/parseUrl.ts";
 import { clearPendingPairing, pendingPairing } from "../pairingLink.ts";
 import { platformKind } from "../platform.ts";
 import { runtime } from "../runtime.ts";
-import { CommandToCopy } from "./CommandToCopy.tsx";
+import { FailureText } from "./FailureText.tsx";
 import { Button } from "./ui/button.tsx";
 import { Input } from "./ui/input.tsx";
 
@@ -53,8 +53,9 @@ export function PairForm({ onPaired }: { onPaired: (environmentId: string) => vo
         onPaired(saved.environmentId);
       },
       (failure: unknown) => {
-        const read = mode === "ssh" ? sshPairingFailure(route.host, route, failure) : null;
-        if (read !== null) return setSshFailure(read);
+        // ssh's own failures, fetching the code or opening the forward, read as main decided them.
+        const fromSsh = mode === "ssh" && (!(failure instanceof ConnectionError) || failure.reason === "tunnel_failed");
+        if (fromSsh) return setSshFailure(sshPairingFailure(route.host, route, failure, !(failure instanceof ConnectionError) && code.trim() === ""));
         setError(failure instanceof Error ? failure.message : "Pairing failed.");
       },
     );
@@ -107,19 +108,7 @@ export function PairForm({ onPaired }: { onPaired: (environmentId: string) => vo
           {error ? <span className="text-destructive">{error}</span> : null}
         </div>
       </div>
-      {sshFailure ? (
-        <div role="alert" className="flex max-w-xl flex-col gap-1.5 pt-3">
-          <p className="text-destructive">{sshFailure.message}</p>
-          {sshFailure.command ? <CommandToCopy command={sshFailure.command} name="the command" oneLine /> : null}
-          {sshFailure.detail ? (
-            sshFailure.verbatim ? (
-              <pre className="overflow-x-auto font-mono text-[11px] text-muted-foreground leading-snug">{sshFailure.detail}</pre>
-            ) : (
-              <p className="text-muted-foreground text-xs">{sshFailure.detail}</p>
-            )
-          ) : null}
-        </div>
-      ) : null}
+      {sshFailure ? <FailureText failure={sshFailure} className="max-w-xl pt-3" /> : null}
     </form>
   );
 }

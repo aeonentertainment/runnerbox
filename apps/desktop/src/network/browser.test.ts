@@ -3,11 +3,12 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { test } from "node:test";
 import { browse, browseCommand } from "./browser.ts";
 
-// A stand-in for the OS browser: a node process that prints the given lines, then waits to be stopped.
-const standIn = (lines: ReadonlyArray<string>) => {
+// A stand-in for the OS browser: a node process that prints the given lines, then waits to be
+// stopped, or with `exits` ends at once.
+const standIn = (lines: ReadonlyArray<string>, exits = false) => {
   const started: ChildProcess[] = [];
   const run = () => {
-    const script = `process.stdout.write(${JSON.stringify(lines.map((line) => `${line}\n`).join(""))}); setInterval(() => {}, 1000);`;
+    const script = `process.stdout.write(${JSON.stringify(lines.map((line) => `${line}\n`).join(""))}, () => ${exits ? "process.exit(1)" : "setInterval(() => {}, 1000)"});`;
     const child = spawn(process.execPath, ["-e", script], { stdio: ["ignore", "pipe", "ignore"] });
     started.push(child);
     return child;
@@ -63,4 +64,20 @@ test("a browser that's missing, can't start or is refused finds nothing and thro
   missing();
   throwing();
   assert.deepEqual(seen, []);
+});
+
+test("a browser that ends, as when macOS refused it before the prompt was answered, starts again after a wait", async () => {
+  const refused = standIn(["DNSService call failed -65570"], true);
+  const found = standIn(["20:48:33.185  Add        2   4 local.               _runnerbox._tcp.     example"]);
+  let runs = 0;
+  const seen: Array<ReadonlyArray<string>> = [];
+  const stop = browse((hosts) => seen.push(hosts), { platform: "darwin", localOnly: false, retryMs: [20], run: () => (++runs === 1 ? refused.run() : found.run()) });
+  await until(() => seen.length === 1);
+  assert.deepEqual(seen, [["example.local"]]);
+  assert.equal(runs, 2);
+  stop();
+  await exited(found.started[0]!);
+  // Stopped, it isn't started again.
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(runs, 2);
 });

@@ -22,6 +22,7 @@ test("over SSH, a failure before a code came back says so, with ssh's own line u
   assert.deepEqual(pairingFailure(overSsh, [], new Error("ssh: Could not resolve hostname example.invalid")), {
     message: "Couldn't get a pairing code from example.invalid over SSH.",
     detail: "ssh: Could not resolve hostname example.invalid",
+    mono: true,
   });
   assert.deepEqual(pairingFailure(overSsh, [{ step: "code" }], new ConnectionError({ reason: "tunnel_failed" })), { message: "The SSH forward couldn't be opened.", detail: null });
 });

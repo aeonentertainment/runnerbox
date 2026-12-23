@@ -1,7 +1,8 @@
-import { type ChildProcess, execFile, spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { connect, createServer } from "node:net";
-import type { SshRoute } from "@runnerbox/client-runtime";
+import { type SshRoute, sshRefusalMessage } from "@runnerbox/client-runtime";
 import { pairArgs, parsePairOutput, SshRouteError, tunnelArgs } from "./command.ts";
+import { sshRefusalReader } from "./refusalReader.ts";
 
 const READY_TIMEOUT_MS = 15_000;
 const PAIR_TIMEOUT_MS = 30_000;
@@ -33,9 +34,20 @@ const accepts = (port: number) =>
     socket.once("error", () => resolve(false));
   });
 
-// Starts `ssh` with these arguments; a test passes a stand-in.
-export type SpawnSsh = (args: ReadonlyArray<string>) => ChildProcess;
-const spawnSsh: SpawnSsh = (args) => spawn(SSH, args, { stdio: ["ignore", "ignore", "pipe"] });
+// The pairing command prints one JSON line; anything past this is no pairing code.
+const MOST_STDOUT = 64 * 1024;
+
+// Starts `ssh` with these arguments, with its stdout piped when `output` says so; a test passes a stand-in.
+export type SpawnSsh = (args: ReadonlyArray<string>, output: boolean) => ChildProcess;
+const spawnSsh: SpawnSsh = (args, output) => spawn(SSH, args, { stdio: ["ignore", output ? "pipe" : "ignore", "pipe"] });
+
+// Why ssh stopped, decided from all of its stderr as it arrives, as the error the page reads.
+const refusalOf = (child: ChildProcess) => {
+  const reader = sshRefusalReader(process.platform);
+  child.stderr?.setEncoding("utf8");
+  child.stderr?.on("data", (chunk: string) => reader.push(chunk));
+  return (fallback: string) => new SshRouteError(sshRefusalMessage(reader.end(fallback)));
+};
 
 // SSH port forwards owned by the desktop app's main process. The renderer only ever sees the local
 // URL a forward gives it; the remote server keeps binding loopback. A forward is listed from the
@@ -45,23 +57,20 @@ export function createTunnels(run: SpawnSsh = spawnSsh) {
 
   async function start(route: SshRoute): Promise<Tunnel> {
     const port = await freePort();
-    const child = run(tunnelArgs(route, port));
-    let stderr = "";
+    const child = run(tunnelArgs(route, port), false);
+    const refused = refusalOf(child);
     let gone = false;
-    child.stderr?.on("data", (chunk: Buffer) => (stderr = (stderr + chunk.toString()).slice(-2000)));
-    const exited = new Promise<never>((_, reject) =>
-      child.once("exit", (code) => {
-        gone = true;
-        reject(new SshRouteError(stderr.trim() || `ssh exited ${code}`));
-      }),
-    );
+    child.once("exit", () => (gone = true));
+    // Once its output has closed too, so the reason is read from all of it.
+    const exited = new Promise<never>((_, reject) => child.once("close", (code) => reject(refused(`ssh exited ${code}`))));
     const listening = (async () => {
       const deadline = Date.now() + READY_TIMEOUT_MS;
       while (!gone && Date.now() < deadline) {
         if (await accepts(port)) return;
         await new Promise((resolve) => setTimeout(resolve, 200));
       }
-      if (gone) return;
+      // Gone before it listened: the reason comes once its output closes.
+      if (gone) return exited;
       child.kill();
       throw new SshRouteError("The SSH forward didn't open in time.");
     })();
@@ -99,9 +108,22 @@ export function createTunnels(run: SpawnSsh = spawnSsh) {
     },
     fetchPairingCode: (route: SshRoute) =>
       new Promise<{ code: string; environmentId: string }>((resolve, reject) => {
-        execFile(SSH, pairArgs(route), { timeout: PAIR_TIMEOUT_MS }, (error, stdout, stderr) => {
-          // All of what ssh said, not its last line: an unknown host key and a changed one end alike.
-          if (error) return reject(new SshRouteError(stderr.trim().slice(-2000) || error.message));
+        const child = run(pairArgs(route), true);
+        const refused = refusalOf(child);
+        let stdout = "";
+        child.stdout?.setEncoding("utf8");
+        child.stdout?.on("data", (chunk: string) => (stdout = (stdout + chunk).slice(0, MOST_STDOUT)));
+        const timer = setTimeout(() => {
+          child.kill();
+          reject(new SshRouteError("ssh didn't finish within 30 seconds."));
+        }, PAIR_TIMEOUT_MS);
+        child.once("error", (error) => {
+          clearTimeout(timer);
+          reject(new SshRouteError(`ssh couldn't start: ${error.message}`));
+        });
+        child.once("close", (code) => {
+          clearTimeout(timer);
+          if (code !== 0) return reject(refused(`ssh exited ${code}`));
           try {
             resolve(parsePairOutput(stdout));
           } catch (failure) {
