@@ -2,9 +2,11 @@ import * as Schema from "effect/Schema";
 
 // Whether `serve` announces its machine on the local network, so the desktop app on another
 // computer there lists it. Connecting still goes over SSH; the announcement only names the machine.
-// `state` says what it's doing now: announcing, off by the owner's switch, off for this run by
-// `serve --no-announce`, inside a container, with no local network to announce on, or failed.
-export const AnnouncementState = Schema.Literals(["announcing", "off", "serve_option", "container", "no_network", "failed"]);
+// `state` says what it's doing now: announcing; off by the owner's switch, or for this run by
+// `serve --no-announce`; inside a container; no responder on this machine answering for
+// `<name>.local`, so a listed row couldn't connect; no network port it announces on; failed; or the
+// switch's file unreadable, which counts as off until the switch is set again.
+export const AnnouncementState = Schema.Literals(["announcing", "off", "serve_option", "container", "no_responder", "no_network", "failed", "unreadable"]);
 export type AnnouncementState = typeof AnnouncementState.Type;
 
 export const Announcement = Schema.Struct({ enabled: Schema.Boolean, state: AnnouncementState });

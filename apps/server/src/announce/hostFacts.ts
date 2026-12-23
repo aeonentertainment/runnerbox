@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { hostname, networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { announceInterfaces, type LinkFacts } from "./interfaces.ts";
@@ -13,7 +13,8 @@ const linuxLink = (name: string): LinkFacts | null => {
   if (!/^[\w.:-]+$/.test(name)) return null;
   const dir = join("/sys/class/net", name);
   try {
-    return { physical: existsSync(join(dir, "device")), flags: Number.parseInt(readFileSync(join(dir, "flags"), "utf8").trim(), 16) };
+    const read = (file: string) => readFileSync(join(dir, file), "utf8").trim();
+    return { physical: existsSync(join(dir, "device")), flags: Number.parseInt(read("flags"), 16), operstate: read("operstate") };
   } catch {
     return null;
   }
@@ -22,11 +23,44 @@ const linuxLink = (name: string): LinkFacts | null => {
 // Docker and Podman each leave a marker file at the root of a container.
 const inContainer = () => existsSync("/.dockerenv") || existsSync("/run/.containerenv");
 
-// macOS always runs mDNSResponder. On Linux, Avahi is the responder that holds the host's name.
-const systemResponder = () => process.platform === "darwin" || existsSync("/run/avahi-daemon/pid") || existsSync("/var/run/avahi-daemon/pid");
+// The inodes of this process's own sockets, so its announcer never counts as the system's responder.
+const ownSockets = () => {
+  try {
+    return new Set(readdirSync("/proc/self/fd").flatMap((fd) => /^socket:\[(\d+)\]$/.exec(readlinkSync(join("/proc/self/fd", fd)))?.[1] ?? []));
+  } catch {
+    return new Set<string>();
+  }
+};
+
+// Whether a responder of this machine's own answers for its name: always on macOS, and on Linux
+// when some other program holds UDP port 5353, as Avahi or systemd-resolved with mDNS on do.
+export const linuxResponder = (tables: ReadonlyArray<string>, own: ReadonlySet<string>) =>
+  tables.some((table) =>
+    table
+      .split("\n")
+      .slice(1)
+      .some((line) => {
+        const fields = line.trim().split(/\s+/);
+        return /:14E9$/.test(fields[1] ?? "") && !own.has(fields[9] ?? "");
+      }),
+  );
+
+const systemResponder = () => {
+  if (process.platform === "darwin") return true;
+  if (process.platform !== "linux") return false;
+  const read = (path: string) => {
+    try {
+      return readFileSync(path, "utf8");
+    } catch {
+      return "";
+    }
+  };
+  return linuxResponder([read("/proc/net/udp"), read("/proc/net/udp6")], ownSockets());
+};
 
 export const readHostFacts = (): HostFacts => ({
   inContainer: inContainer(),
-  record: announceRecord(hostname(), systemResponder()),
+  record: announceRecord(hostname()),
+  systemResponder: systemResponder(),
   interfaces: announceInterfaces(process.platform, networkInterfaces(), linuxLink),
 });

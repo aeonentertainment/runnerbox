@@ -5,9 +5,11 @@ import { announceInterfaces, isPrivateIpv4, type LinkFacts } from "./interfaces.
 
 const v4 = (address: string, internal = false): NetworkInterfaceInfo => ({ address, netmask: "255.255.255.0", family: "IPv4", mac: "00:00:00:00:00:00", internal, cidr: `${address}/24` });
 const v6 = (address: string): NetworkInterfaceInfo => ({ address, netmask: "ffff:ffff:ffff:ffff::", family: "IPv6", mac: "00:00:00:00:00:00", internal: false, cidr: `${address}/64`, scopeid: 0 });
-const UP = 0x1 | 0x40 | 0x1000;
+// As sysfs reads on Linux 6.8: a live NIC's `flags` is 0x1003 (up, broadcast, multicast). sysfs
+// never shows the running flag; `operstate` says whether the link is up.
+const LIVE = { flags: 0x1003, operstate: "up" };
 
-test("on Linux only a device-backed, running, multicast interface with a private address is announced on", () => {
+test("on Linux only a device-backed port that's up, takes multicast and holds only private IPv4 is announced on", () => {
   const interfaces = {
     lo: [v4("127.0.0.1", true)],
     eth0: [v4("192.168.1.10"), v6("2001:db8::10")],
@@ -17,52 +19,65 @@ test("on Linux only a device-backed, running, multicast interface with a private
     docker0: [v4("172.17.0.1")],
     "br-0123456789ab": [v4("172.18.0.1")],
     veth1a2b3c: [v4("172.19.0.1")],
+    bond0: [v4("192.168.4.10")],
+    "eth0.10": [v4("192.168.10.10")],
     tailscale0: [v4("100.101.102.103")],
     wg0: [v4("10.8.0.1")],
     eth1: [v4("203.0.113.7")],
     eth2: [v4("192.168.2.10")],
     eth3: [v4("192.168.3.10")],
     eth4: [v6("2001:db8::4")],
+    eth5: [v4("192.168.5.10"), v4("198.51.100.5")],
   };
-  // What sysfs says: bridges, veths, tunnels and VPNs have no device; eth2 is down, eth3 takes no multicast.
+  // What sysfs says: bridges, bonds, VLANs, veths, tunnels and VPNs have no device; eth2's link is
+  // down; eth3 takes no multicast.
   const links: Record<string, LinkFacts> = {
-    eth0: { physical: true, flags: UP },
-    wlan0: { physical: true, flags: UP },
-    eth1: { physical: true, flags: UP },
-    eth2: { physical: true, flags: 0x1000 },
-    eth3: { physical: true, flags: 0x1 | 0x40 },
-    eth4: { physical: true, flags: UP },
-    virbr0: { physical: false, flags: UP },
-    vnet3: { physical: false, flags: UP },
-    docker0: { physical: false, flags: UP },
-    "br-0123456789ab": { physical: false, flags: UP },
-    veth1a2b3c: { physical: false, flags: UP },
-    tailscale0: { physical: false, flags: UP },
-    wg0: { physical: false, flags: UP },
+    eth0: { physical: true, ...LIVE },
+    wlan0: { physical: true, ...LIVE },
+    eth1: { physical: true, ...LIVE },
+    eth2: { physical: true, flags: 0x1003, operstate: "down" },
+    eth3: { physical: true, flags: 0x3, operstate: "up" },
+    eth4: { physical: true, ...LIVE },
+    eth5: { physical: true, ...LIVE },
+    virbr0: { physical: false, ...LIVE },
+    vnet3: { physical: false, ...LIVE },
+    docker0: { physical: false, ...LIVE },
+    "br-0123456789ab": { physical: false, ...LIVE },
+    veth1a2b3c: { physical: false, ...LIVE },
+    bond0: { physical: false, ...LIVE },
+    "eth0.10": { physical: false, ...LIVE },
+    tailscale0: { physical: false, flags: 0x10d1, operstate: "unknown" },
+    wg0: { physical: false, flags: 0x91, operstate: "unknown" },
   };
-  assert.deepEqual(announceInterfaces("linux", interfaces, (name) => links[name] ?? null), ["eth0", "wlan0"]);
+  assert.deepEqual(announceInterfaces("linux", interfaces, (name) => links[name] ?? null), [
+    { name: "eth0", address: "192.168.1.10", netmask: "255.255.255.0" },
+    { name: "wlan0", address: "10.0.0.5", netmask: "255.255.255.0" },
+  ]);
 });
 
 test("on Linux an interface whose facts can't be read is left out", () => {
   assert.deepEqual(announceInterfaces("linux", { eth0: [v4("192.168.1.10")] }, () => null), []);
 });
 
-test("on macOS only the built-in en ports with a private address are announced on", () => {
+test("on macOS only the built-in en ports with only private IPv4 are announced on", () => {
   const interfaces = {
     lo0: [v4("127.0.0.1", true)],
     en0: [v4("192.168.1.20")],
     en1: [v6("2001:db8::1")],
     en5: [v4("169.254.10.10")],
+    en6: [v4("192.168.7.2"), v4("203.0.113.9")],
     bridge100: [v4("192.168.64.1")],
     vmenet0: [v4("192.168.64.2")],
     utun4: [v4("100.64.0.9")],
-    awdl0: [v6("2001:db8::2")],
   };
-  assert.deepEqual(announceInterfaces("darwin", interfaces, () => null), ["en0"]);
+  assert.deepEqual(
+    announceInterfaces("darwin", interfaces, () => null).map((chosen) => chosen.name),
+    ["en0"],
+  );
 });
 
 test("no other platform announces", () => {
-  assert.deepEqual(announceInterfaces("win32", { Ethernet: [v4("192.168.1.30")] }, () => ({ physical: true, flags: UP })), []);
+  assert.deepEqual(announceInterfaces("win32", { Ethernet: [v4("192.168.1.30")] }, () => ({ physical: true, ...LIVE })), []);
 });
 
 test("only RFC 1918 addresses count as private", () => {

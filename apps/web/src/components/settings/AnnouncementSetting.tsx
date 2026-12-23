@@ -13,8 +13,10 @@ const SAID: Record<AnnouncementState, string> = {
   off: "Off. Other computers on this network don't see it.",
   serve_option: "Off for this run: serve was started with --no-announce.",
   container: "Off: the server runs inside a container.",
-  no_network: "Not on a local network right now. It announces once it is.",
-  failed: "It couldn't announce here. Connecting over SSH still works.",
+  no_responder: "Not shown: nothing on this machine answers for its .local name. Install Avahi (avahi-daemon) to be found.",
+  no_network: "Not shown: no network port it announces on right now. A bond, VLAN or bridged port isn't used.",
+  failed: "It couldn't announce here. It tries again every 30 seconds. Connecting over SSH still works.",
+  unreadable: "Off: its setting couldn't be read. Turning it on or off saves it again.",
 };
 
 // One row under Access: whether the machine names itself on its local network.

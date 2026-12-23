@@ -1,17 +1,19 @@
 import type { NetworkInterfaceInfo } from "node:os";
 
-// Which network interfaces `serve` announces on: only ones known to be a real local network, never
-// a VM or container bridge, a VPN or tailnet, or a public address. The VMs run other people's CI
-// jobs, so nothing about the host is said where they listen.
+// Which network interfaces `serve` announces on: only ones known to be a real local network, at
+// home, in an office or a cafe alike, never a VM or container bridge, a VPN or tailnet, or a
+// public address. The VMs run other people's CI jobs, so nothing about the host is said where
+// they listen.
 
 // What Linux says about an interface in /sys/class/net/<name>: whether a device backs it (bridges,
-// veths, tunnels and VPNs have none) and its flags.
-export type LinkFacts = { readonly physical: boolean; readonly flags: number };
+// bonds, VLANs, veths, tunnels and VPNs have none), its `flags` and its `operstate`.
+export type LinkFacts = { readonly physical: boolean; readonly flags: number; readonly operstate: string };
+
+// One interface to announce on, with the address and mask that say which senders are on it.
+export type AnnounceInterface = { readonly name: string; readonly address: string; readonly netmask: string };
 
 const IFF_UP = 0x1;
-const IFF_RUNNING = 0x40;
 const IFF_MULTICAST = 0x1000;
-const WANTED_FLAGS = IFF_UP | IFF_RUNNING | IFF_MULTICAST;
 
 // RFC 1918 only: a tailnet's 100.64.0.0/10, link-local and public addresses don't count.
 export function isPrivateIpv4(address: string) {
@@ -21,24 +23,33 @@ export function isPrivateIpv4(address: string) {
   return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
 }
 
-const hasPrivateIpv4 = (infos: ReadonlyArray<NetworkInterfaceInfo>) => infos.some((info) => !info.internal && info.family === "IPv4" && isPrivateIpv4(info.address));
+// The interface's one IPv4 address to announce from, when it has any and every one is private:
+// one that also holds a public address could carry the announcement somewhere public.
+const privateOnly = (infos: ReadonlyArray<NetworkInterfaceInfo>) => {
+  const ipv4 = infos.filter((info) => info.family === "IPv4" && !info.internal);
+  return ipv4.length > 0 && ipv4.every((info) => isPrivateIpv4(info.address)) ? ipv4[0]! : null;
+};
 
-// On Linux an interface counts when a device backs it, it's up, running and takes multicast, and it
-// holds a private IPv4 address. On macOS, where the system has no such facts to read cheaply, only
-// the built-in `en` ports with a private address count; bridges, `vmenet`, `utun` and the rest don't.
-// Nothing counts anywhere else.
+// On Linux an interface counts when a device backs it, it's up and takes multicast, its link is up
+// (`operstate`, since sysfs never shows the running flag), and every IPv4 address on it is
+// private. On macOS, where the system has no such facts to read cheaply, only the built-in `en`
+// ports count, with the same address rule; bridges, `vmenet`, `utun` and the rest don't. Nothing
+// counts anywhere else.
 export function announceInterfaces(
   platform: NodeJS.Platform,
   interfaces: Readonly<Record<string, ReadonlyArray<NetworkInterfaceInfo> | undefined>>,
   link: (name: string) => LinkFacts | null,
-): ReadonlyArray<string> {
-  const names = Object.keys(interfaces).filter((name) => hasPrivateIpv4(interfaces[name] ?? []));
-  if (platform === "darwin") return names.filter((name) => /^en\d+$/.test(name)).sort();
-  if (platform !== "linux") return [];
-  return names
-    .filter((name) => {
-      const facts = link(name);
-      return facts !== null && facts.physical && (facts.flags & WANTED_FLAGS) === WANTED_FLAGS;
-    })
-    .sort();
+): ReadonlyArray<AnnounceInterface> {
+  const fits = (name: string) => {
+    if (platform === "darwin") return /^en\d+$/.test(name);
+    if (platform !== "linux") return false;
+    const facts = link(name);
+    return facts !== null && facts.physical && (facts.flags & (IFF_UP | IFF_MULTICAST)) === (IFF_UP | IFF_MULTICAST) && facts.operstate === "up";
+  };
+  return Object.keys(interfaces)
+    .sort()
+    .flatMap((name) => {
+      const ipv4 = privateOnly(interfaces[name] ?? []);
+      return ipv4 !== null && fits(name) ? [{ name, address: ipv4.address, netmask: ipv4.netmask }] : [];
+    });
 }

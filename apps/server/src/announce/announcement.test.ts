@@ -9,22 +9,26 @@ import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as ServerPaths from "../config/ServerPaths.ts";
 import * as Announcement from "./Announcement.ts";
+import type { AnnounceInterface } from "./interfaces.ts";
 import type { HostFacts } from "./plan.ts";
 import { announceRecord, type AnnounceRecord } from "./record.ts";
 
 // A stand-in network: what was published where, what's on it now, and how starting goes.
 const standIn = (start: () => Promise<void> = async () => {}) => {
-  const published: Array<{ record: AnnounceRecord; interfaces: ReadonlyArray<string> }> = [];
+  const published: Array<{ record: AnnounceRecord; interfaces: ReadonlyArray<AnnounceInterface> }> = [];
   let live = 0;
-  const publisher = (record: AnnounceRecord, interfaces: ReadonlyArray<string>) => {
+  let healthy = true;
+  const publisher = (record: AnnounceRecord, interfaces: ReadonlyArray<AnnounceInterface>) => {
     published.push({ record, interfaces });
     live++;
-    return { ready: start(), stop: async () => void live-- };
+    healthy = true;
+    return { ready: start(), stop: async () => void live--, healthy: () => healthy };
   };
-  return { published, publisher, live: () => live };
+  return { published, publisher, live: () => live, fail: () => (healthy = false) };
 };
 
-const LAN: HostFacts = { inContainer: false, record: announceRecord("example", true), interfaces: ["eth0"] };
+const port = (name: string): AnnounceInterface => ({ name, address: "192.168.1.10", netmask: "255.255.255.0" });
+const LAN: HostFacts = { inContainer: false, record: announceRecord("example"), systemResponder: true, interfaces: [port("eth0")] };
 
 const run = async <A>(wiring: Announcement.AnnounceWiring, use: (service: Announcement.Announcement["Service"]) => Effect.Effect<A, unknown>, dir?: string) => {
   const stateDir = dir ?? (await mkdtemp(join(tmpdir(), "rbx-announce-")));
@@ -42,7 +46,7 @@ test("serve announces the record on the planned interfaces, and withdraws it whe
   const net = standIn();
   const { result } = await run({ optionOff: false, host: () => LAN, publisher: net.publisher }, (service) => service.status);
   assert.deepEqual(result, { enabled: true, state: "announcing" });
-  assert.deepEqual(net.published, [{ record: { name: "example", hostname: "example-runnerbox", port: 22, txt: { v: "1" } }, interfaces: ["eth0"] }]);
+  assert.deepEqual(net.published, [{ record: { name: "example", port: 22, txt: { v: "1" } }, interfaces: [port("eth0")] }]);
   assert.equal(net.live(), 0);
 });
 
@@ -72,11 +76,28 @@ test("serve --no-announce announces nothing, whatever the switch says", async ()
   assert.equal(net.published.length, 0);
 });
 
-test("nothing is announced inside a container or with no local network", async () => {
+test("nothing is announced inside a container, with no responder answering for the name, or with no port to announce on", async () => {
   const net = standIn();
   const container = await run({ optionOff: false, host: () => ({ ...LAN, inContainer: true }), publisher: net.publisher }, (service) => service.status);
+  const unanswered = await run({ optionOff: false, host: () => ({ ...LAN, systemResponder: false }), publisher: net.publisher }, (service) => service.status);
   const nowhere = await run({ optionOff: false, host: () => ({ ...LAN, interfaces: [] }), publisher: net.publisher }, (service) => service.status);
-  assert.deepEqual([container.result.state, nowhere.result.state, net.published.length], ["container", "no_network", 0]);
+  assert.deepEqual([container.result.state, unanswered.result.state, nowhere.result.state, net.published.length], ["container", "no_responder", "no_network", 0]);
+});
+
+test("a socket that fails after starting reads as failed, is withdrawn, and is tried again on the next pass", async () => {
+  const net = standIn();
+  const { result, logs } = await run({ optionOff: false, host: () => LAN, publisher: net.publisher }, (service) =>
+    Effect.gen(function* () {
+      yield* service.status;
+      net.fail();
+      // Setting the switch re-plans at once, as the half-minute pass would.
+      const after = yield* service.setEnabled(true);
+      return { after, live: net.live() };
+    }),
+  );
+  assert.deepEqual(result, { after: { enabled: true, state: "announcing" }, live: 1 });
+  assert.equal(net.published.length, 2);
+  assert.deepEqual(logs, ["Not announcing on the local network: a socket stopped sending."]);
 });
 
 test("a failed start leaves the server working, says so once, and keeps nothing on the network", async () => {
@@ -127,29 +148,29 @@ test("a host that can't be read announces nothing rather than failing", async ()
 
 test("a moved network re-announces in the new place, and never two at once", async () => {
   const net = standIn();
-  let interfaces = ["en0"];
+  let interfaces = [port("en0")];
   await run({ optionOff: false, host: () => ({ ...LAN, interfaces }), publisher: net.publisher }, (service) =>
     Effect.gen(function* () {
       yield* service.status;
-      interfaces = ["en1"];
+      interfaces = [port("en1")];
       // Any switch change re-plans at once, as the half-minute check would.
       yield* service.setEnabled(true);
       assert.equal(net.live(), 1);
     }),
   );
   assert.deepEqual(
-    net.published.map((entry) => entry.interfaces),
+    net.published.map((entry) => entry.interfaces.map((one) => one.name)),
     [["en0"], ["en1"]],
   );
 });
 
-test("an unreadable switch counts as off", async () => {
+test("an unreadable switch counts as off and still reads, so the app keeps the row", async () => {
   const net = standIn();
   const stateDir = await mkdtemp(join(tmpdir(), "rbx-announce-"));
   await mkdir(join(stateDir, ".server"), { recursive: true });
   await writeFile(join(stateDir, ".server", "announce.json"), "{not json");
-  const { result } = await run({ optionOff: false, host: () => LAN, publisher: net.publisher }, (service) => Effect.result(service.status), stateDir);
-  assert.equal(result._tag, "Failure");
+  const { result } = await run({ optionOff: false, host: () => LAN, publisher: net.publisher }, (service) => service.status, stateDir);
+  assert.deepEqual(result, { enabled: false, state: "unreadable" });
   assert.equal(net.published.length, 0);
   // Setting it again writes a good file.
   await run({ optionOff: false, host: () => LAN, publisher: net.publisher }, (service) => service.setEnabled(false), stateDir);

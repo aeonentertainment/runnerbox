@@ -11,15 +11,15 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { writeFileAtomic } from "../config/atomicWrite.ts";
 import * as ServerPaths from "../config/ServerPaths.ts";
-import { ciaoPublisher, type Published, type Publisher } from "./ciaoPublisher.ts";
+import { mdnsPublisher, type Published, type Publisher } from "./announcer.ts";
 import { readHostFacts } from "./hostFacts.ts";
 import { announcePlan, type HostFacts, planKey } from "./plan.ts";
 
 // Announces this machine on the local network while `serve` runs, so the desktop app on another
 // computer there lists it, unless the owner turned it off (`.server/announce.json`) or `serve`
 // was started with `--no-announce`. It must never matter to the rest of the server: nothing here
-// fails a caller but reading or writing the switch, a failure to announce is logged once per cause,
-// and stopping sends goodbyes for at most a second.
+// fails a caller but writing the switch, a failure to announce is logged once per cause and tried
+// again on the next half-minute pass, and stopping sends goodbyes for at most a second.
 const AnnounceFile = Schema.Struct({ v: Schema.Literal(1), enabled: Schema.Boolean });
 const decodeFile = Schema.decodeUnknownEffect(Schema.fromJsonString(AnnounceFile));
 
@@ -35,14 +35,14 @@ export class Announcement extends Context.Service<
   }
 >()("runnerbox/server/announce/Announcement") {}
 
-// What a server announces with. `serve` uses the machine and ciao; tests and the fixture server
+// What a server announces with. `serve` uses the machine and its own sockets; tests and the fixture server
 // pass stand-ins, so nothing they run reaches a real network.
 export type AnnounceWiring = { readonly optionOff: boolean; readonly host: () => HostFacts; readonly publisher: Publisher };
-export const serveWiring = (optionOff: boolean): AnnounceWiring => ({ optionOff, host: readHostFacts, publisher: ciaoPublisher });
+export const serveWiring = (optionOff: boolean): AnnounceWiring => ({ optionOff, host: readHostFacts, publisher: mdnsPublisher });
 // Announces nothing and says so as `--no-announce` would.
 export const quietWiring: AnnounceWiring = {
   optionOff: true,
-  host: () => ({ inContainer: false, record: null, interfaces: [] }),
+  host: () => ({ inContainer: false, record: null, systemResponder: false, interfaces: [] }),
   publisher: () => {
     throw new Error("never published");
   },
@@ -82,14 +82,21 @@ const make = (wiring: AnnounceWiring) =>
     // broken file never announces what the owner turned off.
     const replan = lock.withPermits(1)(
       Effect.gen(function* () {
-        const enabled = yield* readEnabled.pipe(
-          Effect.tapError(() => logOnce("the setting couldn't be read, so it counts as off.")),
-          Effect.orElseSucceed(() => false),
-        );
-        const host = yield* Effect.try(() => wiring.host()).pipe(Effect.orElseSucceed((): HostFacts => ({ inContainer: false, record: null, interfaces: [] })));
-        const plan = announcePlan({ enabled, optionOff: wiring.optionOff, host });
+        const enabled = yield* readEnabled.pipe(Effect.option);
+        if (Option.isNone(enabled)) {
+          yield* withdraw;
+          state = "unreadable";
+          return yield* logOnce("the setting couldn't be read, so it counts as off.");
+        }
+        const host = yield* Effect.try(() => wiring.host()).pipe(Effect.orElseSucceed((): HostFacts => ({ inContainer: false, record: null, systemResponder: false, interfaces: [] })));
+        const plan = announcePlan({ enabled: enabled.value, optionOff: wiring.optionOff, host });
         const key = planKey(plan);
-        if (current !== null && current.key === key) return;
+        // A socket that failed since is withdrawn and tried again on this pass.
+        if (current !== null && current.key === key && current.published.healthy()) return;
+        if (current !== null && !current.published.healthy()) {
+          state = "failed";
+          yield* logOnce("a socket stopped sending.");
+        }
         yield* withdraw;
         if (plan.kind === "quiet" || key === null) {
           state = plan.kind === "quiet" ? plan.state : "failed";
@@ -115,9 +122,10 @@ const make = (wiring: AnnounceWiring) =>
 
     // Answers once the first plan is carried out, so a status read as `serve` starts is a real one.
     const planned = yield* Deferred.make<void>();
+    // An unreadable switch reads as off, with the state saying why, so the app still shows the row.
     const view = Effect.gen(function* () {
       yield* Deferred.await(planned);
-      const enabled = yield* readEnabled;
+      const enabled = yield* readEnabled.pipe(Effect.orElseSucceed(() => false));
       return { enabled, state } satisfies AnnouncementView;
     });
 
