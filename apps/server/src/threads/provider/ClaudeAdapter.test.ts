@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -9,7 +9,7 @@ import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import * as ServerPaths from "../../config/ServerPaths.ts";
 import * as ClaudeAdapter from "./ClaudeAdapter.ts";
-import { ProviderAdapter, type TurnAccount } from "./ProviderAdapter.ts";
+import { ProviderAdapter, ProviderError, type TurnAccount } from "./ProviderAdapter.ts";
 
 // The real adapter against a stand-in `claude` that says which key it was started with, and
 // answers as the CLI does when the API refuses one. No network, no real key.
@@ -18,6 +18,32 @@ const key = process.env.ANTHROPIC_API_KEY;
 if (process.argv[2] === "auth") { console.log(JSON.stringify({ loggedIn: true })); process.exit(0); }
 process.stdin.resume();
 process.stdin.on("end", () => {
+  // As Claude Code answers when the account can't be used: the API error's kind on its message, then the result.
+  const accountError = (kind, text) => {
+    console.log(JSON.stringify({ type: "assistant", parent_tool_use_id: null, error: kind, message: { content: [{ type: "text", text }] } }));
+    console.log(JSON.stringify({ type: "result", subtype: "success", is_error: true, result: text }));
+    process.exit(1);
+  };
+  if (key === "sk-ant-billing-0000") accountError("billing_error", "Claude Code can't use your Claude subscription, usually because your plan has ended or a payment is past due · Pay or renew at https://claude.ai/settings/billing (if you just paid, try again shortly)");
+  if (key === "sk-ant-limit-0000") {
+    console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: 1900000000, rateLimitType: "five_hour" } }));
+    accountError("rate_limit", "You've hit your limit");
+  }
+  if (key === "sk-ant-overloaded-0000") accountError("overloaded", "API Error: Overloaded");
+  // A limit a retry got past, then a failure of the turn's own.
+  if (key === "sk-ant-recovered-0000") {
+    console.log(JSON.stringify({ type: "assistant", parent_tool_use_id: null, error: "rate_limit", message: { content: [{ type: "text", text: "You've hit your limit" }] } }));
+    console.log(JSON.stringify({ type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "text", text: "Reading the change." }] } }));
+    console.log(JSON.stringify({ type: "result", subtype: "error_during_execution", is_error: true }));
+    process.exit(1);
+  }
+  // What Claude Code 2.1.357 wrote for a subscription whose plan had lapsed, as captured.
+  if ((process.env.CLAUDE_CONFIG_DIR ?? "").endsWith("lapsed")) {
+    const text = "Claude Code can't use your Claude subscription, usually because your plan has ended or a payment is past due";
+    console.log(JSON.stringify({ type: "assistant", parent_tool_use_id: null, error: "oauth_org_not_allowed", api_error_status: 403, message: { content: [{ type: "text", text }] } }));
+    console.log(JSON.stringify({ type: "result", subtype: "success", is_error: true, terminal_reason: "api_error", api_error_status: 403, result: text }));
+    process.exit(1);
+  }
   if (key === "sk-ant-refused-0000") {
     console.log(JSON.stringify({ type: "result", subtype: "success", is_error: true, result: "Invalid API key · Fix external API key" }));
     process.exit(1);
@@ -65,4 +91,24 @@ test("a key the API refuses fails the turn with a message that says what to do",
   await assert.rejects(turn({ label: "Claude, work key", model: null, apiKey: "sk-ant-refused-0000", home: null }), (error: Error) =>
     /The API key for "Claude, work key" was refused\. Replace it in Settings, Providers\./.test(error.message),
   );
+});
+
+test("a turn the account can't run says which way it's the account's, with when a usage limit resets, and any other failure doesn't", async () => {
+  const failure = (account: Partial<TurnAccount>) => turn({ label: "Claude", model: null, apiKey: null, home: null, ...account }).then(() => assert.fail("The turn ran."), (error: unknown) => error);
+  const kindOf = async (account: Partial<TurnAccount>) => {
+    const error = await failure(account);
+    assert.ok(error instanceof ProviderError);
+    return error.account;
+  };
+  const lapsed = join(dir, "lapsed");
+  await mkdir(lapsed, { mode: 0o700 });
+  const refused = await failure({ home: lapsed });
+  assert.ok(refused instanceof ProviderError);
+  assert.deepEqual(refused.account, { kind: "refused", resetsAt: null });
+  assert.match(refused.message, /plan has ended or a payment is past due/);
+  assert.deepEqual(await kindOf({ apiKey: "sk-ant-billing-0000" }), { kind: "no_credit", resetsAt: null });
+  assert.deepEqual(await kindOf({ apiKey: "sk-ant-refused-0000" }), { kind: "key_refused", resetsAt: null });
+  assert.deepEqual(await kindOf({ apiKey: "sk-ant-limit-0000" }), { kind: "limit", resetsAt: 1_900_000_000_000 });
+  assert.equal(await kindOf({ apiKey: "sk-ant-overloaded-0000" }), undefined);
+  assert.equal(await kindOf({ apiKey: "sk-ant-recovered-0000" }), undefined);
 });

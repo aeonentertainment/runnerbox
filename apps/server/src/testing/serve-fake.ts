@@ -1,6 +1,6 @@
 // Serves fixture logs with a scripted agent, for driving the app's threads by hand without a
 // Claude login:
-//   node apps/server/src/testing/serve-fake.ts <empty dir> [--port 4517] [--no-provider] [--older] [--codex] [--updates commit|rollback|unsigned] [--runners <case>]
+//   node apps/server/src/testing/serve-fake.ts <empty dir> [--port 4517] [--no-provider] [--older] [--codex] [--updates commit|rollback|unsigned] [--runners <case>] [--account-down]
 // `--older` answers as a server from before the composer's model menu, attachments, references,
 // queue and delete, to see the app hold back what such a server can't do. `--codex` runs the real
 // Codex adapter beside the scripted Claude one, with a Codex home under <dir>, signed in with
@@ -11,6 +11,8 @@
 // `--runners` puts the install in one of the Runners page's cases: busy, quiet, failing,
 // rebuilding or no-samples. Its busy runners' jobs are ones the stand-in GitHub names, so their
 // bays open the running job's dialog.
+// `--account-down` fails every review as Claude Code does when Claude refuses a lapsed plan, to see
+// reviews pause.
 // It writes fixtures under <dir>, prints a pairing code, and runs until stopped. Never point it
 // at a real state directory. Keep <dir> short: the reproduce socket's path must fit in about
 // 100 characters.
@@ -39,7 +41,7 @@ import { makeReviewFixture, REVIEW_SCRIPT } from "./reviewFixture.ts";
 import { RUNNER_SCENARIOS, writeRunnerScenario } from "./runnerScenarios.ts";
 
 
-const { values, positionals } = parseArgs({ allowPositionals: true, options: { port: { type: "string", default: "4517" }, "no-provider": { type: "boolean", default: false }, older: { type: "boolean", default: false }, codex: { type: "boolean", default: false }, updates: { type: "string" }, runners: { type: "string" } } });
+const { values, positionals } = parseArgs({ allowPositionals: true, options: { port: { type: "string", default: "4517" }, "no-provider": { type: "boolean", default: false }, older: { type: "boolean", default: false }, codex: { type: "boolean", default: false }, updates: { type: "string" }, runners: { type: "string" }, "account-down": { type: "boolean", default: false } } });
 // What a server from before the composer work doesn't answer.
 const OLDER_SERVER_LACKS = [
   "server.methods",
@@ -85,7 +87,7 @@ const FAKE_GITHUB = { apiBase: fakeGitHub.apiBase, gitBase: reviewed.gitBase, lo
 const fake = makeFakeProvider({
   available: !values["no-provider"],
   delayMs: 120,
-  review: [{ text: "Reading the change and what calls it." }, ...REVIEW_SCRIPT],
+  review: values["account-down"] ? [{ fail: "Claude Code can't use your Claude subscription, usually because your plan has ended or a payment is past due", account: { kind: "refused", resetsAt: null } }] : [{ text: "Reading the change and what calls it." }, ...REVIEW_SCRIPT],
   monitor: {
     costUsd: 0.006,
     steps: [

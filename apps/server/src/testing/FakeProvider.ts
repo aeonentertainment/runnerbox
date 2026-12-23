@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import { HARNESSES } from "../threads/provider/harnesses.ts";
-import { CodexProviderAdapter, ProviderAdapter, ProviderError, type ProviderEvent, type TurnInput } from "../threads/provider/ProviderAdapter.ts";
+import { type AccountProblem, CodexProviderAdapter, ProviderAdapter, ProviderError, type ProviderEvent, type TurnInput } from "../threads/provider/ProviderAdapter.ts";
 import { mcpSession } from "./mcpClient.ts";
 
 export type ToolResult = { readonly status: number; readonly text: string; readonly isError: boolean };
@@ -21,7 +21,8 @@ async function callTool(mcp: TurnInput["mcp"], name: string, input: unknown): Pr
 export type FakeStep =
   | { readonly text: string }
   | { readonly tool: string; readonly input?: unknown }
-  | { readonly fail: string }
+  // `account` when it fails as a turn the account couldn't run does.
+  | { readonly fail: string; readonly account?: AccountProblem }
   // Never finishes, so the turn can be interrupted mid-stream.
   | { readonly hang: true };
 
@@ -61,7 +62,7 @@ export function makeFakeProvider(options: {
         ),
       );
     }
-    if ("fail" in step) return Stream.fail(new ProviderError({ message: step.fail }));
+    if ("fail" in step) return Stream.fail(new ProviderError({ message: step.fail, ...(step.account === undefined ? {} : { account: step.account }) }));
     return Stream.never;
   };
 

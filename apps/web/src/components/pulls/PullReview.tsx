@@ -93,6 +93,10 @@ export function PullReview({ pull, environmentId, view, start, stop, notOpen = f
   const kept = usePullReviews(environmentId, pull.repo, pull.number);
   const [pickedId, setPickedId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The pull request Review was last pressed on here, so a try the server's Claude account couldn't
+  // run, which leaves no review behind, says why beside the button.
+  const [pressedOn, setPressedOn] = useState<string | null>(null);
+  const pullKey = `${pull.repo}#${pull.number}`;
   const { copyToClipboard, isCopied } = useCopyToClipboard();
   const reviews = kept.data?.reviews ?? [];
   const canReview = kept.data?.canReview ?? false;
@@ -106,7 +110,11 @@ export function PullReview({ pull, environmentId, view, start, stop, notOpen = f
   const behind = review !== undefined && pull.headSha !== "" && pull.headSha !== review.headSha;
   const copyable = CAN_COPY && review?.state === "done" && review.findings.length > 0;
   const copy = () => copyable && copyToClipboard(fixPrompt(review));
-  const again = () => act(start());
+  const again = () => {
+    setPressedOn(pullKey);
+    act(start());
+  };
+  const pausedSaid = pressedOn === pullKey && error === null && !going(newest) ? (view.paused ?? null) : null;
   useKeys({ f: copyable ? copy : null, r: canReview && !going(newest) ? again : null });
   const said = shownSaid ?? pullSaid(pull);
   const merged = knownMerged || reviews.some((each) => each.merged === true);
@@ -170,6 +178,7 @@ export function PullReview({ pull, environmentId, view, start, stop, notOpen = f
             Open on GitHub
           </Button>
           {error ? <span className="text-destructive">{error}</span> : null}
+          {pausedSaid ? <span className="text-destructive">{pausedSaid}</span> : null}
           {reviews.length > 1 && review ? (
             <Menu>
               <MenuTrigger render={<Button size="sm" variant="ghost-muted" className="ml-auto" />}>

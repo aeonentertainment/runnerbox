@@ -287,6 +287,9 @@ export const ReviewsView = Schema.Struct({
   models: Schema.optionalKey(Schema.Array(ReviewModel)),
   // True once as many reviews as a day allows have started unasked. Pressing Review still works.
   autoPaused: Schema.optionalKey(Schema.Boolean),
+  // Why reviews wait for the Claude account on the server, in its words, while they do. `problem`
+  // says it too, for clients older than this. A server older than the pause leaves it out.
+  paused: Schema.optionalKey(Schema.String),
   rules: Schema.optionalKey(ReviewRules),
   // A server older than limits leaves them out.
   limits: Schema.optionalKey(ReviewLimits),
@@ -348,6 +351,7 @@ const REVIEW_ERROR_SAYS = {
   not_reviewed: "No review of that pull request read that commit.",
   no_review: "No review of that pull request is running.",
   provider_unavailable: "Claude Code isn't ready on the server's machine. Check Settings, Providers.",
+  account_unusable: "The Claude account on the server can't be used right now. Reviews start again once it works.",
   model_not_offered: "Reviews can't run on that model.",
   memory_full: "That repository already has as many rules as it can keep. Remove one first.",
   account_not_approved: "The machine's owner hasn't approved that repository's account for Connect.",

@@ -65,7 +65,8 @@ export class ReviewStatus extends Context.Service<
   ReviewStatus,
   {
     // A review's word on its own head, set now. Says whether GitHub has what the context should show.
-    readonly set: (head: Head, token: string, status: CommitStatus) => Effect.Effect<boolean>;
+    // `byReview` false for one a review leaves as the pass's, which the pass then settles as its own.
+    readonly set: (head: Head, token: string, status: CommitStatus, byReview?: boolean) => Effect.Effect<boolean>;
     // The pass's word on a head, sent at the pass's end. `reviewed` when it's what a review said.
     readonly claim: (head: Head, status: CommitStatus, reviewed: boolean) => Effect.Effect<void>;
     // Ends a pass. `open` and `merged` are every head of an open or merged pull request it saw on a
@@ -171,17 +172,17 @@ const make = Effect.gen(function* () {
 
   // A review's own word goes out at once, waiting or not: there are at most three a review. Only a
   // post already in flight on its context goes first.
-  const set = (head: Head, token: string, status: CommitStatus) =>
+  const set = (head: Head, token: string, status: CommitStatus, byReview = true) =>
     Effect.suspend(() => {
       const key = targetOf(head);
-      words.set(wordOf(head), { head, status, reviewed: true });
-      withReviewWord.add(key);
+      words.set(wordOf(head), { head, status, reviewed: byReview });
+      if (byReview) withReviewWord.add(key);
       if (stopped.has(head.repo)) return Effect.succeed(false);
       return inTurn(key, (lock) =>
         lock.withPermits(1)(
           Effect.suspend(() => {
             const now = wanted(head) ?? status;
-            return given.get(key)?.said === JSON.stringify(now) ? Effect.succeed(true) : post(head, token, now, true);
+            return given.get(key)?.said === JSON.stringify(now) ? Effect.succeed(true) : post(head, token, now, byReview);
           }),
         ),
       );

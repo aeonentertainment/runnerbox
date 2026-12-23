@@ -1786,3 +1786,170 @@ test("a lockfile's part of a diff, and one the owner's patterns ignore, isn't sh
   const ignored = reviewableDiff(file("src/a.ts", ["+new"]) + file("dist/app.js", ["+built"]), matchesAny(["dist/"]));
   assert.deepEqual([ignored.changedLines, ignored.diff.includes("+built"), ignored.diff.includes("left out by the owner's ignore patterns")], [1, false, true]);
 });
+
+const ACCOUNT_WORDS = ["pending", "Not reviewed yet: the Claude account on the server can't be used"];
+
+test("a review the Claude account can't run isn't kept or counted, pauses the pass until the limit resets, and the open pull request goes first after it", async () => {
+  const resetsAt = Date.now() + 1_500;
+  const { code, github, provider, server, session, ended, close } = await start((turn) => (turn === 0 ? [{ fail: "Claude Code can't use your Claude subscription", account: { kind: "limit", resetsAt } }] : REVIEW_SCRIPT));
+  const statusesOf = (sha: string) => github.statuses.filter((status) => status.sha === sha).map(({ state, description }) => [state, description]);
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    await session(ALL_SCOPES, (client) => client["reviews.setLimits"]({ limits: { ...DEFAULT_REVIEW_LIMITS, autoPerDay: 4 } }));
+    // 7 is open and wants a review; 8 merged an hour ago and is owed one.
+    github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
+    github.script.eight = "merged";
+    github.script.eightMergedAt = hoursAgo(1);
+    await server.checkReviews();
+    await idle(server, 7);
+    // The try isn't a review: nothing is kept, and the head says why, in the server's words.
+    assert.deepEqual(await reviewedInOrder(server.stateDir), []);
+    assert.deepEqual(statusesOf(code.headSha), [["pending", "Reviewing"], ACCOUNT_WORDS]);
+    const view = await session(["history:read"], (client) => client["reviews.status"]());
+    assert.ok(Exit.isSuccess(view));
+    assert.match(view.value.problem ?? "", /^Reviews are paused: the server's Claude account reached a usage limit\./);
+    assert.equal(view.value.paused, view.value.problem);
+    // Pressing Review right after says the account is why.
+    const pressed = await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    assert.ok(Exit.isFailure(pressed));
+    assert.match(Cause.pretty(pressed.cause), /usage limit/);
+
+    // Until the limit resets, nothing starts, open or owed.
+    await server.checkReviews();
+    assert.equal(provider.inputs.length, 1);
+    assert.deepEqual(latest(github.statuses.filter((status) => status.sha === code.baseSha)), { "RunnerBox review / main": ACCOUNT_WORDS });
+
+    await new Promise((resolve) => setTimeout(resolve, resetsAt - Date.now() + 50));
+    await server.checkReviews();
+    assert.equal((await ended()).state, "done");
+    // The try sets no status of its own: the next pass gives the head the review's word.
+    await server.checkReviews();
+    assert.deepEqual(statusesOf(code.headSha), [["pending", "Reviewing"], ACCOUNT_WORDS, ["failure", "Fix 1 before merging, confidence 3 of 5"]]);
+    // Once it works the pass resumes, and the owed one has room: the try wasn't counted.
+    await server.checkReviews();
+    await idle(server, 8);
+    assert.deepEqual(await reviewedInOrder(server.stateDir), [7, 8]);
+    assert.equal(await startedToday(server.stateDir), 2);
+    const resumed = await session(["history:read"], (client) => client["reviews.status"]());
+    assert.ok(Exit.isSuccess(resumed));
+    assert.deepEqual([resumed.value.problem, resumed.value.paused], [null, undefined]);
+  } finally {
+    await close();
+  }
+});
+
+test("a review that fails on its own is kept and counted as before, and pauses nothing", async () => {
+  const { code, github, server, session, ended, close } = await start([{ fail: "Claude Code exited 1." }]);
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
+    await server.checkReviews();
+    const review = await ended();
+    assert.deepEqual([review.state, review.problem], ["failed", "Claude Code exited 1."]);
+    assert.equal(await startedToday(server.stateDir), 1);
+    await server.checkReviews();
+    assert.deepEqual(latest(github.statuses.filter((status) => status.sha === code.headSha)), { "RunnerBox review / main": ["error", "The review didn't finish"] });
+    const view = await session(["history:read"], (client) => client["reviews.status"]());
+    assert.ok(Exit.isSuccess(view));
+    assert.equal(view.value.problem, null);
+    assert.ok(Exit.isSuccess(await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }))));
+  } finally {
+    await close();
+  }
+});
+
+test("reviews queued behind one the Claude account couldn't run don't run, so a pass or a restart is never a burst of them", async () => {
+  const { code, github, provider, server, session, close } = await start([{ fail: "Claude Code can't use your Claude subscription", account: { kind: "refused", resetsAt: null } }]);
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
+    github.script.eight = "open";
+    await server.checkReviews();
+    await idle(server, 7);
+    await idle(server, 8);
+    assert.equal(provider.inputs.length, 1);
+    assert.deepEqual(await reviewedInOrder(server.stateDir), []);
+    await server.checkReviews();
+    for (const sha of [code.headSha, code.baseSha]) assert.deepEqual(latest(github.statuses.filter((status) => status.sha === sha)), { "RunnerBox review / main": ACCOUNT_WORDS });
+    const view = await session(["history:read"], (client) => client["reviews.status"]());
+    assert.ok(Exit.isSuccess(view));
+    assert.match(view.value.problem ?? "", /plan has ended or a payment is past due/);
+    // The paused words are the pass's, so they're settled once the pull requests go, as any it set.
+    github.script.state = "closed";
+    github.script.eight = null;
+    await server.checkReviews();
+    await server.checkReviewsLater(61_000);
+    for (const sha of [code.headSha, code.baseSha]) assert.equal(latest(github.statuses.filter((status) => status.sha === sha))["RunnerBox review / main"]?.[0], "error");
+  } finally {
+    await close();
+  }
+});
+
+const REFUSED: FakeStep = { fail: "Claude Code can't use your Claude subscription", account: { kind: "refused", resetsAt: null } };
+
+test("changing the review account lifts a pause on reviews at once", async () => {
+  const { github, provider, server, session, ended, close } = await start((turn) => (turn === 0 ? [REFUSED] : REVIEW_SCRIPT));
+  try {
+    github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
+    await server.checkReviews();
+    await idle(server, 7);
+    await server.checkReviews();
+    assert.equal(provider.inputs.length, 1);
+    await session(ALL_SCOPES, (client) =>
+      Effect.gen(function* () {
+        const api = yield* client["accounts.save"]({ driver: "claude", label: "Claude, API", model: null, apiKey: "sk-ant-api03-example-0000" });
+        yield* client["accounts.setDefault"]({ id: api.id });
+      }),
+    );
+    await server.checkReviews();
+    assert.equal((await ended()).state, "done");
+    assert.equal(provider.inputs.length, 2);
+  } finally {
+    await close();
+  }
+});
+
+test("a review the Claude account can't run gives the head back its earlier review's word", async () => {
+  const { code, github, server, session, ended, close } = await start((turn) => (turn === 0 ? REVIEW_SCRIPT : [REFUSED]));
+  const headWord = () => latest(github.statuses.filter((status) => status.sha === code.headSha))["RunnerBox review / main"];
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    assert.equal((await ended()).state, "done");
+    await until(() => headWord()?.[0] === "failure");
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    await idle(server, 7);
+    assert.deepEqual(await reviewedInOrder(server.stateDir), [7]);
+    assert.deepEqual(github.statuses.filter((status) => status.sha === code.headSha).slice(-2).map(({ description }) => description), ["Reviewing", "Fix 1 before merging, confidence 3 of 5"]);
+  } finally {
+    await close();
+  }
+});
+
+test("a pause lifts only on a sign the account works: not for a push still waiting out its minute, nor a try that fails before Claude is asked", async () => {
+  const resetsAt = Date.now() + 1_500;
+  const { github, provider, server, session, close } = await start((turn) => (turn === 0 ? [{ fail: "Claude Code can't use your Claude subscription", account: { kind: "limit", resetsAt } }] : REVIEW_SCRIPT));
+  const paused = async () => {
+    const view = await session(["history:read"], (client) => client["reviews.status"]());
+    return Exit.isSuccess(view) ? view.value.paused : "unread";
+  };
+  try {
+    github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
+    await server.checkReviews();
+    await idle(server, 7);
+    // A push to a commit git can't fetch, still inside its quiet minute once the limit resets.
+    github.script.head = forkHead(0);
+    github.script.updatedAt = new Date().toISOString();
+    await new Promise((resolve) => setTimeout(resolve, resetsAt - Date.now() + 50));
+    await server.checkReviews();
+    assert.match((await paused()) ?? "", /usage limit/);
+    // Once quiet it's tried, and fails fetching the commit before Claude is asked.
+    github.script.updatedAt = "2020-01-02T10:00:00Z";
+    await server.checkReviews();
+    await idle(server, 7);
+    assert.equal(provider.inputs.length, 1);
+    assert.match((await paused()) ?? "", /usage limit/);
+  } finally {
+    await close();
+  }
+});
