@@ -37,20 +37,30 @@ const STOPPED: Record<string, string> = {
   error_during_execution: "Claude Code stopped with an error.",
 };
 
-// The API errors that are the account's, by the kind Claude Code names them with. Any other, such as
-// the API being overloaded, is the turn's own.
-const ACCOUNT_ERRORS: ReadonlyMap<string, AccountProblem["kind"]> = new Map([
-  ["billing_error", "plan"],
-  ["account_on_hold", "plan"],
-  ["authentication_failed", "sign_in"],
-  ["oauth_org_not_allowed", "sign_in"],
-  ["verification_required", "sign_in"],
-  ["rate_limit", "limit"],
-]);
+// Which of the API errors Claude Code names are the account's, and so which kind, for an account
+// that signs in or one with an API key. Any other, such as the API being overloaded, is the turn's own.
+export function accountKind(apiError: string, byKey: boolean): AccountProblem["kind"] | null {
+  switch (apiError) {
+    case "oauth_org_not_allowed":
+      return "refused";
+    case "billing_error":
+    case "account_on_hold":
+      return byKey ? "no_credit" : "billing";
+    case "authentication_failed":
+      return byKey ? "key_refused" : "sign_in";
+    case "verification_required":
+      return "verify";
+    case "rate_limit":
+      return "limit";
+    default:
+      return null;
+  }
+}
 
-// `account` when the line says the account can't be used, and `resetsAt`, in epoch milliseconds,
-// when a usage limit refused it and said when it resets. The result line that follows carries the error.
-export type Decoded = { readonly events: ReadonlyArray<ProviderEvent>; readonly error: string | null; readonly account?: AccountProblem["kind"]; readonly resetsAt?: number };
+// `apiError` on the message Claude Code writes for an API error, the kind it names it with, and
+// `resetsAt`, in epoch milliseconds, when a usage limit refused the account and said when it
+// resets. The result line that follows carries the error.
+export type Decoded = { readonly events: ReadonlyArray<ProviderEvent>; readonly error: string | null; readonly apiError?: string; readonly resetsAt?: number };
 
 export function decodeLine(line: string): Decoded {
   const decoded = decode(line);
@@ -60,18 +70,17 @@ export function decodeLine(line: string): Decoded {
     case "stream_event":
       return { events: [{ _tag: "TextDelta", text: value.event.delta.text }], error: null };
     case "assistant": {
-      const account = value.error === undefined ? undefined : ACCOUNT_ERRORS.get(value.error);
       return {
         events: value.message.content.flatMap((block): ProviderEvent[] =>
           "text" in block ? [{ _tag: "Text", text: block.text }] : "name" in block ? [{ _tag: "ToolCall", name: block.name.replace(PREFIX, ""), input: block.input }] : [],
         ),
         error: null,
-        ...(account === undefined ? {} : { account }),
+        ...(value.error === undefined ? {} : { apiError: value.error }),
       };
     }
     case "rate_limit_event": {
       const { status, resetsAt } = value.rate_limit_info;
-      return status === "rejected" && resetsAt !== undefined ? { events: [], error: null, resetsAt: resetsAt * 1000 } : { events: [], error: null };
+      return status === "rejected" && resetsAt !== undefined && Number.isFinite(resetsAt) ? { events: [], error: null, resetsAt: resetsAt * 1000 } : { events: [], error: null };
     }
     case "result":
       return value.is_error || value.subtype !== "success"

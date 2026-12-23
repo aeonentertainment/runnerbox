@@ -6,7 +6,9 @@ import * as Layer from "effect/Layer";
 import { machineLookup } from "../history/machineLookup.ts";
 import * as StateLogs from "../history/StateLogs.ts";
 import { Proposals } from "../proposals/Proposals.ts";
+import { pausedSaid } from "../reviews/accountPause.ts";
 import * as ReviewMemory from "../reviews/ReviewMemory.ts";
+import * as ReviewPause from "../reviews/ReviewPause.ts";
 import * as Reviews from "../reviews/Reviews.ts";
 import * as RunnerState from "../runners/RunnerState.ts";
 import { buildInbox, deriveInbox, inboxOrder } from "./derive.ts";
@@ -38,6 +40,7 @@ const make = Effect.gen(function* () {
   const state = yield* InboxState.InboxState;
   const reviews = yield* Reviews.Reviews;
   const memory = yield* ReviewMemory.ReviewMemory;
+  const pauses = yield* ReviewPause.ReviewPause;
   const proposals = yield* Proposals;
   // Without the sign-in, or when GitHub's answer was partial, nothing is counted rather than counted short.
   const openPulls = reviews.heads.pipe(
@@ -48,7 +51,8 @@ const make = Effect.gen(function* () {
   // Without the sign-in or the kept reviews, there are none, rather than the inbox failing.
   const reviewing = Effect.fn("Inbox.reviewing")(function* (now: number, days: number) {
     const { merged, kept } = yield* reviews.afterMerging.pipe(Effect.orElseSucceed(() => ({ merged: null, kept: [] })));
-    return reviewItems({ merged, kept, memory: yield* memory.all.pipe(Effect.orElseSucceed(() => [])), now, days });
+    const pause = yield* pauses.current;
+    return reviewItems({ merged, kept, memory: yield* memory.all.pipe(Effect.orElseSucceed(() => [])), now, days, paused: pause === null ? null : pausedSaid(pause.problem) });
   });
 
   // State for an item is attached in one call with every item shown, so a review item's snooze is

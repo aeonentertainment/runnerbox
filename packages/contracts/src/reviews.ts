@@ -287,6 +287,9 @@ export const ReviewsView = Schema.Struct({
   models: Schema.optionalKey(Schema.Array(ReviewModel)),
   // True once as many reviews as a day allows have started unasked. Pressing Review still works.
   autoPaused: Schema.optionalKey(Schema.Boolean),
+  // Why reviews wait for the Claude account on the server, in its words, while they do. `problem`
+  // says it too, for clients older than this. A server older than the pause leaves it out.
+  paused: Schema.optionalKey(Schema.String),
   rules: Schema.optionalKey(ReviewRules),
   // A server older than limits leaves them out.
   limits: Schema.optionalKey(ReviewLimits),

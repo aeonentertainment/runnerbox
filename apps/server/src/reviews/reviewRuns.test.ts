@@ -1807,7 +1807,8 @@ test("a review the Claude account can't run isn't kept or counted, pauses the pa
     assert.deepEqual(statusesOf(code.headSha), [["pending", "Reviewing"], ACCOUNT_WORDS]);
     const view = await session(["history:read"], (client) => client["reviews.status"]());
     assert.ok(Exit.isSuccess(view));
-    assert.match(view.value.problem ?? "", /^Reviews are paused: the Claude account on the server has reached its usage limit\./);
+    assert.match(view.value.problem ?? "", /^Reviews are paused: the server's Claude account reached a usage limit\./);
+    assert.equal(view.value.paused, view.value.problem);
     // Pressing Review right after says the account is why.
     const pressed = await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
     assert.ok(Exit.isFailure(pressed));
@@ -1821,6 +1822,9 @@ test("a review the Claude account can't run isn't kept or counted, pauses the pa
     await new Promise((resolve) => setTimeout(resolve, resetsAt - Date.now() + 50));
     await server.checkReviews();
     assert.equal((await ended()).state, "done");
+    // The try sets no status of its own: the next pass gives the head the review's word.
+    await server.checkReviews();
+    assert.deepEqual(statusesOf(code.headSha), [["pending", "Reviewing"], ACCOUNT_WORDS, ["failure", "Fix 1 before merging, confidence 3 of 5"]]);
     // Once it works the pass resumes, and the owed one has room: the try wasn't counted.
     await server.checkReviews();
     await idle(server, 8);
@@ -1828,7 +1832,7 @@ test("a review the Claude account can't run isn't kept or counted, pauses the pa
     assert.equal(await startedToday(server.stateDir), 2);
     const resumed = await session(["history:read"], (client) => client["reviews.status"]());
     assert.ok(Exit.isSuccess(resumed));
-    assert.equal(resumed.value.problem, null);
+    assert.deepEqual([resumed.value.problem, resumed.value.paused], [null, undefined]);
   } finally {
     await close();
   }
@@ -1855,7 +1859,7 @@ test("a review that fails on its own is kept and counted as before, and pauses n
 });
 
 test("reviews queued behind one the Claude account couldn't run don't run, so a pass or a restart is never a burst of them", async () => {
-  const { code, github, provider, server, session, close } = await start([{ fail: "Claude Code can't use your Claude subscription", account: { kind: "plan", resetsAt: null } }]);
+  const { code, github, provider, server, session, close } = await start([{ fail: "Claude Code can't use your Claude subscription", account: { kind: "refused", resetsAt: null } }]);
   try {
     await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
     github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
@@ -1870,6 +1874,53 @@ test("reviews queued behind one the Claude account couldn't run don't run, so a 
     const view = await session(["history:read"], (client) => client["reviews.status"]());
     assert.ok(Exit.isSuccess(view));
     assert.match(view.value.problem ?? "", /plan has ended or a payment is past due/);
+    // The paused words are the pass's, so they're settled once the pull requests go, as any it set.
+    github.script.state = "closed";
+    github.script.eight = null;
+    await server.checkReviews();
+    await server.checkReviewsLater(61_000);
+    for (const sha of [code.headSha, code.baseSha]) assert.equal(latest(github.statuses.filter((status) => status.sha === sha))["RunnerBox review / main"]?.[0], "error");
+  } finally {
+    await close();
+  }
+});
+
+const REFUSED: FakeStep = { fail: "Claude Code can't use your Claude subscription", account: { kind: "refused", resetsAt: null } };
+
+test("changing the review account lifts a pause on reviews at once", async () => {
+  const { github, provider, server, session, ended, close } = await start((turn) => (turn === 0 ? [REFUSED] : REVIEW_SCRIPT));
+  try {
+    github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
+    await server.checkReviews();
+    await idle(server, 7);
+    await server.checkReviews();
+    assert.equal(provider.inputs.length, 1);
+    await session(ALL_SCOPES, (client) =>
+      Effect.gen(function* () {
+        const api = yield* client["accounts.save"]({ driver: "claude", label: "Claude, API", model: null, apiKey: "sk-ant-api03-example-0000" });
+        yield* client["accounts.setDefault"]({ id: api.id });
+      }),
+    );
+    await server.checkReviews();
+    assert.equal((await ended()).state, "done");
+    assert.equal(provider.inputs.length, 2);
+  } finally {
+    await close();
+  }
+});
+
+test("a review the Claude account can't run gives the head back its earlier review's word", async () => {
+  const { code, github, server, session, ended, close } = await start((turn) => (turn === 0 ? REVIEW_SCRIPT : [REFUSED]));
+  const headWord = () => latest(github.statuses.filter((status) => status.sha === code.headSha))["RunnerBox review / main"];
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    assert.equal((await ended()).state, "done");
+    await until(() => headWord()?.[0] === "failure");
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    await idle(server, 7);
+    assert.deepEqual(await reviewedInOrder(server.stateDir), [7]);
+    assert.deepEqual(github.statuses.filter((status) => status.sha === code.headSha).slice(-2).map(({ description }) => description), ["Reviewing", "Fix 1 before merging, confidence 3 of 5"]);
   } finally {
     await close();
   }

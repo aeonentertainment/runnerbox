@@ -11,7 +11,7 @@
 // `--runners` puts the install in one of the Runners page's cases: busy, quiet, failing,
 // rebuilding or no-samples. Its busy runners' jobs are ones the stand-in GitHub names, so their
 // bays open the running job's dialog.
-// `--account-down` fails every review as Claude Code does when the account's plan has ended, to see
+// `--account-down` fails every review as Claude Code does when Claude refuses a lapsed plan, to see
 // reviews pause.
 // It writes fixtures under <dir>, prints a pairing code, and runs until stopped. Never point it
 // at a real state directory. Keep <dir> short: the reproduce socket's path must fit in about
@@ -87,7 +87,7 @@ const FAKE_GITHUB = { apiBase: fakeGitHub.apiBase, gitBase: reviewed.gitBase, lo
 const fake = makeFakeProvider({
   available: !values["no-provider"],
   delayMs: 120,
-  review: values["account-down"] ? [{ fail: "Claude Code can't use your Claude subscription, usually because your plan has ended or a payment is past due", account: { kind: "plan", resetsAt: null } }] : [{ text: "Reading the change and what calls it." }, ...REVIEW_SCRIPT],
+  review: values["account-down"] ? [{ fail: "Claude Code can't use your Claude subscription, usually because your plan has ended or a payment is past due", account: { kind: "refused", resetsAt: null } }] : [{ text: "Reading the change and what calls it." }, ...REVIEW_SCRIPT],
   monitor: {
     costUsd: 0.006,
     steps: [

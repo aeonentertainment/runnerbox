@@ -19,16 +19,18 @@ function named(numbers: ReadonlyArray<number>) {
   return shown.length <= 1 ? (shown[0] ?? "") : `${shown.slice(0, -1).join(", ")} and ${shown.at(-1)}`;
 }
 
-// A repository's merges still owed a review past OVERDUE_MS or their week; `at` is when the newest went overdue.
-function owedItems(merged: ReadonlyArray<MergedPullRequest>, now: number): InboxItem[] {
+// A repository's merges still owed a review past OVERDUE_MS or their week; `at` is when the newest
+// went overdue. `paused` is why reviews wait for the Claude account, when they do, which is then why.
+function owedItems(merged: ReadonlyArray<MergedPullRequest>, now: number, paused: string | null): InboxItem[] {
   const overdue = merged.filter((row) => row.review === undefined && (row.ended === true || now - Date.parse(row.mergedAt) >= OVERDUE_MS));
   return [...Map.groupBy(overdue, (row) => row.repo)].map(([repo, rows]) => {
     const oldestFirst = rows.toSorted((a, b) => Date.parse(a.mergedAt) - Date.parse(b.mergedAt));
     const waiting = oldestFirst.filter((row) => row.ended !== true).map((row) => row.number);
     const ended = oldestFirst.filter((row) => row.ended === true).map((row) => row.number);
     const happened = [waiting.length > 0 ? `${named(waiting)} waited over 2 hours.` : null, ended.length > 0 ? `${named(ended)} went 7 days, so only Review reviews ${ended.length === 1 ? "it" : "them"} now.` : null];
-    // The daily limit only helps what still waits its turn.
+    // The daily limit only helps what still waits its turn, and not while the account can't be used.
     const waits = waiting.length > 0;
+    const limited = waits && paused === null;
     return {
       id: `unreviewed_merges:${repo}`,
       kind: "unreviewed_merges",
@@ -39,8 +41,8 @@ function owedItems(merged: ReadonlyArray<MergedPullRequest>, now: number): Inbox
       install: null,
       title: rows.length === 1 ? `A pull request merged on ${repo} without a review` : `${rows.length} pull requests merged on ${repo} without a review`,
       happened: happened.filter((line) => line !== null).join(" "),
-      why: waits ? "Reviews after merging get at most half the day's limit, after open pull requests." : "None started within the 7 days merges are reviewed for.",
-      action: waits ? "Press Review on each, or raise the daily limit in Settings, Reviews." : "Press Review on each.",
+      why: limited ? "Reviews after merging get at most half the day's limit, after open pull requests." : waits && paused !== null ? paused : "None started within the 7 days merges are reviewed for.",
+      action: limited ? "Press Review on each, or raise the daily limit in Settings, Reviews." : waits ? "They're reviewed once the account works, or press Review on each then." : "Press Review on each.",
       cost: { level: "nothing_yet", text: "Merged without a review" },
       at: iso(Math.max(...rows.map((row) => Date.parse(row.mergedAt) + OVERDUE_MS))),
       evidence: { ...NO_EVIDENCE, reasons: oldestFirst.map((row) => `#${row.number} merged ${row.mergedAt} at ${row.headSha.slice(0, 7)} into ${row.base}${row.ended === true ? ", 7 days without a review" : ""}`) },
@@ -83,6 +85,6 @@ function lateItems(kept: ReadonlyArray<Review>, memory: ReadonlyArray<RepoMemory
   });
 }
 
-export function reviewItems(input: { readonly merged: ReadonlyArray<MergedPullRequest> | null; readonly kept: ReadonlyArray<Review>; readonly memory: ReadonlyArray<RepoMemory>; readonly now: number; readonly days: number }): InboxItem[] {
-  return [...owedItems(input.merged ?? [], input.now), ...lateItems(input.kept, input.memory, input.now, input.days)];
+export function reviewItems(input: { readonly merged: ReadonlyArray<MergedPullRequest> | null; readonly kept: ReadonlyArray<Review>; readonly memory: ReadonlyArray<RepoMemory>; readonly now: number; readonly days: number; readonly paused?: string | null }): InboxItem[] {
+  return [...owedItems(input.merged ?? [], input.now, input.paused ?? null), ...lateItems(input.kept, input.memory, input.now, input.days)];
 }

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -30,6 +30,20 @@ process.stdin.on("end", () => {
     accountError("rate_limit", "You've hit your limit");
   }
   if (key === "sk-ant-overloaded-0000") accountError("overloaded", "API Error: Overloaded");
+  // A limit a retry got past, then a failure of the turn's own.
+  if (key === "sk-ant-recovered-0000") {
+    console.log(JSON.stringify({ type: "assistant", parent_tool_use_id: null, error: "rate_limit", message: { content: [{ type: "text", text: "You've hit your limit" }] } }));
+    console.log(JSON.stringify({ type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "text", text: "Reading the change." }] } }));
+    console.log(JSON.stringify({ type: "result", subtype: "error_during_execution", is_error: true }));
+    process.exit(1);
+  }
+  // What Claude Code 2.1.357 wrote for a subscription whose plan had lapsed, as captured.
+  if ((process.env.CLAUDE_CONFIG_DIR ?? "").endsWith("lapsed")) {
+    const text = "Claude Code can't use your Claude subscription, usually because your plan has ended or a payment is past due";
+    console.log(JSON.stringify({ type: "assistant", parent_tool_use_id: null, error: "oauth_org_not_allowed", api_error_status: 403, message: { content: [{ type: "text", text }] } }));
+    console.log(JSON.stringify({ type: "result", subtype: "success", is_error: true, terminal_reason: "api_error", api_error_status: 403, result: text }));
+    process.exit(1);
+  }
   if (key === "sk-ant-refused-0000") {
     console.log(JSON.stringify({ type: "result", subtype: "success", is_error: true, result: "Invalid API key · Fix external API key" }));
     process.exit(1);
@@ -79,12 +93,22 @@ test("a key the API refuses fails the turn with a message that says what to do",
   );
 });
 
-test("a turn the account can't run says it's the account's, with when a usage limit resets, and any other API error doesn't", async () => {
-  const failure = (apiKey: string) => turn({ label: "Claude", model: null, apiKey, home: null }).then(() => assert.fail("The turn ran."), (error: unknown) => error);
-  const plan = await failure("sk-ant-billing-0000");
-  assert.ok(plan instanceof ProviderError);
-  assert.deepEqual(plan.account, { kind: "plan", resetsAt: null });
-  assert.match(plan.message, /plan has ended or a payment is past due/);
-  assert.deepEqual(((await failure("sk-ant-limit-0000")) as ProviderError).account, { kind: "limit", resetsAt: 1_900_000_000_000 });
-  assert.equal(((await failure("sk-ant-overloaded-0000")) as ProviderError).account, undefined);
+test("a turn the account can't run says which way it's the account's, with when a usage limit resets, and any other failure doesn't", async () => {
+  const failure = (account: Partial<TurnAccount>) => turn({ label: "Claude", model: null, apiKey: null, home: null, ...account }).then(() => assert.fail("The turn ran."), (error: unknown) => error);
+  const kindOf = async (account: Partial<TurnAccount>) => {
+    const error = await failure(account);
+    assert.ok(error instanceof ProviderError);
+    return error.account;
+  };
+  const lapsed = join(dir, "lapsed");
+  await mkdir(lapsed, { mode: 0o700 });
+  const refused = await failure({ home: lapsed });
+  assert.ok(refused instanceof ProviderError);
+  assert.deepEqual(refused.account, { kind: "refused", resetsAt: null });
+  assert.match(refused.message, /plan has ended or a payment is past due/);
+  assert.deepEqual(await kindOf({ apiKey: "sk-ant-billing-0000" }), { kind: "no_credit", resetsAt: null });
+  assert.deepEqual(await kindOf({ apiKey: "sk-ant-refused-0000" }), { kind: "key_refused", resetsAt: null });
+  assert.deepEqual(await kindOf({ apiKey: "sk-ant-limit-0000" }), { kind: "limit", resetsAt: 1_900_000_000_000 });
+  assert.equal(await kindOf({ apiKey: "sk-ant-overloaded-0000" }), undefined);
+  assert.equal(await kindOf({ apiKey: "sk-ant-recovered-0000" }), undefined);
 });

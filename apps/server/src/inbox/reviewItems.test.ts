@@ -69,3 +69,9 @@ test("two pull requests of one head into one base are one late item, from the ne
   // A newer review of that code still going: the view says it's being reviewed, and so the inbox waits.
   assert.deepEqual(items({ kept: [late(4, 60 * MINUTE, p1), { ...late(5, 0, []), state: "running", finishedAt: null }] }), []);
 });
+
+test("merges owed a review while the Claude account can't be used say that's why, not the day's limit", () => {
+  const paused = "Reviews are paused: the server's Claude account has a billing problem. Check its billing. Or pick another account under Settings, Providers.";
+  const [owed] = items({ merged: [merged(7, OVERDUE_MS + MINUTE)], paused });
+  assert.deepEqual([owed?.why, owed?.action], [paused, "They're reviewed once the account works, or press Review on each then."]);
+});

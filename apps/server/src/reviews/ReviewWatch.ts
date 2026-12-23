@@ -19,6 +19,7 @@ import { type MergedPull, owedOf, owedRoom } from "./owedReviews.ts";
 import { pausedSaid } from "./accountPause.ts";
 import { ACCOUNT_PAUSED, type CommitStatus, dayLimit, OWED, OWED_ENDED, QUEUED, REVIEWING, refusedStatus, settledStatus, skippedStatus } from "./pullStatus.ts";
 import { runEventPasses } from "../github/eventPasses.ts";
+import * as ReviewPause from "./ReviewPause.ts";
 import * as ReviewRuns from "./ReviewRuns.ts";
 import * as Reviews from "./Reviews.ts";
 import * as ReviewStatus from "./ReviewStatus.ts";
@@ -65,6 +66,7 @@ const make = Effect.gen(function* () {
   const reviews = yield* Reviews.Reviews;
   const store = yield* ReviewStore.ReviewStore;
   const runs = yield* ReviewRuns.ReviewRuns;
+  const pauses = yield* ReviewPause.ReviewPause;
   const statuses = yield* ReviewStatus.ReviewStatus;
   const github = yield* GitHub.GitHub;
   const events = yield* GitHubEvents.GitHubEvents;
@@ -195,11 +197,17 @@ const make = Effect.gen(function* () {
         const { recent, perDay } = yield* budget;
         if (!owedRoom(recent.length, perDay)) return;
         const started = yield* runs.start(next.repo, next.number, { merged: true, auto: true }).pipe(Effect.catch((error) => Effect.succeed(error.reason)));
-        if (typeof started !== "string") return yield* count(recent, started);
+        if (typeof started !== "string") {
+          tried = true;
+          return yield* count(recent, started);
+        }
         if (SET_ASIDE_FOR.includes(started)) setAside.set(`${next.repo}#${next.number}`, now + SET_ASIDE_MS);
         yield* mark(next, refusedStatus(started), { merged: true });
       }).pipe(Effect.ignore);
     }
+    // A try that came due with nothing to try lifts the pause, so its notice doesn't outlast the
+    // problem; the next review that can't run pauses them again.
+    if (pause?.due === true && !tried) yield* pauses.lift(pause.held);
     // A repository counts as read whole only when its merges and the kept reviews were too.
     const heads = (list: ReadonlyArray<ListedPull>) => list.filter((pull) => pull.headSha !== "").map((pull) => headOf(pull));
     if (token !== null) yield* statuses.settle(token, heads(pulls), heads(held), on, Option.isSome(everyReview) ? whole.filter((repo) => mergedWhole.includes(repo)) : []);
@@ -218,7 +226,12 @@ const make = Effect.gen(function* () {
   // something else already is, such as GitHub not answering.
   const refusedOn = (repos: ReadonlyArray<string>) => (repos.length === 0 ? null : `GitHub refuses the RunnerBox review statuses on ${repos.join(", ")}, so they aren't set there until the server restarts, its GitHub sign-in changes, or the status is turned off and on. The GitHub App needs Commit statuses: Read and write.`);
   const status = (may: Reviews.May) =>
-    Effect.all([reviews.status(may), budget, statuses.forbidden, runs.paused]).pipe(Effect.map(([view, { room }, forbidden, pause]) => ({ ...view, autoPaused: !room, problem: view.problem ?? (pause === null ? null : pausedSaid(pause.problem)) ?? refusedOn(forbidden) })));
+    Effect.all([reviews.status(may), budget, statuses.forbidden, runs.paused]).pipe(
+      Effect.map(([view, { room }, forbidden, pause]) => {
+        const paused = pause === null ? null : pausedSaid(pause.problem);
+        return { ...view, autoPaused: !room, problem: view.problem ?? paused ?? refusedOn(forbidden), ...(paused === null ? {} : { paused }) };
+      }),
+    );
 
   // Each watcher also asks on its own, as often as the view's pull requests stay fresh, so its ask
   // reads GitHub once the last look has gone stale.
