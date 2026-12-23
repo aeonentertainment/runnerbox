@@ -1,9 +1,12 @@
+import type { SshRoute } from "@runnerbox/client-runtime";
 import { pairableAddress } from "@runnerbox/contracts";
 import { useState } from "react";
+import { type Failure, sshPairingFailure } from "../lib/pairingFailure.ts";
 import { parseUrl } from "../lib/parseUrl.ts";
 import { clearPendingPairing, pendingPairing } from "../pairingLink.ts";
 import { platformKind } from "../platform.ts";
 import { runtime } from "../runtime.ts";
+import { CommandToCopy } from "./CommandToCopy.tsx";
 import { Button } from "./ui/button.tsx";
 import { Input } from "./ui/input.tsx";
 
@@ -22,6 +25,8 @@ export function PairForm({ onPaired }: { onPaired: (environmentId: string) => vo
   const [serverCommand, setServerCommand] = useState("node ~/runnerbox/runnerbox.js");
   const [code, setCode] = useState(() => pendingPairing()?.code ?? "");
   const [error, setError] = useState<string | null>(null);
+  // An SSH failure read from ssh's own words, shown in full under the form.
+  const [sshFailure, setSshFailure] = useState<Failure | null>(null);
   const [busy, setBusy] = useState(false);
   // Filled in from a link, the server it pairs with is spelled out in full, wrapping rather than
   // cut, so a long lookalike name can't hide its end.
@@ -31,6 +36,7 @@ export function PairForm({ onPaired }: { onPaired: (environmentId: string) => vo
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     setError(null);
+    setSshFailure(null);
     // The hosted page can reach only what its CSP lets it, so say so rather than fail to connect.
     if (HOSTED && mode === "direct" && pairableAddress(url) === null) {
       setError("Use the server's address alone: https://, or http:// to 127.0.0.1 or localhost on this machine, with nothing after the host.");
@@ -38,21 +44,19 @@ export function PairForm({ onPaired }: { onPaired: (environmentId: string) => vo
     }
     setBusy(true);
     const label = HOSTED ? "web app" : "desktop";
-    const paired =
-      mode === "direct"
-        ? runtime.pairDirect(url.trim(), code.trim(), label)
-        : runtime.pairSsh(
-            { kind: "ssh", host: host.trim(), sshPort: sshPort ? Number(sshPort) : null, remotePort: Number(remotePort), serverCommand: serverCommand.trim() },
-            code.trim() || null,
-            label,
-          );
+    const route: SshRoute = { kind: "ssh", host: host.trim(), sshPort: sshPort ? Number(sshPort) : null, remotePort: Number(remotePort), serverCommand: serverCommand.trim() };
+    const paired = mode === "direct" ? runtime.pairDirect(url.trim(), code.trim(), label) : runtime.pairSsh(route, code.trim() || null, label);
     await paired.then(
       (saved) => {
         clearPendingPairing();
         setCode("");
         onPaired(saved.environmentId);
       },
-      (failure: unknown) => setError(failure instanceof Error ? failure.message : "Pairing failed."),
+      (failure: unknown) => {
+        const read = mode === "ssh" ? sshPairingFailure(route.host, route, failure) : null;
+        if (read !== null) return setSshFailure(read);
+        setError(failure instanceof Error ? failure.message : "Pairing failed.");
+      },
     );
     setBusy(false);
   }
@@ -103,6 +107,19 @@ export function PairForm({ onPaired }: { onPaired: (environmentId: string) => vo
           {error ? <span className="text-destructive">{error}</span> : null}
         </div>
       </div>
+      {sshFailure ? (
+        <div role="alert" className="flex max-w-xl flex-col gap-1.5 pt-3">
+          <p className="text-destructive">{sshFailure.message}</p>
+          {sshFailure.command ? <CommandToCopy command={sshFailure.command} name="the command" oneLine /> : null}
+          {sshFailure.detail ? (
+            sshFailure.verbatim ? (
+              <pre className="overflow-x-auto font-mono text-[11px] text-muted-foreground leading-snug">{sshFailure.detail}</pre>
+            ) : (
+              <p className="text-muted-foreground text-xs">{sshFailure.detail}</p>
+            )
+          ) : null}
+        </div>
+      ) : null}
     </form>
   );
 }

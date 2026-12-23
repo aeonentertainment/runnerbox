@@ -88,6 +88,11 @@ try {
         ...base(),
         mac: {
           category: "public.app-category.developer-tools",
+          // The first-run page browses for runnerbox machines, which asks for Local Network access.
+          extendInfo: {
+            NSLocalNetworkUsageDescription: "runnerbox looks for runnerbox machines on your network so you can connect to one.",
+            NSBonjourServices: ["_runnerbox._tcp"],
+          },
           ...(signed
             ? { hardenedRuntime: true, entitlements: join(here, "build", "entitlements.mac.plist"), entitlementsInherit: join(here, "build", "entitlements.mac.plist"), notarize: true }
             : { identity: null }),

@@ -100,7 +100,8 @@ export function createTunnels(run: SpawnSsh = spawnSsh) {
     fetchPairingCode: (route: SshRoute) =>
       new Promise<{ code: string; environmentId: string }>((resolve, reject) => {
         execFile(SSH, pairArgs(route), { timeout: PAIR_TIMEOUT_MS }, (error, stdout, stderr) => {
-          if (error) return reject(new SshRouteError(stderr.trim().split("\n").at(-1) || error.message));
+          // All of what ssh said, not its last line: an unknown host key and a changed one end alike.
+          if (error) return reject(new SshRouteError(stderr.trim().slice(-2000) || error.message));
           try {
             resolve(parsePairOutput(stdout));
           } catch (failure) {

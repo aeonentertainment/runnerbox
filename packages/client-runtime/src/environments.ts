@@ -165,6 +165,10 @@ export interface ClientPlatform {
     // The host names in the user's `~/.ssh/config`, for the first-run page to offer. Names only,
     // read on asking; no host is contacted.
     readonly configHosts?: () => Promise<ReadonlyArray<string>>;
+    // Runnerbox machines announcing themselves on the local network, as SSH host names
+    // (`<name>.local`), each time the list changes, until the returned function is called. Names
+    // only; none is contacted.
+    readonly browseNetwork?: (listener: (hosts: ReadonlyArray<string>) => void) => () => void;
   };
   // The desktop app updating itself. Absent in a browser, which the server's own release updates.
   readonly updates?: {

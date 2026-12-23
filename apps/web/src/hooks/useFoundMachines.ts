@@ -5,15 +5,22 @@ import { runtime } from "../runtime.ts";
 // How long the page waits for a server on this machine; loopback answers or refuses at once.
 const LOOK_MS = 1500;
 
-export type FoundMachines = { readonly thisMachine: { readonly serverVersion: string } | null; readonly sshHosts: ReadonlyArray<string> };
+export type FoundMachines = {
+  readonly thisMachine: { readonly serverVersion: string } | null;
+  readonly sshHosts: ReadonlyArray<string>;
+  // Runnerbox machines announcing themselves on the local network, as `<name>.local`.
+  readonly networkHosts: ReadonlyArray<string>;
+};
 
 // What the first-run page can know without asking anyone for anything: whether a runnerbox server
 // on this machine proves itself on its usual port, asked with no credential, again each time the
 // window comes back (as after starting it in a terminal); and, on the desktop app, the host names
-// in the ssh config, none of which is contacted.
-export function useFoundMachines({ thisMachine, sshConfig }: { thisMachine: boolean; sshConfig: boolean }): FoundMachines {
+// in the ssh config and the runnerbox machines announcing themselves on the network while the page
+// is open, none of which is contacted.
+export function useFoundMachines({ thisMachine, sshConfig, network }: { thisMachine: boolean; sshConfig: boolean; network: boolean }): FoundMachines {
   const [local, setLocal] = useState<FoundMachines["thisMachine"]>(null);
   const [sshHosts, setSshHosts] = useState<ReadonlyArray<string>>([]);
+  const [networkHosts, setNetworkHosts] = useState<ReadonlyArray<string>>([]);
   useEffect(() => {
     if (!thisMachine) return;
     let live = true;
@@ -37,5 +44,10 @@ export function useFoundMachines({ thisMachine, sshConfig }: { thisMachine: bool
       live = false;
     };
   }, [sshConfig]);
-  return { thisMachine: local, sshHosts };
+  useEffect(() => {
+    if (!network || !runtime.browseNetwork) return;
+    // A refused Local Network permission, or no browser, finds nothing; nothing else changes.
+    return runtime.browseNetwork(setNetworkHosts);
+  }, [network]);
+  return { thisMachine: local, sshHosts, networkHosts };
 }

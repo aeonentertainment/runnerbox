@@ -45,6 +45,16 @@ const bridge: ClientPlatform = {
     closeTunnel: (route) => invoke(CHANNELS.sshCloseTunnel, route),
     fetchPairingCode: (route) => invoke(CHANNELS.sshFetchPairingCode, route),
     configHosts: () => invoke(CHANNELS.sshConfigHosts),
+    // Main browses only between a start and a stop, so it stops when the page stops listening.
+    browseNetwork: (listener) => {
+      const handler = (_event: unknown, hosts: ReadonlyArray<string>) => listener(hosts);
+      ipcRenderer.on(CHANNELS.networkHosts, handler);
+      void invoke(CHANNELS.networkBrowseStart).catch(() => undefined);
+      return () => {
+        ipcRenderer.removeListener(CHANNELS.networkHosts, handler);
+        void invoke(CHANNELS.networkBrowseStop).catch(() => undefined);
+      };
+    },
   },
   updates: {
     state: () => invoke(CHANNELS.updatesGetState),
