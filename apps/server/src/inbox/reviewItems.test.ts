@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { MergedPullRequest, Review, ReviewFinding } from "@runnerbox/contracts";
 import { itemState } from "./itemState.ts";
-import { OVERDUE_MS, reviewItems } from "./reviewItems.ts";
+import { OVERDUE_MS, pausedItem, reviewItems } from "./reviewItems.ts";
+import { pausedAfter, pausedSaid } from "../reviews/accountPause.ts";
 
 const NOW = Date.parse("2026-12-20T12:00:00Z");
 const MINUTE = 60_000;
@@ -74,4 +75,12 @@ test("merges owed a review while the Claude account can't be used say that's why
   const paused = "Reviews are paused: the server's Claude account has a billing problem. Check its billing. Or pick another account under Settings, Providers.";
   const [owed] = items({ merged: [merged(7, OVERDUE_MS + MINUTE)], paused });
   assert.deepEqual([owed?.why, owed?.action], [paused, "They're reviewed once the account works, or press Review on each then."]);
+});
+
+test("reviews paused on the Claude account are one item, in the notice's words, dated from when they paused", () => {
+  const first = pausedAfter(null, { kind: "billing", resetsAt: null }, "account", NOW - 30 * MINUTE, 0);
+  const item = pausedItem(pausedAfter(first, { kind: "billing", resetsAt: null }, "account", NOW, 60_000));
+  assert.deepEqual([item.id, item.kind, item.group, item.at], ["reviews_paused", "reviews_paused", "needs_you", ago(30 * MINUTE)]);
+  // The same sentences the Pull requests page's notice shows, split into what happened and what to do.
+  assert.equal(`Reviews are paused: ${item.happened.charAt(0).toLowerCase()}${item.happened.slice(1)} ${item.action}`, pausedSaid(first.problem));
 });

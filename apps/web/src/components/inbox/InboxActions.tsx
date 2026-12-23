@@ -27,7 +27,8 @@ export function InboxActions({ row, writes, thread, onAway }: { row: ItemRow; wr
       setPending(false);
     }
   };
-  const askable = row.item.fix === undefined && thread.view.items.length === 0 && thread.permitted && thread.provider?.available === true;
+  // Reviews paused on the Claude account have nothing to look into, and the agent may run on that account.
+  const askable = row.item.fix === undefined && row.item.kind !== "reviews_paused" && thread.view.items.length === 0 && thread.permitted && thread.provider?.available === true;
   const ask = () => void thread.send(FIRST_QUESTION);
   const findOutWhy = askable ? (
     <Button size="sm" disabled={pending} onClick={ask}>

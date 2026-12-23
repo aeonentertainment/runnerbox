@@ -118,7 +118,7 @@ export const layer = (session: Session, answered: ReadonlyArray<string> = Object
         "history.rerunJob": ({ repo, jobId }) => reruns.rerun(repo, jobId).pipe(Effect.as({})),
         "history.jobResources": (input) =>
           history.jobResources(input).pipe(Effect.mapError((error) => new StateReadError({ what: error._tag === "JobNotFound" ? `job ${error.jobId}` : error.what }))),
-        "inbox.list": ({ days, reviews }) => inbox.list(days, reviews === true).pipe(toWire),
+        "inbox.list": ({ days, reviews, paused }) => inbox.list(days, reviews === true, reviews === true && paused === true).pipe(toWire),
         "inbox.settle": ({ id }) => inboxState.settle(id),
         "inbox.unsettle": ({ id }) => inboxState.unsettle(id),
         "inbox.snooze": ({ id, until }) => inboxState.snooze(id, until),

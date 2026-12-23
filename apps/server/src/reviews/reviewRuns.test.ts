@@ -1809,6 +1809,15 @@ test("a review the Claude account can't run isn't kept or counted, pauses the pa
     assert.ok(Exit.isSuccess(view));
     assert.match(view.value.problem ?? "", /^Reviews are paused: the server's Claude account reached a usage limit\./);
     assert.equal(view.value.paused, view.value.problem);
+    // The Inbox says so in one item, for a client that asks for it and for agents.
+    const pausedIds = (inbox: { readonly items: ReadonlyArray<{ readonly id: string }> }) => inbox.items.map((item) => item.id).filter((id) => id === "reviews_paused");
+    const asked = await session(["history:read", "runners:read"], (client) => client["inbox.list"]({ days: 7, reviews: true, paused: true }));
+    const older = await session(["history:read", "runners:read"], (client) => client["inbox.list"]({ days: 7, reviews: true }));
+    assert.ok(Exit.isSuccess(asked) && Exit.isSuccess(older));
+    assert.deepEqual([pausedIds(asked.value), pausedIds(older.value)], [["reviews_paused"], []]);
+    const { request } = await mcpSession(`${server.baseUrl}/mcp`, await server.mintMcpToken());
+    const { body } = await request("tools/call", { name: "ci_inbox", arguments: { days: 7 } });
+    assert.deepEqual(pausedIds(body.result.structuredContent ?? JSON.parse(body.result.content[0].text)), ["reviews_paused"]);
     // Pressing Review right after says the account is why.
     const pressed = await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
     assert.ok(Exit.isFailure(pressed));
@@ -1833,6 +1842,9 @@ test("a review the Claude account can't run isn't kept or counted, pauses the pa
     const resumed = await session(["history:read"], (client) => client["reviews.status"]());
     assert.ok(Exit.isSuccess(resumed));
     assert.deepEqual([resumed.value.problem, resumed.value.paused], [null, undefined]);
+    const after = await session(["history:read", "runners:read"], (client) => client["inbox.list"]({ days: 7, reviews: true, paused: true }));
+    assert.ok(Exit.isSuccess(after));
+    assert.deepEqual(pausedIds(after.value), []);
   } finally {
     await close();
   }
