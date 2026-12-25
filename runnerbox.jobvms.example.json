@@ -5,7 +5,7 @@
   "vm": {
     "host": "ci@192.168.122.10",
     "keyFile": "/home/you/.config/runnerbox/vm_key",
-    "knownHostsFile": "/home/you/.config/runnerbox/known_hosts"
+    "knownHostsFile": "/home/you/.local/share/runnerbox/vm/known_hosts"
   },
   "memoryFloor": { "hostMiB": 6000, "vmMiB": 0 },
   "jobVms": {

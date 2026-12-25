@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { type } from "arktype";
+import { loadLauncherConfig } from "../launcher/launcher-config.ts";
 import { userData } from "./cloud-init.ts";
 import { createScript, macAddress } from "./create-script.ts";
 import { networkFilterXml } from "./network-filter.ts";
@@ -88,4 +89,18 @@ esac`;
     () => execFileSync("bash", ["-s"], { input: createScript(config), env: { PATH: `${bin}:/usr/bin:/bin` }, stdio: ["pipe", "pipe", "pipe"] }),
     /Storage pool default isn't running/,
   );
+});
+
+test("the launcher examples reach the example VM with the guide's key and the host key create.sh pins", async () => {
+  const guide = await readFile(new URL("../../docs/linux-runners.md", import.meta.url), "utf8");
+  const out = /vm render --config \S+ --out ~(\S+)/.exec(guide)?.[1];
+  assert.ok(out, "the guide renders the VM somewhere");
+  for (const name of ["runnerbox.example.json", "runnerbox.jobvms.example.json"]) {
+    const install = await loadLauncherConfig(name);
+    if (!("vm" in install)) throw new Error(`${name} isn't a VM install`);
+    const { vm } = install;
+    assert.equal(vm.host, `ci@${config.network.address}`, name);
+    assert.equal(`${vm.keyFile}.pub`, config.sshPublicKeyFile, name);
+    assert.equal(vm.knownHostsFile, `/home/you${out}/known_hosts`, name);
+  }
 });
