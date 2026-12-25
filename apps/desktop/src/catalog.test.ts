@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, rmdir, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, rmdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { SavedEnvironment } from "@runnerbox/client-runtime";
-import { createCatalog } from "./catalog.ts";
+import { CatalogUnreadable, createCatalog } from "./catalog.ts";
 import { KeychainUnavailable } from "./sealSecret.ts";
 
 const environment = (token: string | null): SavedEnvironment => ({
@@ -123,6 +123,27 @@ test("a token is never written in the clear: without a keychain it isn't saved a
     const onDisk = await readFile(join(directory, "environments.json"), "utf8");
     assert.ok(!onDisk.includes("rbx_secret"));
     assert.deepEqual((await keychain.list()).map((saved) => saved.token), [null, "rbx_secret"]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("a catalog file that can't be read or parsed is never overwritten: changes are refused and say why", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "runnerbox-catalog-"));
+  const path = join(directory, "environments.json");
+  try {
+    const catalog = createCatalog(directory, { available: () => true, encrypt: (text) => `sealed:${text}`, decrypt: (text) => text.replace(/^sealed:/, "") });
+    for (const text of ['[{"environmentId":"env-paired"', '{"environmentId":"env-paired"}']) {
+      await writeFile(path, text);
+      assert.deepEqual(await catalog.list(), []);
+      await assert.rejects(catalog.save(environment(null)), CatalogUnreadable);
+      await assert.rejects(catalog.remove("env-paired"), CatalogUnreadable);
+      assert.equal(await readFile(path, "utf8"), text);
+    }
+    await chmod(path, 0o000);
+    await assert.rejects(catalog.save(environment(null)), (error: Error) => error instanceof CatalogUnreadable && error.message.includes(path));
+    await chmod(path, 0o600);
+    assert.equal(await readFile(path, "utf8"), '{"environmentId":"env-paired"}');
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

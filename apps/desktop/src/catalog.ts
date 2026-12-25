@@ -7,6 +7,12 @@ import { sealSecret } from "./sealSecret.ts";
 // keychain, and an environment with a token isn't saved without one, so the file alone doesn't let
 // anyone reach a server. Entries this build can't read, written by a later one, are kept as stored.
 
+export class CatalogUnreadable extends Error {
+  constructor(path: string, reason: string) {
+    super(`Runnerbox can't read its saved machines in ${path} (${reason}), so it changed nothing rather than overwrite them. Fix or move that file, then try again.`);
+  }
+}
+
 export type TokenCipher = {
   readonly available: () => boolean;
   readonly encrypt: (text: string) => string;
@@ -16,13 +22,23 @@ export type TokenCipher = {
 export function createCatalog(directory: string, cipher: TokenCipher) {
   const path = join(directory, "environments.json");
 
-  const readStored = async (): Promise<unknown> => {
-    const text = await readFile(path, "utf8").catch(() => "[]");
-    try {
-      return JSON.parse(text);
-    } catch {
-      return [];
-    }
+  // The stored entries, or none before the first save. A file that's there but can't be read as a
+  // list throws, so a change never writes over environments it couldn't see.
+  const readStored = async (): Promise<unknown[]> => {
+    const text = await readFile(path, "utf8").catch((error: unknown) => {
+      const code = error instanceof Error && "code" in error ? error.code : undefined;
+      if (code === "ENOENT") return "[]";
+      throw new CatalogUnreadable(path, code === "EACCES" || code === "EPERM" ? "it isn't allowed to read it" : `it can't be read: ${String(code ?? error)}`);
+    });
+    const stored: unknown = (() => {
+      try {
+        return JSON.parse(text);
+      } catch {
+        throw new CatalogUnreadable(path, "it isn't valid JSON");
+      }
+    })();
+    if (!Array.isArray(stored)) throw new CatalogUnreadable(path, "it isn't a list");
+    return stored;
   };
 
   // A token that won't decrypt, after the keychain was reset say, lists as none, which the runtime
@@ -50,12 +66,15 @@ export function createCatalog(directory: string, cipher: TokenCipher) {
     last = turn.catch(() => undefined);
     return turn;
   };
-  const change = (next: (stored: unknown) => ReadonlyArray<unknown>) => inTurn(async () => writeStored(next(await readStored())));
+  const change = (next: (stored: unknown[]) => ReadonlyArray<unknown>) => inTurn(async () => writeStored(next(await readStored())));
 
   return {
     async list(): Promise<SavedEnvironment[]> {
-      const stored = await inTurn(readStored);
-      if (!Array.isArray(stored)) return [];
+      // An unreadable file lists nothing, so the app still opens; the first change says why.
+      const stored = await inTurn(readStored).catch((error: unknown) => {
+        if (error instanceof CatalogUnreadable) return [];
+        throw error;
+      });
       // Each entry's `encrypted` flag says how its token was written, read with that entry so one
       // this build can't read takes its flag with it.
       return stored.flatMap((entry) => {
