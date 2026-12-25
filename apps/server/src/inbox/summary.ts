@@ -8,7 +8,7 @@ const hours = (ms: number) => plural(Math.round(ms / HOUR_MS), "hour");
 
 // The home screen's headline: whether anything needs the owner, and four facts about the window.
 export function summarize(jobs: readonly JobRecord[], items: readonly InboxItem[], days: number): InboxSummary {
-  const { jobs: ran, passed, failed, typicalWaitMs, ownMachinesMs, githubMachinesMs } = jobTotals(jobs);
+  const { jobs: ran, passed, failed, typicalWaitMs, ownMachinesMs, githubMachinesMs, otherRunnersMs } = jobTotals(jobs);
   const passRate = passed + failed === 0 ? null : passed / (passed + failed);
   // What the owner snoozed or settled waits out of the count.
   const needYou = items.filter((item) => item.group === "needs_you" && !isInboxItemHidden(item)).length;
@@ -25,7 +25,9 @@ export function summarize(jobs: readonly JobRecord[], items: readonly InboxItem[
     `${plural(ran, "job")} ran in ${window}.`,
     ...(passRate === null ? [] : [`${Math.round(passRate * 100)} in 100 passed.`]),
     ...(typicalWaitMs === null ? [] : [`A typical job waited ${plainDuration(typicalWaitMs)} for a runner.`]),
-    `${hours(ownMachinesMs)} on your machines, ${hours(githubMachinesMs)} on GitHub's machines.`,
+    otherRunnersMs > 0
+      ? `${hours(ownMachinesMs)} on your machines, ${hours(githubMachinesMs)} on GitHub's machines, ${hours(otherRunnersMs)} on other runners.`
+      : `${hours(ownMachinesMs)} on your machines, ${hours(githubMachinesMs)} on GitHub's machines.`,
   ];
-  return { needYou, jobs: ran, passRate, typicalWaitMs, ownMachinesMs, githubMachinesMs, headline, facts };
+  return { needYou, jobs: ran, passRate, typicalWaitMs, ownMachinesMs, githubMachinesMs, otherRunnersMs, headline, facts };
 }

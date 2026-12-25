@@ -128,6 +128,8 @@ export const InboxSummary = Schema.Struct({
   typicalWaitMs: NullableNumber,
   ownMachinesMs: Schema.Number,
   githubMachinesMs: Schema.Number,
+  // On runners neither runnerbox's nor GitHub's. Missing from a server older than it.
+  otherRunnersMs: Schema.optionalKey(Schema.Number),
   // "2 things need you. The rest is fine." and the facts under it, as sentences.
   headline: Schema.String,
   facts: Schema.Array(Schema.String),

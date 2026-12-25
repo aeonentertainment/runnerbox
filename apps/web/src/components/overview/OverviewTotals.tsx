@@ -6,8 +6,9 @@ import { Total } from "./Total.tsx";
 
 type Compared = NonNullable<ReturnType<typeof comparedPeriods>>;
 
-// "9% more than last week", or "same as".
+// "9% more than last week", or "same as". Nothing when a share of nothing would be asked for.
 function change(now: number, before: number, words: string, percent: boolean) {
+  if (percent && before === 0) return now === 0 ? `same as ${words}` : null;
   const difference = percent ? Math.round(((now - before) / before) * 100) : now - before;
   if (difference === 0) return `same as ${words}`;
   return `${Math.abs(difference).toLocaleString()}${percent ? "%" : ""} ${difference > 0 ? "more" : "fewer"} than ${words}`;
