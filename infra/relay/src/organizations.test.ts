@@ -120,8 +120,10 @@ test("one person can't spend the Clerk instance's lookups for everyone", async (
 });
 
 test("many accounts each spending their own lookups reach the relay's cap, not Clerk's: organizations go unavailable, and own machines still answer", async () => {
-  // The relay's clock stands still, so the whole test falls in one 10-second window.
-  const { call, connect, link, listed, clerk } = await setUp();
+  // A clock the test moves, from a 10-second window's start, so the budget is checked at the
+  // window's last moment.
+  let time = Math.floor(Date.now() / 10_000) * 10_000;
+  const { call, connect, link, listed, clerk } = await setUp({ now: () => time });
   await link("token-alice", "env-org", org);
   await link("token-dave", "env-own");
   const perAccount = 100;
@@ -130,6 +132,7 @@ test("many accounts each spending their own lookups reach the relay's cap, not C
     for (let index = 0; index < perAccount; index++) await call(`token-crowd${account}`, "GET", "/v1/owners");
   }
   const lookups = clerk.state.lookups;
+  time += 9_999;
   assert.deepEqual((await call("token-bob", "GET", "/v1/owners")).body, { error: "membership_unavailable" });
   assert.deepEqual((await connect("token-bob", "env-org", org)).body, { error: "membership_unavailable" });
   assert.deepEqual(await listed("token-dave"), { ids: ["env-own"], organizations: "unavailable" });
