@@ -43,7 +43,7 @@ for file in run-job pf.rules; do [ -f "$file" ] || fail "$file is missing next t
 # Every job wipes the job user, so it serves this install alone.
 ${otherInstallsFunction(config)}
 others="$(other_installs | paste -sd ' ' -)"
-[ -z "$others" ] || fail "$JOB_USER already runs jobs for the install $others, whose jobs would kill this one's. Set another host.user in this install's config, render it and run setup.sh again, or delete $INSTALLS/$others if that install is gone."
+[ -z "$others" ] || fail "$JOB_USER already runs jobs for: $others. Their jobs would kill this one's. Set another host.user in this install's config, render it and run setup.sh again, or delete the folder in $INSTALLS of any install that's gone."
 if id "$JOB_USER" >/dev/null 2>&1; then
   dscl . -read "/Users/$JOB_USER" RealName 2>/dev/null | grep -q 'runnerbox jobs' \\
     || fail "$JOB_USER already exists and wasn't created by this script. Pick another name."

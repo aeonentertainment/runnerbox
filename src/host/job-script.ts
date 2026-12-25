@@ -1,7 +1,7 @@
 import { shellQuote } from "../launcher/docker-command.ts";
 import type { HostInstall } from "../launcher/launcher-config.ts";
 import { installPaths } from "./install-paths.ts";
-import { jobUserLine, otherInstallsFunction } from "./other-installs.ts";
+import { jobUserLine, jobUserLock, otherInstallsFunction } from "./other-installs.ts";
 
 // The script that runs one job on macOS. `up` runs it as root through one sudoers rule and sends the
 // single-use registration on stdin. It takes no arguments and reads nothing the job user can write,
@@ -25,6 +25,7 @@ JOB_HOME="/Users/$JOB_USER"
 RUNNER_ARCHIVE=${q(paths.runnerArchive)}
 PF_ANCHOR=${q(paths.pfAnchor)}
 PF_RULES=${q(paths.pfRules)}
+LOCK=${q(jobUserLock(config))}
 
 fail() { echo "run-job: $*" >&2; exit 1; }
 
@@ -41,6 +42,13 @@ dseditgroup -o checkmember -m "$JOB_USER" admin >/dev/null && fail "$JOB_USER is
 ${otherInstallsFunction(config)}
 others="$(other_installs | paste -sd ' ' -)"
 [ -z "$others" ] || fail "$JOB_USER also runs jobs for the install $others. Give each install its own host.user and run setup.sh again."
+# One job per account at a time, whichever install starts it, held until cleanup is done: a job
+# still running as this account under an install's earlier settings would otherwise be cleaned away.
+# The kernel drops the lock when this script and everything that inherited it exit.
+(umask 077 && : >>"$LOCK")
+exec 9>>"$LOCK"
+perl -MFcntl=:flock -e 'open(my $lock, ">>&=", 9) or die "$!\n"; flock($lock, LOCK_EX | LOCK_NB) or exit 1' \
+  || fail "another job is running as $JOB_USER, for this install or another."
 [ -f "$RUNNER_ARCHIVE" ] || fail "$RUNNER_ARCHIVE is missing. Run setup.sh."
 
 clean() {
@@ -97,14 +105,15 @@ load_filter || fail "couldn't load the packet filter rules."
 pfctl -s info 2>/dev/null | grep -q '^Status: Enabled' || pfctl -q -E 2>/dev/null
 pfctl -s info 2>/dev/null | grep -q '^Status: Enabled' || fail "couldn't enable the packet filter."
 # Ports another account opens during the job are closed to it within a few seconds.
-while sleep 5; do load_filter || true; done &
+while sleep 5; do load_filter || true; done 9>&- &
 FILTER_LOOP=$!
 
 # Whatever an earlier job left, if this script was killed before it could clean up.
 trap 'kill "$FILTER_LOOP" 2>/dev/null; wait "$FILTER_LOOP" 2>/dev/null || true; clean' EXIT
 clean
 
-as_job_user() { sudo -u "$JOB_USER" -H "$@"; }
+# Without the lock's descriptor, so nothing the job leaves running can hold it.
+as_job_user() { sudo -u "$JOB_USER" -H "$@" 9>&-; }
 as_job_user mkdir "$JOB_HOME/runner"
 as_job_user tar -xzf "$RUNNER_ARCHIVE" -C "$JOB_HOME/runner"
 cd "$JOB_HOME/runner"

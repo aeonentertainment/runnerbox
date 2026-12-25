@@ -19,3 +19,7 @@ export function otherInstallsFunction(config: HostInstall) {
 }
 
 export const jobUserLine = (config: HostInstall) => `JOB_USER=${shellQuote(config.host.user)}`;
+
+// Held by run-job for as long as a job runs as this account. Root-owned and owner-only, so the job
+// user can't open it to hold it.
+export const jobUserLock = (config: HostInstall) => `/var/run/runnerbox-user-${config.host.user}.lock`;
