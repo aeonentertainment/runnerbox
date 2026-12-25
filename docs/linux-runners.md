@@ -2,6 +2,26 @@
 
 Each job runs in a fresh container inside a firewalled VM, or in [a VM of its own](#a-vm-for-each-job). You need an x86-64 Ubuntu host with KVM, and room for the VM's disk (60 GiB in the example config). Read the [threat model](threat-model.md) first: `up` refuses public repositories by default, for good reason.
 
+## Start with `runnerbox init`
+
+On the Ubuntu host, as the user the runners will run as (not root), with [`runnerbox.js`](../README.md#install), and in a clone of the repository whose jobs should run there so it can suggest it:
+
+```bash
+node runnerbox.js init
+```
+
+1. It reads the machine as `runnerbox setup check` does. If fixes need root, it prints their whole script and asks.
+2. It asks four questions, each with a suggestion: whose jobs (a repository, or an org's name for all of its repositories), the label, how big one job is, and how many run at once. The size and count come from this machine's memory, CPUs and free disk, with the reason in one line.
+3. It refuses a public repository. Then it explains the fine-grained token that mints runners, with the one permission it needs, takes it without showing it, and checks it with a read before keeping it owner-only. For an org that `runnerbox serve`'s App sign-in already reaches, it offers that instead, with no token.
+4. It writes the VM's key and config and renders the VM, then says what `create.sh` does and asks before running it. Last, it asks whether to build `runnerbox-dev` as well.
+5. Then, with no more questions, usually 15 to 55 minutes: it runs the fixes, creates the VM, builds the image in it from this release's tag, and starts `up` as a user service that comes back at boot. It ends once a runner is listening, with the line to put in a workflow, how to stop the runners, and how to remove it all.
+
+Run it again after a failure or Ctrl-C, and it continues where it stopped, changing nothing that's done. `--print` writes the files and lists every command without running any. `--yes` takes every suggestion, for a script, which then gives the sudo password (without a terminal) and the token on stdin, a line each. `runnerbox init --undo` lists exactly what init made that's still there, and removes it after asking.
+
+Init sets up one install, named `runnerbox`, with its files where the steps below put them: `~/.config/runnerbox/runnerbox.json` and `runnerbox.token`, the VM's key and `vm.json` beside them, and the VM's files in `~/.local/share/runnerbox/vm`. The rest of this guide is the same setup by hand, and the reference for every setting. To use more of it, edit `runnerbox.json` and run `systemctl --user restart runnerbox@runnerbox`, which drains first.
+
+## By hand
+
 1. [Set up the VM](#set-up-the-vm): check the host, fix what's missing, create the VM.
 2. [Start the runners](#start-the-runners): build the image, write a config, run `up`.
 3. [Use it from a workflow](#use-it-from-a-workflow): point `runs-on:` at your label.
