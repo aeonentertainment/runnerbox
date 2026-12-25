@@ -39,7 +39,16 @@ export function InboxActions({ row, writes, thread, onAway }: { row: ItemRow; wr
   const approvable = writes.canApprove(row);
   const open = row.status !== "handled" && row.status !== "settled" && row.status !== "snoozed";
   const approve = () => void act(() => writes.approve(row));
-  const settle = () => void act(() => writes.settle(row).then(onAway));
+  // A settle is one key away, so it says what it did and can be taken back.
+  const settled = () => {
+    toastManager.add({
+      title: "Settled",
+      description: row.item.title,
+      actionProps: { children: "Undo", onClick: () => void writes.unsettle(row).catch((error: unknown) => toastManager.add({ type: "error", title: "That didn't work", description: error instanceof Error ? error.message : "" })) },
+    });
+    onAway();
+  };
+  const settle = () => void act(() => writes.settle(row).then(settled));
   useKeys({ f: pending || row.status === "settled" || row.status === "snoozed" ? null : open && approvable ? approve : askable ? ask : null, e: !pending && open && triage ? settle : null });
   if (row.status === "handled") return <div className="flex">{findOutWhy}</div>;
   if (row.status === "settled") {

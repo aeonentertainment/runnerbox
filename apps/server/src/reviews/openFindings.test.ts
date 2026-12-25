@@ -39,6 +39,12 @@ test("a finding the owner dismissed stays dismissed when the reviewer reports it
   assert.deepEqual(openFindings(earlierOpen(undefined, dismissedOn(7, [notAProblem(open)]), MAX_EARLIER), [{ ...open, earlier: undefined }], []).findings, []);
 });
 
+test("a dismissal followed by the owner's reason still dismisses, and a rule that only starts alike doesn't", () => {
+  const withReason = { ...notAProblem(open), text: `${notAProblemRule(open)} We retry by hand on purpose.` };
+  assert.equal(dismissedOn(7, [withReason])(open), true);
+  assert.equal(dismissedOn(7, [{ ...withReason, text: `${notAProblemRule(open)}x` }])(open), false);
+});
+
 test("a rule drafted on a P2 doesn't dismiss a P1 of the same title and path", () => {
   const p2 = finding("Finding 1", "src/a.ts", "P2");
   const dismisses = dismissedOn(7, [notAProblem(p2)]);

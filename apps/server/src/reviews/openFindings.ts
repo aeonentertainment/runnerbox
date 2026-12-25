@@ -14,11 +14,15 @@ const wordsOf = (finding: Pick<ReviewFinding, "priority" | "path" | "title">) =>
 // Which finding it is, as the pull request's record of findings left on its lines knows it.
 export const findingKey = (finding: Pick<ReviewFinding, "first" | "priority" | "path" | "title">) => wordsOf(firstOf(finding));
 
-// Whether the owner dismissed a finding on pull request `number`: a rule "Not a problem" drafted on
-// it is kept as drafted (`notAProblemRule`). Anywhere else a rule is only told to the reviewer.
+// Whether the owner dismissed a finding on pull request `number`: a rule "Not a problem" kept on
+// it starts as drafted (`notAProblemRule`), followed by the owner's reason when they gave one.
+// Anywhere else a rule is only told to the reviewer.
 export const dismissedOn = (number: number, rules: ReadonlyArray<MemoryRule>) => {
-  const texts = new Set(rules.filter((rule) => rule.from?.number === number).map((rule) => rule.text));
-  return (finding: ReviewFinding) => texts.has(notAProblemRule(finding));
+  const texts = rules.filter((rule) => rule.from?.number === number).map((rule) => rule.text);
+  return (finding: ReviewFinding) => {
+    const drafted = notAProblemRule(finding);
+    return texts.some((text) => text === drafted || text.startsWith(`${drafted} `));
+  };
 };
 
 // One of each key, the later where two share it.

@@ -89,7 +89,7 @@ export const ReviewFinding = Schema.Struct({
 export type ReviewFinding = typeof ReviewFinding.Type;
 
 // The longest rule the owner can keep (MemoryRuleText).
-const MAX_RULE_TEXT = 500;
+export const MAX_RULE_TEXT = 500;
 
 // The rule "Not a problem" drafts for a finding. Kept word for word from that finding's pull
 // request, it dismisses the finding there, which the server matches against this same sentence.

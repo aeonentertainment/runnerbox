@@ -62,11 +62,19 @@ export function AppShell() {
             data-panel-animations={panelAnimationsActive && !panelAnimationsSuppressed ? "true" : "false"}
             style={{ "--panel-animation-duration": `${panelAnimationDurationMs}ms` } as CSSProperties}
           >
+            {/* The first stop for Tab. The app routes by the URL's hash, so it moves focus rather than linking to #main. */}
+            <button
+              type="button"
+              className="sr-only focus-visible:not-sr-only focus-visible:fixed focus-visible:top-2 focus-visible:left-2 focus-visible:z-50 focus-visible:rounded-md focus-visible:bg-background focus-visible:px-3 focus-visible:py-1.5 focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={() => document.getElementById("main")?.focus()}
+            >
+              Skip to content
+            </button>
             <TopBar />
             <ConnectionNotice />
             {/* The page keeps its own column, and the chat docks beside it. */}
             <div className="flex min-h-0 flex-1">
-              <main className="flex min-w-0 flex-1 flex-col">
+              <main id="main" tabIndex={-1} className="flex min-w-0 flex-1 flex-col outline-none">
                 <Outlet />
               </main>
               <ChatDock />

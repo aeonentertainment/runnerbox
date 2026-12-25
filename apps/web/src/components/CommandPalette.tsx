@@ -1,6 +1,19 @@
-import { inboxItems } from "@runnerbox/contracts";
+import { inboxItems, RPC_METHODS } from "@runnerbox/contracts";
+import { useStore } from "zustand";
+import { sessionMay } from "../lib/sessionMay.ts";
+import { sessionScopesOf } from "../lib/sessionScopes.ts";
 import { useNavigate } from "@tanstack/react-router";
-import { CircleDot, FileText, type LucideIcon, Moon } from "lucide-react";
+import { useAtomSet } from "@effect/atom-react";
+import { CircleCheck, CircleDot, FileText, type LucideIcon, MessageSquareText, Moon, RotateCw, ScanSearch } from "lucide-react";
+import { useActiveEnvironment } from "../hooks/useEnvironment.ts";
+import { usePullRequestsEverywhere } from "../hooks/usePullRequestsEverywhere.ts";
+import { useServerCapabilities } from "../hooks/useServerCapabilities.ts";
+import { runsByJob } from "../lib/runsByJob.ts";
+import { appAtomRegistry } from "../rpc/atomRegistry.ts";
+import { runtime } from "../runtime.ts";
+import { chatDockOpenAtom } from "../state/chatDock.ts";
+import { inboxWrittenAtom } from "../state/inbox.ts";
+import { toastManager } from "./ui/toast.tsx";
 import { useInbox } from "../hooks/useInbox.ts";
 import { setTheme, THEMES } from "../hooks/useTheme.ts";
 import { useRange } from "../hooks/useRange.ts";
@@ -15,7 +28,9 @@ import { Command, CommandCollection, CommandDialog, CommandDialogPopup, CommandG
 
 type Entry = { id: string; label: string; detail: string; icon: LucideIcon; go: () => void };
 
-// T3 Code's command palette: jump to a page, a setting, something that needs you or a recent run by typing part of it.
+// T3 Code's command palette: jump to a page, a setting, something that needs you or a job's runs by
+// typing part of it, or do what a person would type: review a pull request, rerun a failed job,
+// settle an item, ask the agent. Each action is offered only where this session may do it.
 export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const navigate = useNavigate();
   const inbox = useInbox().data;
@@ -24,6 +39,19 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
   const runs = useRuns(repo, days);
   const settings = useSettingsPlaces();
   const keep = (previous: RootSearch) => previous;
+  const environmentId = useActiveEnvironment().environment?.environmentId ?? "";
+  const { rerun } = useServerCapabilities();
+  const canTriage = useStore(runtime.store, (state) => sessionMay(sessionScopesOf(state, environmentId), RPC_METHODS.inboxSettle));
+  const reviews = usePullRequestsEverywhere();
+  const openChat = useAtomSet(chatDockOpenAtom);
+  // An action's outcome shows as a toast, since the palette closes as it starts.
+  const doing = (title: string, work: () => Promise<unknown>) => () =>
+    void work().then(
+      () => toastManager.add({ title }),
+      (cause: unknown) => toastManager.add({ type: "error", title: "That didn't work", description: cause instanceof Error ? cause.message : "" }),
+    );
+  const jobs = runsByJob(runs.data ?? []);
+  const needsYou = inbox?.items ?? [];
   const groups = [
     {
       value: "Pages",
@@ -48,13 +76,39 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
       })),
     },
     {
-      value: "Recent runs",
-      items: (runs.data ?? []).slice(0, 100).map((run): Entry => ({
-        id: `run:${run.jobId}`,
-        label: `${jobName(run)} ${runRef(run)}`,
-        detail: `${run.branch ?? ""} ${formatAge(run.createdAt)} ago`.trim(),
+      value: "Do",
+      items: [
+        { id: "ask", label: "Ask the agent", detail: "", icon: MessageSquareText, go: () => openChat(true) },
+        ...reviews.pulls.flatMap(({ pull, environmentId: on, view }): Entry[] =>
+          view.canReview === true ? [{ id: `review:${on}:${pull.repo}#${pull.number}`, label: `Review #${pull.number} ${pull.title}`, detail: pull.repo, icon: ScanSearch, go: doing(`Reviewing #${pull.number}`, () => reviews.start(on, pull.repo, pull.number)) }] : [],
+        ),
+        ...(rerun
+          ? jobs.flatMap(({ newest }): Entry[] =>
+              newest.conclusion === "failure" || newest.conclusion === "timed_out"
+                ? [{ id: `rerun:${newest.jobId}`, label: `Rerun ${jobName(newest)} ${runRef(newest)}`, detail: newest.branch ?? "", icon: RotateCw, go: doing("Rerun started", () => runtime.run(environmentId, (client) => client["history.rerunJob"]({ repo: newest.repo, jobId: newest.jobId }))) }]
+                : [],
+            )
+          : []),
+        ...(canTriage
+          ? needsYou.map((item): Entry => ({
+              id: `settle:${item.id}`,
+              label: `Settle ${item.title}`,
+              detail: "",
+              icon: CircleCheck,
+              go: doing("Settled", () => runtime.run(environmentId, (client) => client["inbox.settle"]({ id: item.id })).then(() => appAtomRegistry.update(inboxWrittenAtom(environmentId), (count) => count + 1))),
+            }))
+          : []),
+      ],
+    },
+    {
+      // One row per job, its newest run first, rather than one per run of it.
+      value: "Runs",
+      items: jobs.map(({ newest, count }): Entry => ({
+        id: `job:${newest.repo}:${jobName(newest)}`,
+        label: jobName(newest),
+        detail: `${runRef(newest)}${newest.branch ? ` on ${newest.branch}` : ""}, ${formatAge(newest.createdAt)} ago${count > 1 ? `, ${count} runs` : ""}`,
         icon: FileText,
-        go: () => void navigate({ to: "/runs/$jobId", params: { jobId: String(run.jobId) }, search: keep }),
+        go: () => void navigate({ to: "/runs/$jobId", params: { jobId: String(newest.jobId) }, search: keep }),
       })),
     },
   ].filter((group) => group.items.length > 0);
