@@ -311,14 +311,20 @@ test("a slot waiting for memory gives its place up, before minting, when quiet h
   assert.deepEqual(events.filter((event) => !event.startsWith("log")), ["admit 1", "wait 15000", "leave 1", "wait 1000"]);
 });
 
-test("a spare runner whose removal failed is removed at the next check, though the pool says yes only once", async () => {
+test("a spare runner whose removal failed gives its place back, and goes when the pool asks again", async () => {
   const { actions, events, recorded } = fakes({ releaseFailures: 1, checksPerRun: 3 });
-  let asked = 0;
-  // The first ask is before it registers; the second, while its runner waits, says yes.
-  const pool = { admit: async () => null, leave: () => {}, surplus: () => ++asked === 2, kept: () => {} };
+  // A pool that wants one runner back, and counts this one as leaving once it says so.
+  let leaving = false;
+  let registered = false;
+  const pool = {
+    admit: async () => ((registered = true), null),
+    leave: () => {},
+    surplus: () => registered && events.some((event) => event.startsWith("run ")) && !leaving && (leaving = true),
+    kept: () => void (events.push("kept"), (leaving = false)),
+  };
   await assert.rejects(runSlots("box", 1, { ...actions, pool }), Stop);
   const whileRunning = events.slice(0, events.indexOf("stop watching"));
-  assert.equal(whileRunning.filter((event) => event === "release 7").length, 2);
+  assert.deepEqual(whileRunning.filter((event) => event === "release 7" || event === "kept"), ["release 7", "kept", "release 7"]);
   assert.equal(recorded.find((event) => event.event === "runner")?.released, "surplus");
 });
 

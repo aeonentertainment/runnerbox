@@ -230,7 +230,7 @@ export async function startRunners(configPath: string) {
         image: job.image,
         roomForJob: () => roomForJob(floor),
         joinLine: () => joinLine(floor),
-        release: (runnerId) => registrarAt(index).remove(runnerId),
+        release: (runnerId, signal) => registrarAt(index).remove(runnerId, signal),
         every,
         wait: async (ms) => void (await wait(ms)),
         now: Date.now,

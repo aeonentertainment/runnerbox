@@ -15,9 +15,9 @@ function world() {
   const after = (ms: number) => new Promise<void>((resolve) => timers.push({ at: clock.now + ms, fire: resolve }));
   const runner = (runnerId: number, answers: Array<Removal | Error>, takesMs = 0) => {
     const calls: number[] = [];
-    const release = async () => {
+    const release = async (_runnerId: number, signal: AbortSignal) => {
       calls.push(clock.now);
-      await after(takesMs);
+      await Promise.race([after(takesMs), new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }))]);
       const answer = answers.shift() ?? new Error("GitHub returned 502");
       if (answer instanceof Error) throw answer;
       return answer;
@@ -63,9 +63,16 @@ test("a drain waits as long as GitHub asks, and its two minutes count the reques
   // Through serve, a request can take a minute before it fails.
   const slow = world();
   const hanging = slow.runner(1, [], 60_000);
-  await slow.run(removeWaiting([hanging.removal], slow.drain));
+  // The slot's clean-up at exit asks the same removal while the drain's last request hangs.
+  let cleanedUpAt = 0;
+  const cleanUp = slow.drain.wait(80_000).then(async () => {
+    await hanging.removal.attempt();
+    cleanedUpAt = slow.clock.now;
+  });
+  await slow.run(Promise.all([removeWaiting([hanging.removal], slow.drain), cleanUp]).then(() => {}));
   assert.deepEqual(hanging.calls, [0, 75_000]);
-  assert.equal(slow.clock.now, 120_000, "the last request gets only what's left");
+  assert.equal(slow.clock.now, 120_000, "the last request is aborted at the deadline");
+  assert.equal(cleanedUpAt, 120_000, "and so is everyone waiting on it");
   assert.match(slow.lines.at(-1) ?? "", /could not remove runner 1, so it may take one more job/);
 });
 

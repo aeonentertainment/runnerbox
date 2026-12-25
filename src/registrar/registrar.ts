@@ -8,8 +8,8 @@ export type Registrar = {
   // A registration for one job. Treat `jitConfig` as a secret. Refuses a scope public
   // repositories could reach unless the install allows them.
   mint: (runnerName: string, label: string) => Promise<{ runnerId: number; jitConfig: string }>;
-  // Throws when GitHub can't say whether the runner went.
-  remove: (runnerId: number) => Promise<Removal>;
+  // Throws when GitHub can't say whether the runner went, or `signal` ends the wait.
+  remove: (runnerId: number, signal?: AbortSignal) => Promise<Removal>;
   // Fails when GitHub can't say, which callers take as busy.
   anyBusy: (runnerIds: ReadonlyArray<number>) => Promise<boolean>;
   // Removes one kind's runners left by an `up` that stopped without removing them: offline, idle,
@@ -27,7 +27,7 @@ export function tokenRegistrar({ scope, tokenFile, allowPublicRepos }: TokenInst
       if (!allowPublicRepos) await refusePublicScope(scope, token);
       return mintRegistration({ scope, token, runnerName, label });
     },
-    remove: async (runnerId) => removeRunner({ scope, token: await readTokenFile(tokenFile), runnerId }),
+    remove: async (runnerId, signal) => removeRunner({ scope, token: await readTokenFile(tokenFile), runnerId, signal }),
     anyBusy: async (runnerIds) => anyRunnerBusy({ scope, token: await readTokenFile(tokenFile), runnerIds }),
     removeDead: async (prefix, before) => removeDeadRunners({ scope, token: await readTokenFile(tokenFile), prefix, before }),
   };

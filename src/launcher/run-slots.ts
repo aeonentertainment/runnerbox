@@ -26,7 +26,7 @@ type SlotActions = {
   joinLine: () => MemoryTurn;
   // Removes a runner that hasn't taken a job: busy when GitHub refuses, as it does mid-job, and gone
   // when GitHub no longer has it. Throws when GitHub can't say.
-  release: (runnerId: number) => Promise<Removal>;
+  release: (runnerId: number, signal?: AbortSignal) => Promise<Removal>;
   // Calls `check` every `ms` until the returned function is called.
   every: (ms: number, check: () => Promise<void>) => () => void;
   wait: (ms: number) => Promise<void>;
@@ -167,6 +167,11 @@ async function runSlot(installName: string, slot: number, actions: SlotActions, 
       if (!watching) return;
       if (typeof removed === "object") {
         if (removed.sent) log(`slot ${slot}: couldn't remove ${runnerName}: ${removed.failed}`);
+        // Still here for now, so its place isn't freeing; the pool is asked again at the next check.
+        if (removing.reason === "surplus") {
+          pool?.kept(slot);
+          removing = null;
+        }
         return;
       }
       if (removed !== "removed") {

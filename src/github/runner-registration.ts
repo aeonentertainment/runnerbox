@@ -46,8 +46,10 @@ const REMOVE_TIMEOUT_MS = 30_000;
 
 // Removes a runner that hasn't taken a job yet. Throws when GitHub can't say, so callers can try
 // again, with how long GitHub asked them to wait when it did.
-export async function removeRunner({ scope, token, runnerId }: { scope: RunnerScope; token: string; runnerId: number }): Promise<Removal> {
-  const response = await fetch(`${runnersPath(scope)}/${runnerId}`, { method: "DELETE", headers: githubHeaders(token), signal: AbortSignal.timeout(REMOVE_TIMEOUT_MS) });
+// `signal` lets the caller give up sooner than the timeout.
+export async function removeRunner({ scope, token, runnerId, signal }: { scope: RunnerScope; token: string; runnerId: number; signal?: AbortSignal | undefined }): Promise<Removal> {
+  const deadline = AbortSignal.timeout(REMOVE_TIMEOUT_MS);
+  const response = await fetch(`${runnersPath(scope)}/${runnerId}`, { method: "DELETE", headers: githubHeaders(token), signal: signal ? AbortSignal.any([signal, deadline]) : deadline });
   if (response.ok) return "removed";
   if (response.status === 422) return "busy";
   if (response.status === 404) return "gone";

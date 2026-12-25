@@ -12,19 +12,27 @@ type Clock = { wait: (ms: number) => Promise<void>; monotonic: () => number; log
 // on a job, or already gone, is left alone.
 export async function removeWaiting(removals: ReadonlyArray<RunnerRemoval>, { wait, monotonic, log }: Clock) {
   const deadline = monotonic() + BUDGET_MS;
+  // At the deadline, a request still in flight is aborted, so neither the drain nor anyone else
+  // waiting on it waits longer.
+  const unfinished = new Set(removals);
+  void wait(BUDGET_MS).then(() => unfinished.forEach((removal) => removal.abort()));
   await Promise.all(
-    removals.map(async ({ runnerId, attempt }) => {
-      for (;;) {
-        // A request that hangs gets only what's left of the two minutes.
-        const left = deadline - monotonic();
-        const answer = await Promise.race([attempt(), wait(left).then(() => ({ failed: "GitHub didn't answer within the drain's two minutes", retryInMs: Number.POSITIVE_INFINITY, sent: true }))]);
-        if (answer === "busy") return log(`runner ${runnerId} is running a job, which finishes first`);
-        if (answer === "gone") return log(`runner ${runnerId} was already gone`);
-        if (answer === "removed") return log(`removed runner ${runnerId}`);
-        if (monotonic() + answer.retryInMs > deadline) return log(`could not remove runner ${runnerId}, so it may take one more job: ${answer.failed}`);
-        log(`could not remove runner ${runnerId}, trying again in ${Math.round(answer.retryInMs / 1000)} seconds: ${answer.failed}`);
-        await wait(answer.retryInMs);
-      }
+    removals.map(async (removal) => {
+      await removeOne(removal, deadline, { wait, monotonic, log });
+      unfinished.delete(removal);
     }),
   );
+}
+
+// Asks one runner's removal until it's settled, or a retry would pass the deadline.
+async function removeOne({ runnerId, attempt }: RunnerRemoval, deadline: number, { wait, monotonic, log }: Clock) {
+  for (;;) {
+    const answer = await attempt();
+    if (answer === "busy") return log(`runner ${runnerId} is running a job, which finishes first`);
+    if (answer === "gone") return log(`runner ${runnerId} was already gone`);
+    if (answer === "removed") return log(`removed runner ${runnerId}`);
+    if (monotonic() + answer.retryInMs > deadline) return log(`could not remove runner ${runnerId}, so it may take one more job: ${answer.failed}`);
+    log(`could not remove runner ${runnerId}, trying again in ${Math.round(answer.retryInMs / 1000)} seconds: ${answer.failed}`);
+    await wait(answer.retryInMs);
+  }
 }

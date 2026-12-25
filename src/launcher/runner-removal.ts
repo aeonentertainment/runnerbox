@@ -12,16 +12,21 @@ export type Attempt = Removal | { failed: string; retryInMs: number; sent: boole
 // the drain and the clean-up after its container exits. It owns the one request in flight and the
 // time before which none is sent, so they never double up or ask sooner than GitHub said. Removed
 // and gone are final; busy isn't, since a runner that finishes a job can be asked again.
-export function createRunnerRemoval(runnerId: number, { release, monotonic }: { release: (runnerId: number) => Promise<Removal>; monotonic: () => number }) {
+export function createRunnerRemoval(
+  runnerId: number,
+  { release, monotonic }: { release: (runnerId: number, signal: AbortSignal) => Promise<Removal>; monotonic: () => number },
+) {
   let final: "removed" | "gone" | null = null;
   let inFlight: Promise<Attempt> | null = null;
+  let controller = new AbortController();
   let notBefore = Number.NEGATIVE_INFINITY;
   const attempt = (): Promise<Attempt> => {
     if (final) return Promise.resolve(final);
     if (inFlight) return inFlight;
     const left = notBefore - monotonic();
     if (left > 0) return Promise.resolve({ failed: "waiting as long as GitHub asked", retryInMs: left, sent: false });
-    inFlight = release(runnerId)
+    controller = new AbortController();
+    inFlight = release(runnerId, controller.signal)
       .then(
         (removal): Attempt => {
           if (removal !== "busy") final = removal;
@@ -36,7 +41,9 @@ export function createRunnerRemoval(runnerId: number, { release, monotonic }: { 
       .finally(() => (inFlight = null));
     return inFlight;
   };
-  return { runnerId, attempt };
+  // Ends the request in flight, if any, for everyone waiting on it, as at the drain's deadline.
+  const abort = () => controller.abort(new Error("gave up waiting for GitHub"));
+  return { runnerId, attempt, abort };
 }
 
 export type RunnerRemoval = ReturnType<typeof createRunnerRemoval>;
