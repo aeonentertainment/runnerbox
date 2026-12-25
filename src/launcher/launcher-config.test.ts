@@ -148,6 +148,7 @@ test("job VMs need a size on every runner and an address for every slot", async 
     loadWithJobVms({ jobVms: { ...config.jobVms, addresses: ["192.168.122.1", "192.168.122.20"] } }),
     /differ from each other and from the gateway/,
   );
+  await assert.rejects(loadWithJobVms({ jobVms: { ...config.jobVms, pool: "runnerbox-example" } }), /the pool runnerbox keeps for this install's job VMs/);
 });
 
 test("only an install that gives each job a VM can allow public repositories", async () => {

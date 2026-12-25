@@ -131,7 +131,9 @@ jobs:
           sudo env "PATH=$PATH" node scripts/job-vm-check.ts "$dir/key" "$dir/out/known_hosts"
           # Every job VM and its disk is gone, and the builder is back up.
           if sudo virsh list --all --name | grep -q '^check-'; then echo "FAILED: a job VM is still defined"; exit 1; fi
-          if sudo virsh vol-list --pool default | grep -q 'check-vm-slot'; then echo "FAILED: a job VM's disk is left"; exit 1; fi
+          if sudo virsh vol-list --pool runnerbox-check | grep -q 'check-vm-slot'; then echo "FAILED: a job VM's disk is left"; exit 1; fi
+          sudo virsh vol-list --pool runnerbox-check | grep -q 'runnerbox-pool-check.marker' || { echo "FAILED: the install's pool has no marker"; exit 1; }
+          if sudo virsh vol-list --pool default | grep -q 'check-'; then echo "FAILED: something of the install's is in the builder's pool"; exit 1; fi
           sudo virsh domstate runnerbox | grep -q '^running' && echo "ok: job VMs and their disks are gone, and the builder is running"
 
       # Proves the checks above can fail: with a filter that accepts everything, the same targets answer.

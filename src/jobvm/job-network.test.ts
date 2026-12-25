@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ensureJobNetwork } from "./job-network.ts";
+import { markOf } from "./job-vm-mark.ts";
 import { jobVmXml } from "./job-vm-xml.ts";
 
 const network = { install: "box", network: "default", gateway: "192.168.122.1", addresses: ["192.168.122.20", "192.168.122.21"] };
@@ -41,10 +42,11 @@ test("an address another machine or install has reserved is refused", async () =
 
 test("a job VM's interface is filtered, with the address its reservation gives it", () => {
   const xml = jobVmXml({
-    domain: "box-linux-slot1", cpus: 4, memoryMiB: 4096, diskPath: "/pool/box-linux-slot1.qcow2",
+    install: "box", domain: "box-linux-slot1", golden: "box-golden-1.qcow2", cpus: 4, memoryMiB: 4096, diskPath: "/pool/box-linux-slot1.qcow2",
     seedPath: "/pool/runnerbox-seed.iso", network: "default", address: "192.168.122.20", filter: "box-job",
   });
   assert.ok(xml.includes("<mac address='52:54:00:a8:7a:14'/>"));
   assert.ok(xml.includes("<filterref filter='box-job'><parameter name='IP' value='192.168.122.20'/></filterref>"));
   assert.ok(xml.includes("<on_reboot>destroy</on_reboot>"));
+  assert.deepEqual(markOf(xml), { install: "box", golden: "box-golden-1.qcow2" }, "it carries its install's mark and its copy");
 });

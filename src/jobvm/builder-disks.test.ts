@@ -24,7 +24,7 @@ test("a builder with no seed, or an empty drive, gets job VMs with no seed", asy
     const { seed } = await builderDisks("ci", "default", libvirt(...drives));
     assert.equal(seed, undefined);
     const xml = jobVmXml({
-      domain: "box-linux-slot1", cpus: 4, memoryMiB: 4096, diskPath: "/pool/box-linux-slot1.qcow2",
+      install: "box", domain: "box-linux-slot1", golden: "box-golden-1.qcow2", cpus: 4, memoryMiB: 4096, diskPath: "/pool/box-linux-slot1.qcow2",
       seedPath: seed, network: "default", address: "192.168.122.20", filter: "box-job",
     });
     assert.ok(!xml.includes("cdrom"));
