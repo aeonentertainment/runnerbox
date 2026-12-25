@@ -99,9 +99,12 @@ const make = Effect.gen(function* () {
     Effect.gen(function* () {
       const named = rules.map((rule) => rule.repo);
       const repos = named.includes(null) ? yield* logs.repos.pipe(Effect.orElseSucceed((): ReadonlyArray<string> => [])) : [...new Set(named.filter((repo) => repo !== null))];
-      const lists = yield* Effect.forEach(repos, (repo) => logs.jobs(repo, since).pipe(Effect.orElseSucceed(() => [])));
+      // Every record, kept by when it finished, so a job that ran for days still counts. The log's
+      // parse is reused while it's unchanged, so this costs a filter.
+      const lists = yield* Effect.forEach(repos, (repo) => logs.jobs(repo, 0).pipe(Effect.orElseSucceed(() => [])));
+      const recent = lists.flat().filter((record) => record.completedAt !== null && Date.parse(record.completedAt) >= since);
       // Job records alone: no rule reads a verdict, so no samples or events are read for one.
-      return lists.flat().map((record) => toJobRun(record, null));
+      return recent.map((record) => toJobRun(record, null));
     });
 
   const pass = Effect.gen(function* () {

@@ -37,10 +37,12 @@ function forRun(rule: AlertRule, run: JobRun, before: ReadonlyArray<JobRun>): st
 
 // The alerts the enabled rules fire for the finished jobs and done reviews, each with when what it's
 // about finished. A rule fires only for what finished at or after `since(rule)`, whatever order the
-// records arrived in. `runs` is every recent run, any order; earlier ones decide streaks.
+// records arrived in, and never for a finish that isn't a real time by `now`. `runs` is every
+// recent run, any order; earlier ones decide streaks.
 export function firedAlerts(input: { readonly rules: ReadonlyArray<AlertRule>; readonly runs: ReadonlyArray<JobRun>; readonly reviews: ReadonlyArray<Review>; readonly since: (rule: AlertRule) => number; readonly now: number }) {
   const at = new Date(input.now).toISOString();
-  const finished = input.runs.filter((run) => run.completedAt !== null).toSorted((a, b) => Date.parse(b.completedAt ?? "") - Date.parse(a.completedAt ?? ""));
+  const real = (at: number) => Number.isFinite(at) && at <= input.now;
+  const finished = input.runs.filter((run) => real(Date.parse(run.completedAt ?? ""))).toSorted((a, b) => Date.parse(b.completedAt ?? "") - Date.parse(a.completedAt ?? ""));
   const alerts: Array<{ readonly alert: FiredAlert; readonly finishedAt: number }> = [];
   for (const rule of input.rules.filter((each) => each.enabled)) {
     const since = input.since(rule);
@@ -55,7 +57,7 @@ export function firedAlerts(input: { readonly rules: ReadonlyArray<AlertRule>; r
     if (rule.kind !== "review_p1") continue;
     for (const review of input.reviews) {
       const finishedAt = Date.parse(review.finishedAt ?? review.startedAt);
-      if (review.state !== "done" || finishedAt < since || (rule.repo !== null && rule.repo !== review.repo)) continue;
+      if (review.state !== "done" || !real(finishedAt) || finishedAt < since || (rule.repo !== null && rule.repo !== review.repo)) continue;
       // Only what this review found: one it carried open from an earlier review, or reported again
       // (`first`), fired then.
       const p1 = review.findings.filter((finding) => finding.priority === "P1" && finding.commit === undefined && finding.first === undefined).length;

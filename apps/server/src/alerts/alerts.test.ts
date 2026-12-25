@@ -45,6 +45,8 @@ async function withAlerts(rules: ReadonlyArray<AlertRule>, body: (context: { ser
   try {
     await call((client) => client["alerts.setRules"]({ rules }));
     const on = Date.now();
+    // So jobs a test times just after `on` have finished by the time it checks.
+    await new Promise((resolve) => setTimeout(resolve, 300));
     await body({ server, on, call, fired: async () => (await call((client) => client["alerts.status"]())).fired.map((alert) => alert.id) });
   } finally {
     await server.close();
@@ -62,7 +64,7 @@ const HOUR_MS = 3_600_000;
 
 test("a recent failure fires however many newer jobs passed after it", async () => {
   await withAlerts([failedRule], async ({ server, on, fired }) => {
-    await writeJobs(server, [job(1, "failure", on + 1), ...Array.from({ length: 500 }, (_, index) => job(2 + index, "success", on + 2 + index))]);
+    await writeJobs(server, [job(1, "failure", on + 1), ...Array.from({ length: 500 }, (_, index) => job(2 + index, "success", on + 2 + index / 10))]);
     await server.checkAlerts();
     assert.deepEqual(await fired(), ["failed:run:1"]);
   });
@@ -87,6 +89,23 @@ test("a failure two hours old that arrives now isn't news, though the rule was o
     await writeJobs(server, [job(1, "failure", on + HOUR_MS)]);
     await server.checkAlertsLater(3 * HOUR_MS);
     assert.deepEqual(await fired(), []);
+  });
+});
+
+test("a job whose finish isn't a real time, or is still to come, fires nothing and repeats nothing", async () => {
+  await withAlerts([failedRule], async ({ server, on, fired }) => {
+    const unreadable = { ...job(2, "failure", on + 2), completedAt: "not a time" };
+    await writeJobs(server, [job(1, "failure", on + 1), unreadable, job(3, "failure", Date.now() + 2 * 24 * HOUR_MS)]);
+    for (let pass = 0; pass < 3; pass += 1) await server.checkAlerts();
+    assert.deepEqual(await fired(), ["failed:run:1"]);
+  });
+});
+
+test("a job that ran for days fires when it finishes", async () => {
+  await withAlerts([failedRule], async ({ server, on, fired }) => {
+    await writeJobs(server, [{ ...job(1, "failure", on + 1), createdAt: new Date(on - 3 * 24 * HOUR_MS).toISOString() }]);
+    await server.checkAlerts();
+    assert.deepEqual(await fired(), ["failed:run:1"]);
   });
 });
 
