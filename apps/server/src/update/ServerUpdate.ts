@@ -164,7 +164,8 @@ const make = (source: ReleaseSource | null, keys: ReadonlyArray<ReleaseKey>) =>
         const now = blockerOf(yield* threads.holdForRestart);
         if (now !== null) return yield* Effect.andThen(threads.resume, Effect.fail(blocked(now)));
         const updateId = yield* supervision.requestUpdate({ version, path: staged, sha256: sha256.actual, signature: sha256.signature }).pipe(
-          Effect.tapError(() => threads.resume),
+          // Any ending but an update under way, a defect included, lets work start again.
+          Effect.onError(() => threads.resume),
           Effect.mapError((refused) => new ServerUpdateError({ reason: "refused", detail: refused.reason })),
         );
         yield* SubscriptionRef.set(state, { _tag: "Started", updateId });

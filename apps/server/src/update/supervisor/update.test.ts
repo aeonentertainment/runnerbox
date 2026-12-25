@@ -291,7 +291,7 @@ test("a failure to put the new file in place, such as a full disk, keeps the old
 const asRoot = process.getuid?.() === 0 && "root ignores folder permissions";
 
 // The rename is the commit point: whatever fails after it, the new version is the one in place.
-test("a failure after the rename, syncing the folder, still commits the new version", { skip: asRoot }, async () => {
+test("a failure after the rename, syncing the folder, still commits the new version, even when it can't be read back", { skip: asRoot }, async () => {
   await withInstall(async (install) => {
     const started = supervise(install, "-", { HOLD_AT: "previous-kept" });
     try {
@@ -300,14 +300,39 @@ test("a failure after the rename, syncing the folder, still commits the new vers
       await ask(install, staged);
       await stepReached(install, "previous-kept");
       // Without read access the folder can't be opened to sync it, though files in it still rename.
+      // An execute-only runnerbox.js passes its mode on, so the new one can't be hashed either.
       await chmod(install.dir, 0o300);
+      await chmod(install.file, 0o100);
       await writeFile(join(install.dir, "release-previous-kept"), "");
       const done = await settled(install);
       assert.equal(done?.status, "committed");
+      await chmod(install.file, 0o600);
       assert.equal(sha256(await readFile(install.file, "utf8")), staged.sha256);
       assert.deepEqual(await events(install), [`start ${OLD} active`, `stop ${OLD}`, `start ${NEW} trial`], "the new version kept serving");
     } finally {
       await chmod(install.dir, 0o755);
+      await killGroup(started);
+    }
+  });
+});
+
+test("an update whose record can't be made sure of on disk is refused, and leaves no pending record", { skip: asRoot }, async () => {
+  await withInstall(async (install) => {
+    const started = supervise(install);
+    const records = updatePaths(install.file).dir;
+    try {
+      await serving(install, OLD);
+      const staged = await stage(install, NEW);
+      // Without read access the folder can't be opened to sync the record, though it's written.
+      await chmod(records, 0o300);
+      await ask(install, staged);
+      const answer = await reply(install);
+      assert.equal(answer.type, "update-refused");
+      assert.match(answer.reason, /couldn't be recorded/);
+      assert.equal(await record(install), null);
+      assert.deepEqual(await events(install), [`start ${OLD} active`], "the old server never stopped");
+    } finally {
+      await chmod(records, 0o700);
       await killGroup(started);
     }
   });
