@@ -47,7 +47,8 @@ import type { Unit } from "./units.ts";
 //      doesn't decide.
 //   3. Judgement: the traced suspects, a few at a time with the code they touch in view, which
 //      alone says which are real.
-// Two findings in one file whose traces quote the same line at their own lines are one cause, kept once.
+// Two findings in one file whose traces quote the same line at their own lines are one cause, kept
+// once, naming the other's line.
 // It counts the parts it read and the suspects it couldn't prove or rule out, and keeps every
 // finding it proved however it ends. It never says the change is clean: a local model misses bugs.
 
@@ -168,9 +169,15 @@ export async function prove(input: ProofInput): Promise<{ readonly findings: Rea
     });
     for (const [index, each] of batch.entries()) {
       if (verdicts[index] === null || verdicts[index] === undefined) unsettled += 1;
-      else if (verdicts[index] && !kept.some((one) => sameCause(one, each))) {
-        kept.push(each);
-        findings.push({ title: each.suspect.title, path: each.suspect.path, startLine: each.suspect.startLine, endLine: each.suspect.endLine, body: `${each.trigger} ${each.wrongResult}` });
+      else if (verdicts[index]) {
+        // One that repeats a finding at other lines is named on it, so the owner looks there too.
+        const same = kept.findIndex((one) => sameCause(one, each));
+        const line = each.suspect.startLine;
+        const earlier = findings[same];
+        if (earlier === undefined) {
+          kept.push(each);
+          findings.push({ title: each.suspect.title, path: each.suspect.path, startLine: line, endLine: each.suspect.endLine, body: `${each.trigger} ${each.wrongResult}` });
+        } else if ((line < earlier.startLine || line > earlier.endLine) && !earlier.body.includes(`Also line ${line}.`)) findings[same] = { ...earlier, body: `${earlier.body} Also line ${line}.` };
       }
     }
   }

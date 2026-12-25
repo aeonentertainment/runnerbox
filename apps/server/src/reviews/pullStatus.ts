@@ -1,4 +1,4 @@
-import { mayClear, NOTHING_FOUND_LOCALLY, type Review, type ReviewError } from "@runnerbox/contracts";
+import { localResult, mayClear, type Review, type ReviewError } from "@runnerbox/contracts";
 import type { NotReviewed } from "./autoReview.ts";
 
 // What the `RunnerBox review / <base>` commit status says on a pull request's head, for each way a
@@ -114,7 +114,7 @@ export function settledStatus(review: Review, merged = review.merged === true): 
       const p1 = review.findings.filter((finding) => finding.priority === "P1").length;
       // Part of the change unread: never a pass, and never "nothing to fix".
       // A local model's review that found nothing isn't an all-clear, so it never passes.
-      if (p1 === 0 && !mayClear(review)) return { state: "error", description: NOTHING_FOUND_LOCALLY, ...(review.comment === undefined ? {} : { url: review.comment.url }) };
+      if (p1 === 0 && !mayClear(review)) return { state: "error", description: localResult(review), ...(review.comment === undefined ? {} : { url: review.comment.url }) };
       const confidence = review.score === null ? "" : `, confidence ${review.score} of 5`;
       const url = review.comment === undefined ? {} : { url: review.comment.url };
       const said = merged ? `Reviewed after merging: ${p1 > 0 ? `fix ${p1}` : "nothing to fix"}` : p1 > 0 ? `Fix ${p1} before merging` : "Nothing to fix before merging";

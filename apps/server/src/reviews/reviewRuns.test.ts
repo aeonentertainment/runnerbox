@@ -1854,7 +1854,7 @@ test("a local review keeps a real bug whose quotes carry their line numbers, or 
 
 test("a local review reads a suspect with no changed file as the part it came from, dropped when its quotes don't bear that out, and two findings quoting their own line are one", async () => {
   // As a model wrote it: the lines where the path goes.
-  const guessed: Scripted = { title: "labelling a waiting job throws", path: "lines 9, 15", startLine: 9, endLine: 9, body: "Steps." };
+  const guessed: Scripted = { title: "labelling a waiting job throws", path: "lines 8, 15", startLine: 8, endLine: 8, body: "Steps." };
   const wrong: Scripted = { title: "a guess that doesn't hold", path: "somewhere", startLine: 10, endLine: 10, body: "Steps." };
   const { review, close } = await localReview({
     suspects: [[guessed, wrong], [LABEL]],
@@ -1866,7 +1866,9 @@ test("a local review reads a suspect with no changed file as the part it came fr
     verdicts: ALL_REAL,
   });
   try {
-    assert.deepEqual(review.findings.map((finding) => [finding.path, finding.startLine, finding.title]), [["src/queue.ts", 9, guessed.title]]);
+    assert.deepEqual(review.findings.map((finding) => [finding.path, finding.startLine, finding.title]), [["src/queue.ts", 8, guessed.title]]);
+    // The one it absorbed is named on it.
+    assert.match(review.findings[0]?.body ?? "", / Also line 9\.$/);
     assert.equal(review.coverage?.unsettled, 0);
   } finally {
     await close();
@@ -2070,6 +2072,12 @@ test("a push replaces a local model's review of the earlier head, which says so"
     await close();
     await model.close();
   }
+});
+
+test("a local review of a change with nothing to read says so, never that it found nothing", () => {
+  const review: Review = { id: "r1", repo: "owner/name", number: 7, title: "t", author: "someone", branch: "b", base: "main", headSha: "a".repeat(40), additions: 0, deletions: 3, changedFiles: 1, state: "done", startedAt: "2026-11-15T10:30:00Z", finishedAt: "2026-11-15T10:31:00Z", model: "example-model", costUsd: 0, filesRead: 0, score: null, impact: null, reach: null, verdict: null, findings: [], problem: null, local: { model: "example-model" }, coverage: { parts: 0, read: 0, unsettled: 0 } };
+  assert.deepEqual(settledStatus(review), { state: "error", description: "Nothing in this change to read." });
+  assert.match(reviewComment(review), /^### Nothing in this change to read\./);
 });
 
 test("a review too large to run says so in its status, whatever the owner's line limit was", () => {

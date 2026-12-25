@@ -68,6 +68,7 @@ export function reviewInsights(all: ReadonlyArray<Review>, now: number, days: nu
     }),
     pulls: new Set(reviewed.map((review) => `${review.repo}#${review.number}`)).size,
     reviews: reviewed.length,
+    localReviews: reviewed.filter((review) => review.local !== undefined).length,
     repos: repos.toSorted((a, b) => b.reviews - a.reviews),
     findings: caught.toSorted((a, b) => Date.parse(b.foundAt) - Date.parse(a.foundAt)).slice(0, MAX_FINDINGS),
   };

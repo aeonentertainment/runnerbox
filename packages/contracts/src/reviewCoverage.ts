@@ -7,7 +7,11 @@ const plural = (count: number, one: string, many: string) => `${count} ${count =
 
 export const NOTHING_FOUND_LOCALLY = "Found nothing. A local model misses bugs, so this isn't an all-clear.";
 
-export const localResult = (review: Pick<Review, "findings">) => (review.findings.length === 0 ? NOTHING_FOUND_LOCALLY : `Found ${review.findings.length}.`);
+// A change with nothing a local model reads, as one that only deletes a file.
+export const NOTHING_TO_READ = "Nothing in this change to read.";
+
+export const localResult = (review: Pick<Review, "findings" | "coverage">) =>
+  review.findings.length > 0 ? `Found ${review.findings.length}.` : review.coverage?.parts === 0 ? NOTHING_TO_READ : NOTHING_FOUND_LOCALLY;
 
 // What it didn't read or settle, as one line, or null when it read and settled everything.
 export function coverageLine(coverage: ReviewCoverage) {

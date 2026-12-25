@@ -360,6 +360,9 @@ export const ReviewInsights = Schema.Struct({
   days: Schema.Array(ReviewInsightsDay),
   pulls: Schema.Int,
   reviews: Schema.Int,
+  // Of `reviews`, how many ran on a local model, whose finding nothing isn't an all-clear. An older
+  // server leaves it out.
+  localReviews: Schema.optionalKey(Schema.Int),
   repos: Schema.Array(Schema.Struct({ repo: RepoName, reviews: Schema.Int, findings: Schema.Int })),
   // The newest first, at most a few hundred.
   findings: Schema.Array(CaughtFinding),
