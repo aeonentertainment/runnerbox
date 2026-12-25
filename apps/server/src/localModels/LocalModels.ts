@@ -1,8 +1,11 @@
 import { LocalModelError, type LocalAccountServer, type LocalDiscovery, type LocalServer, LocalServerKind, type LocalTestResult } from "@runnerbox/contracts";
+import { totalmem } from "node:os";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { AccountStore } from "../accounts/AccountStore.ts";
+import * as StateLogs from "../history/StateLogs.ts";
+import * as RunnerState from "../runners/RunnerState.ts";
 import type { ChatChunk, Chat } from "../threads/provider/local/chat.ts";
 import { type Lookup, originOf, resolveTarget, systemLookup } from "../threads/provider/local/address.ts";
 import { KINDS } from "../threads/provider/local/kinds.ts";
@@ -27,6 +30,8 @@ export class LocalModels extends Context.Service<
 >()("runnerbox/server/localModels/LocalModels") {}
 
 const DISCOVER_MS = 4_000;
+// The samples that say how big each install's VM is now.
+const CI_WINDOW_MS = 6 * 3_600_000;
 const INSPECT_MS = 60_000;
 // Loading a model from disk is most of a first test.
 const TEST_MS = 180_000;
@@ -51,6 +56,17 @@ export type Ports = Partial<Record<LocalServerKind, number>>;
 export const makeWith = (lookup: Lookup, ports: Ports = {}) =>
   Effect.gen(function* () {
     const accounts = yield* AccountStore;
+    const logs = yield* StateLogs.StateLogs;
+    const runners = yield* RunnerState.RunnerState;
+    // What CI holds on this machine, from what `up` records: each install's VM at its latest size,
+    // and the memory it keeps free on the host. Job VMs' own sizes aren't recorded, so they aren't
+    // counted. Unreadable records count as none.
+    const ciReserve = Effect.gen(function* () {
+      const samples = yield* logs.samples(Date.now() - CI_WINDOW_MS);
+      const latestVm = new Map(samples.flatMap(({ install, sample }) => (sample.vm ? [[install, sample.vm.totalMiB] as const] : [])));
+      const floors = (yield* runners.current).map((install) => install.memoryFloor?.hostMiB ?? 0);
+      return ([...latestVm.values()].reduce((sum, mib) => sum + mib, 0) + floors.reduce((sum, mib) => sum + mib, 0)) * 2 ** 20;
+    }).pipe(Effect.orElseSucceed(() => 0));
     // The key typed, else the stored key of the account being changed, only for the server it was
     // saved for: asking another address with it would hand it to whoever answers there.
     const keyFor = (input: Inspect) =>
@@ -63,7 +79,8 @@ export const makeWith = (lookup: Lookup, ports: Ports = {}) =>
               Effect.orElseSucceed(() => null),
             );
 
-    const look = async (url: string, lan: boolean, apiKey: string | null, signal: AbortSignal): Promise<LocalServer> => {
+    // `ci` is what CI holds of this machine's memory, said beside it for a server on loopback.
+    const look = async (url: string, lan: boolean, apiKey: string | null, ci: number, signal: AbortSignal): Promise<LocalServer> => {
       const target = await resolveTarget(url, lan, lookup);
       if (target instanceof LocalModelError) throw target;
       const endpoint = { target, apiKey };
@@ -74,31 +91,32 @@ export const makeWith = (lookup: Lookup, ports: Ports = {}) =>
       });
       if (kind === null) throw new LocalModelError({ reason: "not_a_model_server", detail: `Something answers at ${target.url}, but not as Ollama, LM Studio, llama.cpp or vLLM do.` });
       const { models, hidden } = await listModels(endpoint, kind, signal);
-      return { url: target.url, kind, label: KINDS[kind].label, models, hidden };
+      // Whether a model fits only means something for this machine's own memory.
+      return { url: target.url, kind, label: KINDS[kind].label, models, hidden, ...(target.addressClass === "loopback" ? { machineMemoryBytes: totalmem(), ciMemoryBytes: ci } : {}) };
     };
 
     const inspect = (input: Inspect) =>
-      keyFor(input).pipe(
-        Effect.flatMap((apiKey) =>
-          Effect.tryPromise({
-            try: (signal) => look(input.url, input.lan, apiKey, AbortSignal.any([signal, AbortSignal.timeout(INSPECT_MS)])),
-            catch: (error) => asError(error, input.url, INSPECT_MS),
-          }),
-        ),
-      );
+      Effect.gen(function* () {
+        const apiKey = yield* keyFor(input);
+        const ci = yield* ciReserve;
+        return yield* Effect.tryPromise({
+          try: (signal) => look(input.url, input.lan, apiKey, ci, AbortSignal.any([signal, AbortSignal.timeout(INSPECT_MS)])),
+          catch: (error) => asError(error, input.url, INSPECT_MS),
+        });
+      });
 
     // Each known port on loopback, at once. A port where nothing answers says what to start.
-    const discover = Effect.promise(async (signal): Promise<LocalDiscovery> => {
+    const discover = Effect.flatMap(ciReserve, (ci) => Effect.promise(async (signal): Promise<LocalDiscovery> => {
       const kinds = LocalServerKind.literals.flatMap((kind) => {
         const port = ports[kind] ?? KINDS[kind].port;
         return port === null ? [] : [{ kind, url: `http://127.0.0.1:${port}` }];
       });
-      const found = await Promise.all(kinds.map(({ url }) => look(url, false, null, AbortSignal.any([signal, AbortSignal.timeout(DISCOVER_MS)])).catch(() => null)));
+      const found = await Promise.all(kinds.map(({ url }) => look(url, false, null, ci, AbortSignal.any([signal, AbortSignal.timeout(DISCOVER_MS)])).catch(() => null)));
       return {
         servers: found.filter((server) => server !== null),
-        silent: kinds.filter((_, index) => found[index] === null).map(({ kind, url }) => ({ label: KINDS[kind].label, url, start: KINDS[kind].start })),
+        silent: kinds.filter((_, index) => found[index] === null).map(({ kind, url }) => ({ label: KINDS[kind].label, url, start: KINDS[kind].start, ...(KINDS[kind].command === null ? {} : { command: KINDS[kind].command }) })),
       };
-    });
+    }));
 
     // One question that needs one tool: the time to the model's first word, and its speed on the answer.
     const trial = async (server: LocalAccountServer, apiKey: string | null, signal: AbortSignal): Promise<LocalTestResult> => {

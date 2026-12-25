@@ -1,6 +1,8 @@
 // A stand-in of runnerbox's, not T3 Code's file: the provider icon the copied model picker sidebar
 // draws, with only the drivers runnerbox runs. Claude's and Codex's marks are T3 Code's own, from
-// its `components/Icons.tsx`; any other driver shows its initials, as T3 Code's does.
+// its `components/Icons.tsx`; a local model shows a chip, since its initials would read as LM
+// Studio's; any other driver shows its initials, as T3 Code's does.
+import { CpuIcon } from "lucide-react";
 import { type FC, memo, type SVGProps } from "react";
 import { cn } from "~/lib/utils";
 
@@ -31,7 +33,7 @@ const ClaudeAI: Icon = ({ className, ...props }) => (
   </svg>
 );
 
-const ICON_BY_DRIVER: Readonly<Record<string, Icon>> = { claude: ClaudeAI, codex: OpenAI };
+const ICON_BY_DRIVER: Readonly<Record<string, Icon>> = { claude: ClaudeAI, codex: OpenAI, local: CpuIcon };
 
 // As T3 Code's `providerInstanceInitials`: two letters of one word, or the first of two.
 function initials(label: string) {

@@ -21,7 +21,7 @@ That reads your repository's Actions history with your `gh` login and answers: w
 - **Explains your CI.** Every failure with its likely cause in plain words: your code, a test that passed on retry, or a machine that ran out of memory.
 - **Runs it on your hardware.** On a Linux box each job gets a fresh container inside a firewalled VM, or a VM of its own, thrown away after. A Mac runs macOS jobs as a separate user, wiped after each one.
 - **Reviews pull requests.** Run from your machine through the Claude subscription you already have, with no per-seat or per-review price. Claude reads the change and the code around it.
-- **Answers questions.** Ask an agent about any failure, beside the log and memory readings it has. Or point your own agent at it over MCP.
+- **Answers questions.** Ask an agent about any failure, beside the log and memory readings it has, on Claude, Codex or a [model on your own hardware](docs/local-models.md). Or point your own agent at it over MCP.
 
 ![A pull request review in the app, with a finding beside the diff](docs/images/review.png)
 

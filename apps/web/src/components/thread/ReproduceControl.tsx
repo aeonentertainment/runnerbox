@@ -8,8 +8,9 @@ type Thread = ReturnType<typeof useThread>;
 
 // The owner's switch for a reproduce, in the composer's footer: Reproduce asks first and says what
 // the container can't do, Stop removes it. Nothing shows when the job can't be reproduced or this
-// session may not start one.
-export function ReproduceControl({ thread }: { thread: Thread }) {
+// session may not start one. On a local model's account the network starts cut, since a command
+// the model runs could otherwise send what it read anywhere; the owner can turn it back on.
+export function ReproduceControl({ thread, local }: { thread: Thread; local: boolean }) {
   const { check, running, start, stop } = thread.reproduce;
   const [open, setOpen] = useState(false);
   const [cutNetwork, setCutNetwork] = useState(false);
@@ -30,7 +31,15 @@ export function ReproduceControl({ thread }: { thread: Thread }) {
   };
   return (
     <Dialog open={open} onOpenChange={(next) => !starting && setOpen(next)}>
-      <Button variant="link" size="xs" disabled={thread.view.running} onClick={() => setOpen(true)}>
+      <Button
+        variant="link"
+        size="xs"
+        disabled={thread.view.running}
+        onClick={() => {
+          setCutNetwork(local);
+          setOpen(true);
+        }}
+      >
         Reproduce
       </Button>
       <DialogPopup>

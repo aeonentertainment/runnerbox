@@ -1,6 +1,6 @@
 // Serves fixture logs with a scripted agent, for driving the app's threads by hand without a
 // Claude login:
-//   node apps/server/src/testing/serve-fake.ts <empty dir> [--port 4517] [--no-provider] [--older] [--codex] [--updates commit|rollback|unsigned] [--runners <case>] [--account-down] [--unsynced]
+//   node apps/server/src/testing/serve-fake.ts <empty dir> [--port 4517] [--no-provider] [--older] [--codex] [--updates commit|rollback|unsigned] [--runners <case>] [--account-down] [--unsynced] [--local-models]
 // `--older` answers as a server from before the composer's model menu, attachments, references,
 // queue and delete, to see the app hold back what such a server can't do. `--codex` runs the real
 // Codex adapter beside the scripted Claude one, with a Codex home under <dir>, signed in with
@@ -15,6 +15,9 @@
 // instead, and the server's history sync reads them in as it would from GitHub.
 // `--account-down` fails every review as Claude Code does when Claude refuses a lapsed plan, to see
 // reviews pause.
+// `--local-models` runs a stand-in Ollama on a free loopback port, where Settings, Providers looks
+// for one, with a model that calls tools, one that can't and a cloud one. Without it, looking finds
+// nothing: the fixture server never asks this machine's real model servers.
 // It writes fixtures under <dir>, prints a pairing code, and runs until stopped. Never point it
 // at a real state directory. Keep <dir> short: the reproduce socket's path must fit in about
 // 100 characters.
@@ -37,6 +40,7 @@ import { makeFakeProvider } from "./FakeProvider.ts";
 import { fakeUpdates } from "./fakeUpdates.ts";
 import { startFakeUp } from "./fakeUp.ts";
 import { startFakeGitHub } from "./fakeGitHub.ts";
+import { startFakeModelServer } from "./fakeModelServer.ts";
 import { TEST_APP, writeGitHubSession } from "./githubSession.ts";
 import { LINUX_IMAGE, writeFixtures } from "./fixtures.ts";
 import { createJobLog } from "runnerbox/src/tracking/job-log.ts";
@@ -45,7 +49,7 @@ import { makeReviewFixture, REVIEW_SCRIPT } from "./reviewFixture.ts";
 import { RUNNER_SCENARIOS, writeRunnerScenario } from "./runnerScenarios.ts";
 
 
-const { values, positionals } = parseArgs({ allowPositionals: true, options: { port: { type: "string", default: "4517" }, "no-provider": { type: "boolean", default: false }, older: { type: "boolean", default: false }, codex: { type: "boolean", default: false }, updates: { type: "string" }, runners: { type: "string" }, "account-down": { type: "boolean", default: false }, unsynced: { type: "boolean", default: false } } });
+const { values, positionals } = parseArgs({ allowPositionals: true, options: { port: { type: "string", default: "4517" }, "no-provider": { type: "boolean", default: false }, older: { type: "boolean", default: false }, codex: { type: "boolean", default: false }, updates: { type: "string" }, runners: { type: "string" }, "account-down": { type: "boolean", default: false }, unsynced: { type: "boolean", default: false }, "local-models": { type: "boolean", default: false } } });
 // What a server from before the composer work doesn't answer.
 const OLDER_SERVER_LACKS = [
   "server.methods",
@@ -133,6 +137,27 @@ const fake = makeFakeProvider({
   ],
 });
 
+// Port 9 is discard, which nothing listens on.
+const ollama = values["local-models"]
+  ? await startFakeModelServer({
+      dialect: "ollama",
+      delayMs: 120,
+      models: [
+        { name: "gpt-oss:20b", tools: true, context: 131_072, sizeBytes: 13_793_441_566, parameters: "20.9B" },
+        { name: "qwen3:8b", tools: true, context: 40_960, sizeBytes: 5_225_387_923, parameters: "8.2B" },
+        { name: "gemma3:4b", tools: false, context: 131_072, sizeBytes: 3_338_801_804, parameters: "4.3B" },
+        { name: "gpt-oss:120b-cloud", tools: true, context: 131_072, cloud: true },
+      ],
+      // Calls the tool it's offered first, then answers once it has a result.
+      answerFor: (body) => {
+        const text = JSON.stringify(body);
+        if (text.includes('"role":"tool"')) return [{ text: text.includes("runner_count") ? "There are 3 runners." : "The machine, not the code: the VM ran short of memory while two jobs ran." }];
+        return text.includes('"runner_count"') ? [{ tool: "runner_count", arguments: "{}" }] : [{ text: "Checking the inbox. " }, { tool: "ci_inbox", arguments: '{"days":14}' }];
+      },
+    })
+  : null;
+const localPorts = { ollama: ollama?.port ?? 9, lmstudio: 9, llamacpp: 9, vllm: 9 };
+
 // `up`'s reproduce socket for the fixtures' install, over a pretend VM.
 await startFakeUp(join(stateDir, "example"), {
   currentImage: LINUX_IMAGE,
@@ -151,7 +176,7 @@ const serve = (first: boolean) =>
   Effect.scoped(
     Effect.gen(function* () {
       const context = yield* Layer.build(
-        layerApp({ host: "127.0.0.1", port: Number(values.port), tunnelPort: null, stateDir, label: "example", provider: fake.layer, ...(values.codex ? { codex: CodexAdapter.layer } : {}), withoutMethods: values.older ? OLDER_SERVER_LACKS : [], queue: QueueConfig.layerTest(FAKE_GITHUB), announce: fakeAnnounceWiring, ...(updates ? { updates } : {}) }),
+        layerApp({ host: "127.0.0.1", port: Number(values.port), tunnelPort: null, stateDir, label: "example", provider: fake.layer, ...(values.codex ? { codex: CodexAdapter.layer } : {}), withoutMethods: values.older ? OLDER_SERVER_LACKS : [], queue: QueueConfig.layerTest(FAKE_GITHUB), announce: fakeAnnounceWiring, localPorts, ...(updates ? { updates } : {}) }),
       );
       if (first) {
         const { code } = yield* Context.get(context, AuthStore.AuthStore).createPairingCode(ALL_SCOPES);

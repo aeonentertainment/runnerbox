@@ -1,6 +1,7 @@
 import { type Provider, RPC_METHODS } from "@runnerbox/contracts";
 import { PlusIcon } from "lucide-react";
 import { useState } from "react";
+import { LocalModelEditor } from "../../components/settings/LocalModelEditor.tsx";
 import { type AccountActions, ProviderAccountEditor } from "../../components/settings/ProviderAccountEditor.tsx";
 import { ProviderAccountRow } from "../../components/settings/ProviderAccountRow.tsx";
 import { SettingsIntro } from "../../components/settings/SettingsIntro.tsx";
@@ -17,6 +18,8 @@ const READ_ONLY = "Adding or changing accounts needs a session that manages acce
 
 // What's open under a driver's section: one of its accounts, or a new one.
 type Editing = { readonly driver: string; readonly accountId: string | null };
+// Local models' accounts are a server and a model, found by looking rather than signing in.
+const LOCAL = "local";
 
 // After T3 Code's provider settings (MIT, see THIRD_PARTY_NOTICES.md): a section for each driver
 // this server runs, with its status, its accounts and its models. Only drivers the server lists
@@ -50,7 +53,7 @@ export function ProvidersSettings() {
         </SettingsSection>
       ) : null}
       {providers.map((provider) => (
-        <ProviderSection key={provider.driver} provider={provider} canEdit={canEdit} editing={editing?.driver === provider.driver ? editing : null} onEdit={setEditing} actions={actions} />
+        <ProviderSection key={provider.driver} provider={provider} canEdit={canEdit} editing={editing?.driver === provider.driver ? editing : null} onEdit={setEditing} actions={actions} environmentId={environmentId} />
       ))}
     </SettingsPageContainer>
   );
@@ -62,16 +65,20 @@ function ProviderSection({
   editing,
   onEdit,
   actions,
+  environmentId,
 }: {
   provider: Provider;
   canEdit: boolean;
   editing: Editing | null;
   onEdit: (editing: Editing | null) => void;
   actions: AccountActions;
+  environmentId: string;
 }) {
+  const local = provider.driver === LOCAL;
   // A fix an account already shows under its row, where the owner acts, isn't repeated here.
   const { available, fix } = provider.status;
-  const statusText = available ? "Ready" : fix === null || provider.accounts.some((account) => account.status.fix === fix) ? "Not ready" : fix;
+  // The server's word for a driver with no account says to add one here, where the owner already is.
+  const statusText = available ? "Ready" : local && provider.accounts.length === 0 ? "No model yet." : fix === null || provider.accounts.some((account) => account.status.fix === fix) ? "Not ready" : fix;
   const open = editing === null ? undefined : editing.accountId === null ? null : provider.accounts.find((account) => account.id === editing.accountId);
   const rows = (
     <>
@@ -79,7 +86,7 @@ function ProviderSection({
         title="Status"
         status={
           <span className="flex items-center gap-1.5">
-            <StatusDot available={available} />
+            <StatusDot available={available} idle={local && provider.accounts.length === 0} />
             {statusText}
           </span>
         }
@@ -101,14 +108,20 @@ function ProviderSection({
         headerAction={
           canEdit ? (
             <Button size="sm" variant="outline" disabled={editing !== null} onClick={() => onEdit({ driver: provider.driver, accountId: null })}>
-              <PlusIcon className="size-3.5" /> Add account
+              <PlusIcon className="size-3.5" /> {local ? "Add a local model" : "Add account"}
             </Button>
           ) : null
         }
       >
         {canEdit ? rows : <SettingsUnavailableGroup message={READ_ONLY}>{rows}</SettingsUnavailableGroup>}
       </SettingsSection>
-      {canEdit && open !== undefined ? <ProviderAccountEditor key={editing?.accountId ?? "new"} provider={provider} account={open} actions={actions} onDone={() => onEdit(null)} /> : null}
+      {canEdit && open !== undefined ? (
+        local ? (
+          <LocalModelEditor key={editing?.accountId ?? "new"} provider={provider} account={open} actions={actions} environmentId={environmentId} onDone={() => onEdit(null)} />
+        ) : (
+          <ProviderAccountEditor key={editing?.accountId ?? "new"} provider={provider} account={open} actions={actions} onDone={() => onEdit(null)} />
+        )
+      ) : null}
       {provider.models.length > 0 ? (
         <SettingsSection title={`${provider.label} models`}>
           {provider.models.map((model) => (

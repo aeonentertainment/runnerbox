@@ -22,6 +22,10 @@ test("a thread picks up its account, model and effort, or the default when the a
   assert.deepEqual(rememberedChoice(providers, { accountId: "gone", model: "opus", effort: "max" }), { accountId: "a", model: null, effort: null });
 });
 
+test("a thread whose local model account is gone keeps it, and isn't moved to Claude", () => {
+  assert.deepEqual(rememberedChoice(providers, { accountId: "local-0a1b2c3d", model: undefined, effort: undefined }), { accountId: "local-0a1b2c3d", model: null, effort: null });
+});
+
 test("effort levels follow the model a turn runs on: the pick, else the account's own, else the driver's default", () => {
   assert.deepEqual(effortsOf(providers, { accountId: "a", model: "opus" })?.levels.map((level) => level.id), ["low", "max"]);
   assert.deepEqual(effortsOf(providers, { accountId: "b", model: null })?.levels.map((level) => level.id), ["low", "max"]);
