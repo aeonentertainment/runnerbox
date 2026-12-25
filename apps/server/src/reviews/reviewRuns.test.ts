@@ -59,9 +59,10 @@ const forkHead = (index: number) => (0x1000 + index).toString(16).padStart(40, "
 // requests, merged at `mergedAt`, unless `closedLags`, as GitHub's list may a moment after the
 // merge; `closedDown` fails that list with 502. `eight`, when set, makes pull
 // request 8 the same author's, on the fixture's base commit, open or merged at `eightMergedAt`.
-// It answers only the signed-in user's token.
+// `fetchedHead`, when set, is the head pull request 7 is fetched on, as after a push since it was
+// listed. It answers only the signed-in user's token.
 async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
-  const script = { head: code.headSha, base: code.baseSha, baseRef: "main", openedAt: "2020-01-01T10:00:00Z", draft: false, bot: false, fork: false, twin: null as string | null, twinFork: true, forks: 0, commentGone: false, statusRefused: false, statusDown: false, statusAsks: 0, onDiff: null as (() => void) | null, listed: 0, listDown: false, updatedAt: "2020-01-02T10:00:00Z", state: "open" as "open" | "merged" | "closed", listedAnyway: false, linesRefused: false, mergedAt: "2020-01-03T10:00:00Z", closedDown: false, closedLags: false, eight: null as "open" | "merged" | null, eightMergedAt: "2020-01-03T10:00:00Z" };
+  const script = { head: code.headSha, base: code.baseSha, baseRef: "main", openedAt: "2020-01-01T10:00:00Z", draft: false, bot: false, fork: false, twin: null as string | null, twinFork: true, forks: 0, commentGone: false, statusRefused: false, statusDown: false, statusAsks: 0, onDiff: null as (() => void) | null, listed: 0, listDown: false, updatedAt: "2020-01-02T10:00:00Z", state: "open" as "open" | "merged" | "closed", listedAnyway: false, linesRefused: false, mergedAt: "2020-01-03T10:00:00Z", closedDown: false, closedLags: false, eight: null as "open" | "merged" | null, eightMergedAt: "2020-01-03T10:00:00Z", fetchedHead: null as string | null };
   // Every comment written to pull request 7, as GitHub would see them: made, or rewritten by its ID.
   const comments: Array<{ readonly wrote: string; readonly body: string }> = [];
   // Every review left on pull request 7's lines, as sent.
@@ -125,7 +126,7 @@ async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
       const page = Number(new URLSearchParams(path.split("?")[1]).get("page") ?? "1");
       return json(200, listed.slice((page - 1) * 100, page * 100));
     }
-    if (path === "/repos/owner/name/pulls/7") return json(200, pull);
+    if (path === "/repos/owner/name/pulls/7") return json(200, script.fetchedHead === null ? pull : { ...pull, head: { ...pull.head, sha: script.fetchedHead } });
     if (path === "/repos/owner/name/pulls/8") return json(200, twin ?? (script.eight === null ? { ...pull, number: 8, head: { ...pull.head, sha: code.baseSha } } : eight));
     if (path === `/repos/owner/name/compare/${script.base}...${script.head}` && request.headers.accept === "application/vnd.github.diff") {
       script.onDiff?.();
@@ -1409,6 +1410,7 @@ test("a review a restart cut short runs again once the server is back, without c
     // The day's one review is the one cut short, so it runs again.
     await back.checkReviews();
     await until(() => provider.inputs.length === 2);
+    assert.equal(provider.inputs.length, 2, "the rerun started");
     assert.equal(await startedToday(server.stateDir), 1);
     // Cut short again, it isn't run a third time, and its pending status is settled.
     const last = await crash(back);
@@ -1418,6 +1420,77 @@ test("a review a restart cut short runs again once the server is back, without c
     assert.deepEqual(latest(github.statuses), { "RunnerBox review / main": ["error", "The review didn't finish"] });
   } finally {
     for (const each of backs) await each.close(false);
+    await close();
+  }
+});
+
+// The server as it comes back after a crash, on the same state and the same stand-ins.
+const restart = (server: Awaited<ReturnType<typeof startTestServer>>, setup: Awaited<ReturnType<typeof start>>) =>
+  startTestServer({ stateDir: server.stateDir, provider: setup.provider, queue: { apiBase: setup.github.apiBase, gitBase: setup.code.gitBase, app: TEST_APP, reportEnvPath: "/nonexistent/report.env", timing: TIMING } });
+
+test("a rerun of a review a restart cut short is only of the head it was cut short on, never of a push GitHub gives when the review starts", async () => {
+  const setup = await start([{ hang: true }]);
+  const { code, github, provider, server, session, close } = setup;
+  let back: Awaited<ReturnType<typeof startTestServer>> | null = null;
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setLimits"]({ limits: { ...DEFAULT_REVIEW_LIMITS, autoPerDay: 1 } }));
+    github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
+    await server.checkReviews();
+    await until(() => provider.inputs.length === 1);
+    await server.close(false);
+    back = await restart(server, setup);
+    // The list still has the head cut short, but GitHub has a push by the time the review starts.
+    github.script.fetchedHead = code.baseSha;
+    for (let pass = 0; pass < 3; pass += 1) {
+      await back.checkReviews();
+      await idle(back, 7);
+    }
+    assert.deepEqual(await reviewedInOrder(server.stateDir), [7]);
+    assert.equal(await startedToday(server.stateDir), 1);
+  } finally {
+    await back?.close(false);
+    await close();
+  }
+});
+
+test("a rerun of a merged pull request's review a restart cut short isn't held up by an older merge the day's limit has no room for", async () => {
+  const setup = await start((turn) => (turn === 0 ? [{ hang: true }] : REVIEW_SCRIPT));
+  const { github, provider, server, session, close } = setup;
+  let back: Awaited<ReturnType<typeof startTestServer>> | null = null;
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setLimits"]({ limits: { ...DEFAULT_REVIEW_LIMITS, autoPerDay: 2 } }));
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    await until(() => provider.inputs.length === 1);
+    github.script.state = "merged";
+    github.script.mergedAt = new Date().toISOString();
+    await server.close(false);
+    // 8 merged earlier, owed a review, but one of two started today leaves owed ones no room.
+    github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
+    github.script.eight = "merged";
+    github.script.eightMergedAt = hoursAgo(3);
+    await writeFile(join(server.stateDir, ".server", "review-auto.json"), JSON.stringify({ v: 1, started: [new Date().toISOString()] }));
+    back = await restart(server, setup);
+    await back.checkReviews();
+    await until(() => provider.inputs.length === 2);
+    await idle(back, 7);
+    assert.deepEqual(await reviewedInOrder(server.stateDir), [7, 7]);
+    assert.equal(await startedToday(server.stateDir), 1);
+  } finally {
+    await back?.close(false);
+    await close();
+  }
+});
+
+test("an automatic review whose start can't be counted doesn't start, so none runs outside the day's limit", async () => {
+  const { github, provider, server, close } = await start(REVIEW_SCRIPT);
+  try {
+    // Where the count goes, a folder, so it can't be written.
+    await mkdir(join(server.stateDir, ".server", "review-auto.json"));
+    github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
+    await server.checkReviews();
+    assert.equal(provider.inputs.length, 0);
+    assert.deepEqual(await reviewedInOrder(server.stateDir), []);
+  } finally {
     await close();
   }
 });

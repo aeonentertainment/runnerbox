@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import type { GitHubEvent, Review, ReviewError, ReviewsView } from "@runnerbox/contracts";
+import { type GitHubEvent, type Review, ReviewError, type ReviewsView } from "@runnerbox/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -85,9 +85,15 @@ const make = Effect.gen(function* () {
     const uncounted = yield* runs.uncounted;
     return { ...autoBudget((yield* started).filter((at) => !uncounted.has(at)), yield* Clock.currentTimeMillis, limits.autoPerDay), perDay: limits.autoPerDay };
   });
-  // Every review the pass starts, open or merged, is counted alike, by when it started.
-  const count = (recent: ReadonlyArray<string>, review: Review) =>
-    fs.makeDirectory(serverDir, { recursive: true, mode: 0o700 }).pipe(Effect.andThen(writeFileAtomic(fs, path, `${JSON.stringify({ v: 1, started: [...recent, review.startedAt] })}\n`)));
+  // Every review the pass starts, open or merged, is counted alike, by when it started, before it's
+  // recorded, so a crash between the two never leaves a review uncounted. A rerun of one a restart
+  // cut short was counted when it first started, so it's given only for that head and base.
+  const count = (recent: ReadonlyArray<string>) => (review: Review) =>
+    fs.makeDirectory(serverDir, { recursive: true, mode: 0o700 }).pipe(
+      Effect.andThen(writeFileAtomic(fs, path, `${JSON.stringify({ v: 1, started: [...recent, review.startedAt] })}\n`)),
+      Effect.mapError(() => new ReviewError({ reason: "unreadable" })),
+    );
+  const paidFor = (pull: ListedPull, rerun: boolean, recent: ReadonlyArray<string>) => (rerun ? { rerunOf: { headSha: pull.headSha, base: pull.base } } : { charge: count(recent) });
   // Owed reviews set aside, by pull request, until when. In memory, so a restart tries each again.
   const setAside = new Map<string, number>();
 
@@ -147,7 +153,6 @@ const make = Effect.gen(function* () {
         // Another pull request of this head into this base started a review this pass, which speaks for both.
         if (startedNow.has(JSON.stringify([pull.repo, pull.headSha, pull.base]))) return;
         if (waiting()) return yield* mark(pull, ACCOUNT_PAUSED);
-        // A run again of one a restart cut short was counted when it first started.
         const rerun = rerunOf(pull, known) !== undefined;
         const { recent, room, perDay } = yield* budget;
         if (!room && !rerun) return yield* mark(pull, dayLimit(perDay));
@@ -155,7 +160,7 @@ const make = Effect.gen(function* () {
         // still runs, or with Claude signed out, is tried again next pass, and doesn't hold up the
         // rest. One that merged after it was listed isn't started as open: it's owed, and waits its
         // turn behind those that merged before it.
-        const started = yield* runs.start(pull.repo, pull.number, { merged: false, auto: true }).pipe(
+        const started = yield* runs.start(pull.repo, pull.number, { merged: false, auto: true, ...paidFor(pull, rerun, recent) }).pipe(
           Effect.catch((error) => Effect.succeed({ status: refusedStatus(error.reason) })),
         );
         if ("status" in started) {
@@ -164,7 +169,6 @@ const make = Effect.gen(function* () {
         }
         tried = true;
         startedNow.add(JSON.stringify([pull.repo, pull.headSha, pull.base]));
-        if (!rerun) yield* count(recent, started);
       });
     // Merged ones are weighed before open ones start, so this never sits between a start and the
     // settle. One whose reviews can't be read is held as it is, neither started nor settled as gone.
@@ -196,20 +200,22 @@ const make = Effect.gen(function* () {
     // One pull request whose reviews can't be read is left for the next pass, not the rest with it.
     if (Option.isSome(everyReview)) yield* Effect.forEach(loaded, ([pull, kept]) => (Option.isSome(kept) ? consider(pull, kept.value).pipe(Effect.ignore) : Effect.void), { discard: true });
 
-    // The oldest owed starts only into an empty queue, with no open push waiting out its minute, so
-    // an open pull request that comes up waits behind at most that one. `startedNow` covers a review
-    // of the same head and base that ended before `busy` was asked.
+    // The oldest owed with room under the day's limit, or a rerun, which needs none, starts only into
+    // an empty queue, with no open push waiting out its minute, so an open pull request that comes
+    // up waits behind at most that one. `startedNow` covers a review of the same head and base that
+    // ended before `busy` was asked.
     for (const [key, until] of setAside) if (until <= now) setAside.delete(key);
-    const next = owed.find((pull) => !setAside.has(`${pull.repo}#${pull.number}`) && !startedNow.has(JSON.stringify([pull.repo, pull.headSha, pull.base])));
-    if (next !== undefined && soonest === null && !waiting() && !(yield* runs.busy)) {
+    if (owed.length > 0 && soonest === null && !waiting() && !(yield* runs.busy)) {
       yield* Effect.gen(function* () {
-        const rerun = rerunOf(next, reviewsOf(next)) !== undefined;
         const { recent, perDay } = yield* budget;
-        if (!owedRoom(recent.length, perDay) && !rerun) return;
-        const started = yield* runs.start(next.repo, next.number, { merged: true, auto: true }).pipe(Effect.catch((error) => Effect.succeed(error.reason)));
+        const room = owedRoom(recent.length, perDay);
+        const rerun = (pull: MergedPull) => rerunOf(pull, reviewsOf(pull)) !== undefined;
+        const next = owed.find((pull) => !setAside.has(`${pull.repo}#${pull.number}`) && !startedNow.has(JSON.stringify([pull.repo, pull.headSha, pull.base])) && (room || rerun(pull)));
+        if (next === undefined) return;
+        const started = yield* runs.start(next.repo, next.number, { merged: true, auto: true, ...paidFor(next, rerun(next), recent) }).pipe(Effect.catch((error) => Effect.succeed(error.reason)));
         if (typeof started !== "string") {
           tried = true;
-          return rerun ? undefined : yield* count(recent, started);
+          return;
         }
         refused = true;
         if (SET_ASIDE_FOR.includes(started)) setAside.set(`${next.repo}#${next.number}`, now + SET_ASIDE_MS);
