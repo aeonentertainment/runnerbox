@@ -133,9 +133,9 @@ async function start(options: { readonly askRelayAgainMs?: number; readonly app?
     const read = await session(["history:read"], (client) => client["reviews.read"]({ repo: "owner/name", number: 7 }));
     return Exit.isSuccess(read) ? read.value.reviews[0] : undefined;
   };
-  // Starts a review of pull request 7 and returns it once it says how posting went. The last one
-  // says so a moment before it lets go of the pull request, so a start it refuses as still running
-  // is asked again.
+  // Starts a review of pull request 7 and returns it once it says how posting went and the server
+  // has let go of the pull request, which comes a moment later, so the next pass or start finds it
+  // free. A start refused as still running is asked again.
   const posted = async (): Promise<Review> => {
     const start = () => session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
     let started = await start();
@@ -147,7 +147,7 @@ async function start(options: { readonly askRelayAgainMs?: number; readonly app?
     for (let tries = 0; tries < 200; tries += 1) {
       const read = await session(["history:read"], (client) => client["reviews.read"]({ repo: "owner/name", number: 7 }));
       const newest = Exit.isSuccess(read) ? read.value.reviews[0] : undefined;
-      if (newest?.id === started.value.id && newest.state === "done" && (newest.comment !== undefined || newest.commentProblem !== undefined)) return newest;
+      if (newest?.id === started.value.id && newest.state === "done" && (newest.comment !== undefined || newest.commentProblem !== undefined) && !(await server.reviewing("owner/name", 7))) return newest;
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
     throw new Error("The review never said whether it was posted.");

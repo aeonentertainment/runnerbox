@@ -17,7 +17,7 @@ const PLANS = "user:plus=5, org:team=6";
 const ALICE = { kind: "user", id: "user_alice" } as const;
 const isLinkLimit = Schema.is(LinkLimitAnswer);
 
-async function relay(options: { plans?: string; db?: D1Like } = { plans: PLANS }) {
+async function relay(options: { plans?: string; db?: D1Like; now?: () => number } = { plans: PLANS }) {
   const { db = sqliteD1(), ...rest } = options;
   const relay = await setUp({ ...rest, db });
   // Links the owner already holds, made straight in the store as an earlier cap allowed.
@@ -91,6 +91,40 @@ test("once the relay's shared Clerk budget is spent, a link past the free cap is
   for (let index = 0; index < MEMBERSHIP_LOOKUPS_PER_10_SECONDS; index++) await store.countWithin("membership-all", 10_000, MEMBERSHIP_LOOKUPS_PER_10_SECONDS);
   assert.equal(await linkNew("env-a"), MAX_LINKS_PER_OWNER);
   assert.equal(clerk.state.billingLookups, 0);
+});
+
+// A clock the test moves, from the start of one of the store's fixed windows.
+const clockAt = (windowMs: number) => {
+  let time = Math.floor(Date.now() / windowMs) * windowMs;
+  return { now: () => time, advance: (ms: number) => void (time += ms) };
+};
+
+test("an owner's ten lookups a minute come back with the next minute, and not a moment before", async () => {
+  const clock = clockAt(60_000);
+  const { clerk, seed, linkNew } = await relay({ plans: PLANS, now: clock.now });
+  await seed(ALICE, MAX_LINKS_PER_OWNER);
+  for (let index = 0; index < PLAN_LOOKUPS_PER_OWNER_PER_MINUTE; index++) await linkNew(`env-${index}`);
+  assert.equal(clerk.state.billingLookups, PLAN_LOOKUPS_PER_OWNER_PER_MINUTE);
+  clock.advance(60_000 - 1);
+  await linkNew("env-last-moment");
+  assert.equal(clerk.state.billingLookups, PLAN_LOOKUPS_PER_OWNER_PER_MINUTE, "still the same minute");
+  clock.advance(1);
+  await linkNew("env-next-minute");
+  assert.equal(clerk.state.billingLookups, PLAN_LOOKUPS_PER_OWNER_PER_MINUTE + 1, "the next minute");
+});
+
+test("the relay's shared lookups, once spent, come back with the next 10 seconds, and not a moment before", async () => {
+  const clock = clockAt(10_000);
+  const { clerk, seed, linkNew, store } = await relay({ plans: PLANS, now: clock.now });
+  await seed(ALICE, MAX_LINKS_PER_OWNER);
+  clerk.subscribe(ALICE, [{ slug: "plus", status: "active" }]);
+  for (let index = 0; index < MEMBERSHIP_LOOKUPS_PER_10_SECONDS; index++) await store.countWithin("membership-all", 10_000, MEMBERSHIP_LOOKUPS_PER_10_SECONDS);
+  clock.advance(10_000 - 1);
+  assert.equal(await linkNew("env-last-moment"), MAX_LINKS_PER_OWNER);
+  assert.equal(clerk.state.billingLookups, 0, "still the same 10 seconds");
+  clock.advance(1);
+  assert.equal(await linkNew("env-next-window"), "linked");
+  assert.equal(clerk.state.billingLookups, 1, "the next 10 seconds");
 });
 
 test("an override is a whole number, zero or more: text, a fraction, a negative and NULL are refused", async () => {

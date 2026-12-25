@@ -103,17 +103,21 @@ test("a server whose supervisor is killed on its own stops too, and frees the po
 
 test("a server says it's ready only once every listener it opens is bound", async () => {
   const readied: string[] = [];
-  const supervision = Layer.succeed(Supervision.Supervision, Supervision.Supervision.of({ context: null, ready: (version) => Effect.sync(() => void readied.push(version)), requestUpdate: () => Effect.die("unused") }));
+  const saidReady = Effect.runSync(Deferred.make<void>());
+  const supervision = Layer.succeed(Supervision.Supervision, Supervision.Supervision.of({ context: null, ready: (version) => Effect.sync(() => void readied.push(version)).pipe(Effect.andThen(Deferred.succeed(saidReady, undefined))), requestUpdate: () => Effect.die("unused") }));
   await Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
         const ports = yield* ListeningPorts.ListeningPorts;
         yield* Layer.build(layerReady(true));
         yield* Deferred.succeed(ports.bound.local, undefined);
+        // Long enough that a ready sent too soon would be in, which is all a wait can show.
         yield* Effect.sleep("50 millis");
         // The loopback listener alone, as a server whose tunnel listener couldn't bind.
         assert.deepEqual(readied, []);
         yield* Deferred.succeed(ports.bound.tunnel, undefined);
+        // Ready once both are bound, however long that takes to get through, and only once.
+        yield* Deferred.await(saidReady).pipe(Effect.timeout("10 seconds"));
         yield* Effect.sleep("50 millis");
         assert.equal(readied.length, 1);
       }).pipe(Effect.provide(Layer.merge(ListeningPorts.layer({ port: 1, tunnelPort: 2 }), supervision))),
