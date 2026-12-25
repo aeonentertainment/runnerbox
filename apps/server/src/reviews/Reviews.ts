@@ -43,8 +43,7 @@ import * as ReviewStore from "./ReviewStore.ts";
 // never adds one: a comment under the owner's name is their own choice, made with its own switch.
 // `limits` is left out until the owner changes one, so a file from before limits reads as the
 // defaults, and stays version 1 so a server from before them still reads the file, ignoring the key.
-// `account` is the account reviews run on; ReviewRuns writes it out the first time it's missing.
-const SettingsFile = Schema.Struct({ v: Schema.Literal(1), repos: Schema.Array(Schema.String), model: Schema.optionalKey(Schema.String), account: Schema.optionalKey(Schema.String), since: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)), post: Schema.optionalKey(Schema.Array(Schema.String)), rules: Schema.optionalKey(ReviewRules), limits: Schema.optionalKey(ReviewLimits) });
+const SettingsFile = Schema.Struct({ v: Schema.Literal(1), repos: Schema.Array(Schema.String), model: Schema.optionalKey(Schema.String), since: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)), post: Schema.optionalKey(Schema.Array(Schema.String)), rules: Schema.optionalKey(ReviewRules), limits: Schema.optionalKey(ReviewLimits) });
 type SettingsFile = typeof SettingsFile.Type;
 const decodeFile = Schema.decodeUnknownEffect(Schema.fromJsonString(SettingsFile));
 const NONE: SettingsFile = { v: 1, repos: [] };
@@ -86,15 +85,12 @@ export class Reviews extends Context.Service<
     // Whether a repository's finished reviews are posted on their pull requests. Only one with reviews on can be.
     readonly setPost: (repo: string, post: boolean, may: May, caller: Caller) => Effect.Effect<ReviewsView, ReviewError>;
     readonly setModel: (model: string, may: May) => Effect.Effect<ReviewsView, ReviewError>;
-    // Records the account reviews run on. ReviewRuns checks it can review first.
-    readonly setAccount: (accountId: string) => Effect.Effect<void, ReviewError>;
     // Rules reach every repository with reviews on, so through Connect they change only while each
     // of those is in an approved account.
     readonly setRules: (rules: ReviewRules, may: May, caller: Caller) => Effect.Effect<ReviewsView, ReviewError>;
     readonly setLimits: (limits: ReviewLimits, may: May) => Effect.Effect<ReviewsView, ReviewError>;
-    // What a review starts from: the repositories with reviews on, the ones that post, the model, the
-    // account when one is recorded, the owner's rules and limits.
-    readonly settings: Effect.Effect<{ readonly repos: ReadonlyArray<string>; readonly post: ReadonlyArray<string>; readonly model: string; readonly account: string | undefined; readonly rules: ReviewRules; readonly limits: ReviewLimits }, ReviewError>;
+    // What a review starts from: the repositories with reviews on, the ones that post, the model, the owner's rules and limits.
+    readonly settings: Effect.Effect<{ readonly repos: ReadonlyArray<string>; readonly post: ReadonlyArray<string>; readonly model: string; readonly rules: ReviewRules; readonly limits: ReviewLimits }, ReviewError>;
     // The open pull requests on the repositories with reviews on, asked of GitHub now, and when each
     // repository was turned on. Empty when the server isn't signed in. For the pass that reviews unasked.
     // `whole` names the repositories whose open pull requests were all read. `merged` is the pull
@@ -155,7 +151,7 @@ const make = Effect.gen(function* () {
   const postOf = (file: SettingsFile) => (file.post ?? []).filter((repo) => file.repos.includes(repo));
   const rulesOf = (file: SettingsFile) => file.rules ?? DEFAULT_REVIEW_RULES;
   const limitsOf = (file: SettingsFile) => file.limits ?? DEFAULT_REVIEW_LIMITS;
-  const settings = read.pipe(Effect.map((file) => ({ repos: file.repos, post: postOf(file), model: modelOf(file), account: file.account, rules: rulesOf(file), limits: limitsOf(file) })));
+  const settings = read.pipe(Effect.map((file) => ({ repos: file.repos, post: postOf(file), model: modelOf(file), rules: rulesOf(file), limits: limitsOf(file) })));
 
   // A pull request as clients get it: what decides a skip stays here, and only the reason goes out.
   const shown = (listed: ListedPull, rules: ReviewRules): PullRequest => {
@@ -325,8 +321,6 @@ const make = Effect.gen(function* () {
     return yield* status(may);
   });
 
-  const setAccount = (account: string) => lock.withPermits(1)(read.pipe(Effect.flatMap((file) => write({ ...file, account })))).pipe(Effect.andThen(bump));
-
   const setModel = Effect.fn("Reviews.setModel")(function* (model: string, may: May) {
     if (!offersReviewModel(model)) return yield* new ReviewError({ reason: "model_not_offered" });
     yield* lock.withPermits(1)(read.pipe(Effect.flatMap((file) => write({ ...file, model }))));
@@ -419,7 +413,7 @@ const make = Effect.gen(function* () {
     return reviewInsights(yield* store.all, yield* Clock.currentTimeMillis, days);
   });
 
-  return Reviews.of({ status, approved, setRepo, setPost, setModel, setAccount, setRules, setLimits, settings, recentPulls, insights, afterMerging, open, heads, changed: SubscriptionRef.changes(changed) });
+  return Reviews.of({ status, approved, setRepo, setPost, setModel, setRules, setLimits, settings, recentPulls, insights, afterMerging, open, heads, changed: SubscriptionRef.changes(changed) });
 });
 
 export const layer = Layer.effect(Reviews, make);

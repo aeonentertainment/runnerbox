@@ -7,10 +7,12 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
 import * as AccountStore from "../accounts/AccountStore.ts";
 import * as AuthStore from "../auth/AuthStore.ts";
 import { newId } from "../auth/secrets.ts";
@@ -24,6 +26,7 @@ import { QueueConfig } from "../runners/QueueConfig.ts";
 import { Drivers } from "../threads/provider/Drivers.ts";
 import { type AccountProblem, ProviderError, type TurnAccount } from "../threads/provider/ProviderAdapter.ts";
 import { ACCOUNT_GONE, type AccountPause, type PauseProblem, pausedSaid } from "./accountPause.ts";
+import { makeAccountFile } from "./reviewAccountFile.ts";
 import { canReview } from "./reviewDrivers.ts";
 import { type FileLines, fetchCommits, type GitResult, type Listed, listPaths, type Matches, MAX_READ_LINES, readLines, searchLines } from "./gitObjects.ts";
 import { plainReplacement } from "./plainReplacement.ts";
@@ -141,6 +144,8 @@ export class ReviewRuns extends Context.Service<
     readonly account: Effect.Effect<{ readonly chosen: ReviewAccount | null; readonly choices: ReadonlyArray<ReviewAccount> }, ReviewError>;
     // Makes `accountId` the account reviews run on, when its provider can review.
     readonly chooseAccount: (accountId: string) => Effect.Effect<void, ReviewError>;
+    // Counts up each time the account reviews run on is chosen.
+    readonly accountChanged: Stream.Stream<number>;
     // When each review that wasn't one started, in the last day, so the day's limit doesn't count it.
     readonly uncounted: Effect.Effect<ReadonlySet<string>>;
     // Posts the pull request's newest review when its comment waits for a bot pass and one can be
@@ -166,6 +171,7 @@ const nowIso = Clock.currentTimeMillis.pipe(Effect.map((ms) => new Date(ms).toIS
 
 const make = Effect.gen(function* () {
   const { serverDir } = yield* ServerPaths.ServerPaths;
+  const fs = yield* FileSystem.FileSystem;
   const config = yield* QueueConfig;
   const github = yield* GitHub.GitHub;
   const reach = github.reach.pipe(Effect.mapError(Reviews.withoutGitHub));
@@ -220,17 +226,15 @@ const make = Effect.gen(function* () {
     });
 
   const unreadableAccounts = () => new ReviewError({ reason: "unreadable" });
+  const choice = yield* makeAccountFile(fs, serverDir);
   // The account reviews ran on before the owner could pick one: the default when it's a Claude
-  // account, else runnerbox's own login. Written out as the choice the first time it's missing, so
-  // nobody's reviews change.
-  const chosenId = Effect.gen(function* () {
-    const { account } = yield* reviews.settings;
-    if (account !== undefined) return account;
-    const preferred = yield* accounts.resolve(undefined).pipe(Effect.mapError(unreadableAccounts));
-    const id = canReview(preferred.driver) ? preferred.id : BUILT_IN_ACCOUNT_ID;
-    yield* reviews.setAccount(id);
-    return id;
-  });
+  // account, else runnerbox's own login, as also when the default is gone. Written out as the
+  // choice the first time it's missing, so nobody's reviews change until the owner picks one.
+  const ranOn = accounts.resolve(undefined).pipe(
+    Effect.map((preferred) => (preferred.driver === "claude" ? preferred.id : BUILT_IN_ACCOUNT_ID)),
+    Effect.catch((error) => (error.reason === "not_found" ? Effect.succeed(BUILT_IN_ACCOUNT_ID) : Effect.fail(unreadableAccounts()))),
+  );
+  const chosenId = choice.chosen(ranOn);
   // The account reviews run on, or null once it's gone or can't review: then reviews pause, and
   // nothing else runs them.
   const reviewer = Effect.gen(function* () {
@@ -568,6 +572,20 @@ const make = Effect.gen(function* () {
       } else if (run.checked !== null) yield* setStatus(run, run.checked, settledStatus(run.review) ?? didntFinish(run.review)).pipe(Effect.ignore);
     }).pipe(Effect.ensuring(Effect.sync(() => runs.delete(keyOf(run.review.repo, run.review.number)))));
 
+  // The account a review runs on, as it is when its turn comes, not when it was queued. One removed
+  // while it waited pauses reviews, and the review isn't one.
+  const turnAccount = (run: Run) =>
+    Effect.gen(function* () {
+      const account = yield* reviewer;
+      if (account === null) {
+        yield* holding;
+        return yield* new NotTried();
+      }
+      run.account = accountKey(account);
+      const { model } = yield* reviews.settings;
+      return { label: account.label, model, apiKey: account.apiKey, home: account.home };
+    });
+
   // An automatic review waits while the account is paused, unless a try is due, which it then is.
   // Whether it's quiet is decided here, as it comes up, so one queued in a pause that has lifted since
   // sets its status as any review does. Pressing Review always runs, quiet only while paused.
@@ -618,7 +636,7 @@ const make = Effect.gen(function* () {
   const chooseAccount = Effect.fn("ReviewRuns.chooseAccount")(function* (accountId: string) {
     const found = yield* accounts.resolve(accountId).pipe(Effect.catch((error) => Effect.fail(new ReviewError({ reason: error.reason === "not_found" ? "account_not_found" : "unreadable" }))));
     if (!canReview(found.driver)) return yield* new ReviewError({ reason: "account_cant_review" });
-    yield* reviews.setAccount(accountId);
+    yield* choice.choose(accountId);
     yield* holding;
   });
 
@@ -689,7 +707,7 @@ const make = Effect.gen(function* () {
             runs.set(key, run);
             // Forked into the service's scope, so stopping the server interrupts it. Started at once, so
             // its own mark is in place before the one around it ends.
-            run.fiber = yield* store.live(review.id, queue.pipe(Effect.andThen(oneAtATime.withPermits(1)(gate(run).pipe(Effect.andThen(work(run, pull, { label: account.label, model: settings.model, apiKey: account.apiKey, home: account.home }, settings.rules)))))).pipe(Effect.onExit((exit) => ended(run, exit)))).pipe(Effect.forkIn(scope, { startImmediately: true }));
+            run.fiber = yield* store.live(review.id, queue.pipe(Effect.andThen(oneAtATime.withPermits(1)(gate(run).pipe(Effect.andThen(turnAccount(run).pipe(Effect.flatMap((turn) => work(run, pull, turn, settings.rules)))))))).pipe(Effect.onExit((exit) => ended(run, exit)))).pipe(Effect.forkIn(scope, { startImmediately: true }));
           }),
         );
         return review;
@@ -817,7 +835,7 @@ const make = Effect.gen(function* () {
     reading(sessionId).pipe(Effect.flatMap((found) => Effect.promise((signal) => listPaths(found.dir, found.commit, glob, signal))), Effect.flatMap(answer));
   const submit = (sessionId: string, review: SubmittedReview) => reading(sessionId).pipe(Effect.map((found) => void (found.submitted = review)));
 
-  return ReviewRuns.of({ read, diff, start, stop, running, busy, paused, account, chooseAccount, uncounted, repost, readFile, search, listFiles, submit });
+  return ReviewRuns.of({ read, diff, start, stop, running, busy, paused, account, chooseAccount, accountChanged: choice.changed, uncounted, repost, readFile, search, listFiles, submit });
 });
 
 export const layer = Layer.effect(ReviewRuns, make);

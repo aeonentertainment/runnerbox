@@ -260,7 +260,7 @@ const make = Effect.gen(function* () {
   const changes = (may: Reviews.May) =>
     // The store's count starts the watcher; the other's starting count would only start it again,
     // cutting short the first ask.
-    Stream.merge(store.changed, reviews.changed.pipe(Stream.drop(1))).pipe(
+    Stream.mergeAll([store.changed, reviews.changed.pipe(Stream.drop(1)), runs.accountChanged.pipe(Stream.drop(1))], { concurrency: "unbounded" }).pipe(
       Stream.switchMap(() => Stream.fromEffectSchedule(status(may), Schedule.spaced(Reviews.PULLS_FRESH_MS))),
       Stream.changesWith((a, b) => JSON.stringify(a) === JSON.stringify(b)),
     );
