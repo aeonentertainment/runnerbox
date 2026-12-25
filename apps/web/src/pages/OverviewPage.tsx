@@ -16,6 +16,7 @@ import { PageBody } from "../components/PageBody.tsx";
 import { RangeMenu } from "../components/RangeMenu.tsx";
 import { MachineFilter } from "../components/runners/MachineFilter.tsx";
 import { useOverview } from "../hooks/useOverview.ts";
+import { useHistoryReading } from "../hooks/useHistoryReading.ts";
 import { useRange } from "../hooks/useRange.ts";
 import { useOnlyUp } from "../hooks/useOnlyUp.ts";
 import { addMachines, addTotals, comparedPeriods, rangeDays } from "../lib/addTotals.ts";
@@ -31,6 +32,8 @@ export function OverviewPage() {
   const navigate = useNavigate();
   const { range, days: length } = useRange();
   const { runners, picked, machines, shownRunners, repo, repos, pulls, pullsLoaded, setUp } = useOverview();
+  // Totals from a read that isn't done, such as "Passed 100%" on half the history, say so above them.
+  const { unfinished } = useHistoryReading(repo ?? undefined);
   const words = RANGE_WORDS[range];
   const all = addMachines(machines.map((machine) => machine.days));
   const current = rangeDays(all, length);
@@ -73,6 +76,7 @@ export function OverviewPage() {
             {old.length > 0 ? <span>{old.join(", ")}: too old for daily totals. Update from Settings, under About.</span> : null}
           </div>
         ) : null}
+        {unfinished ? <p className="-mb-6 text-muted-foreground">{unfinished}</p> : null}
         <ReviewOffLine />
         {totals ? <OverviewTotals current={addTotals(current)} compared={comparedPeriods(all, length)} before={words.before} parts={parts} /> : null}
         {parts.ownMachines ? <RunnersNow runners={shownRunners} machines={machines} /> : null}

@@ -1,5 +1,5 @@
 import { ranOnGitHub } from "./whoRan.ts";
-import type { JobTrend } from "@runnerbox/contracts";
+import { type JobTrend, stepLabel } from "@runnerbox/contracts";
 import type { JobRecord } from "runnerbox/src/tracking/job-record.ts";
 import { runnerType } from "runnerbox/src/tracking/report.ts";
 import { durationMs, jobKey, median, plainDuration, present } from "../inbox/jobs.ts";
@@ -22,7 +22,7 @@ function grownStep(recent: readonly JobRecord[], earlier: readonly JobRecord[]):
       return nowMs !== null && earlierMs !== null && nowMs > earlierMs ? [{ step, earlierMs, nowMs }] : [];
     })
     .toSorted((a, b) => b.nowMs - b.earlierMs - (a.nowMs - a.earlierMs))[0];
-  return grown ? { ...grown, text: `The ${grown.step} step grew from ${plainDuration(grown.earlierMs)} to ${plainDuration(grown.nowMs)}.` } : null;
+  return grown ? { ...grown, text: `The ${stepLabel(grown.step)} step grew from ${plainDuration(grown.earlierMs)} to ${plainDuration(grown.nowMs)}.` } : null;
 }
 
 const typical = (jobs: readonly JobRecord[]) => median(jobs.filter((job) => job.conclusion === "success").map(durationMs).filter(present));

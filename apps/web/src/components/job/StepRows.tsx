@@ -1,4 +1,4 @@
-import type { PlacedStep } from "@runnerbox/contracts";
+import { type PlacedStep, stepLabel } from "@runnerbox/contracts";
 import { formatDuration } from "../../lib/format.ts";
 import { cn } from "../../lib/utils.ts";
 import { CheckMark } from "../pulls/CheckMark.tsx";
@@ -21,8 +21,8 @@ export function StepRows({ steps, marked }: { readonly steps: readonly PlacedSte
         return (
           <li key={`${step.start}${step.name}`} className="grid h-6 grid-cols-[0.875rem_minmax(0,9rem)_minmax(0,1fr)_3.5rem] items-center gap-x-2.5">
             <CheckMark state={failed ? "failed" : step.conclusion === "success" ? "passed" : "skipped"} />
-            <span className="truncate" title={step.name}>
-              {step.name}
+            <span className="truncate" title={stepLabel(step.name)}>
+              {stepLabel(step.name)}
             </span>
             <span className="relative h-3.5">
               <span

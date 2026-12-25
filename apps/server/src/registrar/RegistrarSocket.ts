@@ -12,6 +12,13 @@ import { RegistrarRequest, RunnerRegistrar } from "./RunnerRegistrar.ts";
 const MAX_REQUEST_BYTES = 16 * 1024;
 const decodeRequest = Schema.decodeUnknownEffect(Schema.fromJsonString(RegistrarRequest));
 
+// A socket's path fits in about 104 bytes on a Mac and 108 on Linux; past that, listening fails with
+// a bare EINVAL, so it says which path and what to do instead.
+const listenFailed = (error: unknown, path: string) =>
+  error instanceof Error && "code" in error && error.code === "EINVAL" && Buffer.byteLength(path) > 100
+    ? new Error(`The state directory's path is too long for the server's socket: ${path} is ${Buffer.byteLength(path)} bytes, and a socket's path can be at most about 104 on a Mac or 108 on Linux. Set XDG_STATE_HOME to a shorter directory, such as ~/.rb, and run it again.`)
+    : error;
+
 // Listens at `<state>/.server/registrar/serve.sock` for the installs that register through the App:
 // one JSON line in, one out. The directory is this user's alone, so only this user's `up` reaches it.
 export const layer = Layer.effectDiscard(
@@ -48,7 +55,7 @@ export const layer = Layer.effectDiscard(
           });
         });
         await new Promise<void>((resolve, reject) => {
-          server.once("error", reject);
+          server.once("error", (error) => reject(listenFailed(error, path)));
           server.listen(path, () => resolve());
         });
         await chmod(path, 0o600);

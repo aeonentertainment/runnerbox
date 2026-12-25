@@ -1,4 +1,4 @@
-import type { ContainerLimits, PlacedStep, ResourceCoverage, ResourcePoint, ResourceSentence, VmPoint } from "@runnerbox/contracts";
+import { type ContainerLimits, type PlacedStep, type ResourceCoverage, type ResourcePoint, type ResourceSentence, stepLabel, type VmPoint } from "@runnerbox/contracts";
 import { memory, memoryOf, plural } from "../inbox/jobs.ts";
 import { LOW_MEMORY_SHARE } from "../inbox/rules.ts";
 import { stepAt } from "./placedSteps.ts";
@@ -49,15 +49,15 @@ const within = (points: readonly ResourcePoint[], step: PlacedStep) =>
 // between two is missed, and "the highest reading" says so.
 export function resourceSentence(input: SentenceInput): ResourceSentence | null {
   const say = (kind: ResourceSentence["case"], text: string, step: string | null = null, advice: string | null = null): ResourceSentence => ({ case: kind, text, step, advice });
-  const lessMemory = (step: string | null) => `Raise this kind's memory limit, or make ${step ? `the ${step} step` : "this job"} use less.`;
-  const moreCpus = (step: string | null) => `Give this kind more CPUs, or expect ${step ?? "this job"} to take this long.`;
+  const lessMemory = (step: string | null) => `Raise this kind's memory limit, or make ${step ? `the ${stepLabel(step)} step` : "this job"} use less.`;
+  const moreCpus = (step: string | null) => `Give this kind more CPUs, or expect ${step ? stepLabel(step) : "this job"} to take this long.`;
   const { points, limits, steps } = input;
   if (input.coverage === "no_runner") return null;
   // The runner's event says it was stopped, with or without readings of it.
   if (input.stoppedForMemory) {
     const { step } = input.stoppedForMemory;
     const limit = limits ? `, at its ${memory(limits.memoryMiB)} limit` : "";
-    return say("stopped_for_memory", `The container was stopped for using too much memory${step ? ` during ${step}` : " while this job ran"}${limit}.`, step, lessMemory(step));
+    return say("stopped_for_memory", `The container was stopped for using too much memory${step ? ` during ${stepLabel(step)}` : " while this job ran"}${limit}.`, step, lessMemory(step));
   }
   const unsampled = input.coverage === "not_ours" && input.onGitHub ? "This job ran on GitHub's runners, so there are no readings of it." : NOT_SAMPLED[input.coverage];
   if (unsampled) return say("not_sampled", unsampled);
@@ -66,11 +66,11 @@ export function resourceSentence(input: SentenceInput): ResourceSentence | null 
     const reached = points.find((point) => point.memMiB >= limits.memoryMiB * MEMORY_AT_LIMIT);
     if (reached) {
       const step = stepAt(steps, reached.offsetMs)?.name ?? null;
-      return say("memory_limit", `Memory reached this kind's ${memory(limits.memoryMiB)} limit${step ? ` in ${step}` : " while this job ran"}.`, step, lessMemory(step));
+      return say("memory_limit", `Memory reached this kind's ${memory(limits.memoryMiB)} limit${step ? ` in ${stepLabel(step)}` : " while this job ran"}.`, step, lessMemory(step));
     }
     const job = input.durationMs ?? 0;
     const bound = steps.find((step) => step.exact && (step.ms ?? 0) >= job * CPU_STEP_SHARE && within(points, step).length >= MIN_READINGS && atLimit(within(points, step), limits));
-    if (bound) return say("cpu_limit", `CPU was at this kind's limit of ${cpus(limits.cpus)} for most of ${bound.name}, so that step was held back by CPU.`, bound.name, moreCpus(bound.name));
+    if (bound) return say("cpu_limit", `CPU was at this kind's limit of ${cpus(limits.cpus)} for most of ${stepLabel(bound.name)}, so that step was held back by CPU.`, bound.name, moreCpus(bound.name));
     if (points.length >= MIN_READINGS && atLimit(points, limits)) return say("cpu_limit", `CPU was at this kind's limit of ${cpus(limits.cpus)} for most of this job, so it was held back by CPU.`, null, moreCpus(null));
   }
   const lowest = input.vm.reduce<VmPoint | undefined>((low, point) => (low === undefined || point.availableMiB < low.availableMiB ? point : low), undefined);

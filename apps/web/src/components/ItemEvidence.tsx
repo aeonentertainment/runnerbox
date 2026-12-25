@@ -1,4 +1,4 @@
-import type { InboxItem } from "@runnerbox/contracts";
+import { type InboxItem, stepLabel } from "@runnerbox/contracts";
 import { formatAge, formatDuration, formatMiB, formatMiBOf } from "../lib/format.ts";
 import { Heading } from "./Heading.tsx";
 
@@ -34,7 +34,7 @@ export function ItemEvidence({ item }: { item: InboxItem }) {
             <tbody>
               {steps.map((step) => (
                 <tr key={step.name} className={step.conclusion === "failure" ? "text-destructive" : step.conclusion === "skipped" ? "text-muted-foreground" : ""}>
-                  <td className="pr-6">{step.name}</td>
+                  <td className="pr-6">{stepLabel(step.name)}</td>
                   <td className="pr-6 text-right tabular-nums">{formatDuration(step.ms)}</td>
                   <td className="text-muted-foreground tabular-nums">{step.typicalMs === null ? "" : `usually ${formatDuration(step.typicalMs)}`}</td>
                 </tr>

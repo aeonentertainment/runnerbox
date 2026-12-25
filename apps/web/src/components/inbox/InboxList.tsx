@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { AnimatePresence } from "motion/react";
+import { useHistoryReading } from "../../hooks/useHistoryReading.ts";
 import { useNow } from "../../hooks/useNow.ts";
 import { formatAge } from "../../lib/format.ts";
 import type { InboxMachine } from "../../state/inbox.ts";
@@ -16,6 +17,8 @@ const keep = (previous: RootSearch) => previous;
 // The Needs you list: what needs the owner, most costly first, then their reviews that found
 // something, then the working, snoozed and settled shelves, and what was handled without them.
 export function InboxList({ rows, machines, selectedId }: { rows: InboxRows; machines: ReadonlyArray<InboxMachine>; selectedId: string | undefined }) {
+  // Nothing found while the first read is still going isn't an all-clear.
+  const { unfinished } = useHistoryReading(undefined);
   const now = useNow(60_000);
   const labelOf = (environmentId: string) => machines.find((machine) => machine.environmentId === environmentId)?.label ?? "";
   const item = (row: ItemRow, status = itemStatusWords(row)) => (
@@ -63,7 +66,7 @@ export function InboxList({ rows, machines, selectedId }: { rows: InboxRows; mac
           </AnimatePresence>
         </ul>
       ) : (
-        <p className="px-2.5 py-2 text-muted-foreground">Nothing is wrong.</p>
+        <p className="px-2.5 py-2 text-muted-foreground">{unfinished ?? "Nothing is wrong."}</p>
       )}
       <div className="flex flex-col">
         <InboxShelf label="Working" count={rows.working.items.length + rows.working.reviews.length}>

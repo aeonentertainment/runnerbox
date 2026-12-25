@@ -10,6 +10,7 @@ import { ListHeader } from "../components/ListHeader.tsx";
 import { RangeMenu } from "../components/RangeMenu.tsx";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../components/ui/empty.tsx";
 import { useActiveEnvironment } from "../hooks/useEnvironment.ts";
+import { useHistoryReading } from "../hooks/useHistoryReading.ts";
 import { useInboxEverywhere } from "../hooks/useInboxEverywhere.ts";
 import { useInboxWrites } from "../hooks/useInboxWrites.ts";
 import { useKeys } from "../hooks/useKeys.ts";
@@ -23,6 +24,7 @@ export function NeedsYouPage() {
   const { itemId } = useParams({ strict: false });
   const navigate = useNavigate();
   const { machines, rows, loaded } = useInboxEverywhere();
+  const { unfinished } = useHistoryReading(undefined);
   const writes = useInboxWrites(machines);
   const activeId = useActiveEnvironment().environment?.environmentId;
   const shown = itemId === undefined ? rows.needsYou[0] : findRow(rows.all, itemId, activeId);
@@ -40,10 +42,13 @@ export function NeedsYouPage() {
   // The inbox also reads launcher events and live runner state, so a machine with no job log can
   // still have something that needs the owner, such as a slot that keeps failing.
   const empty = rows.reviews.length === 0 && machines.every((machine) => !machine.inbox || (machine.inbox.summary.jobs === 0 && machine.inbox.items.length === 0 && machine.inbox.quiet.length === 0));
+  // While the first read from GitHub isn't done, nothing found isn't nothing wrong, so it says so.
   const [title, description] = empty
-    ? ["No job history yet", "Run runnerbox report --repo owner/name on a server's machine to sync one."]
+    ? ["No job history yet", unfinished ?? "Run runnerbox report --repo owner/name on a server's machine to sync one."]
     : itemId === undefined
-      ? ["Nothing needs you", "Anything that breaks, slows down or waits too long shows up here."]
+      ? unfinished
+        ? ["Nothing found so far", unfinished]
+        : ["Nothing needs you", "Anything that breaks, slows down or waits too long shows up here."]
       : ["This one is gone", "It may have been fixed, or fallen outside the time range."];
   return (
     <>

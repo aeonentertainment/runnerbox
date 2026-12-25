@@ -1,4 +1,4 @@
-import type { RunningStep } from "@runnerbox/contracts";
+import { type RunningStep, stepLabel } from "@runnerbox/contracts";
 import { Fragment } from "react";
 import { formatDuration } from "../../lib/format.ts";
 import { cn } from "../../lib/utils.ts";
@@ -19,7 +19,7 @@ export function LiveSteps({ steps, now }: { readonly steps: ReadonlyArray<Runnin
         return (
           <Fragment key={`${index}${step.name}`}>
             <StateMark state={step.state} />
-            <span className={cn("truncate", running ? "font-medium" : step.state === "waiting" && "text-muted-foreground")}>{step.name}</span>
+            <span className={cn("truncate", running ? "font-medium" : step.state === "waiting" && "text-muted-foreground")}>{stepLabel(step.name)}</span>
             <span className={cn("text-right tabular-nums", !running && "text-muted-foreground")}>{ranMs === null ? "" : formatDuration(ranMs)}</span>
             <span className="text-muted-foreground tabular-nums">
               {step.usualMs === null ? "" : ranMs === null && (running || step.state === "waiting") ? `usually ${formatDuration(step.usualMs)}` : running ? `of ${formatDuration(step.usualMs)}` : ""}

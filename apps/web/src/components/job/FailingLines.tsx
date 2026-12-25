@@ -1,3 +1,4 @@
+import { stepLabel } from "@runnerbox/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { useEffect, useRef, useState } from "react";
 import { answerOf } from "../../lib/answer.ts";
@@ -36,7 +37,7 @@ export function FailingLines({ environmentId, repo, jobId }: Job) {
   }
   return (
     <Reading.Section heading="Where it failed">
-      <p className="text-muted-foreground text-xs">{[tail.title, `the last ${tail.lines.length} lines`].filter(Boolean).join(", ")}</p>
+      <p className="text-muted-foreground text-xs">{[tail.title && stepLabel(tail.title), `the last ${tail.lines.length} lines`].filter(Boolean).join(", ")}</p>
       <div
         ref={lines}
         tabIndex={0}
