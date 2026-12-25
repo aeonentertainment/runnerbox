@@ -26,6 +26,7 @@ export const COMMANDS: readonly Command[] = [
   { group: "Run jobs on your machine", name: "vm render", args: "--config <file> --out <dir>", what: "Write the VM's seed, firewall and create.sh", example: "runnerbox vm render --config vm.json --out vm" },
   { group: "Run jobs on your machine", name: "host render", args: "--config <file> --out <dir>", what: "Write setup.sh, for jobs on this Mac's own OS", example: "runnerbox host render --config host.json --out host" },
   { group: "Run jobs on your machine", name: "up", args: "--config <file>", what: "Keep runners waiting for jobs, until stopped", example: "runnerbox up --config runnerbox.json" },
+  { group: "Run jobs on your machine", name: "image", args: "--config <file> [--replace]", what: "Build runnerbox's images in the VM from this release", example: "runnerbox image --config runnerbox.json" },
   { group: "The rest", name: "mcp-token", args: "", what: "A token an MCP client reads history and runners with", example: "runnerbox mcp-token --label my-agent" },
   { group: "The rest", name: "link-status", args: "", what: "This machine's link to Runnerbox Connect", example: "runnerbox link-status" },
   { group: "The rest", name: "unlink", args: "", what: "Remove that link and its tunnel", example: "runnerbox unlink" },

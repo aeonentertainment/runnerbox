@@ -10,8 +10,8 @@ const NO_EVIDENCE: Omit<Evidence, "reasons"> = { steps: [], attempts: [], machin
 const day = (ms: number) => new Date(ms).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric", timeZone: "UTC" });
 
 type Kind = InstallState["kinds"][number];
-// Where this server's release came from, for the commands that rebuild runnerbox's images.
-export type Release = { readonly repository: string | null; readonly version: string };
+// This server's release, which runners started on an older one should restart onto.
+export type Release = { readonly version: string };
 
 // Whether runner version `a` comes after `b`, part by part as numbers, as runner releases are
 // ordered. Null when either isn't digits and dots, so nothing is said either way.
@@ -25,27 +25,17 @@ const isNewer = (a: string, b: string) => {
   return false;
 };
 
-// What moves a kind's runner, by how it got there. runnerbox's images are rebuilt in the VM from
-// this release's files, the base first, as docs/linux-runners.md shows.
-function action(kind: Kind, mac: boolean, release: Release) {
+// What moves a kind's runner, by how it got there. `runnerbox image` rebuilds runnerbox's images in
+// the VM from the release it ships in, and says itself when `up` has to restart.
+function action(kind: Kind, mac: boolean) {
   if (mac) return "Update runnerbox if a newer release is out, then run `runnerbox host render` and its setup.sh again on the Mac; `up` can't run setup itself, since it needs root.";
-  const source = release.repository === null ? null : `https://github.com/${release.repository}.git#v${release.version}`;
-  const build = (name: string, dir: string) => (source === null ? `docker build -t ${name}` : `docker build -t ${name} ${source}:${dir}`);
-  const base = build("runnerbox-base", "image");
-  const how = source === null ? " from runnerbox's image/ folder, as docs/linux-runners.md shows" : "";
-  const image = kind.image ?? "";
-  // With job VMs, jobs run from a copy of the builder's disk, and `up` copies an image built in the
-  // builder by hand only when it starts.
-  const jobVm = kind.runsIn === "job_vm" ? " Then restart `up`, since job VMs take an image built in the builder by hand only once it restarts." : "";
-  if (image.startsWith("runnerbox-base-docker")) return `Rebuild runnerbox-base, then runnerbox-base-docker, in the VM${how}: \`${base}\`, then \`${build("runnerbox-base-docker", "image/docker")}\`.${jobVm}`;
-  if (image.startsWith("runnerbox-dev")) return `Rebuild runnerbox-base, then runnerbox-dev, in the VM${how}: \`${base}\`, then \`${build("runnerbox-dev", "image/dev")}\`.${jobVm}`;
-  if (image.startsWith("runnerbox-base")) return `Rebuild runnerbox-base in the VM${how}: \`${base}\`.${jobVm}`;
-  return `Rebuild this kind's image with a newer GitHub Actions runner. One built FROM runnerbox-base needs runnerbox-base rebuilt first${how}: \`${base}\`.${jobVm}`;
+  if ((kind.image ?? "").startsWith("runnerbox-")) return "Run `runnerbox image --config <file>` on this machine, with the config `up` runs from. It rebuilds runnerbox's images in the VM from this release and says what's next.";
+  return "Rebuild this kind's image with a newer GitHub Actions runner. If it's built FROM runnerbox-base, run `runnerbox image --config <file>` first; the kind then rebuilds on it on its rebuildDays schedule, or within 5 minutes of any change to a file in its context, such as a comment in its Dockerfile.";
 }
 
 // One kind's runner, if it's behind: with the date GitHub set for its version once that's near,
 // or, with no date, once a newer runner has been out a while or a Mac's isn't its runnerbox's.
-function behind(kind: Kind, install: InstallState, now: number, release: Release) {
+function behind(kind: Kind, install: InstallState, now: number) {
   const tool = kind.tools?.find((each) => each.name === "runner");
   if (tool === undefined) return null;
   const { version, pinned } = tool;
@@ -53,15 +43,15 @@ function behind(kind: Kind, install: InstallState, now: number, release: Release
   const ends = kind.runnerEnd !== undefined && kind.runnerEnd.version === version ? kind.runnerEnd.endsAt : null;
   if (ends !== null) {
     const at = Date.parse(ends);
-    return now >= at - WARN_DAYS * DAY_MS ? { kind: kind.name, version, ends: at, quietSince: null, action: action(kind, mac, release) } : null;
+    return now >= at - WARN_DAYS * DAY_MS ? { kind: kind.name, version, ends: at, quietSince: null, action: action(kind, mac) } : null;
   }
   const newest = install.newestRunner;
   const macBehind = mac && (version === null || isNewer(pinned, version) === true);
   const newer = version !== null && newest !== undefined && isNewer(newest.version, version) === true;
   const outSince = newer && newest !== undefined ? Date.parse(newest.releasedAt) + QUIET_AFTER_DAYS * DAY_MS : null;
-  if (macBehind) return { kind: kind.name, version, ends: null, quietSince: Date.parse(install.startedAt), action: action(kind, mac, release) };
+  if (macBehind) return { kind: kind.name, version, ends: null, quietSince: Date.parse(install.startedAt), action: action(kind, mac) };
   if (outSince === null || now < outSince) return null;
-  return { kind: kind.name, version, ends: null, quietSince: outSince, action: action(kind, mac, release) };
+  return { kind: kind.name, version, ends: null, quietSince: outSince, action: action(kind, mac) };
 }
 
 // An updated runnerbox.js does nothing for the runners until `up` restarts on it, so when the
@@ -83,7 +73,7 @@ export function runnerItems(installs: ReadonlyArray<InstallState>, now: number, 
   return installs.flatMap((install): InboxItem[] => {
     const runners = install.kinds.filter((kind) => kind.tools?.some((tool) => tool.name === "runner"));
     const found = runners.flatMap((kind) => {
-      const why = behind(kind, install, now, release);
+      const why = behind(kind, install, now);
       return why === null ? [] : [why];
     });
     if (found.length === 0) return [];

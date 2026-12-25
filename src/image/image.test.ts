@@ -229,6 +229,10 @@ test("the build streams the context to docker build in the VM", async () => {
   process.env.FAKE_EXIT = "1";
   assert.equal(await buildInVm({ vm, context: root, tag: "app:abc", sshBinary: ssh }), false);
   delete process.env.FAKE_EXIT;
+
+  // From a git URL Docker fetches in the VM, labelled with what built it, nothing is streamed.
+  assert.equal(await buildInVm({ vm, context: { git: "https://github.com/owner/name.git#v1.0.0:image" }, tag: "runnerbox-base", label: "io.runnerbox.image=runnerbox-base@1.0.0", sshBinary: ssh }), true);
+  assert.match(await readFile(`${ssh}.args`, "utf8"), /docker build --label 'io\.runnerbox\.image=runnerbox-base@1\.0\.0' -t 'runnerbox-base' 'https:\/\/github\.com\/owner\/name\.git#v1\.0\.0:image'\n$/);
 });
 
 test("going back to an earlier context never removes the image now in use", async () => {

@@ -6,7 +6,7 @@ import { runnerItems } from "./runnerItems.ts";
 const DAY = 86_400_000;
 const NOW = Date.parse("2027-01-01T00:00:00Z");
 const ago = (days: number) => new Date(NOW - days * DAY).toISOString();
-const RELEASE = { repository: "owner/name", version: "0.2.0" };
+const RELEASE = { version: "0.2.0" };
 type Kind = InstallState["kinds"][number];
 const kind = (name: string, version: string | null, extra: Partial<Kind> = {}): Kind => ({ name, label: `example-${name}`, image: "runnerbox-base", building: null, tools: [{ name: "runner", version }], slots: [], ...extra });
 const install = (kinds: Kind[], extra: Partial<InstallState> = {}): InstallState => ({
@@ -59,22 +59,20 @@ test("a Mac's runner that isn't its runnerbox's is quiet, with a time no later t
   assert.ok(Date.parse(item?.at ?? "") <= NOW);
 });
 
-test("only the kinds really behind are named, with the commands that rebuild what they use", () => {
+test("only the kinds really behind are named, and runnerbox's own images are rebuilt with runnerbox image", () => {
   const [item] = items([install([kind("linux", "2.339.1"), kind("dev", "2.338.0", { image: "runnerbox-dev", ...ends("2.338.0", 3) })])]);
   assert.match(item?.title ?? "", /the dev runners on example/);
-  assert.match(item?.action ?? "", /docker build -t runnerbox-base https:\/\/github\.com\/owner\/name\.git#v0\.2\.0:image`, then `docker build -t runnerbox-dev https:\/\/github\.com\/owner\/name\.git#v0\.2\.0:image\/dev`/);
+  assert.match(item?.action ?? "", /^Run `runnerbox image --config <file>` on this machine/);
 });
 
 test("runners on an older release than the server's are told to restart first, and a server rolled back says nothing of it", () => {
   const behind = [install([kind("linux", "2.338.0", ends("2.338.0", 3))], { version: "0.1.0" })];
   assert.match(items(behind)[0]?.action ?? "", /started on 0\.1\.0, and use the newer one only once they restart/);
-  assert.doesNotMatch(items(behind, NOW, { repository: "owner/name", version: "0.0.9" })[0]?.action ?? "", /restart/);
+  assert.doesNotMatch(items(behind, NOW, { version: "0.0.9" })[0]?.action ?? "", /restart/);
 });
 
-test("with job VMs the advice says to restart up after the rebuild, and nightlies compare as the updater does", () => {
-  const [item] = items([install([kind("linux", "2.338.0", { runsIn: "job_vm", ...ends("2.338.0", 3) })])]);
-  assert.match(item?.action ?? "", /Then restart `up`, since job VMs take an image built in the builder by hand only once it restarts\./);
+test("nightlies compare as the updater does", () => {
   const nightly = [install([kind("linux", "2.338.0", ends("2.338.0", 3))], { version: "0.3.0-nightly.20261224.40" })];
-  assert.match(items(nightly, NOW, { repository: "owner/name", version: "0.3.0-nightly.20261225.41" })[0]?.action ?? "", /started on 0\.3\.0-nightly\.20261224\.40/);
-  assert.doesNotMatch(items(nightly, NOW, { repository: "owner/name", version: "0.3.0-nightly.20261223.39" })[0]?.action ?? "", /restart/);
+  assert.match(items(nightly, NOW, { version: "0.3.0-nightly.20261225.41" })[0]?.action ?? "", /started on 0\.3\.0-nightly\.20261224\.40/);
+  assert.doesNotMatch(items(nightly, NOW, { version: "0.3.0-nightly.20261223.39" })[0]?.action ?? "", /restart/);
 });

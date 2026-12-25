@@ -36,16 +36,12 @@ Copy [`runnerbox.vm.example.json`](../runnerbox.vm.example.json) to start. `rend
 `runnerbox up` keeps runners waiting in a libvirt VM on the same machine, set up with Docker and your image. Each one gets a registration that works for one job, then a fresh container.
 
 ```bash
-# In the VM, reached from the host with the key and the host key create.sh pinned:
-#   ssh -i ~/.config/runnerbox/vm_key -o UserKnownHostsFile=~/.local/share/runnerbox/vm/known_hosts ci@192.168.122.10
-# Docker fetches each build context from this repository; use your release's tag in place of main.
-docker build -t runnerbox-base https://github.com/aeonentertainment/runnerbox.git#main:image
-docker build -t runnerbox-base-docker https://github.com/aeonentertainment/runnerbox.git#main:image/docker   # for kinds with "docker": true
-docker build -t runnerbox-dev https://github.com/aeonentertainment/runnerbox.git#main:image/dev   # optional: one image for most repos
-
 # On the host, never inside the VM.
+node runnerbox.js image --config /path/to/config.json
 node runnerbox.js up --config /path/to/config.json
 ```
+
+`runnerbox image` builds `runnerbox-base` in the VM, or the builder with job VMs, from the release it ships in, then `runnerbox-base-docker` and `runnerbox-dev` when a kind starts from them, by name or in its Dockerfile's `FROM`. Run it again after updating runnerbox: GitHub stops sending jobs to a runner some weeks after a newer one comes out, and the app's Home says when that is for yours. Each image takes its name only once its build succeeds, so a failed build leaves the one there working, and it never removes anything; `docker image prune` in the VM frees the space of old ones. It refuses to build over an image of that name it didn't build, such as one built by hand, until you run it with `--replace`. A kind whose own Dockerfile starts `FROM` one of these images keeps its old image until `up` builds it again: within its `rebuildDays`, or never on its own without one, since its files haven't changed. To have it sooner, change any file in its context, such as a comment in its Dockerfile: `up` hashes the context at every check, so within 5 minutes it builds the new image and switches once it's built, and running jobs keep the old one. With job VMs, restart `up` afterwards, since it copies the builder's disk only as it starts.
 
 `runnerbox-dev` adds what most projects' jobs use to the base: Node with pnpm, bun and EAS, Python with uv, Rust and cmake, Playwright's system libraries (not its browsers), gh and the AWS CLI. With it, one kind can serve every repository, and only a project with heavier needs builds its own image `FROM` it.
 

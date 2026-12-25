@@ -20,7 +20,6 @@ import { isMachineFailure } from "./memoryTrouble.ts";
 import { pausedItem, reviewItems } from "./reviewItems.ts";
 import { runnerItems } from "./runnerItems.ts";
 import serverPackage from "../../package.json" with { type: "json" };
-import { releaseRepository } from "../update/releaseRepository.ts";
 import type { InboxInput } from "./rules.ts";
 
 // What CI needs from the runner owner, across every repo with a job log, with a headline for the
@@ -81,7 +80,7 @@ const make = Effect.gen(function* () {
         Effect.orElseSucceed(() => null),
       ),
     };
-    const extra = [...(withReviews ? yield* reviewing(now, days, withPaused) : []), ...(withRunners ? runnerItems(input.installs, now, { repository: releaseRepository, version: serverPackage.version }) : [])];
+    const extra = [...(withReviews ? yield* reviewing(now, days, withPaused) : []), ...(withRunners ? runnerItems(input.installs, now, { version: serverPackage.version }) : [])];
     const all = extra.length > 0 ? [...deriveInbox(input), ...extra].toSorted(inboxOrder) : deriveInbox(input);
     return { input, items: yield* state.attach(all) };
   });
