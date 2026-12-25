@@ -564,7 +564,7 @@ test("a finding the owner said isn't a problem on its own pull request stops bei
     const again = await posted();
     assert.deepEqual([again.review.findings, again.review.dismissed?.length, again.status?.state, again.summary.includes("Fix 1")], [[], 1, "success", false]);
     const p1Alert = { id: "p1", kind: "review_p1", enabled: true, repo: null, branch: null, job: null, threshold: null } as const;
-    assert.deepEqual(firedAlerts({ rules: [p1Alert], runs: [], reviews: [again.review], isNew: () => true, now: Date.now() }), []);
+    assert.deepEqual(firedAlerts({ rules: [p1Alert], runs: [], reviews: [again.review], since: () => 0, now: Date.now() }), []);
     handIn({ findings: [] });
 
     // Once the owner removes that rule, the finding is open again.
@@ -581,7 +581,7 @@ test("a finding raised from P2 to P1 alerts and is left on its lines as a P1 onc
   const { github, handIn, posted, close } = await reviewedInTurn();
   const [first] = REVIEW_SCRIPT[3].input.findings;
   const p1Alert = { id: "p1", kind: "review_p1", enabled: true, repo: null, branch: null, job: null, threshold: null } as const;
-  const alerts = (review: Review) => firedAlerts({ rules: [p1Alert], runs: [], reviews: [review], isNew: () => true, now: Date.now() }).length;
+  const alerts = (review: Review) => firedAlerts({ rules: [p1Alert], runs: [], reviews: [review], since: () => 0, now: Date.now() }).length;
   const posts = () => github.lineReviews.flatMap((each) => each.comments.map((comment) => String(comment.body).split("\n")[0]));
   try {
     handIn({ findings: [{ ...first, priority: "P2" }] });

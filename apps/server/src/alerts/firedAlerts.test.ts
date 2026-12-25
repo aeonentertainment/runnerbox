@@ -11,7 +11,7 @@ const run = (minute: number, conclusion: string, changed: Partial<JobRun> = {}):
 });
 const rule = (kind: AlertRule["kind"], changed: Partial<AlertRule> = {}): AlertRule => ({ id: kind, kind, enabled: true, repo: null, branch: null, job: null, threshold: null, ...changed });
 
-test("rules fire for what finished since the last check, a streak once when it reaches its count, and a review with a P1", () => {
+test("rules fire for what finished since they may, a streak once when it reaches its count, and a review with a P1", () => {
   const since = Date.parse(at(20));
   const runs = [run(10, "failure"), run(21, "failure"), run(22, "failure", { branch: "feat/x" }), run(23, "success", { job: "build", durationMs: 20 * 60_000, queueMs: 5 * 60_000 })];
   const review: Review = {
@@ -23,10 +23,10 @@ test("rules fire for what finished since the last check, a streak once when it r
     rules: [rule("job_failed", { branch: "main" }), rule("fails_in_a_row", { threshold: 2 }), rule("slow_job", { threshold: 15 }), rule("long_wait", { threshold: 2, job: "BUILD" }), rule("review_p1"), rule("job_failed", { id: "off", enabled: false })],
     runs,
     reviews: [review],
-    isNew: (key) => key.startsWith("review:") || runs.some((each) => `run:${each.repo}:${each.jobId}` === key && Date.parse(each.completedAt ?? "") > since),
+    since: () => since,
     now: Date.parse(at(25)),
   });
-  assert.deepEqual(fired.map((alert) => alert.title), [
+  assert.deepEqual(fired.map(({ alert }) => alert.title), [
     "ci / test failed on main in owner/name",
     "ci / test failed 2 times in a row on main in owner/name",
     "ci / build took 20m, over 15m on main in owner/name",
@@ -35,10 +35,10 @@ test("rules fire for what finished since the last check, a streak once when it r
   ]);
   // A third failure in a row doesn't fire the streak again.
   const next = run(26, "failure");
-  const third = firedAlerts({ rules: [rule("fails_in_a_row", { threshold: 2 })], runs: [...runs, next], reviews: [], isNew: (key) => key === `run:owner/name:${next.jobId}`, now: Date.parse(at(27)) });
+  const third = firedAlerts({ rules: [rule("fails_in_a_row", { threshold: 2 })], runs: [...runs, next], reviews: [], since: () => Date.parse(next.completedAt ?? ""), now: Date.parse(at(27)) });
   assert.deepEqual(third, []);
   // A later review that only carries the P1 an earlier one found, or reports it again, doesn't fire again.
   const carried: Review = { ...review, id: "r2", findings: review.findings.map((finding) => ({ ...finding, commit: review.headSha })) };
   const again: Review = { ...review, id: "r3", findings: review.findings.map((finding) => ({ ...finding, title: "y", first: { priority: finding.priority, path: finding.path, title: finding.title } })) };
-  assert.deepEqual(firedAlerts({ rules: [rule("review_p1")], runs: [], reviews: [carried, again], isNew: () => true, now: Date.parse(at(28)) }), []);
+  assert.deepEqual(firedAlerts({ rules: [rule("review_p1")], runs: [], reviews: [carried, again], since: () => 0, now: Date.parse(at(28)) }), []);
 });
