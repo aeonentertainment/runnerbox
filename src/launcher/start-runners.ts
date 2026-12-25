@@ -8,13 +8,14 @@ import { installedRunner } from "../host/installed-runner.ts";
 import { RUNNER_RELEASE } from "../host/runner-release.ts";
 import { buildInVm } from "../image/build-in-vm.ts";
 import { hashContext } from "../image/context-hash.ts";
+import { lastGoodTag, recordedByAny } from "../image/last-good-tag.ts";
 import { createImageKeeper } from "../image/image-keeper.ts";
 import { registrarFor } from "../registrar/registrar-for.ts";
 import { serveDemand } from "../registrar/serve-demand.ts";
 import { createSharedBuilds } from "../image/shared-builds.ts";
 import { withRebuildPeriod } from "../image/rebuild-period.ts";
 import { parseProbe, probeCommand, type Tool } from "../image/tool-probe.ts";
-import type { InTurn } from "../jobvm/in-turn.ts";
+import { createTurns, type InTurn } from "../jobvm/in-turn.ts";
 import { startJobVms } from "../jobvm/start-job-vms.ts";
 import type { LauncherEvent } from "../tracking/launcher-event.ts";
 import { startChanges } from "../changes/start-changes.ts";
@@ -271,6 +272,10 @@ export async function startRunners(configPath: string) {
     // Without job VMs ready, as when draining began before an earlier run's were put right, no
     // kind starts.
     const kinds = config.jobVms && !jobVms ? [] : config.runners;
+    // Each kind's current tag, so no kind removes a tag another still uses, and one queue in which
+    // every kind adopts and removes tags in this VM.
+    const currentTags = new Map<string, () => string | null>();
+    const imageTurns = createTurns();
     await Promise.all(
       kinds.map(async (runner, index) => {
         const recordForType: RecordEvent = (event) => record({ ...event, runnerType: runner.name });
@@ -279,7 +284,7 @@ export async function startRunners(configPath: string) {
           built: (ok) => slotState.built(runner.name, ok),
           probed: (tag, facts) => slotState.probed(runner.name, tag, facts),
         };
-        const image = await keepImage(config, runner, () => roomForJob(installFloor, "an image build"), recordForType, () => stopping, imageState, inBuilder, sharedBuild);
+        const image = await keepImage(config, runner, () => roomForJob(installFloor, "an image build"), recordForType, () => stopping, imageState, inBuilder, sharedBuild, { currentTags, imageTurns });
         // Draining before this kind's image was ever ready, so it has no slots to wait for.
         if (!image) return;
         images.set(runner.name, image.current);
@@ -339,6 +344,7 @@ async function keepImage(
   // Gives a task the VM to itself. With job VMs, a disk copy shuts it down between tasks.
   inBuilder: InTurn,
   sharedBuild: SharedBuild,
+  { currentTags, imageTurns }: { currentTags: Map<string, () => string | null>; imageTurns: InTurn },
 ) {
   const { vm } = config;
   const { image } = runner;
@@ -346,6 +352,8 @@ async function keepImage(
   const report = (error: unknown) => console.log(`${runner.name} image: ${message(error)}`);
   if (typeof image === "string") {
     onImage(image, null);
+    // Another kind's context may have built this same tag, and mustn't remove it while this kind uses it.
+    currentTags.set(runner.name, () => image);
     // A prebuilt image is probed as a built one is, and again whenever its name points at another
     // image, as when runnerbox-base is rebuilt in the VM. It's only looked at once it's there, and
     // what was found in it is forgotten once it's gone.
@@ -368,10 +376,13 @@ async function keepImage(
     return { current: () => image, prune: async () => {} };
   }
 
+  // Where each kind records the tag its new containers last used.
+  const tagFile = (kind: string) => join(stateDir(), config.name, "images", `${kind}.tag`);
   const inVm = (command: string) => inBuilder(() => readFromVm({ vm, command })).then((output) => output.trim() === "yes");
   const keeper = createImageKeeper(image.name, {
     contextHash: async () => withRebuildPeriod(await hashContext(image.context), image.rebuildDays, Date.now()),
     existsInVm: (tag) => inVm(`docker image inspect ${shellQuote(tag)} >/dev/null 2>&1 && echo yes || echo no`),
+    lastGood: lastGoodTag(tagFile(runner.name), image.name),
     build: async (tag) => {
       onImage(keeper.current(), tag);
       try {
@@ -383,11 +394,16 @@ async function keepImage(
       }
     },
     remove: (tag) => inVm(`docker image rm ${shellQuote(tag)} >/dev/null 2>&1 && echo yes || echo no`),
+    // Kinds whose contexts match share a tag, so one kind's old tag may be another's current one or
+    // its fallback.
+    inTurn: imageTurns,
+    namedElsewhere: async (tag) => [...currentTags].some(([kind, current]) => kind !== runner.name && current() === tag) || (await recordedByAny(config.runners.map((other) => tagFile(other.name)), tag)),
     roomForJob,
     log: (line) => console.log(`${runner.name} ${line}`),
     record,
     now: Date.now,
   });
+  currentTags.set(runner.name, keeper.current);
   // Each tag is probed once it's current, including one found already built at startup. A probe
   // that fails is tried again on the next refresh, and never holds the image back.
   let probed: string | null = null;
