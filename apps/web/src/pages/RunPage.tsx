@@ -1,5 +1,5 @@
 import { Waiting } from "../components/Waiting.tsx";
-import { useParams } from "@tanstack/react-router";
+import { Link, useParams } from "@tanstack/react-router";
 import { CopyFixPrompt } from "../components/job/CopyFixPrompt.tsx";
 import { FailingLines } from "../components/job/FailingLines.tsx";
 import { FailureValues } from "../components/job/FailureValues.tsx";
@@ -18,9 +18,22 @@ import { useRange } from "../hooks/useRange.ts";
 import { useRepo } from "../hooks/useRepo.ts";
 import { useRuns } from "../hooks/useRuns.ts";
 import { useServerCapabilities } from "../hooks/useServerCapabilities.ts";
+import { useOnlyUp } from "../hooks/useOnlyUp.ts";
+import { useSignedInToGitHub } from "../hooks/useSignedInToGitHub.ts";
 import type { useThread } from "../hooks/useThread.ts";
 import { formatAge, jobName, runRef } from "../lib/format.ts";
+import type { RootSearch } from "../lib/search.ts";
 import { runHappened, VERDICT_ACTION, VERDICT_WHY } from "../lib/vocabulary.ts";
+
+// Settings, GitHub, from a control that needs the sign-in, keeping the range and repository.
+const signInLink = <Link to="/settings/github" search={(previous: RootSearch) => previous} />;
+const LOG_SIGN_IN = (
+  <Reading.Section heading="Log">
+    <Link to="/settings/github" search={(previous: RootSearch) => previous} className="text-foreground underline-offset-4 hover:underline">
+      Sign in to GitHub to see the log
+    </Link>
+  </Reading.Section>
+);
 
 // The agent is offered until the thread has started, where it may run.
 const canAsk = (thread: ReturnType<typeof useThread>) => thread.view.items.length === 0 && thread.permitted && thread.provider?.available === true;
@@ -36,6 +49,9 @@ export function RunPage() {
   const resources = useJobResources(run);
   const { jobResources, jobLog, rerun } = useServerCapabilities();
   const environmentId = useActiveEnvironment().environment?.environmentId ?? "";
+  // Rerun and the log go through the server's GitHub sign-in, so without one each says so in its
+  // place. Signing in turns them into the controls; a late answer never takes the controls away.
+  const signedIn = useOnlyUp(useSignedInToGitHub(), jobId ?? "");
   // Everything under What happened waits for the readings, so the page arrives whole and a finding
   // never replaces the verdict's words after it has drawn.
   const settled = !jobResources || resources.isSuccess || resources.isError;
@@ -47,7 +63,12 @@ export function RunPage() {
   // The range only finds the run, so it's offered only while the run isn't in it.
   const bar = (
     <PageBar title={run ? `${jobName(run)} ${runRef(run)}` : "Run"} width="readable" parent={{ to: "/runs", label: "Runs" }}>
-      {run && rerun ? <RerunButton key={run.jobId} environmentId={environmentId} repo={run.repo} jobId={run.jobId} primary={runFailed} /> : null}
+      {run && rerun && signedIn ? <RerunButton key={run.jobId} environmentId={environmentId} repo={run.repo} jobId={run.jobId} primary={runFailed} /> : null}
+      {run && rerun && signedIn === false ? (
+        <Button size="xs" variant="outline" render={signInLink}>
+          Sign in to rerun
+        </Button>
+      ) : null}
       {run ? null : <RangeMenu />}
     </PageBar>
   );
@@ -83,7 +104,8 @@ export function RunPage() {
             <Reading.Section heading="What happened">{runHappened(run)}</Reading.Section>
             {runFailed && run.verdict !== "infra" ? <FailureValues repo={run.repo} jobId={run.jobId} fromLog={jobLog} /> : null}
             {/* A failure opens on its evidence, so the log is read as the page opens. */}
-            {jobLog && runFailed ? <FailingLines key={run.jobId} environmentId={environmentId} repo={run.repo} jobId={run.jobId} /> : null}
+            {jobLog && runFailed && signedIn ? <FailingLines key={run.jobId} environmentId={environmentId} repo={run.repo} jobId={run.jobId} /> : null}
+            {jobLog && runFailed && signedIn === false ? LOG_SIGN_IN : null}
             {!settled ? null : finding ? (
               <>
                 <Reading.Section heading="Why">{finding.why}</Reading.Section>
@@ -110,11 +132,12 @@ export function RunPage() {
                 <JobResourcesView resources={resources.data} sentenceShown={finding === null} />
               </Reading.Section>
             ) : null}
-            {jobLog && !runFailed ? (
+            {jobLog && !runFailed && signedIn ? (
               <Reading.Section heading="Log">
                 <JobLogView key={run.jobId} environmentId={environmentId} repo={run.repo} jobId={run.jobId} />
               </Reading.Section>
             ) : null}
+            {jobLog && !runFailed && signedIn === false ? LOG_SIGN_IN : null}
           </Reading.Root>
         )}
       </ThreadColumn>

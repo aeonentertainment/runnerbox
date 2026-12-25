@@ -1,6 +1,6 @@
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { Ellipsis, Settings } from "lucide-react";
-import { useServerCapabilities } from "../hooks/useServerCapabilities.ts";
+import { usePlaceShown } from "../hooks/usePlaceShown.ts";
 import { useWaitingCount } from "../hooks/useWaitingCount.ts";
 import { INSIGHTS, isOpen, PLACES } from "../lib/places.ts";
 import type { RootSearch } from "../lib/search.ts";
@@ -15,9 +15,8 @@ const ITEM = "relative flex min-w-0 flex-1 flex-col items-center gap-0.5 pt-2 pb
 export function BottomBar() {
   const path = useRouterState({ select: (state) => state.location.pathname });
   const navigate = useNavigate();
-  const { reviews } = useServerCapabilities();
+  const shown = usePlaceShown();
   const waiting = useWaitingCount();
-  const shown = (place: { readonly reviews: boolean }) => reviews || !place.reviews;
   return (
     <nav aria-label="Main" className="flex shrink-0 bg-card pb-[env(safe-area-inset-bottom)] md:hidden">
       {PLACES.filter(shown).map(({ to, label, icon: Icon }) => (

@@ -1,7 +1,7 @@
 import { useAtom, useAtomSet } from "@effect/atom-react";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { ChevronDown, MessageSquareText } from "lucide-react";
-import { useServerCapabilities } from "../hooks/useServerCapabilities.ts";
+import { usePlaceShown } from "../hooks/usePlaceShown.ts";
 import { useWaitingCount } from "../hooks/useWaitingCount.ts";
 import { INSIGHTS, isOpen, PLACES } from "../lib/places.ts";
 import type { RootSearch } from "../lib/search.ts";
@@ -24,13 +24,12 @@ const PLACE = "flex items-center gap-1.5 rounded-md px-3 py-1.5 text-muted-foreg
 export function TopBar() {
   const path = useRouterState({ select: (state) => state.location.pathname });
   const navigate = useNavigate();
-  const { reviews } = useServerCapabilities();
+  const shown = usePlaceShown();
   const waiting = useWaitingCount();
   const chat = useChatDockAvailable();
   const [chatOpen, setChatOpen] = useAtom(chatDockOpenAtom);
   const openPalette = useAtomSet(commandPaletteOpenAtom);
   const current = (open: boolean) => (open ? "page" : undefined);
-  const shown = (place: { readonly reviews: boolean }) => reviews || !place.reviews;
   return (
     <header className="grid h-14 shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-4 px-4 text-sm max-md:grid-cols-[minmax(0,1fr)_auto] sm:px-6">
       <div className="flex min-w-0">
