@@ -83,7 +83,8 @@ export const REVIEW_SCRIPT = [
           path: "src/queue.ts",
           startLine: 8,
           endLine: 10,
-          body: "label() calls toUpperCase on job.runner, which is null for every job still waiting. Listing the queue with a waiting job throws. Return a fixed label when runner is null.",
+          body: "label() calls toUpperCase on job.runner, which is null for every job still waiting, so listing the queue throws. Return a fixed label when runner is null.",
+          shows: "the queue lists a job no runner has taken yet",
           replacement: "export function label(job: Job) {\n  return job.runner?.toUpperCase() ?? \"WAITING\";\n}",
           rule: null,
         },
@@ -91,3 +92,33 @@ export const REVIEW_SCRIPT = [
     },
   },
 ] as const;
+
+// A page beside the change that calls the queue, unchanged, for a finding outside the change.
+export const QUEUE_PAGE = `import { type Job } from "./queue.ts";
+
+// The queue page's rows.
+export function rows(jobs: ReadonlyArray<Job>) {
+  return jobs.filter((job) => job.runner === null).map((job) => job.id);
+}
+`;
+
+// What the fake server's reviewer hands in, to see a review's findings at their lines: two on one
+// line, a long one, and one on code outside the change. Tests keep REVIEW_SCRIPT, which has one.
+export const SHOWCASE_SCRIPT = REVIEW_SCRIPT.map((step) => {
+  if (step.tool !== "submit_review") return step;
+  const extra = [
+    { priority: "P2", title: "A job's label changes when it's retried on another runner", path: "src/queue.ts", startLine: 9, endLine: 9, body: "The label is the runner's name, so the same job shows under two labels across a retry.", shows: "a job fails on one runner and passes on the next", rule: null },
+    {
+      priority: "P2",
+      title: "The gone list is searched once for every job",
+      path: "src/queue.ts",
+      startLine: 5,
+      endLine: 5,
+      body: "For each job, includes() walks the whole list of gone runners, so a queue of 2,000 jobs after an outage of 300 runners makes 600,000 comparisons on every refresh of the queue page. Build a Set from gone once, before the filter, and ask it instead; the filter then costs one lookup a job, and the page stays quick however many runners go at once.",
+      shows: "many runners go at once, as when a machine restarts",
+      rule: null,
+    },
+    { priority: "P2", title: "The queue page still counts only jobs with no runner", path: "src/queuePage.ts", startLine: 5, endLine: 5, body: "It doesn't call waiting(), so a job whose runner is gone shows on the server's list and not on the page.", shows: "a runner goes while its job is queued", rule: null },
+  ] as const;
+  return { ...step, input: { ...step.input, findings: [...step.input.findings, ...extra] } };
+});

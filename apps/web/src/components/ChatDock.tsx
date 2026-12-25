@@ -6,7 +6,8 @@ import { useRange } from "../hooks/useRange.ts";
 import { useServerCapabilities } from "../hooks/useServerCapabilities.ts";
 import { useThread } from "../hooks/useThread.ts";
 import { appAtomRegistry } from "../rpc/atomRegistry.ts";
-import { chatDockNodeAtom, chatDockOpenAtom, pageThreadsAtom } from "../state/chatDock.ts";
+import { chatDockAskedAtom, chatDockNodeAtom, chatDockOpenAtom, pageThreadsAtom } from "../state/chatDock.ts";
+import { EnvironmentScope } from "../state/environmentScope.ts";
 import { ThreadPanel } from "./ThreadPanel.tsx";
 
 const EDITOR = "[contenteditable='true']";
@@ -14,10 +15,11 @@ const TYPING = "input, textarea, select, [contenteditable='true']";
 
 const CHAT: ThreadSubject = { _tag: "general" };
 
-// The chat on no subject: the same thread on every page and for every window on the environment.
-function Chat() {
+// The chat on no subject: the same thread on every page and for every window on the environment,
+// or the one a page just `asked` in.
+function Chat({ asked }: { asked: string | null }) {
   const { days } = useRange();
-  const thread = useThread(CHAT, days);
+  const thread = useThread(CHAT, days, asked);
   return <ThreadPanel thread={thread} title="Chat" placeholder="Ask anything" empty="Ask about your runs, runners or reviews. It reads the same history these pages show." />;
 }
 
@@ -36,9 +38,14 @@ export function useChatDockAvailable() {
 export function ChatDock() {
   const open = useAtomValue(chatDockOpenAtom);
   const pageThreads = useAtomValue(pageThreadsAtom);
+  const asked = useAtomValue(chatDockAskedAtom);
   const { environment } = useActiveEnvironment();
   const available = useChatDockAvailable();
-  const shown = open && available && environment !== undefined;
+  const shown = open && (available || asked !== null) && environment !== undefined;
+  // A thread a page asked in is shown until the dock closes, then the dock is the switcher's again.
+  useEffect(() => {
+    if (!open) appAtomRegistry.set(chatDockAskedAtom, null);
+  }, [open]);
   const aside = useRef<HTMLElement | null>(null);
   // Opening the chat is for asking, so its composer takes the keys once it's drawn, which may be
   // after the thread loads. Someone already typing elsewhere keeps their place.
@@ -75,7 +82,11 @@ export function ChatDock() {
         data-chat-dock
         className="flex min-h-0 w-full shrink-0 flex-col border-l bg-background max-md:fixed max-md:inset-x-0 max-md:bottom-0 max-md:z-50 max-md:h-[85svh] max-md:rounded-t-2xl max-md:border-t max-md:border-l-0 md:w-[26rem]"
       >
-        {pageThreads === 0 ? <Chat key={environment.environmentId} /> : null}
+        {pageThreads === 0 ? (
+          <EnvironmentScope value={asked?.environmentId ?? environment.environmentId}>
+            <Chat key={asked?.environmentId ?? environment.environmentId} asked={asked?.threadId ?? null} />
+          </EnvironmentScope>
+        ) : null}
       </aside>
     </>
   );

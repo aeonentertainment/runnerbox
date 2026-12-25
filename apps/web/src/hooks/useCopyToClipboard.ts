@@ -15,15 +15,20 @@ export function useCopyToClipboard<TContext = void>({
   const [isCopied, setIsCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => void (timer.current && clearTimeout(timer.current)), []);
+  // Resolves to whether the text was written, for a caller that says which thing it copied.
   const copyToClipboard = (value: string, _context: TContext) => {
     const written = writeClipboard ? writeClipboard(value) : Promise.reject(new Error("This page can't use the clipboard."));
-    written.then(
+    return written.then(
       () => {
         if (timer.current) clearTimeout(timer.current);
         setIsCopied(true);
         timer.current = setTimeout(() => setIsCopied(false), timeout);
+        return true;
       },
-      (cause: unknown) => onError?.(cause instanceof Error ? cause : new Error(String(cause))),
+      (cause: unknown) => {
+        onError?.(cause instanceof Error ? cause : new Error(String(cause)));
+        return false;
+      },
     );
   };
   return { copyToClipboard, isCopied };

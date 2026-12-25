@@ -47,7 +47,7 @@ import { TEST_APP, writeGitHubSession } from "./githubSession.ts";
 import { LINUX_IMAGE, writeFixtures } from "./fixtures.ts";
 import { createJobLog } from "runnerbox/src/tracking/job-log.ts";
 import { markPath } from "runnerbox/src/tracking/sync-lock.ts";
-import { makeReviewFixture, REVIEW_SCRIPT } from "./reviewFixture.ts";
+import { makeReviewFixture, QUEUE_PAGE, SHOWCASE_SCRIPT } from "./reviewFixture.ts";
 import { RUNNER_SCENARIOS, writeRunnerScenario } from "./runnerScenarios.ts";
 
 
@@ -87,7 +87,7 @@ if (runners) setInterval(runners.heartbeat, 10_000);
 // fixtures, and never reads a real report.env or reaches GitHub.
 // Its first pull request is a real branch of a small repository made beside the fixtures, so a
 // review really fetches and reads it.
-const reviewed = makeReviewFixture(join(resolve(target), "git"));
+const reviewed = makeReviewFixture(join(resolve(target), "git"), { base: { "src/queuePage.ts": QUEUE_PAGE }, head: { "src/queuePage.ts": QUEUE_PAGE } });
 const fakeGitHub = await startFakeGitHub(Date.now(), reviewed, runners?.running, ownHead ? { branch: "feat/gate", headSha: ownHead } : undefined, unsynced);
 const fakeReportEnv = join(resolve(target), "report.env");
 await writeFile(fakeReportEnv, "GITHUB_TOKEN=not-a-real-token\n", { mode: 0o600 });
@@ -101,7 +101,7 @@ const FAKE_GITHUB = { apiBase: fakeGitHub.apiBase, gitBase: reviewed.gitBase, lo
 const fake = makeFakeProvider({
   available: !values["no-provider"],
   delayMs: 120,
-  review: values["account-down"] ? [{ fail: "Claude Code can't use your Claude subscription, usually because your plan has ended or a payment is past due", account: { kind: "refused", resetsAt: null } }] : [{ text: "Reading the change and what calls it." }, ...REVIEW_SCRIPT],
+  review: values["account-down"] ? [{ fail: "Claude Code can't use your Claude subscription, usually because your plan has ended or a payment is past due", account: { kind: "refused", resetsAt: null } }] : [{ text: "Reading the change and what calls it." }, ...SHOWCASE_SCRIPT],
   monitor: {
     costUsd: 0.006,
     steps: [

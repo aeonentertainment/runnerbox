@@ -25,8 +25,9 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 // The latest thread on a subject, live, and what the dock can do with it. A subject with no thread
 // gets one on the first question. A null subject is one the page doesn't know yet, as the Runners
 // page before its install answers: nothing is asked or sent until it's known, so the column around
-// it can stay in place instead of mounting again.
-export function useThread(subject: ThreadSubject | null, days: number) {
+// it can stay in place instead of mounting again. `asked` is a thread on the subject a page just
+// started, which is shown over any chosen before.
+export function useThread(subject: ThreadSubject | null, days: number, asked: string | null = null) {
   const { environment, connection } = useActiveEnvironment();
   const environmentId = environment?.environmentId ?? "";
   const connected = connection?.status === "connected" ? connection.since : null;
@@ -44,6 +45,9 @@ export function useThread(subject: ThreadSubject | null, days: number) {
   // Set when the user starts a thread here, or asks for a fresh one (null).
   const [chosen, setChosen] = useState<{ key: string | null; id: string | null } | undefined>();
   const threadId = chosen?.key === key ? chosen.id : (latest.data?.[0]?.id ?? null);
+  useEffect(() => {
+    if (asked !== null) setChosen({ key, id: asked });
+  }, [asked, key]);
 
   const [view, setView] = useState<{ id: string; value: ThreadView } | undefined>();
   const [error, setError] = useState<string | null>(null);
