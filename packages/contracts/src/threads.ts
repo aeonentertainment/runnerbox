@@ -154,7 +154,7 @@ export const CreateThread = Schema.Struct({
 });
 
 export class ThreadError extends Schema.TaggedError<ThreadError>()("ThreadError", {
-  reason: Schema.Literals(["thread_not_found", "subject_not_found", "turn_running", "provider_unavailable", "log_unreadable", "account_not_found", "model_not_offered", "effort_not_offered", "reproduce_running", "reference_not_found", "reference_self", "queue_full", "server_updating"]),
+  reason: Schema.Literals(["thread_not_found", "subject_not_found", "turn_running", "provider_unavailable", "log_unreadable", "account_not_found", "model_not_offered", "effort_not_offered", "reproduce_running", "reference_not_found", "reference_self", "queue_full", "server_updating", "turn_stopped"]),
 }) {
   override get message() {
     switch (this.reason) {
@@ -180,6 +180,8 @@ export class ThreadError extends Schema.TaggedError<ThreadError>()("ThreadError"
         return "Stop this thread's reproduce first.";
       case "server_updating":
         return "The server is restarting on a new version. Ask again in a moment.";
+      case "turn_stopped":
+        return "Stopped before it started.";
       case "model_not_offered":
         return "That model isn't offered for this account's harness. Pick another in the composer.";
       case "effort_not_offered":

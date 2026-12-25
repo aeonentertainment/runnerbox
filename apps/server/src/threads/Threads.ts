@@ -121,6 +121,8 @@ export type TurnOptions = {
 
 export type Busy = { readonly turn: "owner" | "monitor" | null; readonly reproduce: boolean };
 type Waiting = { readonly message: QueuedMessage; readonly options: TurnOptions };
+// A turn asked for that isn't running yet, while it checks the account and its sign-in.
+type Starting = { stopped: boolean };
 // `yieldsToQueue` is set when a monitor stops its look, so the question waiting behind it still
 // goes; a stop by the server leaves it to be lost with the restart.
 type Running = {
@@ -174,6 +176,7 @@ const make = Effect.gen(function* () {
   const reproduceStarting = new Set<string>();
   // In memory only: a restart loses it, and the client hands its text back to the composer.
   const queued = new Map<string, Waiting>();
+  const starting = new Map<string, Set<Starting>>();
   // Set while an update restarts the server, so nothing new starts that the restart would cut.
   let held = false;
 
@@ -334,9 +337,29 @@ const make = Effect.gen(function* () {
     if (!offersEffort(account.driver, offered, model ?? account.model, effort)) return yield* new ThreadError({ reason: "effort_not_offered" });
   });
 
+  // Until a turn is running there's nothing for Stop to interrupt, so Stop marks the start here
+  // instead, for as long as `use` runs.
+  const whileStarting = <A, E, R>(id: string, use: (start: Starting) => Effect.Effect<A, E, R>) => {
+    const start: Starting = { stopped: false };
+    return Effect.acquireUseRelease(
+      Effect.sync(() => starting.set(id, new Set([...(starting.get(id) ?? []), start]))),
+      () => use(start),
+      () =>
+        Effect.sync(() => {
+          const left = starting.get(id);
+          left?.delete(start);
+          if (left?.size === 0) starting.delete(id);
+        }),
+    );
+  };
+
   // `fromQueue` is the waiting question itself, the one start a waiting question doesn't block.
   // It starts only if it's still waiting when the lock is taken: Stop or Cancel may have won.
-  const begin = Effect.fn("Threads.begin")(function* (id: string, text: string, { accountId, model, effort, attachments: attaching, references: referring = [], scopes, monitor }: TurnOptions, fromQueue: Waiting | null) {
+  // `start` is the mark of a caller already watching for Stop, as `queueTurn` is.
+  const begin = (id: string, text: string, options: TurnOptions, fromQueue: Waiting | null, start?: Starting) =>
+    start === undefined ? whileStarting(id, (mark) => beginTurn(id, text, options, fromQueue, mark)) : beginTurn(id, text, options, fromQueue, start);
+
+  const beginTurn = Effect.fn("Threads.begin")(function* (id: string, text: string, { accountId, model, effort, attachments: attaching, references: referring = [], scopes, monitor }: TurnOptions, fromQueue: Waiting | null, start: Starting) {
     const account = yield* accounts
       .resolve(accountId)
       .pipe(Effect.mapError((error) => new ThreadError({ reason: error.reason === "not_found" ? "account_not_found" : "log_unreadable" })));
@@ -350,6 +373,7 @@ const make = Effect.gen(function* () {
     return yield* lock.withPermits(1)(
       Effect.gen(function* () {
         if (held) return yield* new ThreadError({ reason: "server_updating" });
+        if (start.stopped) return yield* new ThreadError({ reason: "turn_stopped" });
         if (running.has(id) || (fromQueue === null ? queued.has(id) : queued.get(id) !== fromQueue)) return yield* new ThreadError({ reason: "turn_running" });
         const file = yield* loadUnlocked(id);
         const turn: Running = { monitor: monitor !== undefined, turnId: newId(), nextSeq: (file.items.at(-1)?.seq ?? 0) + 1, partial: "", costUsd: null };
@@ -426,7 +450,8 @@ const make = Effect.gen(function* () {
         }).pipe(
           Effect.scoped,
           Effect.onExit((exit) => endTurn(id, turn, exit)),
-          Effect.forkIn(scope),
+          // Started at once, so a Stop that lands before it has run still ends it through endTurn.
+          Effect.forkIn(scope, { startImmediately: true }),
         );
         return { turnId: turn.turnId };
       }),
@@ -435,12 +460,15 @@ const make = Effect.gen(function* () {
 
   const startTurn = (id: string, text: string, options: TurnOptions) => begin(id, text, options, null);
 
-  const queueTurn = Effect.fn("Threads.queueTurn")(function* (id: string, text: string, options: TurnOptions) {
+  const queueTurn = (id: string, text: string, options: TurnOptions) => whileStarting(id, (start) => queueOrStart(id, text, options, start));
+
+  const queueOrStart = Effect.fn("Threads.queueTurn")(function* (id: string, text: string, options: TurnOptions, start: Starting) {
     // What would refuse it later is refused now, while the owner is still looking.
     const account = yield* accounts.resolve(options.accountId).pipe(Effect.mapError((error) => new ThreadError({ reason: error.reason === "not_found" ? "account_not_found" : "log_unreadable" })));
     yield* checkChoice(account, options.model, options.effort);
     const waiting = yield* lock.withPermits(1)(
       Effect.gen(function* () {
+        if (start.stopped) return yield* new ThreadError({ reason: "turn_stopped" });
         yield* loadUnlocked(id);
         if (!running.has(id)) return false;
         if (queued.has(id)) return yield* new ThreadError({ reason: "queue_full" });
@@ -450,7 +478,7 @@ const make = Effect.gen(function* () {
         return true;
       }),
     );
-    return waiting ? { turnId: null } : yield* startTurn(id, text, options);
+    return waiting ? { turnId: null } : yield* begin(id, text, options, null, start);
   });
 
   const cancelQueued = (id: string) => log.read(id).pipe(Effect.andThen(clearQueue(id, "cancelled", null)));
@@ -469,6 +497,7 @@ const make = Effect.gen(function* () {
   });
 
   const interrupt = Effect.fn("Threads.interrupt")(function* (id: string) {
+    for (const start of starting.get(id) ?? []) start.stopped = true;
     yield* clearQueue(id, "stopped", null);
     const fiber = running.get(id)?.fiber;
     if (fiber) yield* Fiber.interrupt(fiber);
