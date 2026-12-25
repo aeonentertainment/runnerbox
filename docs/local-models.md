@@ -33,8 +33,8 @@ Saved servers are asked whether they're up whenever accounts are listed, such as
 ### Ollama
 
 ```sh
-ollama pull gpt-oss:20b
-ollama serve        # or open the Ollama app
+ollama pull gemma4:26b   # 18 GB, the best we measured; gpt-oss:20b needs less and does worse
+ollama serve             # or open the Ollama app
 ```
 
 Runnerbox speaks Ollama's own API, `/api/chat`, names the context with each request (`num_ctx`), and tells Ollama not to truncate or shift it (`truncate: false`, `shift: false`). Ollama's OpenAI-compatible endpoint can't set the context, and Ollama otherwise drops the oldest messages to fit, without a word. Add Ollama as Ollama: an Ollama server added as another kind is refused, since that would hide which of its models run on its cloud. Models Ollama serves from its cloud (a `:cloud` or `-cloud` name, or one `/api/tags` marks with `remote_host`) aren't offered. To reach Ollama from another machine, start it with `OLLAMA_HOST=0.0.0.0:11434`, which opens it to everyone on that network.
