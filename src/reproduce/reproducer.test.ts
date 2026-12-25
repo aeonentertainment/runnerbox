@@ -74,7 +74,7 @@ test("a real slot waiting for memory removes the reproduce, and its next command
   const { id } = await reproducer.start({ ...start, kind });
   state.slotsWaiting = 1;
   await reproducer.check();
-  assert.equal(vmCalls.at(-1)!.command, "docker rm -f 'example-repro-0a1b2c3d' >/dev/null 2>&1; true");
+  assert.equal(vmCalls.at(-1)!.command, "docker rm -f 'example-repro-0a1b2c3d' >/dev/null 2>&1; rm -f '.runnerbox/example-repro-0a1b2c3d.resolv.conf'; true");
   await assert.rejects(reproducer.exec({ op: "exec", id, command: "ls", timeoutSec: 10 }), /ended: real jobs needed the memory/);
 });
 
@@ -134,7 +134,7 @@ test("two starts at once run one container, and a drain mid-start leaves none be
   release();
   await assert.rejects(starting, /Runnerbox on the machine is stopping/);
   assert.match(slow.vmCalls[0]!.command, /label=runnerbox\.reproduce=example/, "drain sweeps every labelled container");
-  assert.equal(slow.vmCalls.at(-1)!.command, "docker rm -f 'example-repro-0a1b2c3d' >/dev/null 2>&1; true");
+  assert.equal(slow.vmCalls.at(-1)!.command, "docker rm -f 'example-repro-0a1b2c3d' >/dev/null 2>&1; rm -f '.runnerbox/example-repro-0a1b2c3d.resolv.conf'; true");
 });
 
 test("a setup reproduce whose network can't be cut is removed rather than kept online", async () => {
@@ -146,6 +146,6 @@ test("a setup reproduce whose network can't be cut is removed rather than kept o
   });
   const { id } = await reproducer.start({ ...start, kind, network: "setup" });
   await assert.rejects(reproducer.exec({ op: "exec", id, command: "pnpm install", timeoutSec: 600 }), /network couldn't be cut/);
-  assert.equal(vmCalls.at(-1)!.command, "docker rm -f 'example-repro-0a1b2c3d' >/dev/null 2>&1; true");
+  assert.equal(vmCalls.at(-1)!.command, "docker rm -f 'example-repro-0a1b2c3d' >/dev/null 2>&1; rm -f '.runnerbox/example-repro-0a1b2c3d.resolv.conf'; true");
   await assert.rejects(reproducer.exec({ op: "exec", id, command: "curl example.com", timeoutSec: 10 }), /ended: its network couldn't be cut/);
 });

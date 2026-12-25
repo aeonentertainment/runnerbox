@@ -83,9 +83,12 @@ test("an image built from a context is never pulled", async () => {
 test("a docker kind runs under sysbox, never privileged, and other kinds are unchanged", async () => {
   const config = await example();
   const command = dockerRunCommand(config.name, { ...runner(config), docker: true }, 1, "runnerbox-base-docker");
-  assert.match(command, / --runtime=sysbox-runc -v \/run\/systemd\/resolve\/resolv\.conf:\/etc\/resolv\.conf:ro /);
+  assert.match(command, / --runtime=sysbox-runc /);
+  // Its own copy of the VM's resolver, which its job may change.
+  assert.ok(command.includes("cp /run/systemd/resolve/resolv.conf '.runnerbox/example-linux-slot1.resolv.conf' && exec docker run"));
+  assert.ok(command.includes(` -v "$HOME/.runnerbox/example-linux-slot1.resolv.conf:/etc/resolv.conf" `));
   assert.doesNotMatch(command, /privileged|docker\.sock/);
-  assert.doesNotMatch(dockerRunCommand(config.name, runner(config), 1, "runnerbox-base"), /sysbox/);
+  assert.doesNotMatch(dockerRunCommand(config.name, runner(config), 1, "runnerbox-base"), /sysbox|resolv/);
 });
 
 test("a kind with allowedWorkflows mounts the hook, and the kind's env can't point the runner elsewhere", async () => {

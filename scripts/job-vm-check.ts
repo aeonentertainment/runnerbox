@@ -70,10 +70,12 @@ const reproduceLookups = async () => {
   const before = await lookup();
   await readFromVm({ vm: config.vm, command: networkOffCommand(config.name, id) });
   const after = await lookup();
+  // A lookup that fails because the container died would pass for a cut network.
+  const alive = await runInVm({ vm: config.vm, command: execCommand(config.name, id, 20), secret: "true" });
   await readFromVm({ vm: config.vm, command: removeCommand(config.name, id) });
   console.log(before === 0 ? "ok: a reproduce resolves names on its own network" : "FAILED: a reproduce can't resolve names");
-  console.log(after !== 0 ? "ok: a reproduce can't once its network is cut" : "FAILED: a reproduce resolves names after its network is cut");
-  return before === 0 && after !== 0 ? 0 : 1;
+  console.log(after !== 0 && alive === 0 ? "ok: a reproduce can't once its network is cut, and still runs" : `FAILED: after the cut, the lookup exited ${after} and \`true\` ${alive}`);
+  return before === 0 && after !== 0 && alive === 0 ? 0 : 1;
 };
 
 const neighbours = async () => {

@@ -19,10 +19,8 @@ export function containerFlags(runner: RunnerType) {
   const { limits, env, docker = false } = runner;
   return [
     // Sysbox maps the container's root to an unprivileged user on the VM, so an inner Docker
-    // daemon needs no --privileged. On the slot's own network the container's resolver is
-    // Docker's 127.0.0.11, which the inner daemon's containers can't reach, so it would send them
-    // to 8.8.8.8 (nestybox/sysbox#1063). The VM's own resolver keeps them on the gateway's DNS.
-    ...(docker ? ["--runtime=sysbox-runc", "-v /run/systemd/resolve/resolv.conf:/etc/resolv.conf:ro"] : []),
+    // daemon needs no --privileged.
+    ...(docker ? ["--runtime=sysbox-runc"] : []),
     `--memory ${shellQuote(limits.memory)}`,
     `--memory-reservation ${shellQuote(limits.memoryReservation)}`,
     `--memory-swap ${shellQuote(limits.memorySwap)}`,
@@ -33,23 +31,39 @@ export function containerFlags(runner: RunnerType) {
   ];
 }
 
+const VM_RESOLVER = "/run/systemd/resolve/resolv.conf";
+
+// A kind with Docker gets its own copy of the VM's resolver, which its job may change, as a VPN step
+// does. On a network of its own the container's resolver would be Docker's 127.0.0.11, which the
+// job's own daemon can't pass on, so its containers would get 8.8.8.8 (nestybox/sysbox#1063).
+// `make` is shell ending in `&& `. On a VM without the file it stops there and says so.
+export function resolverCopy(container: string) {
+  const copy = `.runnerbox/${container}.resolv.conf`;
+  return {
+    make: `mkdir -p .runnerbox && { [ -f ${VM_RESOLVER} ] || { echo "runnerbox: this VM has no ${VM_RESOLVER}, which a kind with Docker needs." >&2; exit 1; }; } && cp ${VM_RESOLVER} ${shellQuote(copy)} && `,
+    mount: `-v "$HOME/${copy}:/etc/resolv.conf"`,
+  };
+}
+
 // The command the VM runs for one slot. It clears whatever the slot left behind, which also kills
-// a job still running there, then becomes the container's client, on the slot's own network. Ending SSH doesn't stop a running
-// container, so this removal is what ends it.
+// a job still running there, then becomes the container's client, on the slot's own network.
+// Ending SSH doesn't stop a running container, so this removal is what ends it.
 // `image` is the tag to run. One built from a context is only ever local, so it's never pulled: a
 // missing tag fails at once instead of fetching whatever a registry has under that name.
 export function dockerRunCommand(installName: string, runner: RunnerType, slot: number, image: string) {
   const { name, image: source, allowedWorkflows } = runner;
   const slotName = containerName(installName, name, slot);
   const container = shellQuote(slotName);
+  const resolver = runner.docker ? resolverCopy(slotName) : null;
   // Written in the VM user's home and mounted read-only. If it can't be written, no container starts.
   const hook = `.runnerbox/${containerName(installName, name, slot)}.job-started.sh`;
   const writeHook = allowedWorkflows
     ? `mkdir -p .runnerbox && printf %s ${shellQuote(jobStartedHook(allowedWorkflows))} > ${shellQuote(hook)} && `
     : "";
   return [
-    `docker rm -f ${container} >/dev/null 2>&1; ${slotNetworkCommand(installName, slotName)} && ${writeHook}exec docker run --rm -i --name ${container} --network ${container}`,
+    `docker rm -f ${container} >/dev/null 2>&1; ${slotNetworkCommand(installName, slotName)} && ${resolver?.make ?? ""}${writeHook}exec docker run --rm -i --name ${container} --network ${container}`,
     ...containerFlags(runner),
+    ...(resolver ? [resolver.mount] : []),
     // After `env`, so the kind's own variables can't point the runner at another hook.
     ...(allowedWorkflows
       ? [`-e ACTIONS_RUNNER_HOOK_JOB_STARTED=${HOOK_IN_CONTAINER} -v "$HOME/${hook}:${HOOK_IN_CONTAINER}:ro"`]
