@@ -1,5 +1,5 @@
 import { refusePublicScope } from "../github/public-scope.ts";
-import { anyRunnerBusy, mintRegistration, removeDeadRunners, removeRunner, type RunnerScope } from "../github/runner-registration.ts";
+import { anyRunnerBusy, mintRegistration, removeDeadRunners, removeRunner, type Removal, type RunnerScope } from "../github/runner-registration.ts";
 import { readTokenFile } from "../launcher/token-file.ts";
 
 // Everything `up` asks of GitHub about its runners. A token file answers it on the host, or
@@ -8,7 +8,8 @@ export type Registrar = {
   // A registration for one job. Treat `jitConfig` as a secret. Refuses a scope public
   // repositories could reach unless the install allows them.
   mint: (runnerName: string, label: string) => Promise<{ runnerId: number; jitConfig: string }>;
-  remove: (runnerId: number) => Promise<void>;
+  // Throws when GitHub can't say whether the runner went.
+  remove: (runnerId: number) => Promise<Removal>;
   // Fails when GitHub can't say, which callers take as busy.
   anyBusy: (runnerIds: ReadonlyArray<number>) => Promise<boolean>;
   // Removes one kind's runners left by an `up` that stopped without removing them: offline, idle,

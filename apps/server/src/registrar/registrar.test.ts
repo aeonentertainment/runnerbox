@@ -1,3 +1,4 @@
+import { GitHubRefused } from "runnerbox/src/github/github-refused.ts";
 import assert from "node:assert/strict";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -46,7 +47,12 @@ function fakeCalls({ publicOrg = false } = {}) {
       seen.push(`mint ${JSON.stringify(scope)} ${token} ${runnerName} ${label}`);
       return { runnerId: 7, jitConfig: "not-a-real-jit-config" };
     },
-    remove: async ({ runnerId }) => void seen.push(`remove ${runnerId}`),
+    // Runner 8 is on a job, 9 is gone, and GitHub asks callers to wait a minute about 10.
+    remove: async ({ runnerId }) => {
+      seen.push(`remove ${runnerId}`);
+      if (runnerId === 10) throw new GitHubRefused("GitHub returned 403", 60_000);
+      return runnerId === 8 ? "busy" : runnerId === 9 ? "gone" : "removed";
+    },
     anyBusy: async ({ runnerIds }) => runnerIds.includes(7),
     removeDead: async ({ token, prefix, before }) => {
       seen.push(`dead ${token} ${prefix} ${before}`);
@@ -79,13 +85,14 @@ test("up registers, checks and removes runners through serve, which alone holds 
   await withServe("ok", "user-token", calls, async (registrar, stateDir) => {
     assert.deepEqual(await registrar.mint("box-linux-1", "example-linux"), { runnerId: 7, jitConfig: "not-a-real-jit-config" });
     assert.equal(await registrar.anyBusy([7, 8]), true);
-    await registrar.remove(7);
+    assert.deepEqual([await registrar.remove(7), await registrar.remove(8), await registrar.remove(9)], ["removed", "busy", "gone"]);
+    await assert.rejects(registrar.remove(10), (error: unknown) => error instanceof GitHubRefused && error.retryAfterMs === 60_000);
     assert.deepEqual(await registrar.removeDead("box-linux", 1_700_000_500), ["box-linux-1-1700000000"]);
     // Only this user can reach the socket.
     assert.equal((await stat(join(stateDir, ".server", "registrar"))).mode & 0o777, 0o700);
     assert.equal((await stat(registrarSocketPath(stateDir))).mode & 0o777, 0o600);
   });
-  assert.deepEqual(seen, ['public? {"org":"example-org"} user-token', 'mint {"org":"example-org"} user-token box-linux-1 example-linux', "remove 7", "dead user-token box-linux 1700000500"]);
+  assert.deepEqual(seen, ['public? {"org":"example-org"} user-token', 'mint {"org":"example-org"} user-token box-linux-1 example-linux', "remove 7", "remove 8", "remove 9", "remove 10", "dead user-token box-linux 1700000500"]);
 });
 
 test("serve refuses to register for an org public repositories can reach, and says so to up", async () => {

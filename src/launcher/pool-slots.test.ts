@@ -70,10 +70,14 @@ async function tenMinutes({ slots, kinds, failFirstRemoval = false, queuedFrom =
       image: () => "app:1",
       roomForJob: async () => null,
       joinLine: () => ({ room: async () => null, leave: () => {} }),
+      // GitHub refuses the first removal, as it would a runner that just took a job.
       release: async (runnerId) => {
-        if (failing && removed.has(runnerId)) return (failing = false);
+        if (failing && removed.has(runnerId)) {
+          failing = false;
+          return "busy" as const;
+        }
         removed.get(runnerId)?.();
-        return !queued;
+        return queued ? ("gone" as const) : ("removed" as const);
       },
       pool: { admit: (slot) => pool.admit(name, slot), leave: (slot) => pool.leave(name, slot), surplus: (slot) => pool.surplus(name, slot), kept: (slot) => pool.kept(name, slot) },
       every: sim.every,

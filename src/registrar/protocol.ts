@@ -23,12 +23,16 @@ export type RegistrarRequest = typeof RegistrarRequest.infer;
 
 export const RegistrarAnswer = type({ ok: "true", runnerId: "number", jitConfig: "string" })
   .or({ ok: "true", removed: "true" })
+  // A runner GitHub kept because it's running a job, or no longer has. An older `up` reads this as
+  // a failure, which it took as busy anyway.
+  .or({ ok: "true", removed: "false", because: "'busy' | 'gone'" })
   .or({ ok: "true", busy: "boolean" })
   .or({ ok: "true", dead: type("string").array() })
   // How many jobs wait for each want, in order, or null when `serve` doesn't know, as before its
   // first look at GitHub.
   .or({ ok: "true", waiting: type("number.integer >= 0").array().or("null") })
-  .or({ ok: "false", error: "string" });
+  // `retryAfterMs` is how long GitHub asked callers to wait, when it did. An older `up` ignores it.
+  .or({ ok: "false", error: "string", "retryAfterMs?": "number.integer >= 0" });
 export type RegistrarAnswer = typeof RegistrarAnswer.infer;
 
 // `<state>/.server/registrar/serve.sock`. The directory is the owner's alone; `serve` makes it and

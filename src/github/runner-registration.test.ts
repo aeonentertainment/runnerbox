@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
+import { GitHubRefused } from "./github-refused.ts";
 import { anyRunnerBusy, mintRegistration, removeDeadRunners, removeRunner } from "./runner-registration.ts";
 
 const realFetch = globalThis.fetch;
@@ -48,8 +49,28 @@ test("a refused mint reports the status and not the token", async () => {
 
 test("removes a runner by id in the same scope it was minted in", async () => {
   const { urls } = captureRequests(204);
-  await removeRunner({ token: "t", scope: { repo: "acme/app" }, runnerId: 7 });
+  assert.equal(await removeRunner({ token: "t", scope: { repo: "acme/app" }, runnerId: 7 }), "removed");
   assert.deepEqual(urls, ["DELETE https://api.github.com/repos/acme/app/actions/runners/7"]);
+});
+
+test("a runner on a job reads as busy, one GitHub no longer has as gone, and anything else fails", async () => {
+  const remove = () => removeRunner({ token: "t", scope: { org: "acme" }, runnerId: 7 });
+  captureRequests(422);
+  assert.equal(await remove(), "busy");
+  captureRequests(404);
+  assert.equal(await remove(), "gone");
+  captureRequests(502);
+  await assert.rejects(remove(), /GitHub returned 502/);
+});
+
+test("a refused removal says how long GitHub asked to wait, and a removal that hangs is given up on", async () => {
+  let signal: AbortSignal | null | undefined;
+  globalThis.fetch = async (_input, init) => {
+    signal = init?.signal;
+    return new Response(null, { status: 403, headers: { "retry-after": "60" } });
+  };
+  await assert.rejects(removeRunner({ token: "t", scope: { org: "acme" }, runnerId: 7 }), (error: unknown) => error instanceof GitHubRefused && error.retryAfterMs === 60_000);
+  assert.ok(signal instanceof AbortSignal, "the request has a deadline");
 });
 
 test("a change waiting for idle sees only this install's runners as busy, and an unanswered question as busy", async () => {

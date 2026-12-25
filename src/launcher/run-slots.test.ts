@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { GitHubRefused } from "../github/github-refused.ts";
 import type { LauncherEvent } from "../tracking/launcher-event.ts";
 import { runSlots } from "./run-slots.ts";
+import type { RunnerRemoval } from "./runner-removal.ts";
 
 // runSlots only returns when draining, so a wait after the given count ends the other tests.
 class Stop extends Error {}
@@ -16,6 +18,13 @@ function fakes({
   rooms = [] as (string | null)[],
   images = [] as string[],
   releasable = true,
+  // How many removals fail, as a GitHub outage does, before they work, and how long GitHub asks
+  // callers to wait meanwhile. `gone` answers that GitHub no longer has the runner.
+  releaseFailures = 0,
+  retryAfterMs = null as number | null,
+  gone = false,
+  // `up` starts draining as soon as the runner's container starts.
+  drainsWhileRunning = false,
   checksPerRun = 1,
   stopAfterFirst = false,
   // How far the wall clock moves while a job runs, when it isn't jobMs, as when it's set back.
@@ -40,7 +49,9 @@ function fakes({
       joinLine: () => ({ room: async () => rooms.shift() ?? null, leave: () => {} }),
       release: async (runnerId: number) => {
         events.push(`release ${runnerId}`);
-        return releasable;
+        if (releaseFailures-- > 0) throw new GitHubRefused("GitHub returned 403", retryAfterMs);
+        if (gone) return "gone" as const;
+        return releasable ? ("removed" as const) : ("busy" as const);
       },
       every: (_ms: number, check: () => Promise<void>) => {
         checks.push(check);
@@ -54,20 +65,30 @@ function fakes({
       image: () => nextImage(),
       runContainer: async (slot: number, registration: string, _image: string) => {
         events.push(`run ${slot} ${registration}`);
-        for (const check of checks.splice(0)) for (let tick = 0; tick < checksPerRun; tick++) await check();
+        // Each check comes 15 seconds after the last, within the job's time.
+        const started = mono;
+        for (const check of checks.splice(0)) {
+          for (let tick = 0; tick < checksPerRun; tick++) {
+            mono += 15_000;
+            await check();
+          }
+        }
         time += wallMs ?? jobMs;
-        mono += jobMs;
+        mono = started + Math.max(jobMs, mono - started);
         return { exitCode, lastLine: null };
       },
+      // Resolves a turn later, as a real timer does, so work already under way finishes first.
       wait: async (ms: number) => {
         events.push(`wait ${ms}`);
+        await new Promise((resolve) => setImmediate(resolve));
+        mono += ms;
         if (++waits >= waitsBeforeStop) throw new Stop();
       },
       now: () => time,
       monotonic: () => mono,
       log: (message: string) => void events.push(`log ${message}`),
       record: (event: LauncherEvent) => void recorded.push(event),
-      stopping: () => stopAfterFirst && events.some((event) => event.startsWith("run ")),
+      stopping: () => (stopAfterFirst && events.includes("stop watching")) || (drainsWhileRunning && events.some((event) => event.startsWith("run "))),
       report: (slot: number, phase: string, details: { detail?: string } = {}) =>
         void phases.push([slot, phase, details.detail].filter((part) => part !== undefined).join(" ")),
     },
@@ -117,11 +138,11 @@ test("slots run separately under their own names", async () => {
 
 test("a slot's runner counts as registered only while its container runs", async () => {
   const { actions } = fakes();
-  const registered = new Map<number, number>();
+  const registered = new Map<number, RunnerRemoval>();
   const seen: (number | undefined)[] = [];
   const runContainer = actions.runContainer;
   actions.runContainer = async (slot, registration, image) => {
-    seen.push(registered.get(slot));
+    seen.push(registered.get(slot)?.runnerId);
     return runContainer(slot, registration, image);
   };
 
@@ -187,6 +208,13 @@ test("a runner that refused removal is not asked again while its container runs"
   assert.equal(whileRunning.filter((event) => event === "release 7").length, 1);
 });
 
+test("a removal that failed isn't taken as busy, and the next check tries again", async () => {
+  const { actions, events, recorded } = fakes({ images: ["app:1", "app:1", "app:2"], releaseFailures: 1, checksPerRun: 2 });
+  await assert.rejects(runSlots("box", 1, actions), Stop);
+  assert.ok(events.includes("log slot 1: couldn't remove box-1-1700000000: GitHub returned 403"));
+  assert.equal(recorded.find((event) => event.event === "runner")?.released, "image");
+});
+
 test("a released runner's quick exit doesn't back off like a broken VM", async () => {
   const { actions, events } = fakes({ images: ["app:1", "app:1", "app:2"], exitCode: 1, jobMs: 40_000 });
   await assert.rejects(runSlots("box", 1, actions), Stop);
@@ -220,6 +248,20 @@ test("a runner minted after a drain began is removed, never started", async () =
   await runSlots("box", 1, actions);
   assert.ok(events.includes("release 7"));
   assert.ok(!events.some((event) => event.startsWith("run ")));
+});
+
+test("a runner minted as a drain began is tried again when its removal fails", async () => {
+  const { actions, events } = fakes({ waitsBeforeStop: 99, releaseFailures: 1 });
+  let draining = false;
+  const mint = actions.mint;
+  actions.mint = async (name) => {
+    const registration = await mint(name);
+    draining = true;
+    return registration;
+  };
+  actions.stopping = () => draining;
+  await runSlots("box", 1, actions);
+  assert.equal(events.filter((event) => event === "release 7").length, 2);
 });
 
 test("a runner's registration is removed once its container exits", async () => {
@@ -267,4 +309,65 @@ test("a slot waiting for memory gives its place up, before minting, when quiet h
   };
   await assert.rejects(runSlots("box", 1, { ...actions, pool }), Stop);
   assert.deepEqual(events.filter((event) => !event.startsWith("log")), ["admit 1", "wait 15000", "leave 1", "wait 1000"]);
+});
+
+test("a spare runner whose removal failed is removed at the next check, though the pool says yes only once", async () => {
+  const { actions, events, recorded } = fakes({ releaseFailures: 1, checksPerRun: 3 });
+  let asked = 0;
+  // The first ask is before it registers; the second, while its runner waits, says yes.
+  const pool = { admit: async () => null, leave: () => {}, surplus: () => ++asked === 2, kept: () => {} };
+  await assert.rejects(runSlots("box", 1, { ...actions, pool }), Stop);
+  const whileRunning = events.slice(0, events.indexOf("stop watching"));
+  assert.equal(whileRunning.filter((event) => event === "release 7").length, 2);
+  assert.equal(recorded.find((event) => event.event === "runner")?.released, "surplus");
+});
+
+// The removals asked of GitHub while the runner's container ran.
+const whileRunning = (events: string[]) => events.slice(0, events.indexOf("stop watching")).filter((event) => event === "release 7").length;
+
+test("a removal GitHub asks to wait for isn't tried again sooner, by the slot's checks or its clean-up at exit", async () => {
+  const { actions, events } = fakes({ images: ["app:1", "app:1", "app:2"], releaseFailures: 9, retryAfterMs: 60_000, checksPerRun: 3 });
+  await assert.rejects(runSlots("box", 1, actions), Stop);
+  assert.equal(events.filter((event) => event === "release 7").length, 1);
+});
+
+test("once up drains, the drain removes waiting runners and the slot stops asking", async () => {
+  const { actions, events } = fakes({ images: ["app:1", "app:1", "app:2"], drainsWhileRunning: true, checksPerRun: 3, waitsBeforeStop: 99 });
+  await runSlots("box", 1, actions);
+  assert.equal(whileRunning(events), 0);
+});
+
+test("a removal for memory isn't tried again once memory is back", async () => {
+  const { actions, events, recorded } = fakes({ rooms: [null, "the host is short", null], releaseFailures: 1, checksPerRun: 3 });
+  await assert.rejects(runSlots("box", 1, actions), Stop);
+  assert.equal(whileRunning(events), 1);
+  assert.equal(recorded.find((event) => event.event === "runner")?.released, false);
+});
+
+test("a runner GitHub no longer has isn't counted as released for a new image", async () => {
+  const { actions, events, recorded } = fakes({ images: ["app:1", "app:1", "app:2"], gone: true, checksPerRun: 3 });
+  await assert.rejects(runSlots("box", 1, actions), Stop);
+  assert.equal(whileRunning(events), 1);
+  assert.ok(events.includes("log slot 1: GitHub no longer has box-1-1700000000"));
+  assert.equal(recorded.find((event) => event.event === "runner")?.released, false);
+});
+
+test("a check left over from a runner that ended doesn't touch the pool for the slot's next runner", async () => {
+  const { actions } = fakes({ waitsBeforeStop: 2 });
+  const checks: (() => Promise<void>)[] = [];
+  actions.every = (_ms, check) => (checks.push(check), () => {});
+  let surplusAsks = 0;
+  const pool = { admit: async () => null, leave: () => {}, surplus: () => (surplusAsks++, false), kept: () => {} };
+  let runs = 0;
+  actions.runContainer = async () => {
+    // The second runner's container is up while the first runner's check is still in hand.
+    if (++runs === 2) {
+      const asked = surplusAsks;
+      await checks[0]?.();
+      assert.equal(surplusAsks, asked, "the old check left the pool alone");
+    }
+    return { exitCode: 0, lastLine: null };
+  };
+  await assert.rejects(runSlots("box", 1, { ...actions, pool }), Stop);
+  assert.equal(runs, 2);
 });
