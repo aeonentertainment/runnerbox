@@ -5,11 +5,11 @@ name: vm
 on:
   pull_request:
     paths:
-      ["src/vm/**", "src/jobvm/**", "scripts/job-vm-check.ts", "image/**", "src/launcher/docker-command.ts", "src/launcher/launcher-config.ts", "src/cli.ts", "src/main.ts", "package.json", "pnpm-lock.yaml", "runnerbox.vm.example.json", ".github/workflows/vm.yml"]
+      ["src/vm/**", "src/jobvm/**", "scripts/job-vm-check.ts", "image/**", "src/launcher/docker-command.ts", "src/launcher/docker-network.ts", "src/host/job-started-hook.ts", "src/launcher/launcher-config.ts", "src/cli.ts", "src/main.ts", "package.json", "pnpm-lock.yaml", "runnerbox.vm.example.json", ".github/workflows/vm.yml"]
   push:
     branches: [main]
     paths:
-      ["src/vm/**", "src/jobvm/**", "scripts/job-vm-check.ts", "image/**", "src/launcher/docker-command.ts", "src/launcher/launcher-config.ts", "src/cli.ts", "src/main.ts", "package.json", "pnpm-lock.yaml", "runnerbox.vm.example.json", ".github/workflows/vm.yml"]
+      ["src/vm/**", "src/jobvm/**", "scripts/job-vm-check.ts", "image/**", "src/launcher/docker-command.ts", "src/launcher/docker-network.ts", "src/host/job-started-hook.ts", "src/launcher/launcher-config.ts", "src/cli.ts", "src/main.ts", "package.json", "pnpm-lock.yaml", "runnerbox.vm.example.json", ".github/workflows/vm.yml"]
   workflow_dispatch:
 
 permissions:
@@ -77,7 +77,7 @@ jobs:
           check "kernel is 6.x ($(uname -r))" 'uname -r | grep -q "^6\."'
           check "ci can use Docker" 'docker version --format "{{.Server.Version}}"'
           check "swap is on" 'swapon --show | grep -q /swapfile'
-          reaches "GitHub is reachable" https://api.github.com
+          reaches "GitHub is reachable" https://github.com
           blocked "the gateway" http://192.168.122.1:8080
           blocked "the host's private address" "http://$HOST_IP:8080"
           blocked "link-local metadata" http://169.254.169.254/
@@ -108,7 +108,7 @@ jobs:
             docker compose -f /tmp/compose.yml up --abort-on-container-exit > /tmp/compose.txt 2>&1
             grep -q compose-ok /tmp/compose.txt && echo "ok: docker compose inside the job"
             # Any HTTP answer counts, as in the check from inside the VM.
-            docker run --rm curlimages/curl -sS --max-time 15 --retry 1 --retry-all-errors --retry-max-time 35 -o /dev/null https://api.github.com && echo "ok: containers inside the job reach the internet"
+            docker run --rm curlimages/curl -sS --max-time 15 --retry 1 --retry-all-errors --retry-max-time 35 -o /dev/null https://github.com && echo "ok: containers inside the job reach the internet"
             # Compose services publish ports on the job container and call each other back through
             # host-gateway, the address of the inner bridge. That traffic stays inside the job.
             # (No apostrophes in these comments: they sit inside the single-quoted bash -c script.)
