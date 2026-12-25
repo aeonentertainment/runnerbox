@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -17,10 +18,13 @@ test("a second up for the same install is refused while the first runs, and star
   second.close();
 });
 
-test("a lock left by an up that died is taken over", async () => {
+test("a lock left by an up that was killed is taken over", async () => {
   const path = join(dir, "stale.lock");
-  // Nothing listens on it, as after a crash.
-  await writeFile(path, "");
+  // A real `up`'s socket stays on disk when it's killed, and nothing listens there after.
+  const holder = spawn(process.execPath, ["-e", `require("node:net").createServer().listen(${JSON.stringify(path)}, () => console.log("held"))`]);
+  await new Promise((resolve) => holder.stdout.once("data", resolve));
+  holder.kill("SIGKILL");
+  await new Promise((resolve) => holder.once("exit", resolve));
   const lock = await holdInstallLock(path);
   lock.close();
 });
