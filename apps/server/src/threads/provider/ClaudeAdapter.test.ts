@@ -23,6 +23,12 @@ if (key === "sk-ant-hang-0000") {
   require("node:fs").writeFileSync(require("node:path").join(process.env.HOME, "hang.pid"), String(process.pid));
   setInterval(() => {}, 1000);
 }
+// A CLI that stops on SIGTERM, leaving a child in a group of its own that holds its output open.
+if (key === "sk-ant-holder-0000") {
+  const child = require("node:child_process").spawn(process.execPath, ["-e", \`process.on("SIGTERM", () => {}); require("node:fs").writeFileSync(\${JSON.stringify(require("node:path").join(process.env.HOME, "holder.pid"))}, String(process.pid)); setInterval(() => {}, 1000);\`], { stdio: ["ignore", "inherit", "inherit"], detached: true });
+  child.unref();
+  setInterval(() => {}, 1000);
+}
 // A CLI that stops on SIGTERM, leaving a child in its group that ignores it and holds none of its pipes.
 if (key === "sk-ant-orphan-0000") {
   const child = require("node:child_process").spawn(process.execPath, ["-e", \`process.on("SIGTERM", () => {}); require("node:fs").writeFileSync(\${JSON.stringify(require("node:path").join(process.env.HOME, "orphan.pid"))}, String(process.pid)); setInterval(() => {}, 1000);\`], { stdio: "ignore" });
@@ -103,6 +109,11 @@ const alive = (pid: number) => {
     return false;
   }
 };
+// Whether `pid` is gone within a second: a killed process lingers until it's reaped.
+const gone = async (pid: number) => {
+  for (let tries = 0; tries < 40 && alive(pid); tries += 1) await new Promise((resolve) => setTimeout(resolve, 25));
+  return !alive(pid);
+};
 
 // Stops a turn as `key`'s stand-in, once it has written `pidFile`, and returns the pid in it.
 const stopOnce = (key: string, pidFile: string) =>
@@ -128,12 +139,23 @@ for (const [name, key, file] of [
   test(`stopping a turn ends ${name}, before the stop returns`, async () => {
     const pid = await stopOnce(key, join(dir, file));
     try {
-      assert.equal(alive(pid), false);
+      assert.ok(await gone(pid));
     } finally {
       if (alive(pid)) process.kill(pid, "SIGKILL");
     }
   });
 }
+
+// Only the CLI's own group is ended, so a process outside it is left, but it never holds the stop up.
+test("stopping a turn returns in a bounded time though something outside claude's group holds its output open", async () => {
+  const started = Date.now();
+  const pid = await stopOnce("sk-ant-holder-0000", join(dir, "holder.pid"));
+  try {
+    assert.ok(Date.now() - started < 8_000, `the stop took ${Date.now() - started} ms`);
+  } finally {
+    if (alive(pid)) process.kill(pid, "SIGKILL");
+  }
+});
 
 test("a turn's account key reaches claude, and the server's own key never does", async () => {
   const subscription = [...(await turn({ label: "Claude, subscription", model: null, apiKey: null, home: null }))];
