@@ -128,7 +128,10 @@ const make = (source: ReleaseSource | null, keys: ReadonlyArray<ReleaseKey>) =>
         const paths = updatePaths(installed);
         const staged = paths.staged(version);
         const partial = `${staged}.part`;
-        yield* Effect.promise(() => mkdir(paths.dir, { recursive: true, mode: 0o700 }));
+        yield* Effect.tryPromise({
+          try: () => mkdir(paths.dir, { recursive: true, mode: 0o700 }),
+          catch: (error) => new ServerUpdateError({ reason: "download-failed", detail: `The folder for the download, ${paths.dir}, couldn't be made: ${error instanceof Error ? error.message : String(error)}` }),
+        });
         const sha256 = yield* Effect.tryPromise({
           try: async (signal) => {
             // Before the download: a release that won't be accepted isn't worth fetching.
@@ -166,9 +169,11 @@ const make = (source: ReleaseSource | null, keys: ReadonlyArray<ReleaseKey>) =>
         );
         yield* SubscriptionRef.set(state, { _tag: "Started", updateId });
       }).pipe(
+        Effect.catchDefect((defect) => Effect.fail(new ServerUpdateError({ reason: "download-failed", detail: `Something went wrong: ${defect instanceof Error ? defect.message : String(defect)}` }))),
         // A started update keeps its job: the server stops in a moment, and nothing else may start.
+        // Any other ending clears it, even when the download can't be removed.
         Effect.tapError((error) =>
-          Effect.promise(() => Promise.all([rm(`${updatePaths(installed).staged(version)}.part`, { force: true }), rm(updatePaths(installed).staged(version), { force: true })])).pipe(
+          Effect.promise(() => Promise.allSettled([rm(`${updatePaths(installed).staged(version)}.part`, { force: true }), rm(updatePaths(installed).staged(version), { force: true })])).pipe(
             Effect.andThen(Effect.sync(() => (job = null))),
             Effect.andThen(SubscriptionRef.set(state, { _tag: "Failed", error })),
           ),

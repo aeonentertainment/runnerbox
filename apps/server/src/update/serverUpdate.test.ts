@@ -130,6 +130,17 @@ for (const [name, release, why] of [
   });
 }
 
+test("an update that can't make its staging folder fails, and the next one isn't held up", async () => {
+  await withUpdates({}, async ({ server, file, asked }) => {
+    // An ordinary file where the staging folder goes.
+    await writeFile(updatePaths(file).dir, "");
+    const token = await session(server);
+    assert.match(failure(await updateTo(server, token)), /couldn't be made/);
+    assert.deepEqual(asked, []);
+    assert.equal((await statusOf(server, token)).blocker, null);
+  });
+});
+
 test("a supervisor's refusal reaches the app in its own words, and the download goes", async () => {
   await withUpdates({ refuse: "The new version won't run on this machine. SyntaxError: this needs Node 99" }, async ({ server, file }) => {
     assert.match(failure(await updateTo(server, await session(server))), /won't run on this machine\. SyntaxError: this needs Node 99/);

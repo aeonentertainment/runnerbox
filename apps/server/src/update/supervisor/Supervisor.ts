@@ -244,18 +244,31 @@ export class Supervisor {
     // next start settles the record by what's on disk.
     pending.trial.role = "active";
     this.#active = pending.trial;
+    let failed: string | null = null;
     try {
       await keepPrevious(this.#options.file);
       await this.#step("previous-kept");
       await putInPlace(pending.staged, this.#options.file);
       await this.#step("renamed");
     } catch (error) {
+      failed = error instanceof Error ? error.message : String(error);
+    }
+    // The rename is the commit point, so a failure after it, such as syncing the folder, still
+    // leaves the new version in place. runnerbox.js's checksum says which side of it this is.
+    if (failed !== null && !(await this.#installed(pending.record.sha256))) {
       if (this.#active === pending.trial) this.#active = null;
       await this.#retire(pending.trial);
-      return this.#rollBack(pending.record, pending.staged, `The new version couldn't be put in place: ${error instanceof Error ? error.message : String(error)}`);
+      return this.#rollBack(pending.record, pending.staged, `The new version couldn't be put in place: ${failed}`);
     }
-    await writeRecord(this.#paths.record, { ...pending.record, status: "committed", finishedAt: new Date().toISOString() });
+    if (failed !== null) this.#log(`the new version is in place, but ${failed}`);
+    // A record left pending is settled as committed by the next start, which finds the checksum.
+    await writeRecord(this.#paths.record, { ...pending.record, status: "committed", finishedAt: new Date().toISOString() }).catch((error: unknown) => this.#log(`couldn't record it: ${String(error)}`));
     this.#updating = false;
+  }
+
+  // Whether runnerbox.js is the file with this checksum; not when it can't be read.
+  #installed(sha256: string) {
+    return sha256File(this.#options.file).then((actual) => actual === sha256, () => false);
   }
 
   async #trialFailed(trial: Managed, reason: string) {
@@ -271,7 +284,7 @@ export class Supervisor {
   async #rollBack(record: UpdateRecord, staged: string, reason: string) {
     this.#log(`the update to ${record.to} didn't go through: ${reason}`);
     await writeRecord(this.#paths.record, { ...record, status: "rolled-back", reason, finishedAt: new Date().toISOString() }).catch((error: unknown) => this.#log(`couldn't record it: ${String(error)}`));
-    await rm(staged, { force: true });
+    await rm(staged, { force: true }).catch((error: unknown) => this.#log(`couldn't remove the download: ${String(error)}`));
     this.#updating = false;
     if (this.#stopping) return this.#finish(0);
     this.#startActive();
