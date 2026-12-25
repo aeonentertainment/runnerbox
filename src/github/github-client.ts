@@ -86,14 +86,15 @@ export function createGitHubClient(token: string | null, signal = new AbortContr
 
   // Once GitHub says to wait, or the floor is reached, every request after refuses the same way.
   let stopped: RateLimitStop | null = null;
-  // While a 403 or 429's body is read to tell a limit from a permission, other requests wait.
-  let deciding: Promise<unknown> | null = null;
+  // While a 403's body is read to tell a secondary limit from a permission, other requests wait,
+  // each for every such body still being read.
+  const deciding = new Set<Promise<unknown>>();
 
   async function get(path: string, params: Record<string, string | number>): Promise<unknown> {
     const delay = nextStart - Date.now();
     nextStart = Math.max(Date.now(), nextStart) + REQUEST_GAP_MS;
     if (delay > 0) await wait(delay, undefined, { signal });
-    while (deciding) await deciding;
+    while (deciding.size > 0) await Promise.allSettled(deciding);
     if (stopped) throw stopped;
     // Counting requests still out keeps a few at once from all passing the floor together.
     if (budget && budget.remaining - pending <= Math.min(REQUESTS_TO_LEAVE, budget.limit * SHARE_TO_LEAVE)) {
@@ -107,17 +108,20 @@ export function createGitHubClient(token: string | null, signal = new AbortContr
       const response = await fetch(`${GITHUB_API}/${path}?${query}`, { headers, signal });
       budget = laterBudget(budget, budgetOf(response));
       if (response.ok) return await response.json();
-      if (response.status !== 403 && response.status !== 429) throw await refusal(response, path);
-      // The status alone may mean a limit, so nothing else starts until the body says which.
+      // Headers that already say it's a limit stop everything at once, before any body is read.
+      const limit = limitOf(response);
+      if (limit) {
+        stopped ??= limit;
+        throw limit;
+      }
+      if (response.status !== 403) throw await refusal(response, path);
+      // A secondary limit may name itself only in the body, so nothing else starts until it's read.
       const decided = refusal(response, path).then((refused) => {
         if (refused instanceof RateLimitStop) stopped ??= refused;
         return refused;
       });
-      deciding = decided;
-      const refused = await decided.finally(() => {
-        if (deciding === decided) deciding = null;
-      });
-      throw refused;
+      deciding.add(decided);
+      throw await decided.finally(() => deciding.delete(decided));
     } finally {
       pending--;
     }
@@ -224,18 +228,25 @@ const resetOf = (response: Response) => new Date(Number(response.headers.get("x-
 // GitHub's search syntax takes whole seconds.
 const searchTime = (date: Date) => date.toISOString().replace(/\.\d{3}Z$/, "Z");
 
+// A limit the status and headers alone show: a 429, an hour used up, or a Retry-After.
+function limitOf(response: Response) {
+  if (response.status !== 403 && response.status !== 429) return null;
+  if (response.headers.get("x-ratelimit-remaining") === "0") {
+    return new RateLimitStop("GitHub's hourly limit for these requests is used up.", resetOf(response));
+  }
+  const retryAfter = Number(response.headers.get("retry-after"));
+  if (response.status === 429 || retryAfter > 0) {
+    return new RateLimitStop("GitHub asked for fewer requests at once.", new Date(Date.now() + (retryAfter > 0 ? retryAfter * 1000 : SECONDARY_WAIT_MS)));
+  }
+  return null;
+}
+
+// Any other refusal, from its body: a 403 that names a secondary limit, or a permission or other error.
 async function refusal(response: Response, path: string) {
   const body = ErrorBody(await response.json().catch(() => null));
   const detail = body instanceof type.errors ? "" : body.message;
-  if (response.status === 403 || response.status === 429) {
-    if (response.headers.get("x-ratelimit-remaining") === "0") {
-      return new RateLimitStop("GitHub's hourly limit for these requests is used up.", resetOf(response));
-    }
-    const retryAfter = Number(response.headers.get("retry-after"));
-    // A 429 is always a limit. A 403 is one only when GitHub says so; otherwise it's a permission.
-    if (response.status === 429 || retryAfter > 0 || /secondary rate limit/i.test(detail)) {
-      return new RateLimitStop("GitHub asked for fewer requests at once.", new Date(Date.now() + (retryAfter > 0 ? retryAfter * 1000 : SECONDARY_WAIT_MS)));
-    }
+  if (response.status === 403 && /secondary rate limit/i.test(detail)) {
+    return new RateLimitStop("GitHub asked for fewer requests at once.", new Date(Date.now() + SECONDARY_WAIT_MS));
   }
   return new GitHubResponseError(response.status, path, detail);
 }

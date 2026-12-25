@@ -100,6 +100,28 @@ test("a run created in the day before the window is listed only if it was update
   assert.equal(total, 2);
 });
 
+test("a refusal whose headers say it's a limit stops every other request at once, however slow its body", async () => {
+  let sent = 0;
+  globalThis.fetch = async () => {
+    sent++;
+    const slow = sent === 1;
+    const body = new ReadableStream({
+      async start(controller) {
+        if (slow) await new Promise((resolve) => setTimeout(resolve, 600));
+        controller.enqueue(new TextEncoder().encode(JSON.stringify({ message: slow ? "slow down" : "Resource not accessible" })));
+        controller.close();
+      },
+    });
+    return new Response(body, { status: 403, headers: slow ? { "retry-after": "60" } : {} });
+  };
+  const client = createGitHubClient("t");
+  const started = Date.now();
+  const results = await Promise.allSettled([1, 2, 3].map((run) => client.jobs("owner/name", run)));
+  assert.deepEqual(results.map((result) => result.status === "rejected" && result.reason instanceof RateLimitStop), [true, true, true]);
+  assert.equal(sent, 1);
+  assert.ok(Date.now() - started < 500, "decided without waiting for the body");
+});
+
 test("while a 403's body is read to tell a limit from a permission, no other request starts", async () => {
   let sent = 0;
   globalThis.fetch = async () => {
