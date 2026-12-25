@@ -57,6 +57,20 @@ test("together the kinds stay within the pool, and a full pool takes an idle run
   assert.equal(await p.admit("linux", 1), null);
 });
 
+test("another kind's queued job takes a warm runner's place, but its warm runner doesn't", async () => {
+  const { pool: p, state, later } = pool({ slots: 1 });
+  assert.equal(await p.admit("linux", 1), null);
+  later(30_000);
+  assert.match((await p.admit("light", 1)) ?? "", /pool's 1 slots are in use/);
+  assert.equal(p.surplus("linux", 1), false, "light only wants a warm runner, and linux has the one");
+  state.waiting = new Map([["light", 1]]);
+  later(2_000);
+  assert.match((await p.admit("light", 1)) ?? "", /pool's 1 slots are in use/);
+  assert.equal(p.surplus("linux", 1), true);
+  p.leave("linux", 1);
+  assert.equal(await p.admit("light", 1), null);
+});
+
 test("a job queued for a label reaches a spare slot once the 2 seconds its last read is kept are up", async () => {
   const { pool: p, state, later } = pool();
   assert.equal(await p.admit("linux", 1), null);

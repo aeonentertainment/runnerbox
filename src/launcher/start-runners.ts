@@ -119,7 +119,7 @@ export async function startRunners(configPath: string) {
           warm: config.pool.warm ?? 1,
           kinds: config.runners,
           demand: serveDemand(stateDir(), config.runners.map((runner) => ({ name: runner.name, want: { label: runner.label, ...scopeOf(runner) } }))),
-          now: Date.now,
+          now: () => performance.now(),
         })
       : null;
 
@@ -234,6 +234,7 @@ export async function startRunners(configPath: string) {
         every,
         wait: async (ms) => void (await wait(ms)),
         now: Date.now,
+        monotonic: () => performance.now(),
         log: (line) => console.log(`${runner.name} ${line}`),
         record: (event) =>
           record({
