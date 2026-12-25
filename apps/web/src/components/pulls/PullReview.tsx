@@ -1,27 +1,19 @@
-import { useAtomValue } from "@effect/atom-react";
 import { opensInBrowser } from "@runnerbox/client-runtime";
-import type { PullRequest, Review, ReviewFinding, ReviewsView } from "@runnerbox/contracts";
-import * as Option from "effect/Option";
-import { AsyncResult } from "effect/reactivity";
-import { lazy, Suspense, useState } from "react";
+import type { PullRequest, Review, ReviewsView } from "@runnerbox/contracts";
+import { useState } from "react";
 import { CAN_COPY, useCopyToClipboard } from "../../hooks/useCopyToClipboard.ts";
 import { useKeys } from "../../hooks/useKeys.ts";
 import { usePullReviews } from "../../hooks/usePullReviews.ts";
 import { formatAge, formatDuration } from "../../lib/format.ts";
 import { pullSaid } from "../../lib/pullWords.ts";
 import { fixPrompt, going, impactWords } from "../../lib/reviewWords.ts";
-import { reviewDiffAtom } from "../../state/reviews.ts";
 import { KeyHint } from "../KeyHint.tsx";
 import { Reading } from "../Reading.tsx";
 import { Button } from "../ui/button.tsx";
 import { Menu, MenuItem, MenuItemDetail, MenuPopup, MenuTrigger } from "../ui/menu.tsx";
-import { FindingBlock } from "./FindingBlock.tsx";
-import { NotAProblem } from "./NotAProblem.tsx";
 import { PullChecks } from "./PullChecks.tsx";
+import { ReviewFindings } from "./ReviewFindings.tsx";
 import { ReviewFlow } from "./ReviewFlow.tsx";
-
-// The diff's highlighter is large, so it loads with the first review opened.
-const ReviewedDiff = lazy(() => import("./ReviewedDiff.tsx"));
 
 type Props = {
   readonly pull: PullRequest;
@@ -46,21 +38,6 @@ function unfinished(review: Review) {
   if (review.state === "running") return <p className="text-muted-foreground">Reviewing. Started {formatAge(review.startedAt)} ago.</p>;
   if (review.state === "stopped") return <p className="text-muted-foreground">Stopped before it finished.</p>;
   return <p className="text-destructive">{review.problem ?? "The review failed."}</p>;
-}
-
-// What was found, in the diff where this session may read it, or else each finding with its own lines.
-function Findings({ environmentId, review, canConfigure }: { environmentId: string; review: Review; canConfigure: boolean }) {
-  const diff = useAtomValue(reviewDiffAtom({ environmentId, repo: review.repo, number: review.number, headSha: review.headSha }));
-  const action = (finding: ReviewFinding) => (canConfigure ? <NotAProblem environmentId={environmentId} review={review} finding={finding} /> : null);
-  const listed = review.findings.map((finding) => <FindingBlock key={`${finding.path}:${finding.startLine}:${finding.title}`} finding={finding} merged={review.merged === true} action={action(finding)} />);
-  if (AsyncResult.isInitial(diff)) return null;
-  const text = Option.getOrNull(AsyncResult.value(diff));
-  if (text === null || AsyncResult.isFailure(diff)) return <div>{listed}</div>;
-  return (
-    <Suspense fallback={<div>{listed}</div>}>
-      <ReviewedDiff diff={text} findings={review.findings} merged={review.merged === true} action={action} />
-    </Suspense>
-  );
 }
 
 // A review's verdict, its first word red when a finding must be fixed: the verb says what to do,
@@ -171,13 +148,13 @@ export function PullReview({ pull, environmentId, view, start, stop, notOpen = f
         {behind ? <p className="text-warning">The pull request has new commits since this review.</p> : null}
         {review?.flow && review.flow.length > 0 ? <ReviewFlow flow={review.flow} /> : null}
         {notOpen ? null : <PullChecks pull={pull} />}
-        {review?.state === "done" ? <Findings key={review.id} environmentId={environmentId} review={review} canConfigure={view.canConfigure} /> : null}
+        {review?.state === "done" ? <ReviewFindings key={review.id} environmentId={environmentId} review={review} canConfigure={view.canConfigure} behind={behind ? review.headSha.slice(0, 7) : null} /> : null}
       </Reading.Root>
       <div className="sticky bottom-0 bg-background px-6 py-3 lg:px-10">
         <div className="flex max-w-6xl flex-wrap items-center gap-2">
           {copyable ? (
             <Button size="sm" onClick={copy}>
-              {isCopied ? "Copied" : "Copy fix prompt"} <KeyHint>F</KeyHint>
+              {isCopied ? "Copied" : review && review.findings.length > 1 ? `Copy all ${review.findings.length} as one prompt` : "Copy fix prompt"} <KeyHint>F</KeyHint>
             </Button>
           ) : null}
           {!canReview ? null : going(newest) ? (

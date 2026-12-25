@@ -490,9 +490,9 @@ const make = Effect.gen(function* () {
       // reviewer's. One that quotes anything else, or a file it wasn't given, is kept as an ordinary
       // finding, so a real defect is never lost for the rule it named.
       // `earlier` is named, not spread, so a change here that drops it fails at `openFindings`.
-      const grounded = asked.map(({ ruleFile, earlier: was, replacement, ...rest }) => {
+      const grounded = asked.map(({ ruleFile, earlier: was, replacement, shows, ...rest }) => {
         const shown = plainReplacement(replacement);
-        const finding = { ...rest, ...(shown === undefined ? {} : { replacement: shown }) };
+        const finding = { ...rest, ...(shown === undefined ? {} : { replacement: shown }), ...(shows ? { shows: shows.trim() } : {}) };
         const quoted = finding.rule === null || ruleFile === undefined || ruleFile === null ? null : quotedRule(ruleFiles?.files ?? [], ruleFile, finding.rule);
         return quoted === null ? { ...finding, earlier: was, rule: null } : { ...finding, earlier: was, rule: quoted.rule, ruleFile: quoted.path };
       });

@@ -24,6 +24,8 @@ export const SubmittedFinding = Schema.Struct({
   startLine: line,
   endLine: line,
   body: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1200)),
+  // The case that shows it, apart from the explanation: the input or state where it goes wrong.
+  shows: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(300)))),
   rule: Schema.NullOr(Schema.String.check(Schema.isMaxLength(400))),
   // The path of the rule file the rule is quoted from, as the message names it.
   ruleFile: Schema.optionalKey(Schema.NullOr(path)),

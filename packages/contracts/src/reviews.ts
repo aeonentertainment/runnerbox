@@ -71,6 +71,8 @@ export const ReviewFinding = Schema.Struct({
   startLine: Schema.Int,
   endLine: Schema.Int,
   body: Schema.String,
+  // The case that shows it, apart from `body`, when the reviewer named one. Older reviews have none.
+  shows: Schema.optionalKey(Schema.String),
   // The rule of the repository's AGENTS.md or CLAUDE.md it breaks, in the server's text of it, and
   // that file's path, as read at the base commit. A finding with a rule is a rule finding, not a
   // bug's. One from before rule files were read at the base leaves the path out.

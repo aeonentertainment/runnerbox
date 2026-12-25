@@ -5,8 +5,9 @@ import { Button } from "../ui/button.tsx";
 
 // The lines a finding would put in place of the ones it points at, the changed ones marked. Shown
 // without the indentation they share, to fit a margin, and copied with it. It's the reviewer's code,
-// which a pull request can steer, so it's only ever text to read and copy.
-export function SuggestedFix({ finding }: { finding: ReviewFinding }) {
+// which a pull request can steer, so it's only ever text to read and copy. `copyable` false leaves
+// out its Copy, for a finding that isn't the selected one.
+export function SuggestedFix({ finding, copyable = true }: { finding: ReviewFinding; copyable?: boolean }) {
   const { copyToClipboard, isCopied } = useCopyToClipboard();
   const { replacement } = finding;
   if (replacement === undefined) return null;
@@ -23,7 +24,7 @@ export function SuggestedFix({ finding }: { finding: ReviewFinding }) {
           </span>
         ))}
       </pre>
-      {CAN_COPY ? (
+      {CAN_COPY && copyable ? (
         <div>
           <Button size="xs" variant="outline" onClick={() => copyToClipboard(replacement)}>
             {isCopied ? "Copied" : "Copy"}
