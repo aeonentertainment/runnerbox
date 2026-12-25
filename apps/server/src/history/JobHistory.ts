@@ -161,7 +161,11 @@ const make = Effect.gen(function* () {
   const summary = Effect.fn("JobHistory.ciSummary")(function* ({ repo, days }: Window) {
     const mark = yield* Effect.promise(() => readMark(join(stateDir, `${repo.replace("/", "__")}.ndjson`)));
     const installs = yield* runnerState.current.pipe(Effect.orElseSucceed(() => []));
-    return { ...ciSummary(yield* logs.jobs(repo, yield* since(days))), upRunning: installs.some((install) => !install.stale), readBackTo: mark?.since ?? null, isPrivate: mark?.private ?? null };
+    const start = yield* since(days);
+    const stored = yield* logs.jobs(repo, 0);
+    // A log no read has marked, as `report` wrote before marks, reaches back as far as its oldest job.
+    const oldest = stored.reduce<string | null>((first, job) => (first === null || job.createdAt < first ? job.createdAt : first), null);
+    return { ...ciSummary(stored.filter((job) => Date.parse(job.createdAt) >= start)), upRunning: installs.some((install) => !install.stale), readBackTo: mark?.since ?? oldest, isPrivate: mark?.private ?? null };
   });
 
   const ran = Effect.fn("JobHistory.whereRan")(function* (days: number) {

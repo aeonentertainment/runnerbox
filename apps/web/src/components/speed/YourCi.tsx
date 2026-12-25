@@ -7,7 +7,7 @@ import { dollars, hours, rangeWords } from "./words.ts";
 export function YourCi({ summary, days }: { summary: CiSummary; days: number }) {
   const { totalMs, githubMs, githubPricedUsd, githubUnpricedMs, isPrivate } = summary;
   if (totalMs === 0) return <p className="text-muted-foreground">No jobs ran in {rangeWords(days)}.</p>;
-  const unpriced = githubUnpricedMs > 0 ? ` ${hours(githubUnpricedMs)} on runners GitHub's price table here doesn't list isn't priced.` : "";
+  const unpriced = githubUnpricedMs > 0 ? ` The ${hours(githubUnpricedMs)} on runners not in the price table here isn't counted.` : "";
   const price =
     githubMs === 0
       ? null

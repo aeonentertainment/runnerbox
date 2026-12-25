@@ -174,7 +174,8 @@ export type HistorySyncView = typeof HistorySyncView.Type;
 // runnerbox's, or on other runners, the rest of `totalMs`. GitHub's is priced where its price table
 // has the runner; `githubPricedUsd` is null when none of it could be. `ownMachine` says a runnerbox
 // runner took one of these jobs, and `upRunning` that `up` runs on this machine now. `readBackTo`
-// is how far back the log was read in full, and `isPrivate` whether the repository is, as a read saw.
+// is how far back the log was read in full, or its oldest job when no read marked it, and
+// `isPrivate` whether the repository is, as a read saw.
 export const CiSummary = Schema.Struct({
   jobs: Schema.Number,
   failed: Schema.Number,
