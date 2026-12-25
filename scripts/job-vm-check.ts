@@ -47,9 +47,15 @@ ${rest}`;
 // A job's own Docker, under sysbox, in a slot started the way `up` starts one. The containers it
 // starts must use the VM's resolver, the gateway, and not a public one Docker falls back to. The
 // image's entrypoint waits for a registration, so this one runs the script on stdin instead.
-const innerResolver = () => {
+// The slot's first job, as root in its container, takes its copy of the resolver for itself, which
+// a plain copy couldn't then overwrite, and the slot would never start again.
+const innerResolver = async () => {
   const dind = { ...runner, docker: true, limits: { ...runner.limits, memory: "1536m", memorySwap: "2g", pids: 2048 } } as const;
   const command = dockerRunCommand(config.name, dind, 3, "runnerbox-base-docker").replace(/ 'runnerbox-base-docker'$/, " --entrypoint bash 'runnerbox-base-docker'");
+  const took = await runInVm({ vm: config.vm, command, secret: "set -e; sudo chown root:root /etc/resolv.conf; sudo chmod 000 /etc/resolv.conf" });
+  const copy = (await readFromVm({ vm: config.vm, command: "stat -c '%U %a' .runnerbox/check-vm-slot3.resolv.conf" })).trim();
+  console.log(took === 0 && copy !== "ci 644" ? `ok: the first job made its copy of the resolver ${copy}` : `FAILED: the first job couldn't take its copy of the resolver (${took}, ${copy})`);
+  if (took !== 0) return 1;
   return runInVm({
     vm: config.vm,
     command,

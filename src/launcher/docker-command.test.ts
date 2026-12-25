@@ -85,7 +85,7 @@ test("a docker kind runs under sysbox, never privileged, and other kinds are unc
   const command = dockerRunCommand(config.name, { ...runner(config), docker: true }, 1, "runnerbox-base-docker");
   assert.match(command, / --runtime=sysbox-runc /);
   // Its own copy of the VM's resolver, which its job may change.
-  assert.ok(command.includes("cp /run/systemd/resolve/resolv.conf '.runnerbox/example-linux-slot1.resolv.conf' && exec docker run"));
+  assert.ok(command.includes("cp -f /run/systemd/resolve/resolv.conf '.runnerbox/example-linux-slot1.resolv.conf' && exec docker run"));
   assert.ok(command.includes(` -v "$HOME/.runnerbox/example-linux-slot1.resolv.conf:/etc/resolv.conf" `));
   assert.doesNotMatch(command, /privileged|docker\.sock/);
   assert.doesNotMatch(dockerRunCommand(config.name, runner(config), 1, "runnerbox-base"), /sysbox|resolv/);
