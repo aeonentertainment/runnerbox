@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { GitHubJob, WorkflowRun } from "../github/github-client.ts";
-import type { JobRecord } from "./job-record.ts";
+import { type JobRecord, toJobRecord } from "./job-record.ts";
 import { syncJobs } from "./sync-jobs.ts";
 
 function githubJob(id: number, runId: number, attempt: number): GitHubJob {
@@ -30,7 +30,7 @@ function fakes(runs: WorkflowRun[], jobs: GitHubJob[]) {
     calls,
     days,
     store: {
-      read: async () => [...records],
+      lines: async () => [...records],
       append: async (fresh: readonly JobRecord[]) => void records.push(...fresh),
     },
     source: {
@@ -78,4 +78,50 @@ test("an empty runner name becomes null", async () => {
   const { source, store, records } = fakes([{ id: 1, run_attempt: 1 }], [githubJob(10, 1, 1)]);
   await syncJobs({ ...window, source, store });
   assert.equal(records[0]?.runner, null);
+});
+
+test("a run whose write was cut short after one job gets the rest on the next sync", async () => {
+  const { source, store, records } = fakes([{ id: 1, run_attempt: 1 }], [githubJob(10, 1, 1), githubJob(11, 1, 1), githubJob(12, 1, 1)]);
+  const diskFull = {
+    ...store,
+    append: async (fresh: readonly JobRecord[]) => {
+      records.push(...fresh.slice(0, 1));
+      throw new Error("ENOSPC");
+    },
+  };
+  await assert.rejects(syncJobs({ ...window, source, store: diskFull }));
+
+  assert.equal(await syncJobs({ ...window, source, store }), 2);
+  assert.deepEqual(records.map((record) => record.jobId), [10, 11, 12]);
+});
+
+test("a rerun cut short in an earlier attempt's jobs gets the rest on the next sync", async () => {
+  const { source, store, records } = fakes([{ id: 1, run_attempt: 2 }], [githubJob(20, 1, 2), githubJob(10, 1, 1), githubJob(11, 1, 1)]);
+  const diskFull = {
+    ...store,
+    append: async (fresh: readonly JobRecord[]) => {
+      records.push(...fresh.slice(0, 2));
+      throw new Error("ENOSPC");
+    },
+  };
+  await assert.rejects(syncJobs({ ...window, source, store: diskFull }));
+
+  assert.equal(await syncJobs({ ...window, source, store }), 1);
+  assert.deepEqual(records.map((record) => record.jobId), [20, 10, 11]);
+});
+
+test("an attempt synced before job counts were recorded isn't fetched again", async () => {
+  const { source, store, records, calls } = fakes([{ id: 1, run_attempt: 1 }], [githubJob(10, 1, 1), githubJob(11, 1, 1)]);
+  const { runJobs: _, ...old } = toJobRecord("acme/app", githubJob(10, 1, 1), 2);
+  records.push(old);
+
+  assert.equal(await syncJobs({ ...window, source, store }), 0);
+  assert.deepEqual(calls, []);
+});
+
+test("a job GitHub lists twice is stored once", async () => {
+  const { source, store, records } = fakes([{ id: 1, run_attempt: 1 }], [githubJob(10, 1, 1), githubJob(10, 1, 1)]);
+  assert.equal(await syncJobs({ ...window, source, store }), 1);
+  assert.equal(await syncJobs({ ...window, source, store }), 0);
+  assert.deepEqual(records.map((record) => record.jobId), [10]);
 });
