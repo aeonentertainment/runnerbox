@@ -21,8 +21,13 @@ export const GENERATION: Limits = { firstByteMs: 300_000, idleMs: 120_000, total
 
 const failure = (reason: LocalModelError["reason"], detail: string) => new LocalModelError({ reason, detail });
 
-// The server's own words about a failed request, from the usual JSON error shapes, kept short.
-function errorText(body: string) {
+// The server's own words about a failed request, from the usual JSON error shapes, kept short,
+// with the account's key taken out wherever the server echoed it.
+const errorText = (body: string, apiKey: string | null) => {
+  const text = serverWords(body);
+  return apiKey === null ? text : text.split(apiKey).join("[key]");
+};
+function serverWords(body: string) {
   try {
     const parsed: unknown = JSON.parse(body);
     if (typeof parsed === "object" && parsed !== null && "error" in parsed) {
@@ -103,6 +108,8 @@ export async function send(endpoint: Endpoint, method: "GET" | "POST", path: Api
   }
   const read = async function* () {
     let bytes = 0;
+    // One decoder for the whole answer, so a character split across chunks arrives whole.
+    const decoder = new TextDecoder("utf-8");
     try {
       for await (const chunk of response) {
         const buffer = chunk instanceof Buffer ? chunk : Buffer.from(String(chunk));
@@ -110,9 +117,12 @@ export async function send(endpoint: Endpoint, method: "GET" | "POST", path: Api
         if (bytes > limits.maxBytes) throw failure("bad_response", `${target.url} sent more than ${Math.round(limits.maxBytes / 1024 / 1024)} MB in one answer, so Runnerbox stopped reading.`);
         clearTimeout(idle);
         idle = timer(limits.idleMs, `${target.url} went quiet for ${Math.round(limits.idleMs / 1000)} s.`);
-        yield buffer.toString("utf8");
+        const text = decoder.decode(buffer, { stream: true });
+        if (text !== "") yield text;
       }
       if (!response.complete) throw failure("bad_response", `${target.url} stopped partway through its answer.`);
+      const rest = decoder.decode();
+      if (rest !== "") yield rest;
       done();
     } catch (error) {
       // A connection that drops mid-answer, rather than a stop, a timeout or a limit.
@@ -122,13 +132,15 @@ export async function send(endpoint: Endpoint, method: "GET" | "POST", path: Api
       done();
     }
   };
+  // Headers can come long before the first byte of an answer, as Ollama's do while it loads a
+  // model, so the first chunk gets the first-byte wait too.
   clearTimeout(idle);
-  idle = timer(limits.idleMs, `${target.url} went quiet for ${Math.round(limits.idleMs / 1000)} s.`);
+  idle = timer(limits.firstByteMs, `${target.url} didn't answer in ${Math.round(limits.firstByteMs / 1000)} s.`);
   if (status >= 200 && status < 300) return { status, chunks: read() };
   const text = await collect(read());
-  if (status === 401 || status === 403) throw failure("key_refused", `${target.url} refused Runnerbox's request: ${errorText(text) || `HTTP ${status}`}. Check the server's key.`);
+  if (status === 401 || status === 403) throw failure("key_refused", `${target.url} refused Runnerbox's request: ${errorText(text, endpoint.apiKey) || `HTTP ${status}`}. Check the server's key.`);
   if (status === 404) return { status, chunks: (async function* () {})() };
-  throw failure("bad_response", `${target.url} answered HTTP ${status}${text === "" ? "" : `: ${errorText(text)}`}`);
+  throw failure("bad_response", `${target.url} answered HTTP ${status}${text === "" ? "" : `: ${errorText(text, endpoint.apiKey)}`}`);
 }
 
 const bracket = (hostname: string) => (isIP(hostname) === 6 ? `[${hostname}]` : hostname);

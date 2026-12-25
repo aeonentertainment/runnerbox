@@ -11,6 +11,7 @@ import { writeFileAtomic } from "../config/atomicWrite.ts";
 import * as ServerPaths from "../config/ServerPaths.ts";
 import { Drivers } from "../threads/provider/Drivers.ts";
 import { type Driver, HARNESSES } from "../threads/provider/harnesses.ts";
+import { originOf } from "../threads/provider/local/address.ts";
 import { expandLoginHome } from "../threads/provider/loginHome.ts";
 import type { TurnAccount } from "../threads/provider/ProviderAdapter.ts";
 
@@ -58,7 +59,9 @@ type Files = { readonly claude: AccountsFile; readonly others: OthersFile; reado
 
 const builtIn = (file: AccountsFile): typeof ClaudeAccount.Type => ({ id: BUILT_IN_ACCOUNT_ID, driver: "claude", label: "Claude, subscription", model: file.builtInModel, apiKey: null });
 // The account a turn resolves to: the given ID, or the default, which falls back to the built-in
-// when the default was removed or its driver doesn't run here.
+// when the default was removed or its driver doesn't run here, unless it was a local model's.
+// Local models' IDs say so, so a default that's gone is known to have been one.
+export const LOCAL_ID_PREFIX = "local-";
 export type ResolvedAccount = TurnAccount & { readonly id: string; readonly driver: Driver };
 const homeOf = (account: StoredAccount) => ("home" in account ? (account.home ?? null) : null);
 const localOf = (account: StoredAccount) => ("local" in account ? account.local : undefined);
@@ -128,10 +131,13 @@ const make = Effect.gen(function* () {
   const claudeAccounts = (file: AccountsFile) => [builtIn(file), ...file.accounts];
   const all = (files: Files): ReadonlyArray<StoredAccount> => [...claudeAccounts(files.claude), ...files.others.accounts, ...files.local.accounts];
   // The default the owner set, unless it was removed or its driver doesn't run here: then the
-  // built-in one, so a Codex default on a server without Codex doesn't stop every thread.
+  // built-in one, so a Codex default on a server without Codex doesn't stop every thread. A local
+  // model's default that's gone is never replaced by Claude: there's no default, and a turn that
+  // needs one is refused, since the owner chose that nothing leave their hardware.
   const defaultOf = (files: Files) => {
     const set = all(files).find((account) => account.id === files.claude.defaultId);
-    return set !== undefined && drivers.running.includes(set.driver) ? set : builtIn(files.claude);
+    if (set !== undefined && drivers.running.includes(set.driver)) return set;
+    return set === undefined && files.claude.defaultId.startsWith(LOCAL_ID_PREFIX) ? null : builtIn(files.claude);
   };
   const view = Effect.fn("AccountStore.view")(function* (files: Files, account: StoredAccount) {
     const local = localOf(account);
@@ -142,7 +148,7 @@ const make = Effect.gen(function* () {
       model: account.model,
       billing: keyOf(account) === null ? ("subscription" as const) : ("api_key" as const),
       keyLast4: keyOf(account)?.slice(-4) ?? null,
-      isDefault: account.id === defaultOf(files).id,
+      isDefault: account.id === defaultOf(files)?.id,
       builtIn: account.id === BUILT_IN_ACCOUNT_ID,
       status: yield* drivers.get(account.driver).status({ hasKey: keyOf(account) !== null, home: loginHome(account), ...(local === undefined ? {} : { local: { server: local, apiKey: keyOf(account) } }) }),
       ...(homeOf(account) === null ? {} : { home: homeOf(account) }),
@@ -187,7 +193,9 @@ const make = Effect.gen(function* () {
         if (input.id !== undefined && !existing) return Effect.fail(new AccountError({ reason: "not_found" }));
         const local = input.local ?? existing?.local;
         if (local === undefined) return Effect.fail(new AccountError({ reason: "no_server" }));
-        const account = { id: existing?.id ?? newId(), driver: "local" as const, label: input.label, model: local.model, apiKey: input.apiKey ?? existing?.apiKey ?? null, local };
+        // A stored key goes only to the server it was saved for: a new address needs it typed again.
+        const kept = existing !== undefined && originOf(existing.local.url) === originOf(local.url) ? existing.apiKey : null;
+        const account = { id: existing?.id ?? `${LOCAL_ID_PREFIX}${randomBytes(4).toString("hex")}`, driver: "local" as const, label: input.label, model: local.model, apiKey: input.apiKey ?? kept, local };
         const accounts = existing ? files.local.accounts.map((each) => (each.id === account.id ? account : each)) : [...files.local.accounts, account];
         return Effect.succeed([{ ...files, local: { ...files.local, accounts } }, account] as const);
       }

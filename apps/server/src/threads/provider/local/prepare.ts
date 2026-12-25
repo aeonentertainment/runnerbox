@@ -1,8 +1,9 @@
-import { LocalModelError, type LocalAccountServer } from "@runnerbox/contracts";
+import { LOCAL_CONTEXT_MIN, LocalModelError, type LocalAccountServer } from "@runnerbox/contracts";
 import { type Lookup, resolveTarget, systemLookup } from "./address.ts";
 import type { Endpoint } from "./http.ts";
 import { KINDS } from "./kinds.ts";
 import { runsWith } from "./models.ts";
+import { isOllama } from "./ollama.ts";
 import { type ModelFacts, modelFacts } from "./servers.ts";
 
 // Everything a turn checks before its first request: the address under the policy, the server
@@ -21,6 +22,10 @@ export async function prepare(server: LocalAccountServer, apiKey: string | null,
   const target = await resolveTarget(server.url, server.lan, lookup);
   if (target instanceof LocalModelError) throw target;
   const endpoint = { target, apiKey };
+  // Ollama also answers over the OpenAI dialect, which hides which of its models run on its cloud.
+  if (server.kind !== "ollama" && (await isOllama(endpoint, signal).catch(() => false))) {
+    throw new LocalModelError({ reason: "not_a_model_server", detail: `${server.url} answers as Ollama. Add it as Ollama, so Runnerbox can tell its local models from its cloud ones.` });
+  }
   const facts = await modelFacts(endpoint, server.kind, server.model, signal).catch((error: unknown) => {
     throw withStart(error, server, endpoint);
   });
@@ -35,5 +40,9 @@ export async function prepare(server: LocalAccountServer, apiKey: string | null,
     throw new LocalModelError({ reason: "model_missing", detail: `${server.model} isn't loaded in LM Studio. Load it with a context of ${server.contextSize}: \`lms load ${server.model} --context-length ${server.contextSize}\`.` });
   }
   // Ollama takes the context with each request; the others run at what they loaded.
-  return { endpoint, facts, contextSize: runsWith(server.contextSize, facts.contextMax, server.kind === "ollama" ? null : facts.contextLoaded) };
+  const contextSize = runsWith(server.contextSize, facts.contextMax, server.kind === "ollama" ? null : facts.contextLoaded);
+  if (contextSize < LOCAL_CONTEXT_MIN) {
+    throw new LocalModelError({ reason: "context_too_small", detail: `${server.model} runs with ${contextSize.toLocaleString("en-US")} tokens on ${label}, and a thread needs ${LOCAL_CONTEXT_MIN.toLocaleString("en-US")}. ${server.kind === "ollama" ? "Pick a model trained with more." : "Load it with more."}` });
+  }
+  return { endpoint, facts, contextSize };
 }

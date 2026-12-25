@@ -1,8 +1,8 @@
 import { LocalModelError, type LocalModel, type LocalServerKind } from "@runnerbox/contracts";
 import * as Schema from "effect/Schema";
-import type { Chat, ChatMessage, ToolCall } from "./chat.ts";
+import { type Chat, type ChatMessage, ContextOverflow, isOverflow, type ToolCall } from "./chat.ts";
 import { type Endpoint, GENERATION, getJson, LISTING, lines, send } from "./http.ts";
-import { contextRuns, toolsUnusable } from "./models.ts";
+import { contextRuns, unusable } from "./models.ts";
 
 // LM Studio, llama.cpp, vLLM and other servers, over the OpenAI-compatible `/v1/models` and
 // `/v1/chat/completions`. None takes a context per request, so the loop budgets for the one the
@@ -91,7 +91,7 @@ async function llamaProps(endpoint: Endpoint, signal?: AbortSignal) {
 }
 
 type Facts = { readonly id: string; readonly sizeBytes: number | null; readonly parameters: string | null; readonly contextMax: number | null; readonly contextLoaded: number | null; readonly tools: LocalModel["tools"]; readonly vision: LocalModel["tools"] };
-const asModel = ({ vision: _, ...facts }: Facts): LocalModel => ({ ...facts, contextRuns: contextRuns(facts.contextMax, facts.contextLoaded), unusable: toolsUnusable(facts.id, facts.tools) });
+const asModel = ({ vision: _, ...facts }: Facts): LocalModel => ({ ...facts, contextRuns: contextRuns(facts.contextMax, facts.contextLoaded), unusable: unusable(facts.id, facts.tools, contextRuns(facts.contextMax, facts.contextLoaded)) });
 
 async function facts(endpoint: Endpoint, kind: Exclude<LocalServerKind, "ollama">, signal?: AbortSignal): Promise<ReadonlyArray<Facts>> {
   if (kind === "lmstudio") {
@@ -172,7 +172,9 @@ export const openaiChat =
       stream_options: { include_usage: true },
       max_tokens: request.maxTokens,
     };
-    const reply = await send(endpoint, "POST", "/v1/chat/completions", body, GENERATION, signal);
+    const reply = await send(endpoint, "POST", "/v1/chat/completions", body, GENERATION, signal).catch((error: unknown) => {
+      throw error instanceof LocalModelError && isOverflow(error.detail) ? new ContextOverflow(error.detail) : error;
+    });
     if (reply.status === 404) throw new LocalModelError({ reason: "not_a_model_server", detail: `${endpoint.target.url} has no chat API.` });
     // A call's name and arguments may come over many chunks, matched by index.
     const calls = new Map<number, { id: string; name: string; arguments: string }>();
@@ -199,7 +201,10 @@ export const openaiChat =
       }
       const event = decodeEvent(data);
       if (event._tag === "None") throw bad(endpoint, "its answer");
-      if (event.value.error != null) throw new LocalModelError({ reason: "bad_response", detail: `${endpoint.target.url}: ${JSON.stringify(event.value.error).slice(0, 300)}` });
+      if (event.value.error != null) {
+        const said = JSON.stringify(event.value.error).slice(0, 300);
+        throw isOverflow(said) ? new ContextOverflow(said) : new LocalModelError({ reason: "bad_response", detail: `${endpoint.target.url}: ${said}` });
+      }
       if (event.value.usage) usage = event.value.usage;
       for (const choice of event.value.choices ?? []) {
         const delta = choice.delta;

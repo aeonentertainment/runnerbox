@@ -9,11 +9,13 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import { makeFakeProvider } from "../testing/FakeProvider.ts";
 import { startFakeModelServer } from "../testing/fakeModelServer.ts";
 import { startTestServer } from "../testing/testServer.ts";
 import { PROPOSE_TOOL_NAME, READ_ONLY_TOOL_NAMES } from "./provider/runnerboxTools.ts";
 
 type Server = Awaited<ReturnType<typeof startTestServer>>;
+const KEY = "lm-example-0000000000-e5f6";
 type Model = Awaited<ReturnType<typeof startFakeModelServer>>;
 type Client = Effect.Success<ReturnType<typeof openSession>>["client"];
 
@@ -175,6 +177,8 @@ test("Settings sees each model with its context and tools, never Ollama's cloud 
         { name: "example-model", tools: true, context: 131_072 },
         { name: "small-model", tools: false, context: 8_192 },
         { name: "example-model:cloud", tools: true, context: 131_072, cloud: true },
+        // Named as a cloud model, though the stand-in doesn't mark it so: the name is enough.
+        { name: "other-model:CLOUD", tools: true, context: 131_072 },
       ],
     },
     async (server, fake) => {
@@ -193,7 +197,7 @@ test("Settings sees each model with its context and tools, never Ollama's cloud 
           ["small-model", 8_192, "no", true],
         ],
       );
-      assert.equal(listed.hidden, 1, "the cloud model is counted, not offered");
+      assert.equal(listed.hidden, 2, "cloud models are counted, not offered, whatever their name's case");
       const account = provider?.accounts[0];
       assert.deepEqual([account?.status.available, account?.local?.model], [false, "small-model"]);
       assert.match(String(account?.status.fix), /can't call tools/);
@@ -240,3 +244,71 @@ test("Test runs one real tool call and times it", () =>
     assert.equal(result.tokensPerSecond, 30, "Ollama's own timing: 12 tokens in 0.4 s");
     assert.ok(result.firstTokenMs >= 0);
   }));
+
+test("a tool that refuses its arguments answers the model with the error, and the turn goes on", () =>
+  withLocal({ dialect: "ollama", answers: [[{ tool: "ci_inbox", arguments: '{"days":500}' }], [{ text: "I asked for too many days." }]] }, async (server, fake) => {
+    const events = await withClient(server, (client) => Effect.flatMap(saveLocal(client, fake, "ollama"), (account) => oneTurn(client, account.id)));
+    assert.deepEqual(ended(events), ["completed", null]);
+    assert.match(lastToolResult(chatBodies(fake)[1]), /^Error: /);
+  }));
+
+test("a stored key goes only to the server it was saved for", async () => {
+  const first = await startFakeModelServer({ dialect: "ollama" });
+  const second = await startFakeModelServer({ dialect: "ollama" });
+  const server = await startTestServer();
+  try {
+    await withClient(server, (client) =>
+      Effect.gen(function* () {
+        const account = yield* client["providers.save"]({ driver: "local", label: "Workstation", model: null, apiKey: KEY, local: { url: first.url, kind: "ollama", model: "example-model", contextSize: 32_768, lan: false } });
+        yield* client["local.inspect"]({ url: second.url, lan: false, accountId: account.id });
+        yield* client["local.test"]({ url: second.url, kind: "ollama", model: "example-model", contextSize: 32_768, lan: false, accountId: account.id }).pipe(Effect.ignore);
+        // Moved to another address with no key typed: the key is dropped, not carried along.
+        const moved = yield* client["providers.save"]({ id: account.id, driver: "local", label: "Workstation", model: null, local: { url: second.url, kind: "ollama", model: "example-model", contextSize: 32_768, lan: false } });
+        assert.equal(moved.keyLast4, null);
+      }),
+    );
+    assert.ok(first.requests.some((request) => request.authorization === `Bearer ${KEY}`), "the server it was saved for gets it");
+    assert.ok(second.requests.length > 0 && second.requests.every((request) => request.authorization === undefined), "another address never does");
+  } finally {
+    await server.close();
+    await first.close();
+    await second.close();
+  }
+});
+
+test("an Ollama saved as another kind is refused, so its cloud models can't pass as local", () =>
+  withLocal({ dialect: "ollama" }, async (server, fake) => {
+    const account = await withClient(server, (client) => client["providers.save"]({ driver: "local", label: "Workstation", model: null, local: { url: fake.url, kind: "openai", model: "example-model", contextSize: 32_768, lan: false } }));
+    assert.equal(account.status.available, false);
+    assert.match(String(account.status.fix), /answers as Ollama/);
+  }));
+
+test("a context too small for a thread can't be saved, and says what it needs", async () => {
+  const server = await startTestServer();
+  try {
+    const refused = await withClient(server, (client) => Effect.flip(client["providers.save"]({ driver: "local", label: "Tiny", model: null, local: { url: "http://127.0.0.1:9", kind: "ollama", model: "example-model", contextSize: 4096, lan: false } })));
+    assert.equal(refused._tag === "LocalModelError" && refused.reason, "context_too_small");
+    assert.match(refused.message, /at least 16,384/);
+  } finally {
+    await server.close();
+  }
+});
+
+test("a local default that's gone is never replaced by Claude: a turn that needs the default is refused", async () => {
+  const server = await startTestServer({ provider: makeFakeProvider({ turns: [[{ text: "Claude answered." }]] }) });
+  try {
+    const path = join(server.stateDir, ".server", "accounts.json");
+    await writeFile(path, JSON.stringify({ v: 1, defaultId: "local-0a1b2c3d", builtInModel: null, accounts: [] }));
+    const { refused, providers } = await withClient(server, (client) =>
+      Effect.gen(function* () {
+        const [item] = (yield* client["inbox.list"]({ days: 14 })).items;
+        const thread = yield* client["threads.create"]({ subject: { _tag: "inbox", itemId: item!.id }, days: 14 });
+        return { refused: yield* Effect.flip(client["threads.startTurn"]({ id: thread.id, text: "Why?" })), providers: yield* client["providers.list"]() };
+      }),
+    );
+    assert.equal(refused._tag === "ThreadError" && refused.reason, "account_not_found");
+    assert.ok(providers.every((provider) => provider.accounts.every((account) => !account.isDefault)), "nothing stands in as the default");
+  } finally {
+    await server.close();
+  }
+});

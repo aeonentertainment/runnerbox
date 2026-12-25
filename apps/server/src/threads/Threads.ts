@@ -145,7 +145,13 @@ const make = Effect.gen(function* () {
   // Whether the default account can run turns, for a client deciding whether to offer threads.
   const provider = accounts.resolve(undefined).pipe(
     Effect.flatMap((account) => drivers.get(account.driver).status(statusAccount(account))),
-    Effect.catch(() => Effect.succeed<ProviderStatus>({ provider: "Claude", available: false, fix: "Couldn't read the accounts file on the server." })),
+    Effect.catch((error) =>
+      Effect.succeed<ProviderStatus>(
+        error._tag === "AccountError" && error.reason === "not_found"
+          ? { provider: "Local model", available: false, fix: "The default account, a local model, is gone. Make another the default in Settings, Providers." }
+          : { provider: "Claude", available: false, fix: "Couldn't read the accounts file on the server." },
+      ),
+    ),
   );
   // An unreadable accounts file says so, as `provider` does, since adding an account would fail too.
   const harnessesOf = (status: (driver: ProviderDriver, label: string) => ProviderStatus) =>

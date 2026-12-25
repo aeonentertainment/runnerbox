@@ -32,3 +32,13 @@ export type ChatChunk =
   | { readonly _tag: "End"; readonly toolCalls: ReadonlyArray<ToolCall>; readonly finish: "stop" | "length" | "tool_calls" | "other"; readonly promptTokens: number | null; readonly outputTokens: number | null; readonly outputMs: number | null };
 
 export type Chat = (request: ChatRequest, signal: AbortSignal) => AsyncIterable<ChatChunk>;
+
+// A server refused a request as longer than its context. The loop tightens its estimate and trims
+// again; it never lets a server cut the conversation itself.
+export class ContextOverflow extends Error {}
+
+// How each server words that refusal: Ollama with `truncate: false` ("the input length exceeds the
+// context length"), llama.cpp ("the request exceeds the available context size",
+// `exceed_context_size_error`), vLLM ("This model's maximum context length is N tokens").
+const OVERFLOW = /exceeds? (the )?(available |maximum )?context|context (length|size|window) (is )?exceeded|maximum context length|exceed_context_size|too many tokens|prompt is too long/i;
+export const isOverflow = (text: string) => OVERFLOW.test(text);

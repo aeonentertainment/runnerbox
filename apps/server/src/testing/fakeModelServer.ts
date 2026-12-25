@@ -21,8 +21,14 @@ export async function startFakeModelServer(options: {
   readonly dialect: "ollama" | "llamacpp" | "lmstudio";
   readonly models?: ReadonlyArray<FakeModel>;
   readonly answers?: ReadonlyArray<ReadonlyArray<ModelStep>>;
+  // Answers chosen by what's asked, over `answers`, for a script that can't know the order.
+  readonly answerFor?: (body: unknown) => ReadonlyArray<ModelStep>;
   // Every request answers with a redirect.
   readonly redirect?: boolean;
+  // Ollama refuses a chat longer than its `num_ctx` when told not to truncate, as 0.40.26 does,
+  // counting a token for each run of letters and each other character, as digit-splitting
+  // tokenizers do. Told to truncate, it would drop the oldest messages instead.
+  readonly countsContext?: boolean;
   readonly delayMs?: number;
 }) {
   const models = options.models ?? [{ name: "example-model", tools: true, context: 131_072 }];
@@ -100,8 +106,17 @@ export async function startFakeModelServer(options: {
       }
       const named = typeof body === "object" && body !== null && "model" in body ? String(body.model) : "";
       const isChat = (options.dialect === "ollama" && path === "/api/chat") || (options.dialect !== "ollama" && path === "/v1/chat/completions");
+      if (isChat && options.countsContext && typeof body === "object" && body !== null && "options" in body && "messages" in body) {
+        const tokens = (text: string) => (text.match(/[A-Za-z]+|\s+|[^A-Za-z\s]/g) ?? []).length;
+        const used = tokens(JSON.stringify(body.messages)) + tokens(JSON.stringify("tools" in body ? body.tools : []));
+        const limit = typeof body.options === "object" && body.options !== null && "num_ctx" in body.options ? Number(body.options.num_ctx) : Infinity;
+        if (used > limit && "truncate" in body && body.truncate === false) {
+          requests.push({ path: "refused", body: { used, limit }, authorization: undefined });
+          return json(res, 400, { error: "the input length exceeds the context length" });
+        }
+      }
       if (isChat) {
-        const steps = options.answers?.[chats] ?? [{ text: "Nothing more to say." }];
+        const steps = options.answerFor?.(body) ?? options.answers?.[chats] ?? [{ text: "Nothing more to say." }];
         chats += 1;
         // A rough count of the prompt, as servers report it.
         void play(res, steps, Math.ceil(raw.length / 4), closed);

@@ -1,8 +1,8 @@
 import { LocalModelError, type LocalModel } from "@runnerbox/contracts";
 import * as Schema from "effect/Schema";
-import type { Chat, ChatMessage, ToolCall } from "./chat.ts";
+import { type Chat, type ChatMessage, ContextOverflow, isOverflow, type ToolCall } from "./chat.ts";
 import { type Endpoint, GENERATION, getJson, LISTING, lines, send } from "./http.ts";
-import { contextRuns, toolsUnusable } from "./models.ts";
+import { contextRuns, unusable } from "./models.ts";
 
 // Ollama, spoken to natively: its OpenAI-compatible endpoint can't set the context, and Ollama
 // otherwise runs a model at its own default and cuts what doesn't fit without saying so.
@@ -53,7 +53,7 @@ const decodeLine = Schema.decodeUnknownOption(Line);
 
 // A model Ollama serves from somewhere else, which a local account must never use.
 const remote = (model: { readonly name: string; readonly remote_model?: string | null | undefined; readonly remote_host?: string | null | undefined }) =>
-  Boolean(model.remote_host) || Boolean(model.remote_model) || /[:-]cloud$/.test(model.name);
+  Boolean(model.remote_host) || Boolean(model.remote_model) || /[:-]cloud$/i.test(model.name);
 
 const bad = (endpoint: Endpoint, what: string) => new LocalModelError({ reason: "bad_response", detail: `${endpoint.target.url} described ${what} in a way Runnerbox couldn't read.` });
 
@@ -115,7 +115,7 @@ export async function ollamaModels(endpoint: Endpoint, signal?: AbortSignal): Pr
       // Ollama loads a model at the context each request names, so what's loaded doesn't bound it.
       contextRuns: contextRuns(contextMax, null),
       tools,
-      unusable: toolsUnusable(model.name, tools),
+      unusable: unusable(model.name, tools, contextRuns(contextMax, null)),
     });
   }
   return { models, hidden };
@@ -165,17 +165,23 @@ export const ollamaChat =
       messages: request.messages.map(toOllama),
       ...(request.tools.length === 0 ? {} : { tools: request.tools.map((tool) => ({ type: "function", function: tool })) }),
       stream: true,
+      // Ollama otherwise drops the oldest messages to fit, and shifts the context while it writes,
+      // both without a word. Without them it refuses, and the loop trims instead.
+      truncate: false,
+      shift: false,
       ...(thinks ? { think: true } : {}),
       options: { num_ctx: request.contextSize, num_predict: request.maxTokens },
     };
-    const reply = await send(endpoint, "POST", "/api/chat", body, GENERATION, signal);
+    const reply = await send(endpoint, "POST", "/api/chat", body, GENERATION, signal).catch((error: unknown) => {
+      throw error instanceof LocalModelError && isOverflow(error.detail) ? new ContextOverflow(error.detail) : error;
+    });
     if (reply.status === 404) throw new LocalModelError({ reason: "model_missing", detail: `Ollama at ${endpoint.target.url} doesn't have ${request.model}. Run \`ollama pull ${request.model}\`.` });
     const toolCalls: Array<ToolCall> = [];
     for await (const text of lines(reply.chunks)) {
       const line = decodeLine(text);
       if (line._tag === "None") throw bad(endpoint, "its answer");
       const { message, error } = line.value;
-      if (error) throw new LocalModelError({ reason: "bad_response", detail: `Ollama: ${error.slice(0, 300)}` });
+      if (error) throw isOverflow(error) ? new ContextOverflow(error) : new LocalModelError({ reason: "bad_response", detail: `Ollama: ${error.slice(0, 300)}` });
       if (message?.thinking) yield { _tag: "Thinking", text: message.thinking };
       if (message?.content) yield { _tag: "Text", text: message.content };
       // Ollama sends each call whole; several chunks may each carry some.

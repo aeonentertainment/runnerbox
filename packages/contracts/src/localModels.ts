@@ -15,6 +15,9 @@ export const LocalServerUrl = Schema.String.check(Schema.isPattern(/^https?:\/\/
 // LM Studio and vLLM name models `publisher/model`; a name only ever goes in a request's JSON body.
 export const LocalModelName = Schema.String.check(Schema.isPattern(/^[^\s\x00-\x1f\x7f]{1,200}$/));
 export const LOCAL_CONTEXT_DEFAULT = 32_768;
+// The least a thread can run in: its tools and instructions take about 5,000 tokens, the answer a
+// quarter of the context, and the subject's evidence and the question need room too.
+export const LOCAL_CONTEXT_MIN = 16_384;
 export const LocalContextSize = Schema.Int.check(Schema.isBetween({ minimum: 2048, maximum: 1_048_576 }));
 
 // What a local account runs on. `lan`: the owner confirmed that a thread's evidence crosses their
@@ -58,7 +61,7 @@ export const LocalTestResult = Schema.Struct({ firstTokenMs: Schema.Number, toke
 export type LocalTestResult = typeof LocalTestResult.Type;
 
 export class LocalModelError extends Schema.TaggedError<LocalModelError>()("LocalModelError", {
-  reason: Schema.Literals(["address_refused", "needs_lan", "unreachable", "not_a_model_server", "key_refused", "model_missing", "no_tools", "bad_response", "timeout"]),
+  reason: Schema.Literals(["address_refused", "needs_lan", "unreachable", "not_a_model_server", "key_refused", "model_missing", "no_tools", "bad_response", "timeout", "context_too_small"]),
   // What the owner reads: which address, what answered, what to start.
   detail: Schema.String,
 }) {

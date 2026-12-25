@@ -1,4 +1,4 @@
-import { AccountError, LocalModelError, type Provider, type ProviderAccount, type SaveProviderAccount } from "@runnerbox/contracts";
+import { AccountError, LOCAL_CONTEXT_MIN, LocalModelError, type Provider, type ProviderAccount, type SaveProviderAccount } from "@runnerbox/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -41,6 +41,9 @@ const make = Effect.gen(function* () {
     if (driver !== "local") return yield* accounts.saveAny({ ...input, driver });
     // The address is checked again before every request; this refuses one that could never run.
     if (local !== undefined) {
+      if (local.contextSize < LOCAL_CONTEXT_MIN) {
+        return yield* new LocalModelError({ reason: "context_too_small", detail: `A thread needs a context of at least ${LOCAL_CONTEXT_MIN.toLocaleString("en-US")} tokens: its tools and instructions take about 5,000, and its answer a quarter.` });
+      }
       const target = yield* Effect.promise(() => resolveTarget(local.url, local.lan));
       if (target instanceof LocalModelError && target.reason !== "unreachable") return yield* target;
     }

@@ -53,7 +53,7 @@ test("a local account lives in its own owner-only file, so a server from before 
     assert.deepEqual(others.accounts.map((account) => account.driver), ["codex"], "an older server still sees its Codex account");
     // An older server can't find the default, and so, as it always has, runs new threads on the built-in account.
     assert.equal(claude.defaultId, local?.id);
-    assert.ok(![claudeText, othersText].some((text) => text.includes(KEY) || text.includes("local")));
+    assert.ok(![claudeText, othersText].some((text) => text.includes(KEY) || text.includes('"driver": "local"')), "neither holds a local account or its key");
     const localPath = join(serverDir, "local-accounts.json");
     assert.ok((await readFile(localPath, "utf8")).includes(KEY));
     assert.equal((await stat(localPath)).mode & 0o777, 0o600);

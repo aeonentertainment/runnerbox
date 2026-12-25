@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { AccountStore } from "../accounts/AccountStore.ts";
 import type { ChatChunk, Chat } from "../threads/provider/local/chat.ts";
-import { type Lookup, resolveTarget, systemLookup } from "../threads/provider/local/address.ts";
+import { type Lookup, originOf, resolveTarget, systemLookup } from "../threads/provider/local/address.ts";
 import { KINDS } from "../threads/provider/local/kinds.ts";
 import { runLoop } from "../threads/provider/local/loop.ts";
 import { prepare } from "../threads/provider/local/prepare.ts";
@@ -51,14 +51,15 @@ export type Ports = Partial<Record<LocalServerKind, number>>;
 export const makeWith = (lookup: Lookup, ports: Ports = {}) =>
   Effect.gen(function* () {
     const accounts = yield* AccountStore;
-    // The key typed, else the stored key of the account being changed.
+    // The key typed, else the stored key of the account being changed, only for the server it was
+    // saved for: asking another address with it would hand it to whoever answers there.
     const keyFor = (input: Inspect) =>
       input.apiKey !== undefined
         ? Effect.succeed<string | null>(input.apiKey)
         : input.accountId === undefined
           ? Effect.succeed(null)
           : accounts.resolve(input.accountId).pipe(
-              Effect.map((account) => (account.driver === "local" ? account.apiKey : null)),
+              Effect.map((account) => (account.local !== undefined && originOf(account.local.url) === originOf(input.url) ? account.apiKey : null)),
               Effect.orElseSucceed(() => null),
             );
 
