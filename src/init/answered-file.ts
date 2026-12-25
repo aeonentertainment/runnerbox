@@ -15,6 +15,8 @@ type AnsweredFile = {
   // Asked before the file is rewritten, once its differences are shown; false keeps it, null asks
   // the default question.
   beforeRewrite?: (context: InitContext) => Promise<boolean | null>;
+  // Asked when --yes keeps a file edited since init wrote it; throws to stop if keeping it can't work.
+  keptUnderYes?: (context: InitContext, kept: unknown) => Promise<void>;
 };
 
 const current = async (path: string): Promise<unknown> => {
@@ -33,7 +35,7 @@ const sha256 = (text: string) => createHash("sha256").update(text).digest("hex")
 // edit or from answers given again, is shown line by line and rewritten only on a yes, with a .bak
 // kept first. One edited since init last wrote it, such as a kind added by hand, is kept unless the
 // person says otherwise: no is the default, and --yes never overwrites it.
-export function answeredFile({ id, title, path, expected, mode, beforeRewrite }: AnsweredFile): InitStep {
+export function answeredFile({ id, title, path, expected, mode, beforeRewrite, keptUnderYes }: AnsweredFile): InitStep {
   return {
     id,
     title,
@@ -48,7 +50,10 @@ export function answeredFile({ id, title, path, expected, mode, beforeRewrite }:
         const asWritten = (await readMade(paths.made)).written?.[file] === sha256(text);
         prompter.say(`${file} differs from what the answers make of it:`);
         for (const line of differences(was, now)) prompter.say(`  ${line}`);
-        if (!asWritten && prompter.unattended) return prompter.say("  Kept as it is: it changed since init wrote it, and --yes doesn't overwrite a change. Run init without --yes to choose.");
+        if (!asWritten && prompter.unattended) {
+          await keptUnderYes?.(context, was);
+          return prompter.say("  Kept as it is: it changed since init wrote it, and --yes doesn't overwrite a change. Run init without --yes to choose.");
+        }
         const asked = (await beforeRewrite?.(context)) ?? null;
         const rewrite = asked ?? (await prompter.confirm(`Rewrite ${file} to match the answers?${asWritten ? "" : " It changed since init wrote it."} The file as it is now is kept beside it as a .bak.`, asWritten));
         if (!rewrite) return prompter.say("  Kept as it is.");

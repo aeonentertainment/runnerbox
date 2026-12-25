@@ -234,17 +234,33 @@ test("a file init didn't write is kept on a plain Enter, and a yes keeps a .bak 
   assert.equal(await readFile(join(dirname(paths.runnerConfig), backups[0] ?? ""), "utf8"), handMade);
 });
 
-test("a new size stops the runners first, so busy jobs finish, and only then removes the VM", async (t) => {
+test("a new size stops the runners first, even ones still draining from a run cut short, and only then removes the VM", async (t) => {
   const answers = [...EVERYTHING];
-  const { context, events } = await standIn(t, answers);
+  const { context, events, machine } = await standIn(t, answers);
   await runInit(steps, context, { print: false });
+  // Draining: the unit says "deactivating", so is-active fails while a job still runs.
+  machine.active = false;
   events.length = 0;
   answers.push("y", "", "");
   await runInit(initSteps({ slots: "1" }), context, { print: false });
   const stop = events.indexOf("systemctl --user stop runnerbox@runnerbox.service");
   const removal = events.findIndex((event) => event.includes("virsh undefine"));
   assert.ok(stop !== -1 && stop < removal, "stopped before the VM was removed");
-  assert.ok(events.some((event) => event.includes("Stopping the runners first, letting busy jobs finish.")));
+  assert.ok(events.some((event) => event.includes("Stopping the runners first, letting busy jobs finish, for up to 30 minutes.")));
+});
+
+test("--yes stops on a new size when the VM's config was edited, rather than change only the runners' limits", async (t) => {
+  const { context, events, paths } = await standIn(t, [...EVERYTHING]);
+  await runInit(steps, context, { print: false });
+  const edited = JSON.parse(await readFile(paths.vmConfig, "utf8"));
+  await writeFile(paths.vmConfig, JSON.stringify({ ...edited, network: { ...edited.network, address: "192.168.122.20" } }));
+  const runnerConfig = await readFile(paths.runnerConfig, "utf8");
+
+  events.length = 0;
+  context.prompter.unattended = true;
+  await assert.rejects(runInit(initSteps({ slots: "1" }), context, { print: false }), (error) => error instanceof InitStop && /the answers give the VM a new size/.test(error.message));
+  assert.equal(await readFile(paths.runnerConfig, "utf8"), runnerConfig);
+  assert.ok(!events.some((event) => event.includes("virsh undefine")));
 });
 
 test("a VM made by hand with create.sh after init's own launch never ran isn't taken for init's", async (t) => {

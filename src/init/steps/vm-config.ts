@@ -33,4 +33,13 @@ async function rebuildForSize(context: InitContext) {
   return true;
 }
 
-export const vmConfig = answeredFile({ id: "vm-config", title: "Write the VM's config", path: ({ paths }) => paths.vmConfig, expected: expectedVmConfig, mode: 0o644, beforeRewrite: rebuildForSize });
+// A kept edit at another size than the answers' would leave the runners' limits sized for a VM that
+// isn't there, so --yes stops instead.
+async function sameSize(context: InitContext, kept: unknown) {
+  const now = await expectedVmConfig(context);
+  const was = VmConfig(kept);
+  if (!(was instanceof type.errors) && (["cpus", "memoryMiB", "diskGiB", "swapGiB"] as const).every((key) => was[key] === now[key])) return;
+  throw new InitStop(`${context.paths.vmConfig} changed since init wrote it, so --yes keeps it, but the answers give the VM a new size, and the runners' limits would change without it. Run init without --yes to choose.`);
+}
+
+export const vmConfig = answeredFile({ id: "vm-config", title: "Write the VM's config", path: ({ paths }) => paths.vmConfig, expected: expectedVmConfig, mode: 0o644, beforeRewrite: rebuildForSize, keptUnderYes: sameSize });

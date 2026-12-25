@@ -6,7 +6,7 @@ import { loadVmConfig } from "../../vm/vm-config.ts";
 import { InitStop } from "../init-stop.ts";
 import type { InitContext, InitStep } from "../init-step.ts";
 import { runWithLibvirt, withLibvirt } from "../libvirt-group.ts";
-import { type Made, updateMade } from "../made.ts";
+import { type Made, readMade, updateMade } from "../made.ts";
 import { ownedVm } from "../owned-vm.ts";
 import { removeVmScript } from "../remove-vm-script.ts";
 import { SERVICE } from "../service-unit.ts";
@@ -14,10 +14,11 @@ import { inVm, vmLogin } from "../vm-login.ts";
 
 type Vm = NonNullable<Made["vm"]>;
 // Stops the runners before the VM they run in goes. Stopping drains: busy jobs finish first, for as
-// long as the unit allows, and waiting runners are removed.
-async function stopRunners({ system, prompter }: InitContext) {
-  if ((await system.run("systemctl", ["--user", "is-active", "--quiet", SERVICE])).code !== 0) return;
-  prompter.say("  Stopping the runners first, letting busy jobs finish.");
+// long as the unit allows. It's asked even when the unit isn't active, since one still draining from
+// a run cut short says "deactivating", and a stop waits for that drain too.
+async function stopRunners({ system, prompter, paths }: InitContext) {
+  if (!(await readMade(paths.made)).service) return;
+  prompter.say("  Stopping the runners first, letting busy jobs finish, for up to 30 minutes.");
   const { code, stderr } = await system.run("systemctl", ["--user", "stop", SERVICE]);
   if (code !== 0) throw new Error(`systemctl --user stop ${SERVICE} exited with ${code}: ${stderr.trim()}`);
 }
