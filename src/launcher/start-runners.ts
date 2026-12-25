@@ -28,6 +28,7 @@ import { stateDir } from "../tracking/state-dir.ts";
 import { readFromVm, runInVm, type Vm } from "../vm/run-in-vm.ts";
 import { containerName, dockerRunCommand, shellQuote } from "./docker-command.ts";
 import { every } from "./every.ts";
+import { holdInstallLock } from "./install-lock.ts";
 import { followRunnerOutput } from "./follow-runner.ts";
 import { loadLauncherConfig, type MemoryFloor, type RunnerType, type VmInstall } from "./launcher-config.ts";
 import { checkMemoryFloor, memAvailableMiB, vmStatAvailableMiB } from "./memory-floor.ts";
@@ -74,6 +75,8 @@ type RecordEvent = (event: LauncherEvent & { runnerType?: string }) => void;
 
 export async function startRunners(configPath: string) {
   const config = await loadLauncherConfig(configPath);
+  // Before anything else, since a second `up` would start by removing the first one's containers.
+  await holdInstallLock(join(stateDir(), config.name, "up.lock"));
   // Each runner type's slots, mapped to the runner each has registered and not seen finish.
   const registered = config.runners.map(() => new Map<number, number>());
   // What `up` did and what the machines looked like, kept locally for `report`. See docs/analytics.md.
