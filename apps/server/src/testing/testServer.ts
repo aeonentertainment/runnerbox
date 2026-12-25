@@ -30,7 +30,10 @@ const makeFakeProviderUnavailable = () => makeFakeProvider({ turns: [], availabl
 // and `close(false)` to keep them. Threads use `provider`, or one that's never available, and run
 // Codex only when given `codex`. Updates use `updates`, or a build from a checkout that isn't
 // supervised.
-// Test servers never read a real report.env or reach GitHub unless a test says where.
+// Test servers never read a real report.env or reach GitHub unless a test says where, and never
+// look for local model servers on this machine's real ports: port 9 is discard, which nothing
+// on a test machine listens on.
+const CLOSED_LOCAL_PORTS = { ollama: 9, lmstudio: 9, llamacpp: 9, vllm: 9 };
 const NO_QUEUE = { apiBase: "http://127.0.0.1:9", reportEnvPath: "/nonexistent/report.env", timing: { pollMs: 50, slowMs: 200, maxBackoffMs: 400, idleMs: 200, checkMs: 20 } };
 
 export async function startTestServer(
@@ -44,6 +47,8 @@ export async function startTestServer(
     updates?: UpdateWiring;
     // Runs on the state directory before the server reads it.
     prepare?: (stateDir: string) => Promise<void>;
+    // Where looking for local model servers goes, so a test never knocks on this machine's real ports.
+    localPorts?: Partial<Record<"ollama" | "lmstudio" | "llamacpp" | "vllm", number>>;
   } = {},
 ) {
   // Short, because `serve` listens on a socket in here: macOS caps a socket path at 103 bytes, and
@@ -56,7 +61,7 @@ export async function startTestServer(
   const scope = Effect.runSync(Scope.make());
   // Two loopback listeners, the one apps use and the tunnel-facing one, each on a port the system
   // picks as it binds, so no other test can take it in between. Their ports are read back once up.
-  const context = await Effect.runPromise(Layer.buildWithScope(layerApp({ host: "127.0.0.1", port: 0, tunnelPort: 0, stateDir, provider: provider.layer, ...(options.codex ? { codex: options.codex.codexLayer } : {}), withoutMethods: options.withoutMethods ?? [], queue: QueueConfig.layerTest(options.queue ?? NO_QUEUE), ...(options.updates ? { updates: options.updates } : {}) }), scope));
+  const context = await Effect.runPromise(Layer.buildWithScope(layerApp({ host: "127.0.0.1", port: 0, tunnelPort: 0, stateDir, provider: provider.layer, ...(options.codex ? { codex: options.codex.codexLayer } : {}), withoutMethods: options.withoutMethods ?? [], queue: QueueConfig.layerTest(options.queue ?? NO_QUEUE), ...(options.updates ? { updates: options.updates } : {}), localPorts: options.localPorts ?? CLOSED_LOCAL_PORTS }), scope));
   const listening = Context.get(context, ListeningPorts.ListeningPorts);
   const [port, tunnelPort] = await Effect.runPromise(Effect.all([Deferred.await(listening.local), Deferred.await(listening.tunnel)]));
   const auth = Context.get(context, AuthStore.AuthStore);

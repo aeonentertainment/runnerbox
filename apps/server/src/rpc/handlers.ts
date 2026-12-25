@@ -32,6 +32,7 @@ import * as ReviewWatch from "../reviews/ReviewWatch.ts";
 import * as Threads from "../threads/Threads.ts";
 import * as AccountStore from "../accounts/AccountStore.ts";
 import * as Providers from "../accounts/Providers.ts";
+import * as LocalModels from "../localModels/LocalModels.ts";
 import * as Attachments from "../attachments/Attachments.ts";
 import * as EnvironmentIdentity from "../environment/EnvironmentIdentity.ts";
 import * as RunnerRestarts from "../runners/RunnerRestarts.ts";
@@ -89,6 +90,7 @@ export const layer = (session: Session, answered: ReadonlyArray<string> = Object
       const approver = { id: session.id, label: session.label };
       const accounts = yield* AccountStore.AccountStore;
       const providers = yield* Providers.Providers;
+      const localModels = yield* LocalModels.LocalModels;
       const attachments = yield* Attachments.Attachments;
       const identity = yield* EnvironmentIdentity.EnvironmentIdentity;
       const serverUpdate = yield* ServerUpdate.ServerUpdate;
@@ -203,6 +205,9 @@ export const layer = (session: Session, answered: ReadonlyArray<string> = Object
         "accounts.setDefault": ({ id }) => accounts.setDefault(id),
         "providers.list": () => providers.list,
         "providers.save": (input) => providers.save(input),
+        "local.discover": () => localModels.discover,
+        "local.inspect": (input) => localModels.inspect(input),
+        "local.test": (input) => localModels.test(input),
         "server.methods": () => Effect.succeed(answered),
         "server.about": () => Effect.succeed({ label: identity.descriptor.label, serverVersion: identity.descriptor.serverVersion, protocolVersion: identity.descriptor.protocolVersion }),
         "server.updateStatus": () => serverUpdate.status,

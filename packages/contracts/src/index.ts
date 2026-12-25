@@ -17,6 +17,7 @@ export * from "./relayGitHubPass.ts";
 export * from "./threads.ts";
 export * from "./accounts.ts";
 export * from "./providers.ts";
+export * from "./localModels.ts";
 export * from "./proposals.ts";
 export * from "./monitors.ts";
 export * from "./attachments.ts";

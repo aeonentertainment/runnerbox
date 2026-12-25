@@ -40,10 +40,11 @@ test("a Codex account is kept apart from Claude's, so accounts.json and accounts
       [
         ["claude", 3, ["Claude, subscription", "Claude, API"]],
         ["codex", 2, ["Codex, sign-in"]],
+        ["local", 0, []],
       ],
     );
     assert.equal(refused._tag === "AccountError" && refused.reason, "login_only", "a Codex account takes no API key, for now");
-    assert.deepEqual(providers.map((provider) => provider.acceptsKeys), [true, false]);
+    assert.deepEqual(providers.map((provider) => provider.acceptsKeys), [true, false, true]);
     assert.deepEqual([saved.keyLast4, saved.billing, saved.isDefault], [null, "subscription", false]);
     assert.ok(providers[1]!.accounts[0]!.isDefault, "a Codex account can be the default");
     assert.deepEqual(accounts.map((account) => account.driver), ["claude", "claude"]);
@@ -82,7 +83,7 @@ test("on a server that doesn't run Codex, its accounts aren't listed, a turn nam
         };
       }),
     );
-    assert.deepEqual(providers.map((provider) => provider.driver), ["claude"]);
+    assert.deepEqual(providers.map((provider) => provider.driver), ["claude", "local"]);
     assert.ok(providers[0]!.accounts.find((account) => account.isDefault)?.builtIn, "the built-in account stands in as the default");
     assert.ok(started.turnId, "a turn without an account runs on Claude");
     assert.equal(refused._tag === "ThreadError" && refused.reason, "provider_unavailable");
@@ -140,7 +141,7 @@ test("Codex and Claude accounts can each use one of the owner's own logins by it
     );
     assert.deepEqual([saved.home, second.home], ["~/.codex", "~/.claude_second"]);
     assert.equal(refused._tag === "AccountError" && refused.reason, "built_in", "the built-in account is the machine's own login");
-    assert.deepEqual(listed.map((provider) => provider.ownerLogin), [true, true]);
+    assert.deepEqual(listed.map((provider) => provider.ownerLogin), [true, true, false]);
     const claudeFile = await readFile(join(server.stateDir, ".server", "accounts.json"), "utf8");
     assert.ok(claudeFile.includes("~/.claude_second"), "Claude's accounts stay in accounts.json");
   } finally {

@@ -33,7 +33,10 @@ test("providers.list gives each driver its models and accounts, with only a key'
     );
     assert.deepEqual(
       providers.map((provider) => [provider.driver, provider.models.map((model) => model.id)]),
-      [["claude", ["haiku", "sonnet", "opus"]]],
+      [
+        ["claude", ["haiku", "sonnet", "opus"]],
+        ["local", []],
+      ],
     );
     assert.deepEqual(
       providers[0]!.accounts.map((account) => [account.id === BUILT_IN_ACCOUNT_ID, account.keyLast4, account.model]),
@@ -73,7 +76,7 @@ test("saving through providers needs access:write, as accounts.save does", async
         };
       }),
     );
-    assert.equal(outcome.listed.length, 1);
+    assert.equal(outcome.listed.length, 2);
     assert.equal(outcome.refused._tag === "AuthorizationError" && outcome.refused.requiredScope, "access:write");
   } finally {
     await server.close();

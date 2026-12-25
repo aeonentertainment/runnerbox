@@ -4,10 +4,10 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import { type Driver, HARNESSES } from "./harnesses.ts";
-import { CodexProviderAdapter, ProviderAdapter, ProviderError } from "./ProviderAdapter.ts";
+import { CodexProviderAdapter, LocalProviderAdapter, ProviderAdapter, ProviderError } from "./ProviderAdapter.ts";
 
-// The adapter for each driver an account can name, and which drivers this server runs. Claude
-// always; Codex only when the server was given its adapter. An account on a driver the server
+// The adapter for each driver an account can name, and which drivers this server runs. Claude and
+// local models always; Codex only when the server was given its adapter. An account on a driver the server
 // doesn't run stays stored but isn't listed, and a turn naming it is refused.
 export class Drivers extends Context.Service<
   Drivers,
@@ -31,8 +31,9 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const claude = yield* ProviderAdapter;
     const codex = yield* Effect.serviceOption(CodexProviderAdapter);
-    const adapters: Record<Driver, ProviderAdapter["Service"]> = { claude, codex: Option.getOrElse(codex, () => off("codex")) };
-    const running: ReadonlyArray<Driver> = Option.isSome(codex) ? ["claude", "codex"] : ["claude"];
+    const local = yield* LocalProviderAdapter;
+    const adapters: Record<Driver, ProviderAdapter["Service"]> = { claude, codex: Option.getOrElse(codex, () => off("codex")), local };
+    const running: ReadonlyArray<Driver> = Option.isSome(codex) ? ["claude", "codex", "local"] : ["claude", "local"];
     return Drivers.of({ get: (driver) => adapters[driver], running });
   }),
 );

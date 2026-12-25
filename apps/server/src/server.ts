@@ -54,6 +54,8 @@ import * as RunnerState from "./runners/RunnerState.ts";
 import * as ToolReleases from "./runners/ToolReleases.ts";
 import * as ClaudeAdapter from "./threads/provider/ClaudeAdapter.ts";
 import * as CodexAdapter from "./threads/provider/CodexAdapter.ts";
+import * as LocalAdapter from "./threads/provider/LocalAdapter.ts";
+import * as LocalModels from "./localModels/LocalModels.ts";
 import type { CodexProviderAdapter, ProviderAdapter } from "./threads/provider/ProviderAdapter.ts";
 import * as Monitors from "./monitors/Monitors.ts";
 import * as Proposals from "./proposals/Proposals.ts";
@@ -107,6 +109,8 @@ type ServicesInput = {
   updates?: UpdateWiring | undefined;
   // Only `serve` announces on the network; everything else gets the quiet stand-in unless it passes one.
   announce?: Announcement.AnnounceWiring | undefined;
+  // Where looking for local model servers goes, for tests and the fixture server; their usual ports otherwise.
+  localPorts?: LocalModels.Ports | undefined;
 };
 
 // Every service, shared by the RPC socket and MCP. Built outside `HttpRouter.serve` so all routes
@@ -117,14 +121,15 @@ export const layerServices = (input: ServicesInput) => Layer.mergeAll(Monitors.l
 // sit on top so a test can run them on a fake clock.
 export const layerCore = (input: ServicesInput) =>
   ServerUpdate.layer((input.updates ?? releaseUpdates).source, (input.updates ?? releaseUpdates).keys).pipe(
-    Layer.provideMerge(Layer.mergeAll(Threads.layer, Providers.layer, ReviewRuns.layer)),
+    Layer.provideMerge(Layer.mergeAll(Threads.layer, Providers.layer, ReviewRuns.layer, LocalModels.layerWith(input.localPorts))),
     // Statuses go out with the credential PostingCredential picks, which needs the link and the sign-in.
     Layer.provideMerge(ReviewStatus.layer.pipe(Layer.provideMerge(PostingCredential.layer), Layer.provideMerge(RelayGitHub.layer))),
     Layer.provideMerge(AccountStore.layer),
     Layer.provideMerge(Drivers.layer),
     Layer.provideMerge(Layer.mergeAll(Reproduces.layer, Attachments.layer, RunnerRestarts.layer)),
     Layer.provide(input.provider ?? ClaudeAdapter.layer),
-    Layer.provide(input.codex ?? Layer.empty),
+    // Local models need nothing installed, so every server runs their adapter, tests included.
+    Layer.provide(Layer.mergeAll(input.codex ?? Layer.empty, LocalAdapter.layer)),
     Layer.provide(LocalEndpoint.layer(input.host)),
     // The inbox counts the open pull requests a failing check blocks, from the reviews' list.
     // Review memory keeps rules only for repositories with reviews on, so it sits above Reviews, and
@@ -199,6 +204,7 @@ export const layerApp = (input: {
   queue?: Layer.Layer<QueueConfig.QueueConfig>;
   updates?: UpdateWiring;
   announce?: Announcement.AnnounceWiring;
+  localPorts?: LocalModels.Ports;
 }) =>
   layerListeners(input).pipe(Layer.provideMerge(layerServices(input)));
 

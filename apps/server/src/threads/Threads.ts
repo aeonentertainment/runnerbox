@@ -105,7 +105,8 @@ export class Threads extends Context.Service<
 >()("runnerbox/server/threads/Threads") {}
 
 // `model` is the composer's pick, one of the account's driver's offered models. It wins over the
-// account's own model; a monitor's model wins over both. `effort` is a level the model it runs on offers.
+// account's own model; a monitor's model wins over both, except on a local model's account, which runs
+// only on its own. `effort` is a level the model it runs on offers.
 // `attachments` are files `sessionId` staged, claimed into the thread with the question.
 // `references` are other threads and runs, read once now and logged with it.
 export type TurnOptions = {
@@ -129,6 +130,7 @@ const MAX_TOOL_INPUT = 300;
 // A turn's MCP token is revoked when the turn ends. This only bounds one a crash left behind.
 const TURN_TOKEN_TTL_MS = 30 * 60_000;
 const nowIso = Clock.currentTimeMillis.pipe(Effect.map((ms) => new Date(ms).toISOString()));
+const statusAccount = (account: AccountStore.ResolvedAccount) => ({ hasKey: account.apiKey !== null, home: account.home, ...(account.local === undefined ? {} : { local: { server: account.local, apiKey: account.apiKey } }) });
 
 const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
@@ -142,7 +144,7 @@ const make = Effect.gen(function* () {
   const turnSessions = new Map<string, string>();
   // Whether the default account can run turns, for a client deciding whether to offer threads.
   const provider = accounts.resolve(undefined).pipe(
-    Effect.flatMap((account) => drivers.get(account.driver).status({ hasKey: account.apiKey !== null, home: account.home })),
+    Effect.flatMap((account) => drivers.get(account.driver).status(statusAccount(account))),
     Effect.catch(() => Effect.succeed<ProviderStatus>({ provider: "Claude", available: false, fix: "Couldn't read the accounts file on the server." })),
   );
   // An unreadable accounts file says so, as `provider` does, since adding an account would fail too.
@@ -337,7 +339,7 @@ const make = Effect.gen(function* () {
     // So a turn doesn't get the shell for a container `up` already removed.
     yield* settleReproduce(id);
     const driver = drivers.get(account.driver);
-    const status = yield* driver.status({ hasKey: account.apiKey !== null, home: account.home });
+    const status = yield* driver.status(statusAccount(account));
     if (!status.available) return yield* new ThreadError({ reason: "provider_unavailable" });
     return yield* lock.withPermits(1)(
       Effect.gen(function* () {
@@ -405,7 +407,14 @@ const make = Effect.gen(function* () {
               propose: !monitor,
               review: false,
               effort: monitor ? null : (effort ?? null),
-              account: { label: account.label, model: monitor?.model ?? model ?? account.model, apiKey: account.apiKey, home: account.home },
+              account: {
+                label: account.label,
+                // A local model's account runs on its own model, never one a monitor names.
+                model: HARNESSES[account.driver].modelPerAccount ? account.model : (monitor?.model ?? model ?? account.model),
+                apiKey: account.apiKey,
+                home: account.home,
+                ...(account.local === undefined ? {} : { local: account.local }),
+              },
             })
             .pipe(Stream.runForEach(onEvent(id, turn)));
         }).pipe(

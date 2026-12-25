@@ -1,4 +1,4 @@
-import type { HarnessModel, ProviderStatus } from "@runnerbox/contracts";
+import type { HarnessModel, LocalAccountServer, ProviderStatus } from "@runnerbox/contracts";
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -45,17 +45,23 @@ export type TurnInput = {
 export type TurnImage = { readonly mimeType: string; readonly base64: string };
 
 // `home`: the owner's own CLI home, absolute, when the account uses their login; null for Runnerbox's own.
-export type TurnAccount = { readonly label: string; readonly model: string | null; readonly apiKey: string | null; readonly home: string | null };
+// `local`: a local model's account only, the server and model it runs on; `model` then plays no part.
+export type TurnAccount = { readonly label: string; readonly model: string | null; readonly apiKey: string | null; readonly home: string | null; readonly local?: LocalAccountServer };
 
-// One driver: how turns run on one kind of provider, Claude or Codex, each registered in Drivers.
+// What a driver needs to say whether an account can run turns. A local model's account is checked
+// by asking its server, with its key.
+export type StatusAccount = { readonly hasKey: boolean; readonly home: string | null; readonly local?: { readonly server: LocalAccountServer; readonly apiKey: string | null } };
+
+// One driver: how turns run on one kind of provider, Claude, Codex or a local model, each registered in Drivers.
 // Interrupting the stream must stop the provider's work.
 export class ProviderAdapter extends Context.Service<
   ProviderAdapter,
   {
     // Whether an account can run turns here: an API account needs only the CLI, a subscription
-    // account also needs its login.
-    readonly status: (account: { readonly hasKey: boolean; readonly home: string | null }) => Effect.Effect<ProviderStatus>;
+    // account also needs its login, and a local model's account its server and model.
+    readonly status: (account: StatusAccount) => Effect.Effect<ProviderStatus>;
     // The models a turn may pick here: the driver's own list, less any the installed CLI can't run.
+    // Empty where each account has its own model, as a local model's does.
     readonly models: Effect.Effect<ReadonlyArray<HarnessModel>>;
     readonly runTurn: (input: TurnInput) => Stream.Stream<ProviderEvent, ProviderError>;
   }
@@ -63,3 +69,6 @@ export class ProviderAdapter extends Context.Service<
 
 // Codex's adapter, apart from Claude's, so a server runs Codex only when it was given one.
 export class CodexProviderAdapter extends Context.Service<CodexProviderAdapter, ProviderAdapter["Service"]>()("runnerbox/server/threads/CodexProviderAdapter") {}
+
+// Local models' adapter: Runnerbox's own loop against the owner's model server. Every server runs it.
+export class LocalProviderAdapter extends Context.Service<LocalProviderAdapter, ProviderAdapter["Service"]>()("runnerbox/server/threads/LocalProviderAdapter") {}
