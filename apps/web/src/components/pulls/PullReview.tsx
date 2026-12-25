@@ -173,8 +173,9 @@ export function PullReview({ pull, environmentId, view, start, stop, notOpen = f
           {pausedSaid ? <span className="text-destructive">{pausedSaid}</span> : null}
           {reviews.length > 1 && review ? (
             <Menu>
-              <MenuTrigger render={<Button size="sm" variant="ghost-muted" className="ml-auto" />}>
-                Review {reviews.length - reviews.indexOf(review)} of {reviews.length}
+              {/* Short, so it stays on the bar's line beside Chat. */}
+              <MenuTrigger render={<Button size="sm" variant="ghost-muted" className="ml-auto" aria-label={`Review ${reviews.length - reviews.indexOf(review)} of ${reviews.length}`} />}>
+                {reviews.length - reviews.indexOf(review)} of {reviews.length}
               </MenuTrigger>
               <MenuPopup side="top" align="end">
                 {reviews.map((each) => (
