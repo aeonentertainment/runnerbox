@@ -40,7 +40,7 @@ export function FailingLines({ environmentId, repo, jobId }: Job) {
       <div
         ref={lines}
         tabIndex={0}
-        className="relative max-h-[16lh] overflow-auto rounded-sm py-1 font-mono text-xs leading-5 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="relative mt-1.5 max-h-[16lh] overflow-auto rounded-sm py-1 font-mono text-xs leading-5 outline-none focus-visible:ring-2 focus-visible:ring-ring"
         role="region"
         aria-label={`The last ${tail.lines.length} lines of the failing step`}
       >
