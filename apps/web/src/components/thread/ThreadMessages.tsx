@@ -21,6 +21,8 @@ export function ThreadMessages({ view, error, environmentId, onCancelQueued }: {
   // A turn's last words carry its copy button and time; words before them in the turn don't.
   const finalWords = new Map(view.items.flatMap((item) => (item._tag === "AgentText" ? [[item.turnId, item.seq] as const] : [])));
   const asked = view.items.findLast((item) => item._tag === "UserMessage");
+  // The turn's latest step, a tool call or words, which the working row counts its thinking from.
+  const lastStep = asked === undefined ? undefined : view.items.findLast((item) => item.seq > asked.seq && (item._tag === "ToolCall" || item._tag === "AgentText"));
   const threadId = view.thread?.id ?? null;
   return (
     <div className="flex min-w-0 flex-col" data-slot="thread">
@@ -55,7 +57,7 @@ export function ThreadMessages({ view, error, environmentId, onCancelQueued }: {
       {view.partial ? <AnswerRow text={view.partial.text} at={null} last={false} /> : null}
       {view.running && asked ? (
         <div className="pb-1.5">
-          <WorkingRow since={asked.at} />
+          <WorkingRow since={asked.at} stepSince={lastStep?.at ?? null} writing={view.partial !== null} />
         </div>
       ) : null}
       {view.queued ? (

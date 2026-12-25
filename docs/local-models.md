@@ -73,6 +73,10 @@ The tool-call parser must match the model, such as `hermes` or `llama3_json`; se
 - The turn's token reaches only runnerbox's own `/mcp`, on a connection of its own that no proxy in the environment carries, and no request to the model server holds it.
 - A reproduce on a local account starts with the network cut after its first command, as its switch shows; turn it on if the job needs it. With it on, a command the model runs can send what it read anywhere, whichever model runs it.
 
+## What it's like
+
+On one 48 GB Mac that was busy with other work, with gemma4:26b-a4b (Q4_K_M) on Ollama 0.40.26 and the fixture history: Test said "Works. First word in 2.5 s, 44.5 tokens a second". Real questions took 37 s to 3 minutes 20 s, most of it the model thinking between tool calls, which the thread shows as "Thinking, 25s · 1m 40s in all". It read a failed job's log and named the failing assertion and file; it chained four tools to find the job that failed most and its slowest step on each runner type. It also misread how many jobs a kind runs at once, stated a memory limit no tool gave it, and proposed raising a container's memory limit when the item's own fix, fewer jobs at once, was the better one. Instructions written for small models didn't change that in three tries. Read its answers as a first look, and check what it proposes before you approve it.
+
 ## Limits
 
 - Runnerbox checks where a request goes, not what the server does with it. A server on your machine that itself forwards to a cloud, such as LiteLLM or a proxy in front of a hosted API, sends evidence there, and Runnerbox can't tell. Point it only at servers that run the model themselves.

@@ -93,6 +93,8 @@ export async function send(endpoint: Endpoint, method: "GET" | "POST", path: Api
     if (error instanceof LocalModelError) throw error;
     const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
     if (code === "ECONNREFUSED") throw failure("unreachable", `Nothing answers at ${target.url}.`);
+    // A server that restarts drops what it was answering; asking again usually works.
+    if (code === "ECONNRESET" || code === "EPIPE") throw failure("unreachable", `${target.url} closed the connection before it answered. If it just restarted, ask again.`);
     if (code.startsWith("ERR_TLS") || code.includes("CERT") || code === "DEPTH_ZERO_SELF_SIGNED_CERT") throw failure("unreachable", `${target.url}'s certificate isn't one this machine trusts.`);
     throw failure("unreachable", `Couldn't reach ${target.url}${code === "" ? "" : ` (${code})`}.`);
   };
