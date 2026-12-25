@@ -17,7 +17,7 @@
     "desktop:dist": "pnpm --filter @runnerbox/web build && pnpm --filter @runnerbox/desktop dist"
   },
   "dependencies": {
-    "arktype": "2.2.9"
+    "arktype": "3.0.10"
   },
   "devDependencies": {
     "@types/node": "26.6.6",
