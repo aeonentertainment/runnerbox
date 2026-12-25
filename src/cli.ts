@@ -269,7 +269,10 @@ async function main() {
   if (ran.length === 0) {
     // A sync that stopped early may simply not have reached them, which its note says.
     const nothing = { repo: shownName("repo", repo), lastDays, workflow: workflow && shownName("workflow", workflow), job: job && shownName("job", job), offline, noWorkflows: sync?.noWorkflows ?? false };
-    if (sync?.complete !== false) console.log(`${nothingRan(nothing)}${job === undefined ? "" : didYouMean(job, records.map((record) => record.job))}`);
+    // A job its `if:` skipped every time is recorded, just never run.
+    const skipped = job !== undefined && records.some((record) => record.job === job);
+    const sentence = skipped ? `"${job}" was skipped every time in ${lastDays}.` : `${nothingRan(nothing)}${job === undefined ? "" : didYouMean(job, records.map((record) => record.job))}`;
+    if (sync?.complete !== false) console.log(sentence);
     return printNote();
   }
 
