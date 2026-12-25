@@ -59,12 +59,16 @@ export const JUDGE_MAX_LINES = 380;
 export const MAX_FINDINGS = 20;
 
 // Tool-choosing steps in each conversation, then one more that asks for the answer.
-export const SUSPECT_STEPS = 8;
-export const TRACE_STEPS = 8;
+export const SUSPECT_STEPS = 5;
+export const TRACE_STEPS = 4;
 // A step that only picks a tool thinks little or not at all, which otherwise dominates the time.
-// Tracing and the judgement think.
+// Only the judgement thinks: a trace that did spent minutes and its whole answer on it, often
+// leaving no answer at all, measured on Gemma 4 26B.
 export const TOOL_STEP_TOKENS = 1_024;
 export const ANSWER_TOKENS = 6_000;
+export const TRACE_TOKENS = 2_500;
+// Every review request, so a suspect or verdict varies little from run to run.
+export const REVIEW_TEMPERATURE = 0.2;
 // What one tool call may return, in characters, and the lines a read gives by default.
 export const TOOL_RESULT_CHARS = 9_000;
 export const READ_LINES = 160;

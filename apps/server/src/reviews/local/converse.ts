@@ -3,7 +3,7 @@ import { type Chat, type ChatMessage, ContextOverflow, type ToolCall } from "../
 import { makeBudget } from "../../threads/provider/local/context.ts";
 import type { CodeReader } from "./code.ts";
 import { TOOLS } from "./code.ts";
-import { ANSWER_TOKENS, ANSWER_TRIES, CONTEXT_SHARE, TOOL_STEP_TOKENS } from "./prompts.ts";
+import { ANSWER_TOKENS, ANSWER_TRIES, CONTEXT_SHARE, REVIEW_TEMPERATURE, TOOL_STEP_TOKENS } from "./prompts.ts";
 
 // Short conversations with a local model: a few steps in which it may read the code through the
 // tools, then one structured answer, through the server's JSON schema where it has one, checked
@@ -16,7 +16,7 @@ type Reply = { readonly content: string; readonly thinking: string; readonly too
 async function complete(model: Model, messages: ReadonlyArray<ChatMessage>, options: { readonly tools: boolean; readonly maxTokens: number; readonly think: boolean; readonly schema?: unknown }): Promise<Reply> {
   let content = "";
   let thinking = "";
-  for await (const chunk of model.chat({ model: model.model, messages, tools: options.tools ? TOOLS : [], contextSize: model.contextSize, maxTokens: options.maxTokens, think: options.think, ...(options.schema === undefined ? {} : { schema: options.schema }) }, model.signal)) {
+  for await (const chunk of model.chat({ model: model.model, messages, tools: options.tools ? TOOLS : [], contextSize: model.contextSize, maxTokens: options.maxTokens, think: options.think, temperature: REVIEW_TEMPERATURE, ...(options.schema === undefined ? {} : { schema: options.schema }) }, model.signal)) {
     if (chunk._tag === "Text") content += chunk.text;
     else if (chunk._tag === "Thinking") thinking += chunk.text;
     else return { content, thinking, toolCalls: chunk.toolCalls, promptTokens: chunk.promptTokens };
