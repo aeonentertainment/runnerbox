@@ -174,6 +174,8 @@ export function parseLauncherConfig(value: unknown): LauncherConfig {
   if (config.githubApp && !("org" in config.scope)) throw new Error("githubApp registers runners for an org. A repository's scope needs a tokenFile.");
   if (!config.githubApp && config.runners.some((runner) => "org" in runner && runner.org)) throw new Error("a runner's own org needs githubApp, since a token file reaches one scope.");
   if ("vm" in config) checkJobVms(config, (problem) => new Error(problem));
+  // A host install runs each job on the Mac itself, so a stranger's would run beside the owner's work.
+  else if (config.allowPublicRepos) throw new Error("allowPublicRepos needs a VM install with `jobVms`. A host install can't set it.");
   return config;
 }
 

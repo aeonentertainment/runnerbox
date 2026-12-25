@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { createServer } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
 import { type HostInstall, loadLauncherConfig } from "../launcher/launcher-config.ts";
@@ -173,4 +175,77 @@ test("run-job refuses while another job holds its job user, and starts once that
   holder.kill();
   await new Promise((resolve) => holder.once("exit", resolve));
   assert.match((await runJobChecks(dir, config)).stderr, /actions-runner\.tar\.gz is missing/);
+});
+
+// Runs run-job's functions in bash with `standIns`, shell functions that replace the commands they
+// call. Those run through xargs need a stand-in on `env.PATH` instead.
+const runJob = (standIns: string, call: string, env: Record<string, string> = {}) => {
+  const script = jobScript(config);
+  const functions = script.slice(script.indexOf("other_ports() {"), script.indexOf("IFS= read -r JIT"));
+  const vars = "JOB_USER=runnerbox; JOB_UID=600; PF_ANCHOR=com.apple/runnerbox-example; PF_RULES=/dev/null; WORK=$(mktemp -d); SHARED=(/private/tmp /private/var/tmp /Users/Shared /Library/Caches)";
+  return spawnSync("bash", ["-c", `set -euo pipefail; ${vars}\n${functions}\n${standIns}\n${call}`], { encoding: "utf8", env: { ...process.env, ...env } });
+};
+
+test("the filter blocks other accounts' ports, and isn't loaded at all if lsof fails", () => {
+  const lsof = (udp: string) => `lsof() { case "$*" in *TCP*) printf 'p1\\nu501\\nn*:5432\\np2\\nu600\\nn*:3000\\n' ;; *) ${udp} ;; esac; }
+    pfctl() { echo "pfctl $*"; cat; }`;
+  const nothingFound = runJob(lsof("return 1"), "load_filter");
+  assert.equal(nothingFound.status, 0);
+  assert.equal(nothingFound.stdout, "pfctl -q -a com.apple/runnerbox-example -f -\nblock return out quick on lo0 proto tcp to port { 5432 } user 600\n");
+  const failed = runJob(lsof(`echo "lsof: can't read the kernel" >&2; return 1`), "load_filter");
+  assert.notEqual(failed.status, 0);
+  assert.doesNotMatch(failed.stdout, /pfctl/);
+  assert.match(failed.stderr, /^run-job: couldn't list the ports other accounts listen on\. lsof exited 1: lsof: can't read the kernel\n$/);
+});
+
+test("jobs start only when pf's main rules evaluate the anchor before passing anything for good", () => {
+  const evaluated = (rules: string) => runJob(`pfctl() { printf '%s\\n' "$RULES"; }`, "anchor_evaluated", { RULES: rules }).status;
+  assert.equal(evaluated('scrub-anchor "com.apple/*" all fragment reassemble\nanchor "com.apple/*" all'), 0);
+  assert.equal(evaluated('anchor "com.apple/runnerbox-example" all'), 0);
+  assert.notEqual(evaluated('scrub-anchor "com.apple/*" all fragment reassemble'), 0);
+  assert.notEqual(evaluated('pass out quick all\nanchor "com.apple/*" all'), 0);
+  assert.notEqual(evaluated(""), 0);
+});
+
+test("every socket others may write to in the shared folders is denied to the job user, and one that stays open is named", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "runnerbox-sockets-"));
+  // A real socket, so run-job sees that one is still there when its ACL won't go on.
+  const stuck = join(dir, "stuck.sock");
+  const server = createServer().listen(stuck);
+  await once(server, "listening");
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "find"), `#!/bin/bash\necho "$*" > ${dir}/find\nfor s in $SOCKETS; do printf '%s\\0' "$s"; done\necho "$FIND_ERROR" >&2\n`, { mode: 0o755 });
+  writeFileSync(join(bin, "chmod"), `#!/bin/bash\necho "$*" >> ${dir}/chmod\nfor a; do [ "$a" != ${stuck} ] && [ "$a" != ${dir}/gone.sock ] || exit 1; done\n`, { mode: 0o755 });
+  const close = (sockets: string[], findError = "") => {
+    writeFileSync(join(dir, "chmod"), "");
+    const result = runJob(`stat() { echo owner; }`, "close_sockets || sockets_open", { PATH: `${bin}:${process.env.PATH}`, SOCKETS: sockets.join(" "), FIND_ERROR: findError });
+    return { ...result, chmod: readFileSync(join(dir, "chmod"), "utf8").trim().split("\n").filter(Boolean) };
+  };
+  const deny = "+a user:runnerbox deny write";
+
+  const closed = close([`${dir}/app.sock`, `${dir}/other.sock`]);
+  assert.equal(closed.stdout, "");
+  assert.deepEqual(closed.chmod, [`${deny} ${dir}/app.sock ${dir}/other.sock`]);
+  // Root searches, root's sockets included, for those whose mode lets others write, past folders
+  // the job user can't search and its own.
+  assert.equal(
+    readFileSync(join(dir, "find"), "utf8"),
+    "/private/tmp /private/var/tmp /Users/Shared /Library/Caches -xdev ( -type d ( ! -perm +0011 -o -user runnerbox ) -prune ) -o -type s ! -user runnerbox ( -perm -0002 -o -perm -0020 ) -print0\n",
+  );
+  // A file gone during the search is no failure. Any other error, such as a folder it couldn't
+  // walk through, stops the job.
+  assert.equal(close([`${dir}/app.sock`], "find: /private/tmp/x: No such file or directory").stdout, "");
+  // A folder macOS closes even to root, as in /Library/Caches, is closed to the job too.
+  assert.equal(close([`${dir}/app.sock`], "find: /Library/Caches/com.apple.x: Operation not permitted").stdout, "");
+  assert.match(close([`${dir}/app.sock`], "find: /Library/Caches/x: Permission denied").stdout, /^couldn't finish looking for sockets runnerbox could connect to: find: \/Library\/Caches\/x: Permission denied\n$/);
+  const cut = close([`${dir}/app.sock`], "find: fts_read: File name too long");
+  assert.equal(cut.stdout, "couldn't finish looking for sockets runnerbox could connect to: find: fts_read: File name too long\n");
+  assert.deepEqual(cut.chmod, []);
+
+  // One gone before its ACL went on needs none. One still there is named, after trying the rest.
+  const open = close([`${dir}/gone.sock`, stuck, `${dir}/app.sock`]);
+  assert.equal(open.stdout, `quit the app that made ${stuck}, owner's: runnerbox could connect to it, and it couldn't be closed.\n`);
+  assert.deepEqual(open.chmod.slice(1), [`${deny} ${dir}/gone.sock`, `${deny} ${stuck}`, `${deny} ${dir}/app.sock`]);
+  server.close();
 });

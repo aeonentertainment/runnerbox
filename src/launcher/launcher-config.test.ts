@@ -156,4 +156,7 @@ test("only an install that gives each job a VM can allow public repositories", a
   await writeFile(path, JSON.stringify({ ...(await example()), allowPublicRepos: true }));
   await assert.rejects(loadLauncherConfig(path), /allowPublicRepos needs `jobVms`/);
   assert.equal((await loadWithJobVms({ allowPublicRepos: true })).allowPublicRepos, true);
+  const host = join(dir, "public-host.json");
+  await writeFile(host, JSON.stringify({ ...(await hostExample()), allowPublicRepos: true }));
+  await assert.rejects(loadLauncherConfig(host), /A host install can't set it/);
 });

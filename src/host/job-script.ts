@@ -35,7 +35,7 @@ clean_tree() { perl -e '${CLEAN_TREE}' "$@" 9>&-; }
 # What macOS may keep in the job user's home even from root. See clean().
 KEPT=(Library/Containers "Library/Group Containers" Library/ContainerManager "Library/Application Scripts" Library/Mail)
 # The folders outside its home that every account can write to.
-SHARED=(/private/tmp /private/var/tmp /Users/Shared)
+SHARED=(/private/tmp /private/var/tmp /Users/Shared /Library/Caches)
 
 [ "$(id -u)" -eq 0 ] || fail "must run as root, through sudo."
 # The caller's folder is usually inside the owner's home, which the job user can't enter.
@@ -130,37 +130,112 @@ clean() {
 # The ports other accounts are listening on, as a pf list. pf sees who sent a loopback packet or
 # who receives it, never both, so it can't simply keep the job away from other accounts' listeners.
 # A job still has to reach its own, so the job user is blocked from every port someone else holds.
+# lsof exits 1 having found nothing, and then says nothing. Any other failure fails this, so rules
+# are never loaded with their port blocks missing.
 other_ports() {
-  lsof -nP "$@" -F un 2>/dev/null | awk -v job="$JOB_UID" '
+  local found status=0
+  found="$(lsof -nP "$@" -F un 2>&1)" || status=$?
+  if [ "$status" -ne 0 ] && { [ "$status" -ne 1 ] || [ -n "$found" ]; }; then
+    echo "run-job: couldn't list the ports other accounts listen on. lsof exited $status: $(tail -n 1 <<<"$found" | cut -c 1-120)" >&2
+    return 1
+  fi
+  awk -v job="$JOB_UID" '
     /^u/ { uid = substr($0, 2) }
-    /^n/ && uid != job { n = split($0, part, ":"); if (part[n] ~ /^[0-9]+$/) print part[n] }' | sort -un | paste -sd, -
+    /^n/ && uid != job { n = split($0, part, ":"); if (part[n] ~ /^[0-9]+$/) print part[n] }' <<<"$found" | sort -un | paste -sd, -
 }
 
+# Says why it failed, so the rules already loaded stay.
 load_filter() {
   local tcp udp
-  tcp="$(other_ports -iTCP -sTCP:LISTEN)"
-  udp="$(other_ports -iUDP)"
+  tcp="$(other_ports -iTCP -sTCP:LISTEN)" || return 1
+  udp="$(other_ports -iUDP)" || return 1
   {
     cat "$PF_RULES"
     [ -z "$tcp" ] || echo "block return out quick on lo0 proto tcp to port { $tcp } user $JOB_UID"
     [ -z "$udp" ] || echo "block return out quick on lo0 proto udp to port { $udp } user $JOB_UID"
-  } | pfctl -q -a "$PF_ANCHOR" -f - 2>/dev/null
+  } | pfctl -q -a "$PF_ANCHOR" -f - 2>/dev/null || { echo "run-job: couldn't load the packet filter rules into $PF_ANCHOR." >&2; return 1; }
+}
+
+# The anchor's rules only apply if the main rules evaluate it, as Apple's /etc/pf.conf does, and
+# before any rule passes traffic for good. A pass quick inside an anchor evaluated earlier, such as
+# a VPN's, is out of its sight.
+anchor_evaluated() {
+  local rules
+  rules="$(pfctl -s rules 2>/dev/null)" || return 1
+  awk -v own="\\"$PF_ANCHOR\\"" '
+    $1 == "anchor" && ($2 == "\\"com.apple/*\\"" || $2 == own) { found = 1; exit }
+    $1 == "pass" && / quick( |$)/ { exit }
+    END { exit !found }' <<<"$rules"
+}
+
+# pf sees TCP and UDP, not Unix sockets. Connecting to one needs write access to it, so each socket
+# in the folders every account can write to that isn't the job user's, and that its mode lets others
+# write to, gets an ACL that denies the job user that. Root's too: there, one is some app's service.
+# Root searches, so the job can't stop it, and chmod adds the entry only once. It skips folders the
+# job user can't search, whose sockets it can't reach, and the job user's own, which cleanup empties.
+# If the search fails, SEARCH_FAILED says why; if a socket stays open, OPEN_SOCKET names it.
+close_sockets() {
+  local socket
+  local sockets=()
+  OPEN_SOCKET=""
+  SEARCH_FAILED=""
+  find "\${SHARED[@]}" -xdev \\( -type d \\( ! -perm +0011 -o -user "$JOB_USER" \\) -prune \\) \\
+    -o -type s ! -user "$JOB_USER" \\( -perm -0002 -o -perm -0020 \\) -print0 >"$WORK/sockets" 2>"$WORK/search" || true
+  # A file that goes during the search is no failure, nor a folder macOS closes even to root, which
+  # is closed to the job too. Any other error is.
+  SEARCH_FAILED="$(grep -m 1 -v -e 'No such file or directory$' -e 'Operation not permitted$' "$WORK/search" || true)"
+  [ -z "$SEARCH_FAILED" ] || return 1
+  while IFS= read -r -d '' socket; do sockets+=("$socket"); done <"$WORK/sockets"
+  [ "\${#sockets[@]}" -gt 0 ] || return 0
+  printf '%s\\0' "\${sockets[@]}" | xargs -0 chmod +a "user:$JOB_USER deny write" 2>/dev/null && return 0
+  # One failed, or went away: each on its own, carrying on past any that stays open.
+  for socket in "\${sockets[@]}"; do
+    chmod +a "user:$JOB_USER deny write" "$socket" 2>/dev/null || [ ! -S "$socket" ] || OPEN_SOCKET="$socket"
+  done
+  [ -z "$OPEN_SOCKET" ]
+}
+
+# The line the app shows, which it cuts to 200 characters, so what to do comes first.
+sockets_open() {
+  if [ -n "$SEARCH_FAILED" ]; then
+    echo "couldn't finish looking for sockets $JOB_USER could connect to: $SEARCH_FAILED"
+  else
+    echo "quit the app that made $OPEN_SOCKET, $(stat -f %Su "$OPEN_SOCKET" 2>/dev/null)'s: $JOB_USER could connect to it, and it couldn't be closed."
+  fi
 }
 
 IFS= read -r JIT
 [ -n "$JIT" ] || fail "no registration on stdin."
+# Root's own, for the socket search's results.
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
 
 # Fail closed: without the filter a job could reach this machine's own services, the LAN and a tailnet.
-load_filter || fail "couldn't load the packet filter rules."
+anchor_evaluated || fail "run sudo pfctl -f /etc/pf.conf with Apple's pf.conf, so pf evaluates $PF_ANCHOR, which it doesn't now. Reloading may drop rules a VPN added."
+load_filter || exit 1
+[ -n "$(pfctl -a "$PF_ANCHOR" -s rules 2>/dev/null)" ] || fail "the packet filter rules didn't load into $PF_ANCHOR."
 pfctl -s info 2>/dev/null | grep -q '^Status: Enabled' || pfctl -q -E 2>/dev/null
 pfctl -s info 2>/dev/null | grep -q '^Status: Enabled' || fail "couldn't enable the packet filter."
-# Ports another account opens during the job are closed to it within a few seconds.
+# Ports another account opens during the job are closed to it by the next pass, which starts 5
+# seconds after the last one ends.
 while sleep 5; do load_filter || true; done 9>&- &
-FILTER_LOOP=$!
+PORT_LOOP=$!
 
 # Whatever an earlier job left, if this script was killed before it could clean up.
-trap 'kill "$FILTER_LOOP" 2>/dev/null; wait "$FILTER_LOOP" 2>/dev/null || true; clean' EXIT
+trap 'kill "$PORT_LOOP" 2>/dev/null; wait "$PORT_LOOP" 2>/dev/null || true; clean; rm -rf "$WORK"' EXIT
 clean
+
+close_sockets || fail "$(sockets_open)"
+# Sockets the same way, in a loop of their own, so a long search can't hold up the ports. Each
+# problem is logged once.
+logged=""
+while sleep 5; do
+  close_sockets && continue
+  why="$(sockets_open)"
+  case "$logged" in *"|$why|"*) ;; *) echo "run-job: $why" >&2; logged="$logged|$why|" ;; esac
+done 9>&- &
+SOCKET_LOOP=$!
+trap 'kill "$PORT_LOOP" "$SOCKET_LOOP" 2>/dev/null; wait "$PORT_LOOP" "$SOCKET_LOOP" 2>/dev/null || true; clean; rm -rf "$WORK"' EXIT
 
 # Without the lock's descriptor, so nothing the job leaves running can hold it.
 as_job_user() { sudo -u "$JOB_USER" -H "$@" 9>&-; }
