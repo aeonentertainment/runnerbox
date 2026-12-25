@@ -18,8 +18,8 @@ export const filterName = (vmName: string) => `${vmName}-isolated`;
 
 const BLOCKED_MARK = "runnerbox blockedRanges";
 
-// What the release before this one wrote and this one doesn't: its DHCP rules to and from anywhere,
-// and its final drop without a mark. A filter that holds them isn't holding an owner's rules.
+// What any earlier release wrote and this one doesn't, since an owner may skip releases: DHCP rules
+// to and from anywhere, and a final drop without a mark. A filter holding them holds no owner's rules.
 const EARLIER_RULES = [
   `  <rule action='accept' direction='out' priority='90'><udp srcportstart='68' dstportstart='67'/></rule>`,
   `  <rule action='accept' direction='in' priority='90'><udp srcportstart='67' dstportstart='68'/></rule>`,
@@ -102,3 +102,6 @@ export function ruleLines(xml: string, skipOurs = false) {
   }
   return rules;
 }
+
+// The filters a filter refers to, by name, as `<filterref filter='name'>`: an owner may add their own.
+export const filterRefs = (xml: string) => [...new Set([...xml.matchAll(/<filterref filter='([^']+)'/g)].map(([, name]) => `<filterref filter='${name}'>`))];

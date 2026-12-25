@@ -83,9 +83,14 @@ esac
   assert.equal(
     handAdded.stderr,
     "runnerbox-isolated holds rules runnerbox didn't write, which this would delete:\n<rule action='reject' direction='out' priority='150'><tcp dstportstart='5432'/></rule>\n" +
-      "Put any address they drop in blockedRanges in the VM's config, or remove them, then render again and run this again. runnerbox-isolated was left as it is.\n",
+      "List any address they drop in blockedRanges in the VM's config and render again, then remove them with virsh nwfilter-edit runnerbox-isolated, and run this again. runnerbox-isolated was left as it is.\n",
   );
   assert.equal(handAdded.stdout, "");
+
+  // A filter an owner refers to is theirs too, and goes first.
+  const referred = run(filterName(config.name), multiline(earlier).replace("</filter>", "  <filterref filter='owner-extra'/>\n</filter>"));
+  assert.equal(referred.status, 1);
+  assert.match(referred.stderr, /would delete:\n<filterref filter='owner-extra'>\nList any address/);
 
   const missing = run("other-isolated", "");
   assert.equal(missing.status, 1);
