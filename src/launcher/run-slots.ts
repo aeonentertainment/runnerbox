@@ -37,8 +37,9 @@ type SlotActions = {
   // What the slot is doing now, for the live state file. Optional, since nothing depends on it.
   report?: (slot: number, phase: SlotPhase, details?: { runner?: string; detail?: string }) => void;
   // With a pool: why the slot can't register a runner yet, or null once it has a place; giving the
-  // place back; and whether its idle runner should give way to a kind the full pool keeps waiting.
-  pool?: { admit: (slot: number) => Promise<string | null>; leave: (slot: number) => void; surplus: (slot: number) => boolean };
+  // place back; whether its idle runner should give way to a kind the full pool keeps waiting; and
+  // keeping its place after all, when a runner `surplus` let go couldn't be removed.
+  pool?: { admit: (slot: number) => Promise<string | null>; leave: (slot: number) => void; surplus: (slot: number) => boolean; kept: (slot: number) => void };
 };
 
 // Keeps `slots` runners waiting for jobs, each with a single-use registration minted here on the
@@ -142,6 +143,8 @@ async function runSlot(installName: string, slot: number, actions: SlotActions, 
       const surplus = !newImage && !short && (pool?.surplus(slot) ?? false);
       if (!newImage && !short && !surplus) return;
       if (!(await release(registration.runnerId))) {
+        // Still here, so its place isn't freeing, and another idle runner may be asked instead.
+        if (surplus) pool?.kept(slot);
         busy = true;
         report(slot, "busy", { runner: runnerName });
         return;

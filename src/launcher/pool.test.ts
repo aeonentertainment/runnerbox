@@ -174,3 +174,15 @@ test("a free place is kept for another kind's queued job, not given to a warm ru
   assert.match((await p.admit("warm-a", 1)) ?? "", /kept for jobs queued for other kinds/);
   assert.equal(await p.admit("busy", 1), null);
 });
+
+test("kinds with queued jobs take turns at one slot, the one that took a place less recently first", async () => {
+  const two = ["first", "second"].map((name) => ({ name, label: `example-${name}`, slots: 1 }));
+  const clock = { now: 0 };
+  const p = createPool({ slots: () => 1, warm: 0, kinds: two, now: () => clock.now, demand: async () => new Map([["first", 1], ["second", 1]]) });
+  assert.equal(await p.admit("first", 1), null);
+  p.started("first", 1);
+  clock.now = 60_000;
+  p.leave("first", 1);
+  assert.match((await p.admit("first", 1)) ?? "", /kept for jobs queued for other kinds/);
+  assert.equal(await p.admit("second", 1), null);
+});

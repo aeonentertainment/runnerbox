@@ -28,7 +28,10 @@ export type PoolSlots = () => number;
 // `now` is a monotonic clock, such as performance.now, so a wall clock set back can't stop demand
 // being read again or a grace from ending.
 export function createPool({ slots: slotsNow, warm, kinds, demand, now }: { slots: PoolSlots; warm: number; kinds: ReadonlyArray<Kind>; demand: Demand; now: () => number }) {
-  const byName = new Map(kinds.map((kind) => [kind.name, { kind, registered: new Map<number, number>(), busy: new Set<number>(), leaving: new Set<number>() }]));
+  // `admitted` is when the kind last took a place, so kinds with queued jobs take turns.
+  const byName = new Map(
+    kinds.map((kind) => [kind.name, { kind, registered: new Map<number, number>(), busy: new Set<number>(), leaving: new Set<number>(), admitted: Number.NEGATIVE_INFINITY }]),
+  );
   let known: { at: number; waiting: ReadonlyMap<string, number> | null } = { at: Number.NEGATIVE_INFINITY, waiting: null };
   let lastGood: { at: number; waiting: ReadonlyMap<string, number> } | null = null;
   let reading: Promise<void> | null = null;
@@ -77,7 +80,8 @@ export function createPool({ slots: slotsNow, warm, kinds, demand, now }: { slot
 
   return {
     // Why this slot can't register a runner yet, or null once it has taken a place in the pool. A
-    // slot asking for a warm runner leaves free places to other kinds' queued jobs.
+    // slot asking for a warm runner leaves free places to other kinds' queued jobs, and one asking
+    // for a queued job leaves them to kinds with queued jobs that took a place less recently.
     admit: async (kind: string, slot: number): Promise<string | null> => {
       await refresh();
       const each = state(kind);
@@ -86,8 +90,10 @@ export function createPool({ slots: slotsNow, warm, kinds, demand, now }: { slot
       const slots = slotsNow();
       if (total() >= slots) return slots === 0 ? "quiet hours: the pool has no slots now" : `the pool's ${slots} slots are in use`;
       const forJob = idle(each) < queued(each);
-      if (!forJob && total() + sum(all().filter((other) => other !== each), uncovered) >= slots) return "the pool's free slots are kept for jobs queued for other kinds";
+      const first = all().filter((other) => other !== each && (!forJob || other.admitted < each.admitted));
+      if (total() + sum(first, uncovered) >= slots) return "the pool's free slots are kept for jobs queued for other kinds";
       each.registered.set(slot, now());
+      each.admitted = now();
       return null;
     },
     // The slot's runner took a job, even one it was leaving, since GitHub then refuses to remove it.
@@ -96,6 +102,9 @@ export function createPool({ slots: slotsNow, warm, kinds, demand, now }: { slot
       each.leaving.delete(slot);
       each.busy.add(slot);
     },
+    // A runner `surplus` let go that couldn't be removed keeps its place, so it no longer counts
+    // as freeing one.
+    kept: (kind: string, slot: number) => void state(kind).leaving.delete(slot),
     // The slot's runner ended or was removed.
     leave: (kind: string, slot: number) => {
       const each = state(kind);

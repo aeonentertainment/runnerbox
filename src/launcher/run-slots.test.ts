@@ -244,6 +244,7 @@ test("in a pool, a slot registers only once admitted, gives its place back after
     leave: (slot: number) => void events.push(`leave ${slot}`),
     // Spare once its runner is up, as when another kind's job arrives.
     surplus: (_slot: number) => events.some((event) => event.startsWith("run ")),
+    kept: (slot: number) => void events.push(`kept ${slot}`),
   };
   await assert.rejects(runSlots("box", 1, { ...actions, pool }), Stop);
 
@@ -262,6 +263,7 @@ test("a slot waiting for memory gives its place up, before minting, when quiet h
     leave: (slot: number) => void events.push(`leave ${slot}`),
     // Quiet hours start while it waits.
     surplus: (_slot: number) => ++asked > 1,
+    kept: () => {},
   };
   await assert.rejects(runSlots("box", 1, { ...actions, pool }), Stop);
   assert.deepEqual(events.filter((event) => !event.startsWith("log")), ["admit 1", "wait 15000", "leave 1", "wait 1000"]);

@@ -35,35 +35,45 @@ function simulation() {
   };
 }
 
-test("with one slot, a kind whose jobs keep queueing gets it, though two other kinds want warm runners", async () => {
+// Queued kinds' jobs start queueing at `queuedFrom`.
+type Scenario = { slots: number; kinds: ReadonlyArray<{ name: string; queued: boolean; slots?: number }>; failFirstRemoval?: boolean; queuedFrom?: number };
+
+// Runs every kind's slot for ten simulated minutes and counts each kind's registrations. A runner of
+// a queued kind takes a minute's job; any other waits until it's removed.
+async function tenMinutes({ slots, kinds, failFirstRemoval = false, queuedFrom = 0 }: Scenario) {
   const sim = simulation();
-  const kinds = ["warm-a", "warm-b", "busy"].map((name) => ({ name, label: `example-${name}`, slots: 1 }));
-  const pool = createPool({ slots: () => 1, warm: 1, kinds, now: () => sim.clock.now, demand: async () => new Map([["busy", 1]]) });
-  const registrations = new Map<string, number>();
-  // A runner of a warm kind waits until it's removed; one of the busy kind takes a minute's job.
+  const pool = createPool({
+    slots: () => slots,
+    warm: 1,
+    kinds: kinds.map(({ name, slots = 1 }) => ({ name, label: `example-${name}`, slots })),
+    now: () => sim.clock.now,
+    demand: async () => new Map(kinds.filter((kind) => kind.queued && sim.clock.now >= queuedFrom).map(({ name }) => [name, 1])),
+  });
+  const registrations = new Map<string, number>(kinds.map(({ name }) => [name, 0]));
   const removed = new Map<number, () => void>();
   let nextId = 0;
-  for (const { name } of kinds) {
-    void runSlots(`box-${name}`, 1, {
-      mint: async () => (registrations.set(name, (registrations.get(name) ?? 0) + 1), { runnerId: ++nextId, jitConfig: "not-a-real-jit-config" }),
-      runContainer: async (slot) => {
-        const runnerId = nextId;
-        if (name === "busy") {
+  let failing = failFirstRemoval;
+  for (const { name, queued, slots: kindSlots = 1 } of kinds) {
+    void runSlots(`box-${name}`, kindSlots, {
+      mint: async () => (registrations.set(name, (registrations.get(name) ?? 0) + 1), { runnerId: ++nextId, jitConfig: String(nextId) }),
+      // The registration stands in for a real one, and only carries the runner's id.
+      runContainer: async (slot, registration) => {
+        const runnerId = Number(registration);
+        if (queued && sim.clock.now >= queuedFrom) {
           pool.started(name, slot);
           await sim.wait(60_000);
-          return { exitCode: 0, lastLine: null };
-        }
-        await new Promise<void>((resolve) => removed.set(runnerId, resolve));
+        } else await new Promise<void>((resolve) => removed.set(runnerId, resolve));
         return { exitCode: 0, lastLine: null };
       },
       image: () => "app:1",
       roomForJob: async () => null,
       joinLine: () => ({ room: async () => null, leave: () => {} }),
       release: async (runnerId) => {
+        if (failing && removed.has(runnerId)) return (failing = false);
         removed.get(runnerId)?.();
-        return name !== "busy";
+        return !queued;
       },
-      pool: { admit: (slot) => pool.admit(name, slot), leave: (slot) => pool.leave(name, slot), surplus: (slot) => pool.surplus(name, slot) },
+      pool: { admit: (slot) => pool.admit(name, slot), leave: (slot) => pool.leave(name, slot), surplus: (slot) => pool.surplus(name, slot), kept: (slot) => pool.kept(name, slot) },
       every: sim.every,
       wait: sim.wait,
       now: () => 1_700_000_000_000 + sim.clock.now,
@@ -74,6 +84,21 @@ test("with one slot, a kind whose jobs keep queueing gets it, though two other k
     });
   }
   await sim.runFor(10 * 60_000);
-  assert.ok((registrations.get("busy") ?? 0) >= 9, `the queued kind registered ${registrations.get("busy") ?? 0} runners`);
-  assert.equal((registrations.get("warm-a") ?? 0) + (registrations.get("warm-b") ?? 0), 0);
+  return registrations;
+}
+
+test("with one slot, a kind whose jobs keep queueing gets it, though two other kinds want warm runners", async () => {
+  const registered = await tenMinutes({ slots: 1, kinds: [{ name: "warm-a", queued: false }, { name: "warm-b", queued: false }, { name: "busy", queued: true }] });
+  assert.ok((registered.get("busy") ?? 0) >= 9, `the queued kind registered ${registered.get("busy")} runners`);
+  assert.equal((registered.get("warm-a") ?? 0) + (registered.get("warm-b") ?? 0), 0);
+});
+
+test("two kinds whose jobs keep queueing share one slot, though each has a slot that asks first", async () => {
+  const registered = await tenMinutes({ slots: 1, kinds: [{ name: "first", queued: true, slots: 2 }, { name: "second", queued: true, slots: 2 }] });
+  assert.ok(Math.min(registered.get("first") ?? 0, registered.get("second") ?? 0) >= 4, JSON.stringify([...registered]));
+});
+
+test("when a warm runner the pool let go can't be removed, the other warm runner gives way instead", async () => {
+  const registered = await tenMinutes({ slots: 2, failFirstRemoval: true, queuedFrom: 60_000, kinds: [{ name: "warm-a", queued: false }, { name: "warm-b", queued: false }, { name: "busy", queued: true }] });
+  assert.ok((registered.get("busy") ?? 0) >= 5, `the queued kind registered ${registered.get("busy")} runners`);
 });
