@@ -15,8 +15,11 @@ type VmCommand = {
   sshBinary?: string;
 };
 
+// No agent or X11 forwarding: root in the VM, or a job that escapes to it, could use either to reach
+// back to this machine, whatever the user's own ssh config says.
 export function sshArgs(vm: Vm, command: string) {
   return [
+    "-a", "-x",
     "-i", vm.keyFile,
     "-o", "IdentitiesOnly=yes",
     "-o", "BatchMode=yes",

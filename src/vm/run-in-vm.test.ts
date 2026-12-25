@@ -30,6 +30,7 @@ test("the secret goes over stdin and never into arguments, and host keys are enf
   assert.equal(await readFile(`${sshBinary}.stdin`, "utf8"), "top-secret\n");
   assert.doesNotMatch(args, /top-secret/);
   assert.match(args, /StrictHostKeyChecking=yes/);
+  assert.match(args, /^-a\n-x\n/);
   assert.match(args, /ci@vm\ndocker run x\n$/);
 });
 

@@ -4,6 +4,7 @@ import type { SlotPhase } from "./slot-state.ts";
 import type { MemoryTurn } from "./memory-line.ts";
 import { removeWaiting } from "./remove-waiting.ts";
 import { createRunnerRemoval, type RunnerRemoval } from "./runner-removal.ts";
+import { RefusedToRegister } from "./refused-to-register.ts";
 
 const MINT_RETRY_MS = 60_000;
 const NEXT_RUNNER_MS = 5_000;
@@ -115,13 +116,15 @@ async function runSlot(installName: string, slot: number, actions: SlotActions, 
     const runnerName = `${installName}-${slot}-${Math.floor(now() / 1000)}`;
     report(slot, "minting", { runner: runnerName });
 
+    let refusal = "Couldn't get a registration from GitHub.";
     const registration = await mint(runnerName).catch((error: unknown) => {
       log(`slot ${slot}: could not mint a registration: ${error instanceof Error ? error.message : error}`);
+      if (error instanceof RefusedToRegister) refusal = error.message;
       return null;
     });
     if (!registration) {
       pool?.leave(slot);
-      report(slot, "backoff", { detail: "Couldn't get a registration from GitHub." });
+      report(slot, "backoff", { detail: refusal });
       await wait(MINT_RETRY_MS);
       continue;
     }

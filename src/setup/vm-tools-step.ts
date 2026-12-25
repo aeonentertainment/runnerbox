@@ -31,8 +31,22 @@ async function bridgeFilter(probe: Probe, fix: SetupFix): Promise<SetupCheck> {
   const on = ((await probe.read("/proc/sys/net/bridge/bridge-nf-call-iptables")) ?? "").trim() === "1";
   const kept = (await anyFileHas(probe, "/etc/modules-load.d", /^\s*br_netfilter\s*$/)) && (await anyFileHas(probe, "/etc/sysctl.d", /^\s*net\.bridge\.bridge-nf-call-iptables\s*=\s*1\s*$/));
   if (loaded && on && kept) return ok("bridge-filter", title);
+  // On for libvirt's bridges alone, which leaves other bridges, such as Docker's, alone. Nothing
+  // keeps that over a restart, but up checks before every registration.
+  const bridges = loaded && !on ? await libvirtBridges(probe) : [];
+  const perBridge = await Promise.all(bridges.map(async (bridge) => ((await probe.read(`/sys/class/net/${bridge}/bridge/nf_call_iptables`)) ?? "").trim() === "1"));
+  if (bridges.length > 0 && perBridge.every(Boolean)) {
+    return { id: "bridge-filter", title, verdict: "ok", detail: `On for ${bridges.join(", ")} only, until a restart. up won't register while it's off.` };
+  }
   const detail = loaded && on ? "On now, but it won't come back after a restart." : "br_netfilter isn't loaded with bridge-nf-call-iptables on, so the VM's firewall filters nothing.";
   return { id: "bridge-filter", title, verdict: "fixable", detail, fix };
+}
+
+// The bridge of each libvirt network that's running.
+async function libvirtBridges(probe: Probe) {
+  const names = (await probe.run("virsh", ["-c", "qemu:///system", "net-list", "--name"])).stdout.split("\n").map((name) => name.trim()).filter(Boolean);
+  const infos = await Promise.all(names.map((name) => probe.run("virsh", ["-c", "qemu:///system", "net-info", name])));
+  return infos.flatMap(({ stdout }) => /^Bridge:\s+([\w.-]+)$/m.exec(stdout)?.[1] ?? []);
 }
 
 async function groups(probe: Probe, fix: SetupFix): Promise<SetupCheck> {

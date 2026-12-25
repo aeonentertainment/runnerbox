@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { GitHubRefused } from "../github/github-refused.ts";
 import type { LauncherEvent } from "../tracking/launcher-event.ts";
+import { RefusedToRegister } from "./refused-to-register.ts";
 import { runSlots } from "./run-slots.ts";
 import type { RunnerRemoval } from "./runner-removal.ts";
 
@@ -11,7 +12,7 @@ class Stop extends Error {}
 // `rooms` answers roomForJob in turn, then there's room. A memory check registered with `every`
 // runs once while the container does.
 function fakes({
-  mintFails = false,
+  mintFails = false as boolean | RefusedToRegister,
   waitsBeforeStop = 1,
   exitCode = 0,
   jobMs = 0,
@@ -59,6 +60,7 @@ function fakes({
       },
       mint: async (name: string) => {
         events.push(`mint ${name}`);
+        if (mintFails instanceof RefusedToRegister) throw mintFails;
         if (mintFails) throw new Error("GitHub returned 401");
         return { runnerId: 7, jitConfig: `registration-for-${name}` };
       },
@@ -116,6 +118,15 @@ test("a failed mint starts no container, waits a minute, and doesn't end the slo
   assert.deepEqual(events.filter((event) => event.startsWith("run")), []);
   assert.deepEqual(events.filter((event) => event.startsWith("wait")), ["wait 60000", "wait 60000"]);
   assert.ok(events.includes("log slot 1: could not mint a registration: GitHub returned 401"));
+});
+
+test("a mint up refuses says why in the slot's state, and a GitHub failure says only that", async () => {
+  const refused = fakes({ mintFails: new RefusedToRegister("The VM's firewall blocks nothing: br_netfilter isn't loaded. Run: runnerbox setup fix vm-tools") });
+  await assert.rejects(runSlots("box", 1, refused.actions), Stop);
+  assert.ok(refused.phases.includes("1 backoff The VM's firewall blocks nothing: br_netfilter isn't loaded. Run: runnerbox setup fix vm-tools"));
+  const github = fakes({ mintFails: true });
+  await assert.rejects(runSlots("box", 1, github.actions), Stop);
+  assert.ok(github.phases.includes("1 backoff Couldn't get a registration from GitHub."));
 });
 
 test("a fast failure backs off like a failed mint, but a slow one doesn't", async () => {

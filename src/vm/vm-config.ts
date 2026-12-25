@@ -3,6 +3,9 @@ import { type } from "arktype";
 
 export const Ipv4 = type("/^((25[0-5]|2[0-4]\\d|1?\\d?\\d)\\.){3}(25[0-5]|2[0-4]\\d|1?\\d?\\d)$/");
 
+// An address, or a range of them as `a.b.c.d/n`, for a network filter to drop.
+export const BlockedRange = type("/^((25[0-5]|2[0-4]\\d|1?\\d?\\d)\\.){3}(25[0-5]|2[0-4]\\d|1?\\d?\\d)(\\/(3[0-2]|[12]?\\d))?$/");
+
 // How to build the VM that runs jobs or, with `jobVms`, the builder that job VMs are copied from. Unknown keys are errors, like the launcher's config.
 export const VmConfig = type({
   "+": "reject",
@@ -17,6 +20,9 @@ export const VmConfig = type({
   // A libvirt NAT network and storage pool. `address` is reserved for the VM in that network's DHCP.
   network: { "+": "reject", name: "/^[\\w.-]+$/", gateway: Ipv4, address: Ipv4 },
   pool: "/^[\\w.-]+$/",
+  // More addresses the VM's filter drops, besides private and link-local ranges: the host's public
+  // ones, or a cloud's metadata address outside link-local.
+  "blockedRanges?": BlockedRange.array(),
   // The key the launcher logs in with, as user `ci`. Its private half sits next to it, without `.pub`.
   sshPublicKeyFile: "/^\\/\\S*\\.pub$/",
 });

@@ -8,7 +8,7 @@ Each job runs in a fresh container inside a firewalled VM, or in [a VM of its ow
 
 ## Set up the VM
 
-Jobs run in containers inside one VM, behind a libvirt network filter. Each slot's container has a Docker network of its own, kept for its next job, so concurrent jobs can't reach each other's ports. The host needs KVM, libvirt (`qemu-system-x86`, `qemu-utils`, `libvirt-daemon-system`, `virtinst`) and `xorriso`, plus `br_netfilter` loaded with `net.bridge.bridge-nf-call-iptables=1`.
+Jobs run in containers inside one VM, behind a libvirt network filter. Each slot's container has a Docker network of its own, kept for its next job, so concurrent jobs can't reach each other's ports. The host needs KVM, libvirt (`qemu-system-x86`, `qemu-utils`, `libvirt-daemon-system`, `virtinst`) and `xorriso`, plus `br_netfilter` loaded and bridged traffic passed to iptables, for every bridge with `net.bridge.bridge-nf-call-iptables=1` or for the libvirt network's bridge alone with `/sys/class/net/<bridge>/bridge/nf_call_iptables` set to 1. `up` registers no runner without one of them. Turning it on for every bridge sends all bridged traffic through iptables, so on a host that also runs Docker, which drops forwarded traffic it doesn't know, other bridged VMs can lose their network.
 
 `runnerbox setup check` reads whether an Ubuntu host has all of that and more: KVM, sleep turned off, Wi-Fi power saving, the libvirt groups and storage pool, linger, and unattended updates with a nightly restart. It changes nothing, and names what needs fixing and whether that takes sudo. `--json` prints the same for scripts and the app. Things only a person can change, such as graphics memory reserved in the BIOS or a passphrase at boot, show as notes.
 
@@ -23,15 +23,17 @@ node runnerbox.js vm render --config vm.json --out ~/.local/share/runnerbox/vm
 ~/.local/share/runnerbox/vm/create.sh
 ```
 
-Copy [`runnerbox.vm.example.json`](../runnerbox.vm.example.json) to start. `render` only writes files: a cloud-init seed, the network filter and `create.sh`. Read `create.sh` before you run it. It downloads and checks the cloud image, defines the filter, reserves the VM's address in the libvirt network, boots the VM, and pins its SSH host key on first login, in a `known_hosts` file beside `create.sh`. Point `vm.knownHostsFile` in the runner config at that file.
+Copy [`runnerbox.vm.example.json`](../runnerbox.vm.example.json) to start. `render` only writes files: a cloud-init seed, the network filter, `create.sh` and `update-filter.sh`. Read `create.sh` before you run it. It downloads and checks the cloud image, defines the filter, reserves the VM's address in the libvirt network, boots the VM, and pins its SSH host key on first login, in a `known_hosts` file beside `create.sh`. Point `vm.knownHostsFile` in the runner config at that file.
 
 - **Base image:** use Ubuntu 24.04. Its default kernel stays on 6.8 through updates.
-- **Firewall:** the VM can reach the internet and the gateway's DNS. It can't reach private, CGNAT, link-local, multicast or broadcast addresses, so not the host's private addresses, your LAN, a tailnet or cloud metadata. IPv6 is dropped, and the VM can only send from its own MAC and reserved address. Only the host can SSH in. CI builds the VM on a clean machine and checks this from inside it. Public addresses of your own machines are still reachable, as the [threat model](threat-model.md) explains.
+- **Firewall:** the VM can reach the internet and the gateway's DNS. It can't reach private, CGNAT, link-local, multicast or broadcast addresses, so not the host's private addresses, your LAN, a tailnet or cloud metadata. IPv6 is dropped, and so is every frame that isn't IPv4 or ARP. The VM can only send from its own MAC and reserved address, and DHCP only to the gateway. Only the host can SSH in, with no agent or X11 forwarded. `up` won't register a runner while bridged traffic skips iptables, both for every bridge and for the VM's own, because the filter then blocks nothing. CI builds the VM on a clean machine and checks this from inside it. Public addresses of your own machines are still reachable, as the [threat model](threat-model.md) explains.
+- **More addresses to block:** `blockedRanges`, optional, lists addresses or ranges such as `203.0.113.7` or `203.0.113.0/24` that the filter drops too, such as the host's public addresses or a cloud's metadata address outside link-local.
+- **Updating the filter:** a VM keeps the filter it was built with. When `up` says the VM's filter is older than the release's, run `vm render` again with the same config and then `update-filter.sh` from its output. It changes only that filter, keeps its UUID, and the running VM uses the new rules at once. It stops, and names it, if the filter holds a rule runnerbox didn't write. Job VMs' filter is updated by `up` itself.
 - **Rebuilding:** `create.sh` checks for a VM, filter, volumes or DHCP reservation left from an earlier run before it changes anything, and stops if it finds one. Remove the VM first (`virsh destroy`, `virsh undefine`, then delete its two volumes), then the filter (`virsh nwfilter-undefine`), then the DHCP reservation (`virsh net-update <network> delete ip-dhcp-host`).
 
 ## Start the runners
 
-`runnerbox up` keeps runners waiting in a VM you've already set up with Docker and your image. Each one gets a registration that works for one job, then a fresh container.
+`runnerbox up` keeps runners waiting in a libvirt VM on the same machine, set up with Docker and your image. Each one gets a registration that works for one job, then a fresh container.
 
 ```bash
 # In the VM, reached from the host with the key and the host key create.sh pinned:
@@ -79,7 +81,7 @@ Stopping `up` (SIGTERM or Ctrl-C) drains it: no slot registers again, runners st
 By default every job shares one VM, so a job that escapes its container can read its neighbours and wait for later jobs. Add `jobVms` and that VM stops running jobs. It becomes the builder, which only builds images, and each job runs in its own copy of it, destroyed with its disk when the job ends. Start from [`runnerbox.jobvms.example.json`](../runnerbox.jobvms.example.json).
 
 - `jobVms.builder` is the VM's libvirt name, `name` in the config `vm render` read. `pool`, `network` and `gateway` are that config's too. A VM you built another way works as a builder if its disk is a volume in `pool`.
-- `jobVms.addresses` lists one free address in that network for each slot, counted across all kinds. `up` reserves them and defines one more network filter, `<install>-job`, with the same rules as the VM's. It only adds what's missing, and stops if another machine has an address.
+- `jobVms.addresses` lists one free address in that network for each slot, counted across all kinds. `up` reserves them and defines one more network filter, `<install>-job`, with the same rules as the VM's, again at every start. It adds only the reservations that are missing, and stops if another machine has an address, or if the filter holds a rule runnerbox didn't write, which it names. Addresses to block go in `jobVms.blockedRanges`, an optional list like the VM config's.
 - Every kind needs `vm`, the CPUs and memory each of its jobs' VMs gets. One install can't mix the two ways, because copying the builder shuts it down. The kind's `limits`, `image`, `env` and `docker` work as before, inside the job's VM.
 - `memoryFloor.vmMiB`, the install's and any kind's, must be `0`, since no job runs in the builder. Set `hostMiB` to at least one job VM's `memoryMiB`.
 - The user running `up` must be able to manage `qemu:///system`, which on most systems means the `libvirt` group. That group can do anything root can on the host.
