@@ -23,16 +23,18 @@ async function relayWithWebhook(options: Parameters<typeof setUp>[0] = {}) {
 }
 
 test("the webhook takes only a message Clerk signed in the last 5 minutes, and only once", async () => {
-  const { send } = await relayWithWebhook();
+  // The relay's clock and the signatures' times are the same one, so how long the test takes can't
+  // move a message across the 5-minute edge.
+  const clock = Date.now();
+  const { send } = await relayWithWebhook({ now: () => clock });
   const event = membershipEvent("organizationMembership.deleted", "user_bob");
   const body = JSON.stringify(event);
-  const now = Math.floor(Date.now() / 1000);
+  const now = Math.floor(clock / 1000);
 
   assert.equal((await send(event, {})).status, 401, "unsigned");
   assert.equal((await send(event, await svixHeaders(body, { secret: new TextEncoder().encode("another-secret") }))).status, 401, "another endpoint's secret");
   assert.equal((await send(event, await svixHeaders(body, { at: now - 301 }))).status, 401, "too old");
-  // A few seconds past the edge, so the relay's clock moving on during the test can't let it in.
-  assert.equal((await send(event, await svixHeaders(body, { at: now + 305 }))).status, 401, "from the future");
+  assert.equal((await send(event, await svixHeaders(body, { at: now + 301 }))).status, 401, "from the future");
   assert.equal((await send({ ...event, type: "organizationMembership.updated" }, await svixHeaders(body))).status, 401, "a body it wasn't signed for");
 
   const signed = await svixHeaders(body);
