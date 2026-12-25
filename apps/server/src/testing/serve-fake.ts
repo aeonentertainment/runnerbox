@@ -1,6 +1,6 @@
 // Serves fixture logs with a scripted agent, for driving the app's threads by hand without a
 // Claude login:
-//   node apps/server/src/testing/serve-fake.ts <empty dir> [--port 4517] [--no-provider] [--older] [--codex] [--updates commit|rollback|unsigned] [--runners <case>] [--account-down] [--unsynced] [--local-models] [--github-only]
+//   node apps/server/src/testing/serve-fake.ts <empty dir> [--port 4517] [--no-provider] [--older] [--codex] [--updates commit|rollback|unsigned] [--runners <case>] [--account-down] [--unsynced] [--local-models] [--github-only] [--signed-out]
 // `--older` answers as a server from before the composer's model menu, attachments, references,
 // queue and delete, to see the app hold back what such a server can't do. `--codex` runs the real
 // Codex adapter beside the scripted Claude one, with a Codex home under <dir>, signed in with
@@ -12,7 +12,8 @@
 // rebuilding or no-samples. Its busy runners' jobs are ones the stand-in GitHub names, so their
 // bays open the running job's dialog.
 // `--github-only` is someone with no machine of their own: every job ran on GitHub's runners, and
-// there's no install.
+// there's no install. `--signed-out` starts with no GitHub sign-in and no reviews, ever: with
+// `--github-only`, what `runnerbox open` shows someone who has only run it.
 // `--unsynced` starts with no job history on disk: the stand-in GitHub holds the fixtures' jobs
 // instead, and the server's history sync reads them in as it would from GitHub.
 // `--account-down` fails every review as Claude Code does when Claude refuses a lapsed plan, to see
@@ -51,7 +52,7 @@ import { makeReviewFixture, QUEUE_PAGE, SHOWCASE_SCRIPT } from "./reviewFixture.
 import { RUNNER_SCENARIOS, writeRunnerScenario } from "./runnerScenarios.ts";
 
 
-const { values, positionals } = parseArgs({ allowPositionals: true, options: { port: { type: "string", default: "4517" }, "no-provider": { type: "boolean", default: false }, older: { type: "boolean", default: false }, codex: { type: "boolean", default: false }, updates: { type: "string" }, runners: { type: "string" }, "account-down": { type: "boolean", default: false }, unsynced: { type: "boolean", default: false }, "local-models": { type: "boolean", default: false }, "github-only": { type: "boolean", default: false } } });
+const { values, positionals } = parseArgs({ allowPositionals: true, options: { port: { type: "string", default: "4517" }, "no-provider": { type: "boolean", default: false }, older: { type: "boolean", default: false }, codex: { type: "boolean", default: false }, updates: { type: "string" }, runners: { type: "string" }, "account-down": { type: "boolean", default: false }, unsynced: { type: "boolean", default: false }, "local-models": { type: "boolean", default: false }, "github-only": { type: "boolean", default: false }, "signed-out": { type: "boolean", default: false } } });
 // What a server from before the composer work doesn't answer.
 const OLDER_SERVER_LACKS = [
   "server.methods",
@@ -93,9 +94,11 @@ const fakeReportEnv = join(resolve(target), "report.env");
 await writeFile(fakeReportEnv, "GITHUB_TOKEN=not-a-real-token\n", { mode: 0o600 });
 // It starts signed in to the stand-in as octocat, with reviews on for owner/name since two hours ago,
 // so nothing open is reviewed unasked. Signing in again goes through the stand-in's device flow.
-await writeGitHubSession(stateDir);
-await writeFile(join(stateDir, ".server", "reviews.json"), JSON.stringify({ v: 1, repos: ["owner/name"], since: { "owner/name": new Date(Date.now() - 2 * 3_600_000).toISOString() } }), { mode: 0o600 });
-await writeReviewHistory(stateDir, Date.now());
+if (!values["signed-out"]) {
+  await writeGitHubSession(stateDir);
+  await writeFile(join(stateDir, ".server", "reviews.json"), JSON.stringify({ v: 1, repos: ["owner/name"], since: { "owner/name": new Date(Date.now() - 2 * 3_600_000).toISOString() } }), { mode: 0o600 });
+  await writeReviewHistory(stateDir, Date.now());
+}
 const FAKE_GITHUB = { apiBase: fakeGitHub.apiBase, gitBase: reviewed.gitBase, loginBase: fakeGitHub.apiBase, app: TEST_APP, reportEnvPath: fakeReportEnv, timing: { pollMs: 20_000, slowMs: 120_000, maxBackoffMs: 300_000, idleMs: 60_000, checkMs: 1_000 } };
 
 const fake = makeFakeProvider({

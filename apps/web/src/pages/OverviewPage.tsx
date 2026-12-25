@@ -17,16 +17,20 @@ import { RangeMenu } from "../components/RangeMenu.tsx";
 import { MachineFilter } from "../components/runners/MachineFilter.tsx";
 import { useOverview } from "../hooks/useOverview.ts";
 import { useRange } from "../hooks/useRange.ts";
+import { useOnlyUp } from "../hooks/useOnlyUp.ts";
 import { addMachines, addTotals, comparedPeriods, rangeDays } from "../lib/addTotals.ts";
+import { overviewParts } from "../lib/overviewParts.ts";
 import type { RootSearch } from "../lib/search.ts";
 
 // The range at a glance, across every connected machine: its totals, then what's happening now and
-// day by day. A machine that's offline, or too old to
-// report daily totals, is named at the top and never blanks the page.
+// day by day. A machine that's offline, or too old to report daily totals, is named at the top and
+// never blanks the page. What has never had anything here is left out (overviewParts), once every
+// machine has said what's set up or a few seconds have passed. A part left out comes in as soon as
+// there's something for it, and a part shown stays (onlyUp).
 export function OverviewPage() {
   const navigate = useNavigate();
   const { range, days: length } = useRange();
-  const { runners, picked, machines, shownRunners, repo, repos, pulls, pullsLoaded } = useOverview();
+  const { runners, picked, machines, shownRunners, repo, repos, pulls, pullsLoaded, setUp } = useOverview();
   const words = RANGE_WORDS[range];
   const all = addMachines(machines.map((machine) => machine.days));
   const current = rangeDays(all, length);
@@ -42,7 +46,13 @@ export function OverviewPage() {
       <RangeMenu />
     </PageBar>
   );
-  if (!machines.some((machine) => machine.days || machine.noTotals)) {
+  const answered = machines.some((machine) => machine.days || machine.noTotals);
+  const { runners: runnersSetUp, reviews: reviewsSetUp } = setUp;
+  const live = answered && runnersSetUp !== null && reviewsSetUp !== null ? overviewParts(all, { runners: runnersSetUp, reviews: reviewsSetUp }) : null;
+  const key = `${picked?.key ?? ""} ${repo ?? ""} ${range}`;
+  const ownMachines = useOnlyUp(live?.ownMachines ?? null, key);
+  const reviewParts = useOnlyUp(live?.reviews ?? null, key);
+  if (ownMachines === null || reviewParts === null) {
     return (
       <>
         {bar}
@@ -50,6 +60,7 @@ export function OverviewPage() {
       </>
     );
   }
+  const parts = { ownMachines, reviews: reviewParts };
   // With no daily totals from any machine, only what's happening now is known.
   const totals = machines.some((machine) => machine.days);
   return (
@@ -63,15 +74,15 @@ export function OverviewPage() {
           </div>
         ) : null}
         <ReviewOffLine />
-        {totals ? <OverviewTotals current={addTotals(current)} compared={comparedPeriods(all, length)} before={words.before} /> : null}
-        <RunnersNow runners={shownRunners} machines={machines} />
-        <PullsNow pulls={pulls} loaded={pullsLoaded} />
+        {totals ? <OverviewTotals current={addTotals(current)} compared={comparedPeriods(all, length)} before={words.before} parts={parts} /> : null}
+        {parts.ownMachines ? <RunnersNow runners={shownRunners} machines={machines} /> : null}
+        {parts.reviews ? <PullsNow pulls={pulls} loaded={pullsLoaded} /> : null}
         {totals ? (
           <div className="grid gap-x-12 gap-y-11 @3xl:grid-cols-2">
             <JobsEachDay days={current} byMachine={byMachine} range={words.now} />
-            <ReviewsEachDay days={current} pulls={pulls} range={words.now} />
+            {parts.reviews ? <ReviewsEachDay days={current} pulls={pulls} range={words.now} /> : null}
             <WaitEachDay days={current} usual={usual.typicalWaitMs} byMachine={byMachine} range={words.now} />
-            <ReviewTime days={current} usual={usual.typicalReviewMs} range={words.now} />
+            {parts.reviews ? <ReviewTime days={current} usual={usual.typicalReviewMs} range={words.now} /> : null}
           </div>
         ) : null}
       </PageBody>

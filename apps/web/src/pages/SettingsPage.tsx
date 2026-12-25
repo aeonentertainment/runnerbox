@@ -1,20 +1,24 @@
 import { Navigate, Outlet, useRouterState } from "@tanstack/react-router";
 import { PageBar } from "../components/PageBar.tsx";
+import { Waiting } from "../components/Waiting.tsx";
 import { SettingsNav } from "../components/settings/SettingsNav.tsx";
 import { useMediaQuery } from "../hooks/useMediaQuery.ts";
 import { useSettingsPlaces } from "../hooks/useSettingsPlaces.ts";
+import { useSignedInToGitHub } from "../hooks/useSignedInToGitHub.ts";
 import { isOpen } from "../lib/places.ts";
 
-// Settings: its sections on the left and the open one beside them. Where there's room for one,
-// "/settings" is the list, and each section leads back to it. A section outside "/settings", such
-// as Repositories, names itself.
+// Settings: its sections on the left and the open one beside them. Where there's room for only one,
+// "/settings" is the list, and each section leads back to it. Otherwise "/settings" opens on GitHub
+// while the server isn't signed in to it, since most of the app reads through it, and on Providers
+// once it is. A section outside "/settings", such as Repositories, names itself.
 export function SettingsPage() {
   const path = useRouterState({ select: (state) => state.location.pathname });
   const narrow = useMediaQuery("max-md");
   const places = useSettingsPlaces();
   const list = path === "/settings";
+  const signedIn = useSignedInToGitHub();
   const open = places.flatMap((group) => group.sections).find((section) => isOpen(section.to, path));
-  if (list && !narrow) return <Navigate to="/settings/providers" search replace />;
+  if (list && !narrow) return signedIn === null ? <Waiting /> : <Navigate to={signedIn ? "/settings/providers" : "/settings/github"} search replace />;
   if (list) {
     return (
       <>

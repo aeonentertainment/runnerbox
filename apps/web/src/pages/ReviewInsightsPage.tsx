@@ -1,5 +1,6 @@
 import { Waiting } from "../components/Waiting.tsx";
 import { useAtomValue } from "@effect/atom-react";
+import { Navigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
 import { FindingsTable } from "../components/insights/FindingsTable.tsx";
@@ -13,11 +14,18 @@ import { RangeMenu } from "../components/RangeMenu.tsx";
 import { RANGE_WORDS } from "../components/rangeWords.ts";
 import { useActiveEnvironment } from "../hooks/useEnvironment.ts";
 import { useRange } from "../hooks/useRange.ts";
+import { useOnlyUp } from "../hooks/useOnlyUp.ts";
+import { useReviewResultsSetUp } from "../hooks/useReviewResultsSetUp.ts";
+import { useWaitOver } from "../hooks/useWaitOver.ts";
+import { UNKNOWN_AFTER_MS } from "../lib/setUp.ts";
 import { capabilitiesAtom } from "../state/connections.ts";
 import { reviewInsightsAtom } from "../state/reviewInsights.ts";
 
 // What reviews found over the range on the active machine: how many pull requests and reviews, the
-// findings, and how many a later push fixed, then each finding.
+// findings, and how many a later push fixed, then each finding. With no review in the range and
+// none turned on, there's nothing to find, so the address opens Speed and cost instead, and the
+// menus don't offer it (usePlaceShown). It waits a few seconds for the answers, and once it has
+// shown the results it doesn't send you away for a later answer (onlyUp).
 export function ReviewInsightsPage() {
   const { environment } = useActiveEnvironment();
   const environmentId = environment?.environmentId ?? "";
@@ -25,6 +33,9 @@ export function ReviewInsightsPage() {
   const words = RANGE_WORDS[range];
   const available = useAtomValue(capabilitiesAtom(environmentId)).reviewInsights;
   const insights = Option.getOrNull(AsyncResult.value(useAtomValue(reviewInsightsAtom({ environmentId, days }))));
+  const key = `${environmentId} ${days}`;
+  const results = useReviewResultsSetUp(useWaitOver(UNKNOWN_AFTER_MS, key));
+  const shows = useOnlyUp(results === null ? null : results !== "no", key);
   const bar = (
     <PageBar title="Review results">
       <RangeMenu />
@@ -40,7 +51,7 @@ export function ReviewInsightsPage() {
       </>
     );
   }
-  if (insights === null) {
+  if (insights === null || shows === null) {
     return (
       <>
         {bar}
@@ -48,6 +59,7 @@ export function ReviewInsightsPage() {
       </>
     );
   }
+  if (!shows) return <Navigate to="/speed" search replace />;
   const p1 = insights.findings.filter((finding) => finding.priority === "P1").length;
   const decided = insights.findings.filter((finding) => finding.addressed !== null);
   const addressed = decided.filter((finding) => finding.addressed === true).length;

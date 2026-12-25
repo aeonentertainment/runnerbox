@@ -19,6 +19,7 @@ import { useInboxEverywhere } from "../hooks/useInboxEverywhere.ts";
 import { useInboxWrites } from "../hooks/useInboxWrites.ts";
 import { useInbox } from "../hooks/useInbox.ts";
 import { setTheme, THEMES } from "../hooks/useTheme.ts";
+import { usePlaceShown } from "../hooks/usePlaceShown.ts";
 import { useRange } from "../hooks/useRange.ts";
 import { useRepo } from "../hooks/useRepo.ts";
 import { useRuns } from "../hooks/useRuns.ts";
@@ -53,6 +54,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
   );
   const openChat = useAtomSet(chatDockOpenAtom);
   const chat = useChatDockAvailable();
+  const shown = usePlaceShown();
   // Settle goes through the inbox's own rows and writes, so it reaches every machine reporting the
   // item, is offered only where each may triage, and takes the same Undo.
   const everywhere = useInboxEverywhere();
@@ -65,7 +67,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
   const groups = [
     {
       value: "Pages",
-      items: [...PLACES, ...INSIGHTS].map(({ to, label, icon }): Entry => ({ id: to, label, detail: "", icon, go: () => void navigate({ to, search: keep }) })),
+      items: [...PLACES, ...INSIGHTS].filter(shown).map(({ to, label, icon }): Entry => ({ id: to, label, detail: "", icon, go: () => void navigate({ to, search: keep }) })),
     },
     {
       value: "Settings",
