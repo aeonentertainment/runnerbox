@@ -35,8 +35,9 @@ function simulation() {
   };
 }
 
-// Queued kinds' jobs start queueing at `queuedFrom`.
-type Scenario = { slots: number; kinds: ReadonlyArray<{ name: string; queued: boolean; slots?: number }>; failFirstRemoval?: boolean; queuedFrom?: number };
+// Queued kinds' jobs start queueing at `queuedFrom`. A `stuck` kind has jobs queued but its slots never
+// ask, as when its image never builds.
+type Scenario = { slots: number; kinds: ReadonlyArray<{ name: string; queued: boolean; slots?: number; stuck?: boolean }>; failFirstRemoval?: boolean; queuedFrom?: number };
 
 // Runs every kind's slot for ten simulated minutes and counts each kind's registrations. A runner of
 // a queued kind takes a minute's job; any other waits until it's removed.
@@ -53,7 +54,8 @@ async function tenMinutes({ slots, kinds, failFirstRemoval = false, queuedFrom =
   const removed = new Map<number, () => void>();
   let nextId = 0;
   let failing = failFirstRemoval;
-  for (const { name, queued, slots: kindSlots = 1 } of kinds) {
+  for (const { name, queued, slots: kindSlots = 1, stuck } of kinds) {
+    if (stuck) continue;
     void runSlots(`box-${name}`, kindSlots, {
       mint: async () => (registrations.set(name, (registrations.get(name) ?? 0) + 1), { runnerId: ++nextId, jitConfig: String(nextId) }),
       // The registration stands in for a real one, and only carries the runner's id.
@@ -101,4 +103,9 @@ test("two kinds whose jobs keep queueing share one slot, though each has a slot 
 test("when a warm runner the pool let go can't be removed, the other warm runner gives way instead", async () => {
   const registered = await tenMinutes({ slots: 2, failFirstRemoval: true, queuedFrom: 60_000, kinds: [{ name: "warm-a", queued: false }, { name: "warm-b", queued: false }, { name: "busy", queued: true }] });
   assert.ok((registered.get("busy") ?? 0) >= 5, `the queued kind registered ${registered.get("busy")} runners`);
+});
+
+test("a kind whose slots never ask, as with an image that won't build, holds no place back", async () => {
+  const registered = await tenMinutes({ slots: 1, kinds: [{ name: "runs", queued: true }, { name: "broken", queued: true, stuck: true }] });
+  assert.ok((registered.get("runs") ?? 0) >= 9, `the working kind registered ${registered.get("runs")} runners`);
 });

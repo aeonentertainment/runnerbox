@@ -168,10 +168,13 @@ test("one queued job takes back one warm runner, not every one, and none once th
   assert.deepEqual([p.surplus("warm-a", 1), p.surplus("warm-b", 1)], [false, false]);
 });
 
-test("a free place is kept for another kind's queued job, not given to a warm runner that asks first", async () => {
-  const two = ["warm-a", "busy"].map((name) => ({ name, label: `example-${name}`, slots: 1 }));
-  const p = createPool({ slots: () => 1, warm: 1, kinds: two, now: () => 0, demand: async () => new Map([["busy", 1]]) });
-  assert.match((await p.admit("warm-a", 1)) ?? "", /kept for jobs queued for other kinds/);
+test("a free place is kept for another kind's queued job that's asking, not given to a warm runner that asks first", async () => {
+  const three = ["warm-a", "warm-b", "busy"].map((name) => ({ name, label: `example-${name}`, slots: 1 }));
+  const p = createPool({ slots: () => 1, warm: 1, kinds: three, now: () => 0, demand: async () => new Map([["busy", 1]]) });
+  assert.equal(await p.admit("warm-a", 1), null, "busy hasn't asked yet");
+  assert.match((await p.admit("busy", 1)) ?? "", /pool's 1 slots are in use/);
+  p.leave("warm-a", 1);
+  assert.match((await p.admit("warm-b", 1)) ?? "", /kept for jobs queued for other kinds/);
   assert.equal(await p.admit("busy", 1), null);
 });
 
@@ -181,8 +184,24 @@ test("kinds with queued jobs take turns at one slot, the one that took a place l
   const p = createPool({ slots: () => 1, warm: 0, kinds: two, now: () => clock.now, demand: async () => new Map([["first", 1], ["second", 1]]) });
   assert.equal(await p.admit("first", 1), null);
   p.started("first", 1);
+  clock.now = 55_000;
+  assert.match((await p.admit("second", 1)) ?? "", /pool's 1 slots are in use/);
   clock.now = 60_000;
   p.leave("first", 1);
   assert.match((await p.admit("first", 1)) ?? "", /kept for jobs queued for other kinds/);
   assert.equal(await p.admit("second", 1), null);
+});
+
+test("demand is judged by its age when it's used, so a read that hangs doesn't keep an old answer", async () => {
+  const two = ["warm-a", "busy"].map((name) => ({ name, label: `example-${name}`, slots: 1 }));
+  const clock = { now: 0 };
+  let reads = 0;
+  const demand = () => (reads++ === 0 ? Promise.resolve(new Map([["busy", 1]])) : new Promise<null>(() => {}));
+  const p = createPool({ slots: () => 1, warm: 1, kinds: two, now: () => clock.now, demand });
+  assert.equal(await p.admit("warm-a", 1), null);
+  clock.now = 1_000;
+  assert.match((await p.admit("busy", 1)) ?? "", /pool's 1 slots are in use/);
+  clock.now = 31_000;
+  void p.admit("busy", 1);
+  assert.equal(p.surplus("warm-a", 1), false, "the answer is 31 seconds old, so nothing is known to be queued");
 });
