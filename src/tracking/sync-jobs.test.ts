@@ -22,7 +22,7 @@ function githubJob(id: number, runId: number, attempt: number): GitHubJob {
 }
 
 // Run `id` was created `id` minutes after midnight, so a higher ID is newer.
-const run = (id: number, attempt = 1): WorkflowRun => ({ id, run_attempt: attempt, created_at: new Date(Date.UTC(2026, 0, 2, 0, id)).toISOString(), conclusion: "success" });
+const run = (id: number, attempt = 1): WorkflowRun => ({ id, run_attempt: attempt, created_at: new Date(Date.UTC(2026, 0, 2, 0, id)).toISOString(), updated_at: new Date(Date.UTC(2026, 0, 2, 0, id)).toISOString(), conclusion: "success" });
 const newestFirst = (ids: number[]) => ids.toSorted((a, b) => b - a).map((id) => run(id));
 
 function fakes(runs: WorkflowRun[], jobs: GitHubJob[], { failOn }: { failOn?: number } = {}) {

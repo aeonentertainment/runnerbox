@@ -39,31 +39,84 @@ test("without a token, requests carry no Authorization header", async () => {
   assert.equal(headers?.has("authorization"), false);
 });
 
-test("runs are listed by creation time from the window's first midnight, so one that reopens between pages hides no other", async () => {
-  // 250 runs a minute apart, the newest first. Once the first page is read, one of them reopens
-  // and leaves the list, which would shift an offset-paged list past a run.
-  const start = Date.UTC(2026, 0, 1);
-  let all = Array.from({ length: 250 }, (_, index) => ({ id: 250 - index, run_attempt: 1, created_at: new Date(start + (250 - index) * 60_000).toISOString(), conclusion: "success" }));
+// A stand-in for GitHub's run list over `all`, newest first, filtered by `created` and paged by
+// offset, as GitHub's is. `onList` runs after each answer, to change the list between pages.
+function runList(all: { id: number; created_at: string; updated_at: string }[], onList: (asked: number) => void = () => {}) {
   const asked: string[] = [];
   globalThis.fetch = async (input) => {
-    const created = new URL(String(input)).searchParams.get("created")!;
+    const params = new URL(String(input)).searchParams;
+    const created = params.get("created")!;
     asked.push(created);
     const [from, to] = created.split("..").map((time) => Date.parse(time));
-    const matching = all.filter((run) => Date.parse(run.created_at) >= from! && Date.parse(run.created_at) <= to!);
-    const page = matching.slice(0, 100);
-    if (asked.length === 1) all = all.filter((run) => run.id !== 200);
-    return new Response(JSON.stringify({ total_count: matching.length, workflow_runs: page }));
+    const matching = all.filter((run) => Date.parse(run.created_at) >= from! && Date.parse(run.created_at) <= to! + 999).toSorted((a, b) => b.created_at.localeCompare(a.created_at) || b.id - a.id);
+    const page = Number(params.get("page") ?? 1);
+    const runs = matching.slice((page - 1) * 100, page * 100).map((run) => ({ ...run, run_attempt: 1, conclusion: "success" }));
+    onList(asked.length);
+    return new Response(JSON.stringify({ total_count: matching.length, workflow_runs: runs }));
   };
+  return asked;
+}
 
+async function listAll(since: number, until: number) {
   const seen: number[] = [];
   let total = 0;
-  for await (const listed of createGitHubClient("t").runs("owner/name", new Date(start + 6 * 3_600_000), new Date(start + 300 * 60_000))) {
+  for await (const listed of createGitHubClient("t").runs("owner/name", new Date(since), new Date(until))) {
     seen.push(...listed.runs.map((run) => run.id));
     total = listed.total;
   }
-  assert.match(asked[0]!, /^2026-01-01T00:00:00Z\.\./);
+  return { seen, total };
+}
+
+const START = Date.UTC(2026, 0, 2);
+const at = (ms: number) => new Date(ms).toISOString();
+
+test("runs are listed by creation time, so one that reopens between pages hides no other", async () => {
+  let all = Array.from({ length: 250 }, (_, index) => ({ id: 250 - index, created_at: at(START + (250 - index) * 60_000), updated_at: at(START + (250 - index) * 60_000) }));
+  // Once the first page is read, a run on it reopens and leaves the list, which would shift an
+  // offset-paged list past a run.
+  runList(all, (asked) => {
+    if (asked === 1) all.splice(all.findIndex((run) => run.id === 200), 1);
+  });
+  const { seen, total } = await listAll(START, START + 300 * 60_000);
   assert.deepEqual(seen, Array.from({ length: 250 }, (_, index) => 250 - index));
   assert.equal(total, 250);
+});
+
+test("more than a page of runs created in one second are all listed", async () => {
+  const second = at(START + 60_000);
+  runList(Array.from({ length: 101 }, (_, index) => ({ id: index + 1, created_at: second, updated_at: second })));
+  const { seen } = await listAll(START, START + 120_000);
+  assert.equal(new Set(seen).size, 101);
+});
+
+test("a run created in the day before the window is listed only if it was updated since the window began", async () => {
+  runList([
+    { id: 3, created_at: at(START + 60_000), updated_at: at(START + 60_000) },
+    { id: 2, created_at: at(START - 10_000), updated_at: at(START + 30_000) },
+    { id: 1, created_at: at(START - 20_000), updated_at: at(START - 15_000) },
+  ]);
+  const { seen, total } = await listAll(START, START + 120_000);
+  assert.deepEqual(seen, [3, 2]);
+  assert.equal(total, 2);
+});
+
+test("while a 403's body is read to tell a limit from a permission, no other request starts", async () => {
+  let sent = 0;
+  globalThis.fetch = async () => {
+    sent++;
+    const body = new ReadableStream({
+      async start(controller) {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        controller.enqueue(new TextEncoder().encode(JSON.stringify({ message: "You have exceeded a secondary rate limit." })));
+        controller.close();
+      },
+    });
+    return new Response(body, { status: 403 });
+  };
+  const client = createGitHubClient("t");
+  const results = await Promise.allSettled([client.jobs("owner/name", 1), client.jobs("owner/name", 2)]);
+  assert.deepEqual(results.map((result) => result.status === "rejected" && result.reason instanceof RateLimitStop), [true, true]);
+  assert.equal(sent, 1);
 });
 
 test("once GitHub asks to wait, no other request is sent, and a bare 429 counts as asking", async () => {

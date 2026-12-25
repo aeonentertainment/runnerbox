@@ -16,13 +16,14 @@ const REQUESTS_TO_LEAVE = 1000;
 // Actions tokens, and requests without a token, have a much smaller hourly limit, where a fixed
 // floor would stop every sync.
 const SHARE_TO_LEAVE = 0.2;
+const DAY_MS = 86_400_000;
 // Requests start at least this far apart, so a few at once stay well under GitHub's secondary
 // limit of 900 a minute, which the same account's other tools share.
 const REQUEST_GAP_MS = 125;
 // How long GitHub asks a client to wait after a secondary limit that names no time.
 const SECONDARY_WAIT_MS = 60_000;
 
-const WorkflowRun = type({ id: "number", run_attempt: "number", created_at: "string", conclusion: "string | null" });
+const WorkflowRun = type({ id: "number", run_attempt: "number", created_at: "string", updated_at: "string", conclusion: "string | null" });
 const RunPage = type({ total_count: "number", workflow_runs: WorkflowRun.array() });
 const WorkflowList = type({ total_count: "number" });
 const ErrorBody = type({ message: "string" });
@@ -85,11 +86,14 @@ export function createGitHubClient(token: string | null, signal = new AbortContr
 
   // Once GitHub says to wait, or the floor is reached, every request after refuses the same way.
   let stopped: RateLimitStop | null = null;
+  // While a 403 or 429's body is read to tell a limit from a permission, other requests wait.
+  let deciding: Promise<unknown> | null = null;
 
   async function get(path: string, params: Record<string, string | number>): Promise<unknown> {
     const delay = nextStart - Date.now();
     nextStart = Math.max(Date.now(), nextStart) + REQUEST_GAP_MS;
     if (delay > 0) await wait(delay, undefined, { signal });
+    while (deciding) await deciding;
     if (stopped) throw stopped;
     // Counting requests still out keeps a few at once from all passing the floor together.
     if (budget && budget.remaining - pending <= Math.min(REQUESTS_TO_LEAVE, budget.limit * SHARE_TO_LEAVE)) {
@@ -103,51 +107,76 @@ export function createGitHubClient(token: string | null, signal = new AbortContr
       const response = await fetch(`${GITHUB_API}/${path}?${query}`, { headers, signal });
       budget = laterBudget(budget, budgetOf(response));
       if (response.ok) return await response.json();
-      const refused = await refusal(response, path);
-      if (refused instanceof RateLimitStop) stopped ??= refused;
+      if (response.status !== 403 && response.status !== 429) throw await refusal(response, path);
+      // The status alone may mean a limit, so nothing else starts until the body says which.
+      const decided = refusal(response, path).then((refused) => {
+        if (refused instanceof RateLimitStop) stopped ??= refused;
+        return refused;
+      });
+      deciding = decided;
+      const refused = await decided.finally(() => {
+        if (deciding === decided) deciding = null;
+      });
       throw refused;
     } finally {
       pending--;
     }
   }
 
+  // Lists the completed runs created between `from` and `to`, newest first. Each page asks for the
+  // runs created at or before the oldest one seen, never by offset, so a run that reopens between
+  // pages can't push another past a page, and GitHub's cap of 1,000 results for a filtered list
+  // never applies. Only within one second, when a page holds nothing new, does it page by offset.
+  async function* listRuns(repo: string, from: Date, to: Date, seen: Set<number>) {
+    const list = async (range: string, page: number) =>
+      parse(RunPage, await get(`repos/${repo}/actions/runs`, { created: range, status: "completed", exclude_pull_requests: "true", per_page: PAGE_SIZE, page }));
+    let before = to;
+    for (;;) {
+      const body = await list(`${searchTime(from)}..${searchTime(before)}`, 1);
+      const fresh = body.workflow_runs.filter((run) => !seen.has(run.id));
+      // Runs listed again, from the second the last page ended on, are in this page's count too.
+      const newer = seen.size - (body.workflow_runs.length - fresh.length);
+      for (const run of fresh) seen.add(run.id);
+      const last = body.workflow_runs.at(-1);
+      const oldest = last ? Date.parse(last.created_at) : before.getTime();
+      const done = body.workflow_runs.length < PAGE_SIZE;
+      yield { fresh, newer, counted: body.total_count, oldest, done };
+      if (done) return;
+      if (fresh.length > 0) {
+        // The next page ends on the oldest run's second, repeating it, so none of that second is missed.
+        before = new Date(oldest);
+        continue;
+      }
+      // A full page from one second, all seen: the rest of that second by offset, then past it.
+      const second = searchTime(before);
+      for (let page = 2; ; page++) {
+        const within = await list(`${second}..${second}`, page);
+        const more = within.workflow_runs.filter((run) => !seen.has(run.id));
+        for (const run of more) seen.add(run.id);
+        yield { fresh: more, newer: seen.size, counted: 0, oldest, done: false };
+        if (within.workflow_runs.length < PAGE_SIZE) break;
+      }
+      before = new Date(before.getTime() - 1000);
+    }
+  }
+
   return {
-    // Yields the completed runs created from the start of `since`'s UTC day to `until`, newest first,
-    // a page at a time, each with an estimate of how many the window holds. Starting at midnight
-    // leaves a sync that runs again a little later the runs at the window's edge, and their reruns;
-    // the report filters to `since` itself. Each page asks for the runs created at or before the
-    // oldest one seen, never by offset, so a run that reopens between pages can't push another past
-    // a page, and GitHub's cap of 1,000 results for a filtered list never applies.
+    // Yields the completed runs created between `since` and `until`, newest first, a page at a time,
+    // each with an estimate of how many the window holds. Then, from the day before `since`, the
+    // runs updated since it, such as a rerun of one created just before the window: a sync run
+    // again later still reads those, without fetching the day's other runs' jobs.
     async *runs(repo: string, since: Date, until: Date) {
-      const from = new Date(Date.UTC(since.getUTCFullYear(), since.getUTCMonth(), since.getUTCDate()));
-      const span = Math.max(1, until.getTime() - from.getTime());
       const seen = new Set<number>();
-      let before = until;
-      for (;;) {
-        const body = parse(
-          RunPage,
-          await get(`repos/${repo}/actions/runs`, {
-            created: `${searchTime(from)}..${searchTime(before)}`,
-            status: "completed",
-            exclude_pull_requests: "true",
-            per_page: PAGE_SIZE,
-          }),
-        );
-        const fresh = body.workflow_runs.filter((run) => !seen.has(run.id));
-        // Runs listed again, from the second the last page ended on, are in this page's count too.
-        const newer = seen.size - (body.workflow_runs.length - fresh.length);
-        for (const run of fresh) seen.add(run.id);
-        const last = body.workflow_runs.at(-1);
-        const oldest = last ? Date.parse(last.created_at) : before.getTime();
-        const done = body.workflow_runs.length < PAGE_SIZE;
-        // The count is exact below 1,000. Past that, where GitHub's count also stops at 2,500, the
-        // pace of the runs listed so far says more.
-        const paced = body.total_count < FILTERED_RESULT_CAP ? 0 : (seen.size * span) / Math.max(1, until.getTime() - oldest);
-        yield { runs: fresh, total: done ? seen.size : Math.round(Math.max(newer + body.total_count, paced, seen.size)) };
-        if (done) return;
-        // The next page ends on the oldest run's second, repeating it, so none of that second is
-        // missed. A full page with nothing new steps past that second.
-        before = new Date(fresh.length === 0 ? before.getTime() - 1000 : oldest);
+      const span = Math.max(1, until.getTime() - since.getTime());
+      for await (const page of listRuns(repo, since, until, seen)) {
+        const paced = page.counted < FILTERED_RESULT_CAP ? 0 : (seen.size * span) / Math.max(1, until.getTime() - page.oldest);
+        yield { runs: page.fresh, total: page.done ? seen.size : Math.round(Math.max(page.newer + page.counted, paced, seen.size)) };
+      }
+      let total = seen.size;
+      for await (const page of listRuns(repo, new Date(since.getTime() - DAY_MS), new Date(since.getTime() - 1000), seen)) {
+        const updated = page.fresh.filter((run) => Date.parse(run.updated_at) >= since.getTime());
+        total += updated.length;
+        yield { runs: updated, total };
       }
     },
 

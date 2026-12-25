@@ -42,6 +42,15 @@ export async function syncForReport({ repo, days, since, until, store }: ReportS
         display.update(latest);
       },
     });
+    display.clear();
+    // Ctrl-C while the last runs were being stored lets the sync finish, but it was still asked to stop.
+    if (controller.signal.aborted) return interrupted();
+    const seconds = Math.round((Date.now() - started) / 1000);
+    console.error(`Read ${window}: ${plural(progress.jobsRead, "job")}, ${count(progress.added)} new, in ${seconds}s.`);
+    // Telling "no workflows" from "nothing ran lately" costs a request, so it's asked only when it matters.
+    const noWorkflows = progress.runs === 0 && (await client.workflowCount(repo).catch(() => null)) === 0;
+    if (controller.signal.aborted) return interrupted();
+    return { complete: true, note: null, noWorkflows };
   } catch (error) {
     display.clear();
     if (controller.signal.aborted) return interrupted();
@@ -54,13 +63,4 @@ export async function syncForReport({ repo, days, since, until, store }: ReportS
   } finally {
     process.off("SIGINT", interrupt);
   }
-
-  display.clear();
-  // Ctrl-C while the last runs were being stored lets the sync finish, but it was still asked to stop.
-  if (controller.signal.aborted) return interrupted();
-  const seconds = Math.round((Date.now() - started) / 1000);
-  console.error(`Read ${window}: ${plural(progress.jobsRead, "job")}, ${count(progress.added)} new, in ${seconds}s.`);
-  // Telling "no workflows" from "nothing ran lately" costs a request, so it's asked only when it matters.
-  const noWorkflows = progress.runs === 0 && (await client.workflowCount(repo).catch(() => null)) === 0;
-  return { complete: true, note: null, noWorkflows };
 }
