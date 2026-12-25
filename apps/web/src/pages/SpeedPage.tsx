@@ -45,7 +45,7 @@ export function SpeedPage() {
   const { days } = useRange();
   const { repo, loaded, failed } = useRepo();
   const { capabilities, known } = useServerCapabilityState();
-  const { environment } = useActiveEnvironment();
+  const { environment, connection } = useActiveEnvironment();
   const [machine, setMachine] = useState(ALL_MACHINES);
   const [picked, setPicked] = useState<string | null>(null);
   const environmentId = environment?.environmentId ?? "";
@@ -56,10 +56,10 @@ export function SpeedPage() {
   const repoTotals = useAtomValue(dailyTotalsEverywhereAtom({ days, repo: repo ?? null }));
   // Carries its repo, so a range change keeps it on screen while the next loads but another repo's
   // jobs never show under this repo's name.
-  const trendsQuery = useKept(answerOf(useAtomValue(jobTrendsAtom({ environmentId, repo, days }))));
+  const trendsQuery = useKept(answerOf(useAtomValue(jobTrendsAtom({ environmentId, repo, days }))), environmentId);
   // The same runs atom Runs reads.
   const runs = useRuns(repo, days);
-  const overview = useKept(answerOf(useAtomValue(overviewAtom({ environmentId, days }))));
+  const overview = useKept(answerOf(useAtomValue(overviewAtom({ environmentId, days }))), environmentId);
   const inbox = useInbox();
   const bar = (
     <PageBar title="Speed and cost" width="wide">
@@ -87,8 +87,9 @@ export function SpeedPage() {
     );
   }
   // Only a server that has said it's older gets the tables alone; before it answers, the page holds
-  // the shape a current server fills.
-  if (known && !capabilities.speed) {
+  // the shape a current server fills. Offline offers nothing to do, which isn't the server being
+  // older, so what was loaded stays.
+  if (known && connection?.status === "connected" && !capabilities.speed) {
     return (
       <>
         {bar}
