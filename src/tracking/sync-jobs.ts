@@ -83,7 +83,7 @@ export async function syncJobs({ repo, since, until, source, store, onProgress =
     // A rerun can start after the run was listed. Records never change, so wait until it ends.
     if (jobs.some((job) => job.conclusion === null)) return finish(index, 0);
 
-    const fresh = jobs.filter((job) => !jobIds.has(job.id)).map((job) => toJobRecord(repo, job, jobs.length));
+    const fresh = jobs.filter((job) => !jobIds.has(job.id)).map((job) => toJobRecord(repo, job, jobs.length, run.run_number));
     await store.append(fresh);
     for (const record of fresh) remember(record);
     progress.added += fresh.length;

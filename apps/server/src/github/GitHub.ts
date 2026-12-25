@@ -57,6 +57,9 @@ export class GitHub extends Context.Service<
     // Null when the server isn't signed in. `problem` says why the lists are the last ones known, or
     // empty, when GitHub couldn't be asked.
     readonly reach: Effect.Effect<Reach | null, GitHubError>;
+    // The repositories the App was installed on when last read, without asking GitHub: empty
+    // before the first read, or after signing out.
+    readonly known: Effect.Effect<ReadonlyArray<string>>;
     // `may` is what the asking session may do, which every status says back.
     readonly status: (may: May) => Effect.Effect<GitHubStatus, GitHubError>;
     readonly signIn: (may: May) => Effect.Effect<GitHubStatus, GitHubError>;
@@ -163,8 +166,15 @@ const make = Effect.gen(function* () {
       Stream.changesWith((a, b) => JSON.stringify(a) === JSON.stringify(b)),
     );
 
+  const known = Effect.gen(function* () {
+    if (signedIn.app === null) return [];
+    const { epoch, account } = yield* signedIn.status.pipe(Effect.orElseSucceed(() => ({ epoch: -1, account: null })));
+    return account !== null && cache !== null && cache.epoch === epoch ? cache.repos : [];
+  });
+
   return GitHub.of({
     reach: reachWithin(INSTALLED_FRESH_MS),
+    known,
     status,
     changes,
     signIn: (may) => signedIn.start.pipe(Effect.andThen(status(may))),

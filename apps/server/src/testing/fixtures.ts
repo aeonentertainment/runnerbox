@@ -1,4 +1,5 @@
 import { mkdir, writeFile } from "node:fs/promises";
+import { markPath } from "runnerbox/src/tracking/sync-lock.ts";
 import { join } from "node:path";
 import { createSlotState } from "runnerbox/src/launcher/slot-state.ts";
 import type { JobRecord } from "runnerbox/src/tracking/job-record.ts";
@@ -111,6 +112,8 @@ export async function writeFixtures(dir: string, now: number) {
       job: plan.job,
       jobId: jobId++,
       runId: run.runId,
+      // GitHub numbers runs per workflow from 1; the fixtures' run IDs start at 5000.
+      runNumber: run.runId - 4800,
       attempt,
       branch: run.branch,
       ...(run.headSha ? { headSha: run.headSha } : {}),
@@ -233,8 +236,12 @@ export async function writeFixtures(dir: string, now: number) {
 
   await mkdir(join(dir, INSTALL), { recursive: true, mode: 0o700 });
   const ndjson = (lines: readonly object[]) => lines.map((line) => `${JSON.stringify(line)}\n`).join("");
+  // Each log as `report` leaves it just after reading the last 8 days in full.
+  const mark = { v: 1, since: new Date(now - 8 * 24 * HOUR).toISOString(), through: new Date(now).toISOString(), by: "cli" };
   for (const [repo, records] of Object.entries(jobs)) {
-    await writeFile(join(dir, `${repo.replace("/", "__")}.ndjson`), ndjson(records), { mode: 0o600 });
+    const log = join(dir, `${repo.replace("/", "__")}.ndjson`);
+    await writeFile(log, ndjson(records), { mode: 0o600 });
+    await writeFile(markPath(log), JSON.stringify(mark), { mode: 0o600 });
   }
   await writeFile(join(dir, INSTALL, "events.ndjson"), ndjson(events.toSorted((a, b) => a.time.localeCompare(b.time))), { mode: 0o600 });
   await writeFile(join(dir, INSTALL, "samples.ndjson"), ndjson(samples), { mode: 0o600 });

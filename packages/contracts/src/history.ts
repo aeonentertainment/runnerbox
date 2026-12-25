@@ -48,6 +48,8 @@ export const JobRun = Schema.Struct({
   repo: Schema.String,
   jobId: Schema.Number,
   runId: Schema.Number,
+  // The run's number in its workflow, as GitHub shows it. Missing from jobs synced before it was kept.
+  runNumber: Schema.optionalKey(Schema.Number),
   attempt: Schema.Number,
   workflow: NullableString,
   job: Schema.String,
@@ -138,3 +140,31 @@ export const DayTotals = Schema.Struct({
   reviewCostUsd: Schema.Number,
 });
 export type DayTotals = typeof DayTotals.Type;
+
+// One repository's sync of job history from GitHub. `reading` covers any process reading it now:
+// the server, `report`, its timer or `open`. `added` counts what the server's own sync added so far,
+// and is null for another process's. `readAt` and `readBackTo` bound what syncs have read in full,
+// with no run skipped, and `complete` says that reaches back as far as the server keeps current.
+// `problem` is why the server's last read stopped short. `writtenAt` is when a job last went into the
+// log, by whichever process, so a page can ask again as another process's read fills it.
+export const RepoSync = Schema.Struct({
+  repo: Schema.String,
+  reading: Schema.Boolean,
+  added: Schema.NullOr(Schema.Int),
+  writtenAt: NullableString,
+  readAt: NullableString,
+  readBackTo: NullableString,
+  complete: Schema.Boolean,
+  problem: NullableString,
+});
+export type RepoSync = typeof RepoSync.Type;
+
+// What the server's sync of job history is doing. `canRead` says whether it has a token to read
+// GitHub with, and `pausedUntil` when it carries on after stopping to leave the hourly limit to
+// other tools.
+export const HistorySyncView = Schema.Struct({
+  canRead: Schema.Boolean,
+  pausedUntil: NullableString,
+  repos: Schema.Array(RepoSync),
+});
+export type HistorySyncView = typeof HistorySyncView.Type;

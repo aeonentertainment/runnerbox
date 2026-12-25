@@ -3,7 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { useAtomValue } from "@effect/atom-react";
 import { useActiveEnvironment } from "../../hooks/useEnvironment.ts";
 import { answerOf } from "../../lib/answer.ts";
-import { formatDuration, jobName } from "../../lib/format.ts";
+import { formatDuration, jobName, runRef } from "../../lib/format.ts";
 import type { RootSearch } from "../../lib/search.ts";
 import { stepComparisonAtom } from "../../state/speed.ts";
 import { StepsGhost } from "./SpeedGhosts.tsx";
@@ -56,7 +56,7 @@ export function JobPanel({ trend, runs, repo, days }: { readonly trend: JobTrend
       {change ? <p className="text-foreground/90">{change.text}</p> : null}
       {run ? (
         <Link to="/runs/$jobId" params={{ jobId: String(run.jobId) }} search={(previous: RootSearch) => ({ ...previous, repo })} className="self-start underline underline-offset-2">
-          Open a typical run, #{run.runId}
+          Open a typical run, {runRef(run)}
         </Link>
       ) : null}
     </aside>

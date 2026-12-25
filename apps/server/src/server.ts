@@ -33,6 +33,7 @@ import * as Reruns from "./reruns/Reruns.ts";
 import * as FlakyTests from "./flaky/FlakyTests.ts";
 import * as JobLogs from "./jobLogs/JobLogs.ts";
 import * as JobHistory from "./history/JobHistory.ts";
+import * as HistorySync from "./history/HistorySync.ts";
 import * as StateLogs from "./history/StateLogs.ts";
 import * as ConnectRoutes from "./http/connectRoutes.ts";
 import * as GitHubEventRoute from "./http/githubEventRoute.ts";
@@ -139,7 +140,7 @@ export const layerCore = (input: ServicesInput) =>
     // The setup check's commands name the runnerbox.js the supervisor runs.
     Layer.provideMerge(MachineSetup.layer.pipe(Layer.provideMerge((input.updates ?? releaseUpdates).supervision))),
     Layer.provideMerge(RegistrarSocket.layer.pipe(Layer.provideMerge(RunnerRegistrar.layer))),
-    Layer.provideMerge(Layer.mergeAll(JobHistory.layer, DailyTotals.layer, LauncherLogs.layer, RunnersExplained.layer, DailyHealth.layer, Layer.mergeAll(Reviews.layer.pipe(Layer.provide(PullChecks.layer)), MoveCi.layer, JobLogs.layer, Reruns.layer, RunnerQueue.layer).pipe(Layer.provideMerge(GitHub.layer), Layer.provideMerge(GitHubSignIn.layer)), ReviewBot.layer)),
+    Layer.provideMerge(Layer.mergeAll(JobHistory.layer, DailyTotals.layer, LauncherLogs.layer, RunnersExplained.layer, DailyHealth.layer, Layer.mergeAll(Reviews.layer.pipe(Layer.provide(PullChecks.layer)), MoveCi.layer, JobLogs.layer, Reruns.layer, RunnerQueue.layer, HistorySync.layer).pipe(Layer.provideMerge(GitHub.layer), Layer.provideMerge(GitHubSignIn.layer)), ReviewBot.layer)),
     // Turning reviews on through Connect reads the link's approved accounts, so it sits below Reviews.
     Layer.provideMerge(LinkWatch.layer.pipe(Layer.provideMerge(CloudLink.layer))),
     // Below the inbox, which shows the fix a rule proposed for an item.

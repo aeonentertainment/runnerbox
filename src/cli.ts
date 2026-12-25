@@ -33,8 +33,9 @@ import { stateDir } from "./tracking/state-dir.ts";
 import { compareSteps, groupWorkflow, summarizeJobs } from "./tracking/report.ts";
 import { overviewOf } from "./tracking/report-overview.ts";
 import { syncForReport } from "./tracking/sync-for-report.ts";
+import { readMark, type SyncLock, whileSyncLocked } from "./tracking/sync-lock.ts";
 import { DAY_MS } from "./tracking/sync-jobs.ts";
-import { plural, readSoFar } from "./tracking/sync-progress.ts";
+import { clockTime, plural, readSoFar } from "./tracking/sync-progress.ts";
 import { renderVm } from "./vm/render-vm.ts";
 import { loadVmConfig } from "./vm/vm-config.ts";
 
@@ -216,7 +217,23 @@ async function main() {
   // On a terminal the first answer comes within 30 seconds, from the newest jobs; a timer, script or
   // CI, with no terminal, reads everything.
   const budgetMs = process.stdout.isTTY === true && !values.full ? FIRST_ANSWER_MS : null;
-  const sync = !offline && command === "report" ? await syncForReport({ repo, label: shownName("repo", repo), days: Number(days), since, until, store, budgetMs }) : null;
+  // One sync of a log at a time: a `serve` or another `report` reading this one is waited for, within
+  // the first answer's 30 seconds on a terminal. If those run out, or Ctrl-C comes, while it waits,
+  // the report is of what's stored, and says how far back that was read in full.
+  const startedAt = Date.now();
+  const onWait = ({ pid }: { pid: number }) => console.error(`Waiting for another sync of ${shownName("repo", repo)} to finish (pid ${pid})...`);
+  const readAll = (guard: SyncLock["guard"]) =>
+    syncForReport({ repo, label: shownName("repo", repo), days: Number(days), since, until, store: guard(store), budgetMs: budgetMs === null ? null : Math.max(1_000, budgetMs - (Date.now() - startedAt)) }).then((result) => ({
+      result,
+      // A read stopped early, at the first answer's 30 seconds or the rate limit, claims the newest runs it read without a gap.
+      covered: result.complete ? { since: since.toISOString(), through: until.toISOString() } : result.readSince ? { since: result.readSince, through: until.toISOString() } : null,
+    }));
+  const waiting = new AbortController();
+  const stopWaiting = () => waiting.abort();
+  process.once("SIGINT", stopWaiting);
+  const locked = !offline && command === "report" ? await whileSyncLocked(store.path, onWait, readAll, { deadline: budgetMs === null ? Number.POSITIVE_INFINITY : startedAt + budgetMs, signal: waiting.signal }) : undefined;
+  process.off("SIGINT", stopWaiting);
+  const sync = locked === undefined ? null : locked === null ? await storedOnly(store.path, shownName("repo", repo)) : locked.result;
   // The note on what a sync that stopped early read goes last, under the report it qualifies, and on
   // stdout with it, so a report saved to a file still says it's partial.
   const printNote = () => sync?.note && console.log(`\n${sync.note}`);
@@ -291,6 +308,14 @@ function nothingRan({ repo, lastDays, workflow, job, offline, noWorkflows }: Not
   const subject = job === undefined ? (workflow === undefined ? `No ${repo} jobs` : `No jobs${inWorkflow}`) : `No job called "${job}"${inWorkflow}`;
   if (offline) return `${subject} are recorded for ${lastDays}. Run without --offline to read them from GitHub.`;
   return job === undefined && workflow === undefined ? `${repo} ran no Actions jobs in ${lastDays}.` : `${subject} ran in ${lastDays}.`;
+}
+
+// The report's note when another process held the log the whole time `report` waited: it reports
+// what's stored, read in full as far back as the log's mark says.
+async function storedOnly(logPath: string, label: string) {
+  const mark = await readMark(logPath);
+  const back = mark === null ? "" : ` It holds every run back to ${clockTime(mark.since)}.`;
+  return { complete: false, noWorkflows: false, readSince: null, note: `Another process is reading ${label} from GitHub, so this is what's stored.${back} Run it again once that's done.` };
 }
 
 // After a fix ran as root: why it stopped, or the check as it now reads.

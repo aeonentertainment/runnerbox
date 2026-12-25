@@ -9,6 +9,8 @@ export const JobRecord = type({
   job: "string",
   jobId: "number",
   runId: "number",
+  // The run's number in its workflow, as GitHub shows it. Optional so older lines still read.
+  "runNumber?": "number",
   attempt: "number",
   branch: "string | null",
   // The commit the job ran on. Optional so lines written before it was recorded still read.
@@ -50,7 +52,7 @@ export function distinctJobs(records: readonly JobRecord[]) {
   return [...byIdentity.values()];
 }
 
-export function toJobRecord(repo: string, job: GitHubJob, runJobs: number): JobRecord {
+export function toJobRecord(repo: string, job: GitHubJob, runJobs: number, runNumber?: number): JobRecord {
   return {
     v: 1,
     repo,
@@ -58,6 +60,7 @@ export function toJobRecord(repo: string, job: GitHubJob, runJobs: number): JobR
     job: job.name,
     jobId: job.id,
     runId: job.run_id,
+    ...(runNumber === undefined ? {} : { runNumber }),
     attempt: job.run_attempt,
     branch: job.head_branch,
     ...(job.head_sha ? { headSha: job.head_sha } : {}),

@@ -15,6 +15,7 @@ import * as Inbox from "../inbox/Inbox.ts";
 import * as InboxState from "../inbox/InboxState.ts";
 import * as LauncherLogs from "../runners/LauncherLogs.ts";
 import * as RunnerQueue from "../runners/RunnerQueue.ts";
+import * as HistorySync from "../history/HistorySync.ts";
 import * as RunnersExplained from "../runners/RunnersExplained.ts";
 import * as MachineSetup from "../setup/MachineSetup.ts";
 import * as RunnerState from "../runners/RunnerState.ts";
@@ -56,6 +57,7 @@ export const layer = (session: Session, answered: ReadonlyArray<string> = Object
       const runnerState = yield* RunnerState.RunnerState;
       const machine = yield* MachineSetup.MachineSetup;
       const queue = yield* RunnerQueue.RunnerQueue;
+      const historySync = yield* HistorySync.HistorySync;
       const explained = yield* RunnersExplained.RunnersExplained;
       const health = yield* DailyHealth.DailyHealth;
       const inbox = yield* Inbox.Inbox;
@@ -104,6 +106,7 @@ export const layer = (session: Session, answered: ReadonlyArray<string> = Object
       });
       return {
         "history.repos": () => history.repos.pipe(toWire),
+        "history.subscribeSync": () => historySync.changes,
         "history.overview": ({ days }) => history.overview(days).pipe(toWire),
         "history.jobSummaries": (input) => history.jobSummaries(input).pipe(toWire),
         "history.stepComparison": (input) => history.stepComparison(input).pipe(toWire),

@@ -5,6 +5,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { latest, polledOrFailed } from "../lib/polled.ts";
 import { capabilitiesAtom, connectedAtom, environmentsAtom } from "./connections.ts";
 import { everywhere } from "./everywhere.ts";
+import { historyReadAtom } from "./historySync.ts";
 
 // Each machine's job history as atoms: the repositories it has logs for, a repository's runs over a
 // range, and one job attempt's steps, memory and CPU.
@@ -13,9 +14,10 @@ import { everywhere } from "./everywhere.ts";
 const KEPT = "5 minutes";
 
 // The repositories a machine has job logs for, asked every five minutes, since a new one appears
-// only with its first job. A failure shows until an ask answers.
+// only with its first job, and again as the machine's sync reads one. A failure shows until an ask answers.
 export const reposAtom = Atom.family((environmentId: string) =>
   Atom.make((get) => {
+    get(historyReadAtom(environmentId));
     const connection = get(connectedAtom(environmentId));
     return connection === null ? Stream.never : polledOrFailed(connection.client["history.repos"](), "5 minutes");
   }).pipe(latest, Atom.setIdleTTL(KEPT)),
@@ -29,10 +31,11 @@ export const reposEverywhereAtom = Atom.readable((get) => [
 type Runs = { readonly environmentId: string; readonly repo: string | undefined; readonly days: number };
 
 // A repository's runs over the last `days` on a machine, the newest first, asked every minute,
-// since jobs finish all the time. A failure shows beside the last list until an ask answers. Nothing
-// is asked until the repository is known.
+// since jobs finish all the time, and again as the machine's sync adds them. A failure shows beside
+// the last list until an ask answers. Nothing is asked until the repository is known.
 export const runsAtom = Atom.family(({ environmentId, repo, days }: Runs) =>
   Atom.make((get) => {
+    get(historyReadAtom(environmentId));
     const connection = get(connectedAtom(environmentId));
     return connection === null || repo === undefined ? Stream.never : polledOrFailed(connection.client["history.runs"]({ repo, days, limit: 2000 }), "60 seconds");
   }).pipe(latest, Atom.setIdleTTL(KEPT)),
@@ -67,10 +70,11 @@ export const jobFailureAtom = Atom.family(({ environmentId, repo, jobId }: Job) 
 type Totals = { readonly environmentId: string; readonly days: number; readonly repo: string | null };
 
 // A machine's jobs, time and reviews each day over the last `days`, for one repository or all of
-// them, asked every minute. A failure shows beside the last answer until an ask answers, which on a
+// them, asked every minute and as the machine's sync adds jobs. A failure shows beside the last answer until an ask answers, which on a
 // server older than daily totals is never.
 export const dailyTotalsAtom = Atom.family(({ environmentId, days, repo }: Totals) =>
   Atom.make((get) => {
+    get(historyReadAtom(environmentId));
     const connection = get(connectedAtom(environmentId));
     return connection === null ? Stream.never : polledOrFailed(connection.client["history.dailyTotals"]({ days, ...(repo === null ? {} : { repo }) }), "60 seconds");
   }).pipe(latest, Atom.setIdleTTL(KEPT)),

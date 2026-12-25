@@ -1,6 +1,6 @@
 // Serves fixture logs with a scripted agent, for driving the app's threads by hand without a
 // Claude login:
-//   node apps/server/src/testing/serve-fake.ts <empty dir> [--port 4517] [--no-provider] [--older] [--codex] [--updates commit|rollback|unsigned] [--runners <case>] [--account-down]
+//   node apps/server/src/testing/serve-fake.ts <empty dir> [--port 4517] [--no-provider] [--older] [--codex] [--updates commit|rollback|unsigned] [--runners <case>] [--account-down] [--unsynced]
 // `--older` answers as a server from before the composer's model menu, attachments, references,
 // queue and delete, to see the app hold back what such a server can't do. `--codex` runs the real
 // Codex adapter beside the scripted Claude one, with a Codex home under <dir>, signed in with
@@ -11,13 +11,15 @@
 // `--runners` puts the install in one of the Runners page's cases: busy, quiet, failing,
 // rebuilding or no-samples. Its busy runners' jobs are ones the stand-in GitHub names, so their
 // bays open the running job's dialog.
+// `--unsynced` starts with no job history on disk: the stand-in GitHub holds the fixtures' jobs
+// instead, and the server's history sync reads them in as it would from GitHub.
 // `--account-down` fails every review as Claude Code does when Claude refuses a lapsed plan, to see
 // reviews pause.
 // It writes fixtures under <dir>, prints a pairing code, and runs until stopped. Never point it
 // at a real state directory. Keep <dir> short: the reproduce socket's path must fit in about
 // 100 characters.
 import { writeReviewHistory } from "./reviewHistory.ts";
-import { writeFile } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { ALL_SCOPES } from "@runnerbox/contracts";
@@ -37,11 +39,13 @@ import { startFakeUp } from "./fakeUp.ts";
 import { startFakeGitHub } from "./fakeGitHub.ts";
 import { TEST_APP, writeGitHubSession } from "./githubSession.ts";
 import { LINUX_IMAGE, writeFixtures } from "./fixtures.ts";
+import { createJobLog } from "runnerbox/src/tracking/job-log.ts";
+import { markPath } from "runnerbox/src/tracking/sync-lock.ts";
 import { makeReviewFixture, REVIEW_SCRIPT } from "./reviewFixture.ts";
 import { RUNNER_SCENARIOS, writeRunnerScenario } from "./runnerScenarios.ts";
 
 
-const { values, positionals } = parseArgs({ allowPositionals: true, options: { port: { type: "string", default: "4517" }, "no-provider": { type: "boolean", default: false }, older: { type: "boolean", default: false }, codex: { type: "boolean", default: false }, updates: { type: "string" }, runners: { type: "string" }, "account-down": { type: "boolean", default: false } } });
+const { values, positionals } = parseArgs({ allowPositionals: true, options: { port: { type: "string", default: "4517" }, "no-provider": { type: "boolean", default: false }, older: { type: "boolean", default: false }, codex: { type: "boolean", default: false }, updates: { type: "string" }, runners: { type: "string" }, "account-down": { type: "boolean", default: false }, unsynced: { type: "boolean", default: false } } });
 // What a server from before the composer work doesn't answer.
 const OLDER_SERVER_LACKS = [
   "server.methods",
@@ -63,6 +67,7 @@ const stateDir = join(resolve(target), "runnerbox");
 const fixtures = await writeFixtures(stateDir, Date.now());
 // The branch whose test fails in its own code is the signed-in user's open pull request.
 const ownHead = fixtures.jobs["owner/name"]?.findLast((job) => job.branch === "feat/gate" && job.conclusion === "failure")?.headSha;
+const unsynced = values.unsynced ? await takeJobLogs(stateDir, ["owner/name", "owner/other"]) : [];
 const scenario = RUNNER_SCENARIOS.find((name) => name === values.runners);
 if (values.runners !== undefined && !scenario) {
   console.error(`--runners is one of ${RUNNER_SCENARIOS.join(", ")}.`);
@@ -76,7 +81,7 @@ if (runners) setInterval(runners.heartbeat, 10_000);
 // Its first pull request is a real branch of a small repository made beside the fixtures, so a
 // review really fetches and reads it.
 const reviewed = makeReviewFixture(join(resolve(target), "git"));
-const fakeGitHub = await startFakeGitHub(Date.now(), reviewed, runners?.running, ownHead ? { branch: "feat/gate", headSha: ownHead } : undefined);
+const fakeGitHub = await startFakeGitHub(Date.now(), reviewed, runners?.running, ownHead ? { branch: "feat/gate", headSha: ownHead } : undefined, unsynced);
 const fakeReportEnv = join(resolve(target), "report.env");
 await writeFile(fakeReportEnv, "GITHUB_TOKEN=not-a-real-token\n", { mode: 0o600 });
 // It starts signed in to the stand-in as octocat, with reviews on for owner/name since two hours ago,
@@ -165,3 +170,17 @@ const program = Effect.gen(function* () {
   }
 });
 Effect.runFork(program);
+
+// The repos' job logs as records, with the files and their read marks removed.
+async function takeJobLogs(dir: string, repos: ReadonlyArray<string>) {
+  const taken = await Promise.all(
+    repos.map(async (repo) => {
+      const log = createJobLog(join(dir, `${repo.replace("/", "__")}.ndjson`));
+      const records = await log.read();
+      await rm(log.path);
+      await rm(markPath(log.path), { force: true });
+      return records;
+    }),
+  );
+  return taken.flat();
+}

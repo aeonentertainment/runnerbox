@@ -15,6 +15,9 @@ export type QueueTiming = {
   readonly checkMs: number;
   // How long a repository goes without a bot pass after none came (reviews/PostingCredential.ts).
   readonly askRelayAgainMs?: number;
+  // How often the history sync looks for a repository to read, and how old a read may get (history/HistorySync.ts).
+  readonly historyCheckMs?: number;
+  readonly historyEveryMs?: number;
 };
 
 // Where the queue poll reads its token and sends its requests, and its pace. `serve` always uses
