@@ -17,7 +17,8 @@ import { fixesApply, neededRootFixes, rootFixesScript } from "./setup/root-fixes
 import { createLocalProbe, type Probe } from "./setup/probe.ts";
 import { loadLauncherConfig } from "./launcher/launcher-config.ts";
 import { startRunners } from "./launcher/start-runners.ts";
-import { formatStepComparison, formatSummary } from "./tracking/format-report.ts";
+import { formatSummary } from "./tracking/format-report.ts";
+import { jobStepsOf } from "./tracking/job-steps.ts";
 import { formatOverview } from "./tracking/format-overview.ts";
 import { formatOverviewMarkdown } from "./tracking/format-report-markdown.ts";
 import { readInstallLogs } from "./tracking/install-logs.ts";
@@ -30,8 +31,8 @@ import { formatWeeklySummary, redactJobs, redactSummary } from "./tracking/weekl
 import { createJobLog, defaultLogPath } from "./tracking/job-log.ts";
 import { readSamples } from "./tracking/sample-log.ts";
 import { stateDir } from "./tracking/state-dir.ts";
-import { compareSteps, groupWorkflow, summarizeJobs } from "./tracking/report.ts";
-import { overviewOf } from "./tracking/report-overview.ts";
+import { groupWorkflow, summarizeJobs } from "./tracking/report.ts";
+import { type Overview, overviewOf } from "./tracking/report-overview.ts";
 import { syncForReport } from "./tracking/sync-for-report.ts";
 import { readMark, type SyncLock, whileSyncLocked } from "./tracking/sync-lock.ts";
 import { DAY_MS } from "./tracking/sync-jobs.ts";
@@ -70,7 +71,7 @@ Report options:
   --repo <owner/name>  Repository to report on, the same as naming it after report
   --since <days>d      How far back to report (default: 7d)
   --workflow <name>    Only include this workflow
-  --job <name>         Compare one job's steps across runner types
+  --job <name>         Where one job's time goes, step by step, and on each runner type
   --by labels|runner   Group by the labels jobs asked for (default), or by runner name
                        without its trailing numbers, which tells launchers apart
   --all                List every job, not only the ten that used the most runner time
@@ -268,9 +269,16 @@ async function main() {
   if (ran.length === 0) {
     // A sync that stopped early may simply not have reached them, which its note says.
     const nothing = { repo: shownName("repo", repo), lastDays, workflow: workflow && shownName("workflow", workflow), job: job && shownName("job", job), offline, noWorkflows: sync?.noWorkflows ?? false };
-    if (sync?.complete !== false) console.log(nothingRan(nothing));
+    if (sync?.complete !== false) console.log(`${nothingRan(nothing)}${job === undefined ? "" : didYouMean(job, records.map((record) => record.job))}`);
     return printNote();
   }
+
+  // The verdict speaks for the whole window only after a read of all of it. A read that stopped
+  // early covers what it read without a gap, and an offline log the jobs it holds.
+  const window = sync?.complete === true ? lastDays : readSoFar(sync ? sync.readSince : (records[0]?.createdAt ?? null));
+  // Colour only on a terminal, and never when NO_COLOR is set to anything.
+  const color = process.stdout.isTTY === true && !process.env.NO_COLOR;
+  const print = (overview: Overview) => console.log(values.markdown ? formatOverviewMarkdown(overview, { repo: shownName("repo", repo), window }) : formatOverview(overview, { color }));
 
   if (!job) {
     // Samples exist only where `up` runs, so elsewhere the report has no machine columns.
@@ -281,22 +289,24 @@ async function main() {
       console.log(formatSummary(shown));
       return printNote();
     }
-    // The verdict speaks for the whole window only after a read of all of it. A read that stopped
-    // early covers what it read without a gap, and an offline log the jobs it holds.
-    const window = sync?.complete === true ? lastDays : readSoFar(sync ? sync.readSince : (records[0]?.createdAt ?? null));
-    const overview = overviewOf(shown, { window, all: values.all });
-    // Colour only on a terminal, and never when NO_COLOR is set to anything.
-    const color = process.stdout.isTTY === true && !process.env.NO_COLOR;
-    console.log(values.markdown ? formatOverviewMarkdown(overview, { repo: shownName("repo", repo), window }) : formatOverview(overview, { color }));
+    print(overviewOf(shown, { window, all: values.all }));
     return printNote();
   }
 
-  const workflows = new Set(records.filter((record) => record.job === job).map((record) => record.workflow));
-  if (workflows.size > 1) {
-    throw new Error(`Job "${job}" is in ${workflows.size} workflows. Pick one with --workflow.`);
+  const workflows = [...new Set(records.filter((record) => record.job === job).map((record) => record.workflow ?? "-"))];
+  if (workflows.length > 1) {
+    throw new Error(`Job "${job}" is in ${workflows.length} workflows: ${workflows.map((name) => `"${name}"`).join(", ")}. Pick one with --workflow.`);
   }
-  console.log(formatStepComparison(compareSteps(records, job, by)));
+  print(jobStepsOf(records, job, { by, window }));
   printNote();
+}
+
+// Up to three recorded job names close to one that matched none: the same but for case, or
+// holding it, as "test" for "test (node 22)".
+function didYouMean(job: string, names: readonly string[]) {
+  const wanted = job.toLowerCase();
+  const close = [...new Set(names)].filter((name) => name.toLowerCase() === wanted || name.toLowerCase().includes(wanted)).slice(0, 3);
+  return close.length === 0 ? "" : ` Did you mean ${close.map((name) => `"${name}"`).join(", or ")}?`;
 }
 
 type NothingRan = { repo: string; lastDays: string; workflow: string | undefined; job: string | undefined; offline: boolean; noWorkflows: boolean };
@@ -306,7 +316,8 @@ function nothingRan({ repo, lastDays, workflow, job, offline, noWorkflows }: Not
   if (noWorkflows) return `${repo} has no GitHub Actions workflows.`;
   const inWorkflow = workflow === undefined ? "" : ` in the workflow "${workflow}"`;
   const subject = job === undefined ? (workflow === undefined ? `No ${repo} jobs` : `No jobs${inWorkflow}`) : `No job called "${job}"${inWorkflow}`;
-  if (offline) return `${subject} are recorded for ${lastDays}. Run without --offline to read them from GitHub.`;
+  const are = job === undefined ? "are" : "is";
+  if (offline) return `${subject} ${are} recorded for ${lastDays}. Run without --offline to read them from GitHub.`;
   return job === undefined && workflow === undefined ? `${repo} ran no Actions jobs in ${lastDays}.` : `${subject} ran in ${lastDays}.`;
 }
 

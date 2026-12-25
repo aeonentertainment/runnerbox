@@ -1,4 +1,4 @@
-import type { JobSummary, StepComparison } from "./report.ts";
+import type { JobSummary } from "./report.ts";
 
 export function formatDuration(ms: number | null) {
   if (ms === null) return "-";
@@ -43,16 +43,6 @@ export function formatSummary(summaries: readonly JobSummary[]) {
       row.waitShare === null ? "-" : `${Math.round(row.waitShare * 100)}%`,
       formatDuration(row.totalMs),
       ...(machine ? [mib(row.vmLowP50MiB), mib(row.hostLowP50MiB), mib(row.vmSwapP90MiB)] : []),
-    ]),
-  ]);
-}
-
-export function formatStepComparison({ runnerTypes, steps }: StepComparison) {
-  return table([
-    ["STEP", ...runnerTypes],
-    ...steps.map(({ name, p50MsByRunnerType }) => [
-      name,
-      ...runnerTypes.map((type) => formatDuration(p50MsByRunnerType.get(type) ?? null)),
     ]),
   ]);
 }
