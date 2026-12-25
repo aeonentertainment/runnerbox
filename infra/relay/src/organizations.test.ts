@@ -11,7 +11,7 @@ import { seal } from "./sealed.ts";
 import { REMOVED_LINKS_PER_OWNER } from "./store.ts";
 import { stubClerk } from "./testing/clerkJwks.ts";
 import { racingD1 } from "./testing/interleavedD1.ts";
-import { hostnameFor, ISSUER, ORG, org, sealingKey, setUp, TUNNEL } from "./testing/organizationRelay.ts";
+import { hostnameFor, ISSUER, ORG, org, sealingKey, setUp, stillClock, TUNNEL } from "./testing/organizationRelay.ts";
 import { sqliteD1 } from "./testing/sqliteD1.ts";
 
 // Organizations on the relay: see testing/organizationRelay.ts for who's who.
@@ -111,7 +111,7 @@ test("if Clerk can't be reached, anything that needs it is refused, and a person
 });
 
 test("one person can't spend the Clerk instance's lookups for everyone", async () => {
-  const { call, connect, link } = await setUp();
+  const { call, connect, link } = await setUp({ now: stillClock() });
   await link("token-bob", "env-own");
   for (let index = 0; index < MEMBERSHIP_LOOKUPS_PER_MEMBER_PER_MINUTE; index++) assert.equal((await call("token-bob", "GET", "/v1/owners")).status, 200);
   assert.deepEqual((await call("token-bob", "GET", "/v1/owners")).body, { error: "rate_limited" });

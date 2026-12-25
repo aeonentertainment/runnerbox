@@ -4,7 +4,7 @@ import { LinkUsage, type Owner } from "@runnerbox/contracts";
 import * as Schema from "effect/Schema";
 import { DISPLAY_LOOKUPS_PER_10_SECONDS, DISPLAY_LOOKUPS_PER_OWNER_PER_MINUTE, MAX_LINKS_PER_OWNER, PLAN_LOOKUPS_PER_OWNER_PER_MINUTE } from "./linkCaps.ts";
 import { MEMBERSHIP_LOOKUPS_PER_10_SECONDS } from "./ownerAccess.ts";
-import { org, setUp } from "./testing/organizationRelay.ts";
+import { org, setUp, stillClock } from "./testing/organizationRelay.ts";
 import { sqliteD1 } from "./testing/sqliteD1.ts";
 
 // GET /v1/link-usage: one owner's links and the cap a new claim would be held to. See
@@ -19,7 +19,7 @@ const PAST_EVERY_BUDGET = Math.max(PLAN_LOOKUPS_PER_OWNER_PER_MINUTE, MEMBERSHIP
 // `plans` is PLAN_LINK_LIMITS, or null for none.
 async function relay(plans: string | null = "user:plus=5,user:max=8,org:team=6", options: { clerk?: boolean } = {}) {
   const db = sqliteD1();
-  const relay = await setUp({ db, ...options, ...(plans === null ? {} : { plans }) });
+  const relay = await setUp({ now: stillClock(), db, ...options, ...(plans === null ? {} : { plans }) });
   const seed = async (owner: Owner, count: number) => {
     for (let index = 0; index < count; index++) {
       await relay.store.claimLink({ owner_id: owner.id, owner_kind: owner.kind, linked_by: "user_alice", environment_id: `held-${owner.id}-${index}`, label: "held", environment_public_key: "key", http_base_url: "https://held.example.net" }, 100);

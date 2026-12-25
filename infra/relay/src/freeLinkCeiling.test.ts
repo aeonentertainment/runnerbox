@@ -6,7 +6,7 @@ import { MAX_LINKS_PER_OWNER, PLAN_LOOKUPS_PER_OWNER_PER_MINUTE } from "./linkCa
 import { LINKS_PER_OWNER_PER_DAY } from "./relay.ts";
 import { createStore, type D1Like } from "./store.ts";
 import { interleavedD1, racingD1 } from "./testing/interleavedD1.ts";
-import { setUp } from "./testing/organizationRelay.ts";
+import { setUp, stillClock } from "./testing/organizationRelay.ts";
 import { sqliteD1 } from "./testing/sqliteD1.ts";
 
 // The relay's free link ceiling: past it no new free link is made, while relinks, the operator's
@@ -19,7 +19,7 @@ const isLinkLimit = Schema.is(LinkLimitAnswer);
 
 async function relay(options: { ceiling?: number; db?: D1Like } = { ceiling: CEILING }) {
   const { db = sqliteD1(), ...rest } = options;
-  const relay = await setUp({ ...rest, plans: "user:plus=5", db });
+  const relay = await setUp({ now: stillClock(), ...rest, plans: "user:plus=5", db });
   // Other owners' links, made straight in the store, until the relay holds `total`.
   const fillTo = async (total: number) => {
     for (let held = await relay.store.countLinks(); held < total; held++) {

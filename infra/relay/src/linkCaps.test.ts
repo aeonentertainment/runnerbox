@@ -7,7 +7,7 @@ import { MAX_LINKS_PER_OWNER, PLAN_LOOKUPS_PER_OWNER_PER_MINUTE } from "./linkCa
 import { MEMBERSHIP_LOOKUPS_PER_10_SECONDS } from "./ownerAccess.ts";
 import type { D1Like } from "./store.ts";
 import { racingD1 } from "./testing/interleavedD1.ts";
-import { ORG, org, setUp } from "./testing/organizationRelay.ts";
+import { ORG, org, setUp, stillClock } from "./testing/organizationRelay.ts";
 import { sqliteD1 } from "./testing/sqliteD1.ts";
 
 // Link caps with paid plans: the free cap, a plan's from Clerk Billing past it, and the operator's
@@ -19,7 +19,7 @@ const isLinkLimit = Schema.is(LinkLimitAnswer);
 
 async function relay(options: { plans?: string; db?: D1Like; now?: () => number } = { plans: PLANS }) {
   const { db = sqliteD1(), ...rest } = options;
-  const relay = await setUp({ ...rest, db });
+  const relay = await setUp({ now: stillClock(), ...rest, db });
   // Links the owner already holds, made straight in the store as an earlier cap allowed.
   const seed = async (owner: { kind: "user" | "org"; id: string }, count: number) => {
     for (let index = 0; index < count; index++) {
