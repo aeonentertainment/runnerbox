@@ -33,6 +33,7 @@ import { staleVmFilter } from "../vm/stale-filter.ts";
 import { containerName, dockerRunCommand, shellQuote } from "./docker-command.ts";
 import { pruneSlotNetworksCommand } from "./docker-network.ts";
 import { every } from "./every.ts";
+import { startRunnerDates } from "./runner-dates.ts";
 import { holdInstallLock } from "./install-lock.ts";
 import { followRunnerOutput } from "./follow-runner.ts";
 import { loadLauncherConfig, type MemoryFloor, type RunnerType, type VmInstall } from "./launcher-config.ts";
@@ -126,6 +127,8 @@ export async function startRunners(configPath: string) {
     if (!registrar) throw new Error(`no registrar for runner type ${index}`);
     return registrar;
   };
+  // When GitHub stops sending jobs to each kind's runner, for the app.
+  startRunnerDates({ slotState, kinds: config.runners, registrarAt });
   // Shares the slots across kinds by how many jobs `runnerbox serve` sees queued for each label.
   const pool =
     "vm" in config && config.pool

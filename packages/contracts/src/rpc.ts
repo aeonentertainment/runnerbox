@@ -248,7 +248,8 @@ export const RunnerboxRpcGroup = RpcGroup.make(
   // `reviews` asks for the review items too, which a client older than their kinds couldn't read.
   // A server older than them ignores it.
   // `reviews` asks for unreviewed_merges and late_finding, and `paused` for reviews_paused too.
-  Rpc.make(RPC_METHODS.inboxList, { payload: { days: Days, reviews: Schema.optionalKey(Schema.Boolean), paused: Schema.optionalKey(Schema.Boolean) }, success: Inbox, error: ReadError }),
+  // `runners` asks for runner_behind.
+  Rpc.make(RPC_METHODS.inboxList, { payload: { days: Days, reviews: Schema.optionalKey(Schema.Boolean), paused: Schema.optionalKey(Schema.Boolean), runners: Schema.optionalKey(Schema.Boolean) }, success: Inbox, error: ReadError }),
   // Snooze and settle change only what the app shows for an item, never what runs. The next
   // inbox.list carries the item's new state.
   // Older servers answer with nothing.

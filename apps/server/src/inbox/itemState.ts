@@ -82,6 +82,9 @@ export function failedAt(item: InboxItem): string | null {
     case "late_finding":
     case "reviews_paused":
       return item.at;
+    // When GitHub's 30 days ran out, or the item first showed: passing that deadline undoes a snooze.
+    case "runner_behind":
+      return item.at;
     case "slow_job":
       return null;
   }

@@ -58,6 +58,11 @@ function fakeCalls({ publicOrg = false } = {}) {
       seen.push(`dead ${token} ${prefix} ${before}`);
       return [`${prefix}-1-1700000000`];
     },
+    // 2.338.0 has a date GitHub set; 2.339.1 has none yet.
+    runnerEnd: async ({ scope, token, version }) => {
+      seen.push(`end ${JSON.stringify(scope)} ${token} ${version}`);
+      return version === "2.338.0" ? "2027-01-04T16:53:28Z" : null;
+    },
   };
   return { calls, seen };
 }
@@ -88,11 +93,13 @@ test("up registers, checks and removes runners through serve, which alone holds 
     assert.deepEqual([await registrar.remove(7), await registrar.remove(8), await registrar.remove(9)], ["removed", "busy", "gone"]);
     await assert.rejects(registrar.remove(10), (error: unknown) => error instanceof GitHubRefused && error.retryAfterMs === 60_000);
     assert.deepEqual(await registrar.removeDead("box-linux", 1_700_000_500), ["box-linux-1-1700000000"]);
+    assert.deepEqual([await registrar.runnerEnd("2.338.0"), await registrar.runnerEnd("2.339.1")], ["2027-01-04T16:53:28Z", null]);
+    await assert.rejects(registrar.runnerEnd("2.339.1; rm -rf /"), /isn't a runner version/);
     // Only this user can reach the socket.
     assert.equal((await stat(join(stateDir, ".server", "registrar"))).mode & 0o777, 0o700);
     assert.equal((await stat(registrarSocketPath(stateDir))).mode & 0o777, 0o600);
   });
-  assert.deepEqual(seen, ['public? {"org":"example-org"} user-token', 'mint {"org":"example-org"} user-token box-linux-1 example-linux', "remove 7", "remove 8", "remove 9", "remove 10", "dead user-token box-linux 1700000500"]);
+  assert.deepEqual(seen, ['public? {"org":"example-org"} user-token', 'mint {"org":"example-org"} user-token box-linux-1 example-linux', "remove 7", "remove 8", "remove 9", "remove 10", "dead user-token box-linux 1700000500", 'end {"org":"example-org"} user-token 2.338.0', 'end {"org":"example-org"} user-token 2.339.1']);
 });
 
 test("serve refuses to register for an org public repositories can reach, and says so to up", async () => {

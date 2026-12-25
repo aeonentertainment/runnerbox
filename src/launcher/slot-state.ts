@@ -1,6 +1,7 @@
 import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { type } from "arktype";
+import serverPackage from "../../apps/server/package.json" with { type: "json" };
 import type { Tool } from "../image/tool-probe.ts";
 
 // What each slot of a running `up` is doing now, kept in `<install>/state.json` so a reader such as
@@ -35,6 +36,10 @@ export const SlotStateFile = type({
   // The install's floor, which every kind without its own waits for. A file from an older `up`
   // doesn't say.
   "memoryFloor?": Floor,
+  // The runnerbox release this `up` runs. A file from an older `up` doesn't say.
+  "version?": "string",
+  // The newest GitHub Actions runner release, as `up` last read it. A file from an older `up` doesn't say.
+  "newestRunner?": { version: "string", releasedAt: "string", checkedAt: "string" },
   kinds: type({
     name: "string",
     label: "string",
@@ -46,6 +51,9 @@ export const SlotStateFile = type({
     "rebuildDays?": "number | null",
     "builtAt?": "string | null",
     "tools?": type({ name: "string", version: "string | null", "pinned?": "string" }).array().or("null"),
+    // When GitHub stops sending jobs to this kind's runner version, by its own schedule, null when
+    // it has set no date, and when that was asked. A file from an older `up` doesn't say.
+    "runnerEnd?": { version: "string", endsAt: "string | null", checkedAt: "string" },
     // Where its jobs run, which says whether they're sampled: only containers in the install's VM
     // are. A file from an older `up` doesn't say.
     "runsIn?": "'container' | 'job_vm' | 'host'",
@@ -73,6 +81,7 @@ export function createSlotState(path: string, install: string, kinds: readonly K
     startedAt: iso(),
     updatedAt: iso(),
     stopping: false,
+    version: serverPackage.version,
     ...(memoryFloor ? { memoryFloor } : {}),
     kinds: kinds.map(({ name, label, slots, image, runsIn, docker, memoryFloor: ownFloor }) => ({
       name,
@@ -159,6 +168,24 @@ export function createSlotState(path: string, install: string, kinds: readonly K
       const kind = kindNamed(kindName);
       if (!kind || kind.image !== image) return;
       Object.assign(kind, facts);
+      void flush();
+    },
+    // The runner version a kind's image or host install has, as its tools say, or null.
+    runnerVersion(kindName: string) {
+      return kindNamed(kindName)?.tools?.find((tool) => tool.name === "runner")?.version ?? null;
+    },
+    // When GitHub stops sending jobs to a kind's runner version, as asked at `checkedAt`. An answer
+    // the file already holds isn't written again.
+    runnerEnd(kindName: string, end: { version: string; endsAt: string | null; checkedAt: string }) {
+      const kind = kindNamed(kindName);
+      if (!kind) return;
+      const held = kind.runnerEnd;
+      if (held?.version === end.version && held.endsAt === end.endsAt && held.checkedAt === end.checkedAt) return;
+      kind.runnerEnd = end;
+      void flush();
+    },
+    newestRunner(newest: { version: string; releasedAt: string }) {
+      state.newestRunner = { ...newest, checkedAt: iso() };
       void flush();
     },
     // A host install has no image: its tools are what setup installed for it.

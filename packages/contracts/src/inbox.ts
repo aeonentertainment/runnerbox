@@ -2,17 +2,19 @@ import * as Schema from "effect/Schema";
 import { Step, Verdict } from "./history.ts";
 import { LauncherEvent } from "./runners.ts";
 
-// The last three are about reviews, not CI: merges a review is owed for hours, a review after
-// merging that found something to fix, and reviews paused because the Claude account on the server
-// can't be used. A client older than them doesn't ask for them (inbox.list).
-export const InboxKind = Schema.Literals(["failure", "no_runner", "failing_slot", "slow_job", "unreviewed_merges", "late_finding", "reviews_paused"]);
+// Three are about reviews, not CI: merges a review is owed for hours, a review after merging that
+// found something to fix, and reviews paused because the Claude account on the server can't be
+// used. `runner_behind` is a machine whose GitHub Actions runner GitHub will stop, or has stopped,
+// sending jobs to. A client older than these doesn't ask for them (inbox.list).
+export const InboxKind = Schema.Literals(["failure", "no_runner", "failing_slot", "slow_job", "unreviewed_merges", "late_finding", "reviews_paused", "runner_behind"]);
 export type InboxKind = typeof InboxKind.Type;
 export const InboxGroup = Schema.Literals(["needs_you", "quiet"]);
 export type InboxGroup = typeof InboxGroup.Type;
 // What doesn't need the owner, counted rather than listed: one-off failures, flaky jobs that
-// aren't frequent, one slow run, failures in a job's own code, problems a later run fixed, and
-// waits for runners that aren't this machine's.
-export const QuietKind = Schema.Literals(["failed_once", "flaky", "slow", "own_code", "resolved", "other_runners"]);
+// aren't frequent, one slow run, failures in a job's own code, problems a later run fixed, waits
+// for runners that aren't this machine's, and a machine whose runner a newer one has replaced for a
+// while, with no date from GitHub yet. A client older than `runner_newer` doesn't ask for it (inbox.list).
+export const QuietKind = Schema.Literals(["failed_once", "flaky", "slow", "own_code", "resolved", "other_runners", "runner_newer"]);
 export type QuietKind = typeof QuietKind.Type;
 
 const NullableNumber = Schema.NullOr(Schema.Number);
