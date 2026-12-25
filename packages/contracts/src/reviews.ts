@@ -131,6 +131,8 @@ export const Review = Schema.Struct({
   startedAt: Schema.String,
   finishedAt: Schema.NullOr(Schema.String),
   model: Schema.String,
+  // The account it ran on, as it was when its turn came. Left out by reviews from before this was kept.
+  account: Schema.optionalKey(Schema.Struct({ id: Schema.String, label: Schema.String })),
   costUsd: Schema.NullOr(Schema.Number),
   // How many different files the reviewer opened beyond the diff.
   filesRead: Schema.Int,

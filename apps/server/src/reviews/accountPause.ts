@@ -1,9 +1,23 @@
 import type { AccountProblem } from "../threads/provider/ProviderAdapter.ts";
 
-// Why reviews wait: a provider's word on the account, or the account reviews run on is gone, which
-// no try fixes, only another choice.
-export type PauseProblem = AccountProblem | { readonly kind: "gone"; readonly resetsAt: null };
+// Why reviews wait: a provider's word on the account, or the choice of account itself. The account
+// reviews run on is gone, none is chosen yet, or which one can't be read: no try fixes those, only
+// a choice. Or it isn't ready on the server, which a later try may find it is.
+type ChoiceProblem = { readonly kind: "gone" | "unchosen" | "unreadable" | "unavailable"; readonly resetsAt: null };
+export type PauseProblem = AccountProblem | ChoiceProblem;
 export const ACCOUNT_GONE: PauseProblem = { kind: "gone", resetsAt: null };
+export const ACCOUNT_UNCHOSEN: PauseProblem = { kind: "unchosen", resetsAt: null };
+export const CHOICE_UNREADABLE: PauseProblem = { kind: "unreadable", resetsAt: null };
+export const ACCOUNT_UNAVAILABLE: PauseProblem = { kind: "unavailable", resetsAt: null };
+// The ones only a choice ends, which are never due a try.
+export const needsChoice = (problem: PauseProblem) => problem.kind === "gone" || problem.kind === "unchosen" || problem.kind === "unreadable";
+const CHOICE_WORDS: Record<ChoiceProblem["kind"], { readonly cause: string; readonly fix: string }> = {
+  gone: { cause: "the account reviews run on is no longer on the server.", fix: "Pick another under Settings, Reviews." },
+  unchosen: { cause: "no account is picked for them.", fix: "Pick one under Settings, Reviews." },
+  unreadable: { cause: "the server can't read which account they run on, in .server/review-account.json.", fix: "Pick one under Settings, Reviews, which writes it again." },
+  unavailable: { cause: "the account reviews run on isn't ready on the server: Claude Code isn't signed in, or the model's server isn't answering.", fix: "Reviews resume once it is." },
+};
+const isChoiceProblem = (problem: PauseProblem): problem is ChoiceProblem => problem.kind in CHOICE_WORDS;
 
 // While the Claude account reviews run on can't be used, reviews that start on their own wait: until
 // a usage limit resets, when it said when, or an hour, whichever is sooner, else for one try at a
@@ -26,10 +40,10 @@ export function pausedAfter(previous: AccountPause | null, problem: PauseProblem
   const tries = again ? previous.tries + 1 : 1;
   const resetsAt = problem.resetsAt !== null && problem.resetsAt > now && problem.resetsAt - now <= LATEST_RESET_MS ? problem.resetsAt : null;
   const wait = resetsAt === null ? waitAfter(tries) : Math.min(resetsAt - now, LONGEST_RESET_WAIT_MS);
-  return { problem: problem.kind === "gone" ? problem : { ...problem, resetsAt }, account, tries, failedAt: monotonic, next: monotonic + wait, since: again ? previous.since : now };
+  return { problem: isChoiceProblem(problem) ? problem : { ...problem, resetsAt }, account, tries, failedAt: monotonic, next: monotonic + wait, since: again ? previous.since : now };
 }
 
-const CAUSES: Record<Exclude<PauseProblem["kind"], "limit" | "gone">, { readonly cause: string; readonly fix: string }> = {
+const CAUSES: Record<Exclude<AccountProblem["kind"], "limit">, { readonly cause: string; readonly fix: string }> = {
   refused: { cause: "Claude refused the server's account. Usually its plan has ended or a payment is past due.", fix: "Check the plan at claude.ai, or ask the organization's owner." },
   billing: { cause: "the server's Claude account has a billing problem.", fix: "Check its billing." },
   sign_in: { cause: "the server's Claude sign-in no longer works.", fix: "Sign in again on the server." },
@@ -44,7 +58,7 @@ export const PAUSED = "Reviews are paused: the Claude account on the server can'
 // Why reviews are paused and what to do, in the server's own words, never the provider's. A reset
 // is only ever one pausedAfter believed.
 export function pausedWords(problem: PauseProblem) {
-  if (problem.kind === "gone") return { cause: "the account reviews run on is no longer on the server.", fix: "Pick another under Settings, Reviews." };
+  if (isChoiceProblem(problem)) return CHOICE_WORDS[problem.kind];
   const { cause, fix } =
     problem.kind === "limit"
       ? { cause: "the server's Claude account reached a usage limit.", fix: `Reviews resume after it resets${problem.resetsAt === null ? "" : `, at ${new Date(problem.resetsAt).toISOString().slice(0, 16).replace("T", " ")} UTC`}.` }

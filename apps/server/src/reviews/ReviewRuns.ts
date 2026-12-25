@@ -25,7 +25,7 @@ import { MAX_EARLIER, type SubmittedReview } from "../mcp/reviewTool.ts";
 import { QueueConfig } from "../runners/QueueConfig.ts";
 import { Drivers } from "../threads/provider/Drivers.ts";
 import { type AccountProblem, ProviderError, type TurnAccount } from "../threads/provider/ProviderAdapter.ts";
-import { ACCOUNT_GONE, type AccountPause, type PauseProblem, pausedSaid } from "./accountPause.ts";
+import { ACCOUNT_GONE, ACCOUNT_UNAVAILABLE, ACCOUNT_UNCHOSEN, type AccountPause, CHOICE_UNREADABLE, needsChoice, type PauseProblem, pausedSaid } from "./accountPause.ts";
 import { makeAccountFile } from "./reviewAccountFile.ts";
 import { canReview } from "./reviewDrivers.ts";
 import { type FileLines, fetchCommits, type GitResult, type Listed, listPaths, type Matches, MAX_READ_LINES, readLines, searchLines } from "./gitObjects.ts";
@@ -146,6 +146,8 @@ export class ReviewRuns extends Context.Service<
     readonly chooseAccount: (accountId: string) => Effect.Effect<void, ReviewError>;
     // Counts up each time the account reviews run on is chosen.
     readonly accountChanged: Stream.Stream<number>;
+    // Runs a write of the review model, so no review takes the account and model between choices.
+    readonly choosing: <A, E>(write: Effect.Effect<A, E>) => Effect.Effect<A, E>;
     // When each review that wasn't one started, in the last day, so the day's limit doesn't count it.
     readonly uncounted: Effect.Effect<ReadonlySet<string>>;
     // Posts the pull request's newest review when its comment waits for a bot pass and one can be
@@ -226,30 +228,38 @@ const make = Effect.gen(function* () {
     });
 
   const unreadableAccounts = () => new ReviewError({ reason: "unreadable" });
-  const choice = yield* makeAccountFile(fs, serverDir);
+  const choiceFile = yield* makeAccountFile(fs, serverDir);
   // The account reviews ran on before the owner could pick one: the default when it's a Claude
-  // account, else runnerbox's own login. Written out as the choice the first time it's missing, so
-  // nobody's reviews change until the owner picks one. A default that's gone ran none: then there's
-  // nothing to write, and reviews pause until the owner picks one.
+  // account, else runnerbox's own login. Written out as the choice when there's no choice file, so
+  // nobody's reviews change until the owner picks one. A default that's gone ran none: then reviews
+  // need a choice, until the owner makes one.
   const ranOn = accounts.resolve(undefined).pipe(
     Effect.map((preferred): string | null => (preferred.driver === "claude" ? preferred.id : BUILT_IN_ACCOUNT_ID)),
     Effect.catch((error) => (error.reason === "not_found" ? Effect.succeed(null) : Effect.fail(unreadableAccounts()))),
   );
-  const chosenId = choice.chosen(ranOn);
-  // The account reviews run on, or null once it's gone or can't review: then reviews pause, and
-  // nothing else runs them.
-  const reviewer = Effect.gen(function* () {
-    const id = yield* chosenId;
-    if (id === null) return null;
-    return yield* accounts.resolve(id).pipe(
-      Effect.map((account) => (canReview(account.driver) ? account : null)),
-      Effect.catch((error) => (error.reason === "not_found" ? Effect.succeed(null) : Effect.fail(unreadableAccounts()))),
-    );
-  });
+  // Held while the choice of account or model is written, and while a review takes both, so a
+  // review never runs on one choice's account with another's model.
+  const choiceLock = yield* Semaphore.make(1);
+  // What a review starts on, taken in one place: the chosen account and the model, or why reviews
+  // wait for a choice instead. Nothing else is ever run on.
+  const chosen = choiceLock.withPermits(1)(
+    Effect.gen(function* () {
+      const state = yield* choiceFile.choice(ranOn);
+      const { model } = yield* reviews.settings;
+      if (state._tag === "NeedsChoice") return { _tag: "Paused" as const, problem: ACCOUNT_UNCHOSEN };
+      if (state._tag === "Unreadable") return { _tag: "Paused" as const, problem: CHOICE_UNREADABLE };
+      const account = yield* accounts.resolve(state.accountId).pipe(
+        Effect.map((found) => (canReview(found.driver) ? found : null)),
+        Effect.catch((error) => (error.reason === "not_found" ? Effect.succeed(null) : Effect.fail(unreadableAccounts()))),
+      );
+      return account === null ? { _tag: "Paused" as const, problem: ACCOUNT_GONE } : { _tag: "Ready" as const, account, model };
+    }),
+  );
+  type Ready = Extract<Effect.Success<typeof chosen>, { readonly _tag: "Ready" }>["account"];
   // Names a review account by what it runs as, so a pause holds only while it's the same one.
-  const accountKey = (account: NonNullable<Effect.Success<typeof reviewer>>) => createHash("sha256").update(JSON.stringify([account.id, account.home, account.apiKey])).digest("hex");
-  // The key a pause on a gone account holds, which no account that's there has.
-  const GONE_KEY = "gone";
+  const accountKey = (account: Ready) => createHash("sha256").update(JSON.stringify([account.id, account.home, account.apiKey])).digest("hex");
+  // Whether an account can run a review on this machine now.
+  const readyOn = (account: Ready) => claude.status({ hasKey: account.apiKey !== null, home: account.home });
 
   const gitFailure = <A>(result: GitResult<A>): Effect.Effect<A, ReviewFailed> => (result.ok ? Effect.succeed(result.value) : Effect.fail(new ReviewFailed({ why: result.why })));
 
@@ -574,19 +584,23 @@ const make = Effect.gen(function* () {
       } else if (run.checked !== null) yield* setStatus(run, run.checked, settledStatus(run.review) ?? didntFinish(run.review)).pipe(Effect.ignore);
     }).pipe(Effect.ensuring(Effect.sync(() => runs.delete(keyOf(run.review.repo, run.review.number)))));
 
-  // The account a review runs on, as it is when its turn comes, not when it was queued. One removed
-  // while it waited pauses reviews, and the review isn't one.
+  // The account and model a review runs on, as they are when its turn comes, not when it was
+  // queued, and recorded on it then, so whatever ends it, it says what it ran on. One whose account
+  // is gone, unchosen or not ready on the server pauses reviews, and the review isn't one.
   const turnAccount = (run: Run) =>
     Effect.gen(function* () {
-      const account = yield* reviewer;
-      if (account === null) {
+      const now = yield* chosen;
+      if (now._tag === "Paused") {
         yield* holding;
         return yield* new NotTried();
       }
+      const { account, model } = now;
+      if (!(yield* readyOn(account)).available) {
+        yield* pauses.failed(ACCOUNT_UNAVAILABLE, accountKey(account));
+        return yield* new NotTried();
+      }
       run.account = accountKey(account);
-      // The model too, as it is now, so the review says what ran it.
-      const { model } = yield* reviews.settings;
-      if (run.review.model !== model) yield* keep(run, { model });
+      if (run.review.model !== model || run.review.account?.id !== account.id) yield* keep(run, { model, account: { id: account.id, label: account.label } });
       return { label: account.label, model, apiKey: account.apiKey, home: account.home };
     });
 
@@ -604,57 +618,65 @@ const make = Effect.gen(function* () {
       run.quiet = taken === "try";
     });
 
-  // The pause, unless it no longer holds: lifted here once the review account changed. While Claude
-  // Code reads as signed out it waits for a sign-in, which `start` refuses on its own until then.
-  // An account that's gone pauses reviews here, until another is chosen.
+  // The pause, unless it no longer holds: lifted here once the review account changed, or once
+  // one that wasn't ready is. While Claude Code reads as signed out it waits for a sign-in, which
+  // `start` refuses on its own until then. A choice reviews need pauses them here, until it's made.
   const holding = Effect.gen(function* () {
-    const account = yield* reviewer.pipe(Effect.option);
-    if (Option.isSome(account) && account.value === null) {
-      if ((yield* pauses.current)?.problem.kind !== "gone") yield* pauses.failed(ACCOUNT_GONE, GONE_KEY);
+    const now = yield* chosen.pipe(Effect.option);
+    if (Option.isSome(now) && now.value._tag === "Paused") {
+      const { problem } = now.value;
+      if ((yield* pauses.current)?.problem.kind !== problem.kind) yield* pauses.failed(problem, problem.kind);
       return yield* pauses.current;
     }
     const held = yield* pauses.current;
     if (held === null) return null;
-    if (Option.isNone(account) || account.value === null || accountKey(account.value) !== held.account) {
+    if (Option.isNone(now) || now.value._tag === "Paused" || accountKey(now.value.account) !== held.account) {
       yield* pauses.lift(held);
       return null;
     }
-    const { available } = yield* claude.status({ hasKey: account.value.apiKey !== null, home: account.value.home });
+    const { available } = yield* readyOn(now.value.account);
+    if (held.problem.kind === "unavailable") return available ? yield* pauses.lift(held).pipe(Effect.as(null)) : held;
     return available ? held : yield* pauses.signedOut(held);
   });
-  // A gone account is never due a try: only another choice ends it.
+  // A pause only a choice ends is never due a try.
   const paused = Effect.gen(function* () {
     const held = yield* holding;
-    return held === null ? null : { problem: held.problem, due: held.problem.kind !== "gone" && (yield* pauses.due(held)), held };
+    return held === null ? null : { problem: held.problem, due: !needsChoice(held.problem) && (yield* pauses.due(held)), held };
   });
   const uncounted = Effect.sync((): ReadonlySet<string> => new Set(notReviews));
 
   const reviewAccount = (account: { readonly id: string; readonly label: string; readonly driver: string }): ReviewAccount => ({ id: account.id, label: account.label, driver: account.driver });
   const account = Effect.gen(function* () {
-    const chosen = yield* reviewer;
+    const now = yield* chosen;
     const all = yield* accounts.listAll.pipe(Effect.mapError(unreadableAccounts));
     const choices = all.filter((each) => canReview(each.driver)).map(reviewAccount);
-    return { chosen: chosen === null ? null : (choices.find((each) => each.id === chosen.id) ?? null), choices };
+    return { chosen: now._tag === "Paused" ? null : (choices.find((each) => each.id === now.account.id) ?? null), choices };
   });
   // A pause on the account before is lifted on the next look, when `holding` finds it's another.
   const chooseAccount = Effect.fn("ReviewRuns.chooseAccount")(function* (accountId: string) {
-    const found = yield* accounts.resolve(accountId).pipe(Effect.catch((error) => Effect.fail(new ReviewError({ reason: error.reason === "not_found" ? "account_not_found" : "unreadable" }))));
-    if (!canReview(found.driver)) return yield* new ReviewError({ reason: "account_cant_review" });
-    yield* choice.choose(accountId);
+    yield* choiceLock.withPermits(1)(
+      Effect.gen(function* () {
+        const found = yield* accounts.resolve(accountId).pipe(Effect.catch((error) => Effect.fail(new ReviewError({ reason: error.reason === "not_found" ? "account_not_found" : "unreadable" }))));
+        if (!canReview(found.driver)) return yield* new ReviewError({ reason: "account_cant_review" });
+        yield* choiceFile.choose(accountId);
+      }),
+    );
     yield* holding;
   });
+  const choosing = <A, E>(write: Effect.Effect<A, E>) => choiceLock.withPermits(1)(write);
 
   const start = Effect.fn("ReviewRuns.start")(function* (repo: string, number: number, options?: StartOptions) {
     const reached = yield* reach;
     if (reached === null) return yield* new ReviewError({ reason: "not_connected" });
     const settings = yield* reviews.settings;
     if (!settings.repos.includes(repo)) return yield* new ReviewError({ reason: "reviews_off" });
-    const account = yield* reviewer;
-    if (account === null) {
+    const now = yield* chosen;
+    if (now._tag === "Paused") {
       yield* holding;
-      return yield* new ReviewError({ reason: "account_unusable", said: pausedSaid(ACCOUNT_GONE) });
+      return yield* new ReviewError({ reason: "account_unusable", said: pausedSaid(now.problem) });
     }
-    const status = yield* claude.status({ hasKey: account.apiKey !== null, home: account.home });
+    const { account } = now;
+    const status = yield* readyOn(account);
     if (!status.available) return yield* new ReviewError({ reason: "provider_unavailable" });
     const auto = options?.auto === true;
     const held = yield* holding;
@@ -687,7 +709,8 @@ const make = Effect.gen(function* () {
           state: "queued",
           startedAt: yield* nowIso,
           finishedAt: null,
-          model: settings.model,
+          model: now.model,
+          account: { id: account.id, label: account.label },
           costUsd: null,
           filesRead: 0,
           score: null,
@@ -839,7 +862,7 @@ const make = Effect.gen(function* () {
     reading(sessionId).pipe(Effect.flatMap((found) => Effect.promise((signal) => listPaths(found.dir, found.commit, glob, signal))), Effect.flatMap(answer));
   const submit = (sessionId: string, review: SubmittedReview) => reading(sessionId).pipe(Effect.map((found) => void (found.submitted = review)));
 
-  return ReviewRuns.of({ read, diff, start, stop, running, busy, paused, account, chooseAccount, accountChanged: choice.changed, uncounted, repost, readFile, search, listFiles, submit });
+  return ReviewRuns.of({ read, diff, start, stop, running, busy, paused, account, chooseAccount, choosing, accountChanged: choiceFile.changed, uncounted, repost, readFile, search, listFiles, submit });
 });
 
 export const layer = Layer.effect(ReviewRuns, make);

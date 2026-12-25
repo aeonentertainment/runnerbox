@@ -1515,7 +1515,7 @@ test("reviews keep the account they ran on before it could be picked, written ou
     const settings = join(server.stateDir, ".server", "reviews.json");
     await writeFile(settings, JSON.stringify({ v: 1, repos: JSON.parse(await readFile(settings, "utf8")).repos }));
     await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
-    await ended();
+    assert.deepEqual((await ended()).account, { id: work.value.id, label: "Claude, work" });
     assert.equal(provider.inputs.at(-1)?.account.label, "Claude, work");
   } finally {
     await close();
@@ -1535,32 +1535,91 @@ test("reviews that never had an account picked, on a default that's a local mode
     const view = await session(["history:read"], (client) => client["reviews.status"]());
     assert.ok(Exit.isSuccess(view), Exit.isFailure(view) ? Cause.pretty(view.cause) : "");
     assert.equal(view.value.account, null);
-    assert.match(view.value.paused ?? "", /Pick another under Settings, Reviews/);
+    assert.match(view.value.paused ?? "", /no account is picked for them\. Pick one under Settings, Reviews\./);
     const pressed = await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
     assert.ok(Exit.isFailure(pressed));
-    assert.deepEqual([existsSync(path), provider.inputs.length], [false, 0]);
+    assert.equal(provider.inputs.length, 0);
+    // Setting the threads' default to Claude doesn't choose for reviews: only picking does.
+    await session(ALL_SCOPES, (client) => client["accounts.setDefault"]({ id: "claude-subscription" }));
+    const still = await session(["history:read"], (client) => client["reviews.status"]());
+    assert.match(Exit.isSuccess(still) ? (still.value.paused ?? "") : "", /no account is picked for them/);
+    assert.ok(Exit.isSuccess(await session(ALL_SCOPES, (client) => client["reviews.setAccount"]({ accountId: "claude-subscription" }))));
+    const picked = await session(["history:read"], (client) => client["reviews.status"]());
+    assert.deepEqual(Exit.isSuccess(picked) ? [picked.value.account?.id, picked.value.paused] : null, ["claude-subscription", undefined]);
   } finally {
     await close();
     await model.close();
   }
 });
 
-test("a review waiting its turn records the model that ran it, as it is when its turn comes", async () => {
-  const { provider, server, session, close } = await start((turn) => (turn === 0 ? [{ hang: true }] : REVIEW_SCRIPT));
+test("a review waiting its turn runs on, and records, the account and model as they are when its turn comes", async () => {
+  const { github, provider, server, session, close } = await start((turn) => (turn === 0 ? [{ hang: true }] : REVIEW_SCRIPT));
   try {
+    // 8 is open on 7's head, into main too, so its review can run.
+    github.script.twin = "main";
+    const work = await session(ALL_SCOPES, (client) => client["accounts.save"]({ driver: "claude", label: "Claude, work", model: null, apiKey: "sk-ant-example-1234" }));
+    assert.ok(Exit.isSuccess(work));
     await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
     await until(() => provider.inputs.length === 1);
-    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 8 }));
+    assert.ok(Exit.isSuccess(await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 8 }))));
     const models = await session(["history:read"], (client) => client["reviews.status"]());
     assert.ok(Exit.isSuccess(models));
     const other = models.value.models?.find((each) => each.id !== models.value.model);
     assert.ok(other !== undefined);
-    await session(ALL_SCOPES, (client) => client["reviews.setModel"]({ model: other.id }));
+    await session(ALL_SCOPES, (client) => client["reviews.setAccount"]({ accountId: work.value.id }));
+    // A model picked answers with the whole view, the account among it.
+    const changed = await session(ALL_SCOPES, (client) => client["reviews.setModel"]({ model: other.id }));
+    assert.deepEqual(Exit.isSuccess(changed) ? [changed.value.model, changed.value.account?.id, changed.value.accounts?.length] : null, [other.id, work.value.id, 2]);
     await session(ALL_SCOPES, (client) => client["reviews.stop"]({ repo: "owner/name", number: 7 }));
+    await until(() => provider.inputs.length === 2);
     await idle(server, 8);
     const eight = await session(["history:read"], (client) => client["reviews.read"]({ repo: "owner/name", number: 8 }));
     assert.ok(Exit.isSuccess(eight));
-    assert.equal(eight.value.reviews[0]?.model, other.id);
+    const review = eight.value.reviews[0];
+    assert.deepEqual([review?.state, review?.model, review?.account], ["done", other.id, { id: work.value.id, label: "Claude, work" }]);
+    assert.deepEqual([provider.inputs[1]?.account.label, provider.inputs[1]?.account.model], ["Claude, work", other.id]);
+  } finally {
+    await close();
+  }
+});
+
+test("a choice of account that can't be read pauses reviews and is left as it is, and a failed review says what it ran on", async () => {
+  const { provider, server, session, ended, close } = await start([{ fail: "Claude Code exited 1." }]);
+  const path = join(server.stateDir, ".server", "review-account.json");
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    const failed = await ended();
+    assert.deepEqual([failed.state, failed.account?.id], ["failed", "claude-subscription"]);
+    for (const text of ['{"v":1,"accountI', '{"v":2,"accountId":"claude-subscription","more":true}']) {
+      await writeFile(path, text);
+      const view = await session(["history:read"], (client) => client["reviews.status"]());
+      assert.match(Exit.isSuccess(view) ? (view.value.paused ?? "") : "", /can't read which account they run on/);
+      assert.ok(Exit.isFailure(await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }))));
+      assert.equal(await readFile(path, "utf8"), text);
+    }
+    assert.equal(provider.inputs.length, 1);
+  } finally {
+    await close();
+  }
+});
+
+test("a review waiting its turn whose account isn't ready by then doesn't run, and reviews say they're paused", async () => {
+  let ready = true;
+  const { github, provider, session, close } = await start((turn) => (turn === 0 ? [{ hang: true }] : REVIEW_SCRIPT), {}, undefined, () => ready);
+  try {
+    github.script.twin = "main";
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    await until(() => provider.inputs.length === 1);
+    assert.ok(Exit.isSuccess(await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 8 }))));
+    ready = false;
+    await session(ALL_SCOPES, (client) => client["reviews.stop"]({ repo: "owner/name", number: 7 }));
+    let view = await session(["history:read"], (client) => client["reviews.status"]());
+    for (let tries = 0; tries < 100 && !(Exit.isSuccess(view) && view.value.paused); tries += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      view = await session(["history:read"], (client) => client["reviews.status"]());
+    }
+    assert.match(Exit.isSuccess(view) ? (view.value.paused ?? "") : "", /isn't ready on the server/);
+    assert.equal(provider.inputs.length, 1);
   } finally {
     await close();
   }

@@ -59,6 +59,8 @@ export class ReviewWatch extends Context.Service<
     readonly changes: (may: Reviews.May) => Stream.Stream<ReviewsView, ReviewError>;
     // Makes `accountId` the account reviews run on, and returns the view.
     readonly setAccount: (accountId: string, may: Reviews.May) => Effect.Effect<ReviewsView, ReviewError>;
+    // Picks the model reviews run on, under the same lock as the account, and returns the whole view.
+    readonly setModel: (model: string, may: Reviews.May) => Effect.Effect<ReviewsView, ReviewError>;
   }
 >()("runnerbox/server/reviews/ReviewWatch") {}
 
@@ -254,6 +256,7 @@ const make = Effect.gen(function* () {
       }),
     );
   const setAccount = (accountId: string, may: Reviews.May) => runs.chooseAccount(accountId).pipe(Effect.andThen(status(may)));
+  const setModel = (model: string, may: Reviews.May) => runs.choosing(reviews.setModel(model, may)).pipe(Effect.andThen(status(may)));
 
   // Each watcher also asks on its own, as often as the view's pull requests stay fresh, so its ask
   // reads GitHub once the last look has gone stale.
@@ -277,7 +280,7 @@ const make = Effect.gen(function* () {
         );
   yield* Effect.forkScoped(runEventPasses(events.events.pipe(Stream.filterEffect(reviewing)), passing));
   yield* Effect.forkScoped(check.pipe(Effect.repeat(Schedule.spaced(CHECK_EVERY))));
-  return ReviewWatch.of({ check, status, changes, setAccount });
+  return ReviewWatch.of({ check, status, changes, setAccount, setModel });
 });
 
 export const layer = Layer.effect(ReviewWatch, make);
