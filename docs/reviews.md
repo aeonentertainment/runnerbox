@@ -1,0 +1,51 @@
+# AI pull request reviews
+
+runnerbox reviews your pull requests from your own machine, through the Claude subscription you already have. You need no runner and no VM, only a machine that stays on, with Git and Node on it.
+
+## Set up
+
+1. Install [Claude Code](https://code.claude.com/docs/en/setup) on that machine and run `claude` once to sign in.
+2. Download `runnerbox.js` ([install](../README.md#install)) and start the server. It prints a pairing code.
+
+   ```bash
+   node runnerbox.js serve
+   ```
+
+3. Open the [desktop app](app.md) and type the code. If the server is on another machine, [connect to it](app.md#connect-it-to-a-machine) first.
+4. In Settings, GitHub, approve the code it shows on GitHub, then install the Runnerbox for GitHub App on the repositories to review.
+5. In Settings, under Pull requests, Repositories, turn a repository on.
+
+A pull request opened after that is reviewed on its own, and again once a push has been quiet for a minute. Pull requests from forks and bots, drafts, and ones that were already open wait for you to press Review. So does anything past the daily limit, 40 unless you change it. Settings, Reviews, holds these choices. To keep the server running after you log out of a Linux machine, use the [user unit](app.md#keep-the-server-running).
+
+## What a review can see
+
+`serve` fetches the pull request's head commit as git objects, with nothing checked out, and runs a Claude turn on your account that can read that commit and nothing else on the machine. The score and findings stay on the server and show in the app. The diff and the files it reads go to Anthropic, as they do when you use Claude Code.
+
+## Post to GitHub
+
+Posting is off until you turn it on for a repository, in Settings, Repositories. Then each review:
+
+- rewrites one summary comment on the pull request;
+- leaves each new finding as a comment on its line, when that line is part of the diff;
+- sets a `RunnerBox review / <base branch>` status on the reviewed commit, failing while the review has a P1, a problem to fix before merging.
+
+The line comments and the status can each be turned off.
+
+To block merging on it, a branch rule must require the status for its own branch's name, such as `RunnerBox review / main`. A rule for a pattern such as `release/*` can't require one status for every branch it matches. After a branch is renamed, change its rule to the new name.
+
+## Whose name it posts under
+
+Reviews post under your name, through your GitHub sign-in. They post as the App instead when the machine is linked to a [Connect relay](connect-setup.md) that hands out bot passes, short-lived tokens for one repository, and you let it check GitHub access (`runnerbox link --relay https://… --relay-checks-github`). That sends your GitHub sign-in's token to the relay, so only do it with a relay you trust. Reviews still read through your sign-in.
+
+- A status never waits for the relay, so one set before a pass comes is under your name.
+- When the relay gives no pass, or GitHub refuses it, the status and a first summary go out under your name and the review says why. A summary the App already posted waits for a pass instead of being replaced.
+- Turning the relay's GitHub access off, or unlinking, moves reviews back to your name, and the App's summary is replaced by yours once.
+- Whether a branch rule that requires the status *from the App* accepts one set under your name hasn't been checked, so don't rely on either.
+
+## The GitHub sign-in
+
+`serve` reads pull requests as you, through a GitHub App. GitHub hands it a token for your account after you approve a code; no key or secret is involved. The token is kept owner-only on the server's machine and never sent back. It can do what the App was given on the repositories you picked and no more.
+
+A fork with its own App names it by `RUNNERBOX_GITHUB_APP_CLIENT_ID` and `RUNNERBOX_GITHUB_APP_SLUG` in the environment `serve` starts with, and must grant it Commit statuses: Read and write for the status.
+
+The [threat model](threat-model.md) lists each control on all of this and how far it's been tested.
