@@ -116,8 +116,9 @@ test("a server says it's ready only once every listener it opens is bound", asyn
         // The loopback listener alone, as a server whose tunnel listener couldn't bind.
         assert.deepEqual(readied, []);
         yield* Deferred.succeed(ports.bound.tunnel, undefined);
-        // Ready once both are bound, however long that takes to get through.
+        // Ready once both are bound, however long that takes to get through, and only once.
         yield* Deferred.await(saidReady).pipe(Effect.timeout("10 seconds"));
+        yield* Effect.sleep("50 millis");
         assert.equal(readied.length, 1);
       }).pipe(Effect.provide(Layer.merge(ListeningPorts.layer({ port: 1, tunnelPort: 2 }), supervision))),
     ),

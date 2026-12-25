@@ -1663,6 +1663,9 @@ test("a bot's pull request, one from a fork, one still being pushed to, and one 
   const why = (changed: Partial<ListedPull> = {}, more: Partial<typeof known> = {}) => whyNotReviewed({ ...pull, ...changed }, { ...known, ...more });
   assert.equal(why(), null);
   assert.deepEqual([why({ bot: true }), why({ fork: true }), why({ updatedAt: "2026-11-15T11:59:30Z" }), why({}, { since: "2026-11-15T11:30:00Z" }), why({ headSha: "" })], ["bot", "fork", "settling", "opened_before", "no_commit"]);
+  // A push settles for a minute, by this clock: still settling a moment before it, quiet at it.
+  const pushed = (msAgo: number) => why({ updatedAt: new Date(now - msAgo).toISOString() });
+  assert.deepEqual([pushed(59_999), pushed(60_000)], ["settling", null]);
 
   const ruled = (rules: Partial<ReviewRules>, changed: Partial<ListedPull> = {}) => why(changed, { rules: { ...DEFAULT_REVIEW_RULES, ...rules } });
   assert.deepEqual([ruled({}, { draft: true }), ruled({ drafts: true }, { draft: true })], ["draft", null]);

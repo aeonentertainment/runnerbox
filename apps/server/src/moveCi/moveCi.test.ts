@@ -220,6 +220,8 @@ test("a look one watcher's minute makes is pushed to every watcher as it lands",
     assert.deepEqual(jobs(second.views), [["build"], ["test"]]);
     await heard(first.views, 2, "the first watcher didn't hear its own minute's look");
     assert.deepEqual(jobs(first.views), [["build"], ["test"]]);
+    // Each stream ends once it has its two views, and ends well.
+    for (const { fiber } of [first, second]) assert.ok(Exit.isSuccess(await run(Fiber.await(fiber))));
   } finally {
     await run(Fiber.interruptAll(watchers));
     await github.close();
