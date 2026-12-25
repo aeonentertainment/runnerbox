@@ -21,7 +21,7 @@ Both read your repository's Actions history with your `gh` login and answer: whi
 
 - **Explains your CI.** Every failure with its likely cause in plain words: your code, a test that passed on retry, or a machine that ran out of memory.
 - **Runs it on your hardware.** On a Linux box each job gets a fresh container inside a firewalled VM, or a VM of its own, thrown away after. A Mac runs macOS jobs as a separate user, wiped after each one.
-- **Reviews pull requests.** Run from your machine through the Claude subscription you already have, with no per-seat or per-review price. Or on [a model you run yourself](docs/local-models.md#reviews): free, and your code goes only to that model. On ten past pull requests Gemma 4 found 3 of 12 known bugs, so it lists what it finds and never says a change is safe to merge.
+- **Reviews pull requests.** Run from your machine through the Claude subscription you already have, with no per-seat or per-review price. Or on [a model you run yourself](docs/local-models.md#reviews): free, and your code goes only to that model. In an early test on ten past pull requests Gemma 4 found 3 of 12 known bugs, so it lists what it finds and never says a change is safe to merge.
 - **Answers questions.** Ask an agent about any failure, beside the log and memory readings it has, on Claude, Codex or a [model on your own hardware](docs/local-models.md). Or point your own agent at it over MCP.
 
 ![A pull request review in the runnerbox app: the diff of src/queue.ts with each finding under its line, and the one to fix before merging open at line 10, with the case that shows it, a suggested fix, and Copy prompt, Ask the agent and Not a problem](docs/images/review.png)
