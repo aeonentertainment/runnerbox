@@ -18,6 +18,7 @@ const row = (job: string, fields: Partial<JobSummary> = {}): JobSummary => ({
   noRunner: 0,
   p50Ms: 2 * MIN,
   p90Ms: 3 * MIN,
+  waits: 10,
   queueP50Ms: 5_000,
   queueP90Ms: 10_000,
   waitShare: 0.05,
@@ -33,18 +34,18 @@ const text = (rows: JobSummary[], all = false) => formatOverview(overviewOf(rows
 
 test("the verdict names the job and the number for runner time, a retry that passed, and the longest wait", () => {
   const { sentences } = overviewOf(
-    [row("build", { totalMs: 90 * MIN }), row("test", { failed: 3, passedOnRetry: 2 }), row("deploy", { ran: 12, queueP50Ms: 95_000, queueP90Ms: 300_000, totalMs: 10 * MIN })],
+    [row("build", { totalMs: 90 * MIN }), row("test", { failed: 3, passedOnRetry: 2 }), row("deploy", { ran: 12, waits: 12, queueP50Ms: 95_000, queueP90Ms: 300_000, totalMs: 10 * MIN })],
     { window, all: false },
   );
   assert.deepEqual(sentences, [
     [{ name: "build" }, " used the most runner time: 1h 30m, 75% of 2h 00m in the last 7 days."],
-    [{ name: "test" }, " looks flaky: it failed, then passed on a retry of the same commit, twice out of 10 times it ran."],
-    [{ name: "deploy" }, " waits longest for a runner of the jobs that ran 10 times or more: typically 1m 35s over its 12 runs, and at least 1 in 10 waited 5m 00s or more."],
+    [{ name: "test" }, " looks flaky: 2 of the 10 times it ran, it failed and a later retry of the same commit passed."],
+    [{ name: "deploy" }, " waits longest for a runner of the jobs with 10 or more measured waits: typically 1m 35s over its 12, and at least 1 in 10 waited 5m 00s or more."],
   ]);
 });
 
 test("failures no retry passed aren't called flaky, and short waits, or long ones over few runs, aren't mentioned", () => {
-  const { sentences } = overviewOf([row("build", { failed: 4 }), row("test", { queueP50Ms: 20_000 }), row("deploy", { ran: 3, queueP50Ms: 40_000, queueP90Ms: 300_000 })], { window, all: false });
+  const { sentences } = overviewOf([row("build", { failed: 4 }), row("test", { queueP50Ms: 20_000 }), row("deploy", { ran: 3, waits: 3, queueP50Ms: 40_000, queueP90Ms: 300_000 }), row("lint", { ran: 11, waits: 9, queueP50Ms: 40_000, queueP90Ms: 300_000 })], { window, all: false });
   assert.equal(sentences.length, 1);
 });
 
@@ -62,6 +63,11 @@ test("wide characters count as two columns, and names that differ only in the mi
   assert.equal(lines.length, 2);
   assert.notEqual(lines[0]!.split("  ")[0], lines[1]!.split("  ")[0]);
   assert.match(lines[0]!, /alpha/);
+});
+
+test("a long runner label beside the no-runner column still fits 100 columns", () => {
+  const wide = text([row(`integration ${"x".repeat(60)}`, { noRunner: 1 }), row("build", { runnerType: `self-hosted-${"y".repeat(60)}`, waits: 10_000, ran: 10_000, failed: 1_000, passedOnRetry: 1_000, noRunner: 1_000 })]);
+  for (const line of wide.split("\n")) assert.ok(displayWidth(line) <= 100, `${displayWidth(line)}: ${line}`);
 });
 
 test("jobs that never got a runner get a column only when some didn't", () => {

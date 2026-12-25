@@ -209,10 +209,14 @@ async function main() {
   const lastDays = `the last ${plural(Number(days), "day")}`;
 
   // A summary reads only what's already recorded, so it can run from a timer without a token.
+  // Every name the report prints goes through this, so --redact hides it, the empty case's included.
+  const redact = values.redact ? createRedactor(await loadRedactionKey(stateDir())) : undefined;
+  const shownName = (field: "repo" | "workflow" | "job", name: string) => (redact ? redact(field, name) : name);
+
   // On a terminal the first answer comes within 30 seconds, from the newest jobs; a timer, script or
   // CI, with no terminal, reads everything.
   const budgetMs = process.stdout.isTTY === true && !values.full ? FIRST_ANSWER_MS : null;
-  const sync = !offline && command === "report" ? await syncForReport({ repo, days: Number(days), since, until, store, budgetMs }) : null;
+  const sync = !offline && command === "report" ? await syncForReport({ repo, label: shownName("repo", repo), days: Number(days), since, until, store, budgetMs }) : null;
   // The note on what a sync that stopped early read goes last, under the report it qualifies, and on
   // stdout with it, so a report saved to a file still says it's partial.
   const printNote = () => sync?.note && console.log(`\n${sync.note}`);
@@ -246,7 +250,8 @@ async function main() {
   const ran = records.filter((record) => record.conclusion !== "skipped" && (job === undefined || record.job === job));
   if (ran.length === 0) {
     // A sync that stopped early may simply not have reached them, which its note says.
-    if (sync?.complete !== false) console.log(nothingRan({ repo, lastDays, workflow, job, offline, noWorkflows: sync?.noWorkflows ?? false }));
+    const nothing = { repo: shownName("repo", repo), lastDays, workflow: workflow && shownName("workflow", workflow), job: job && shownName("job", job), offline, noWorkflows: sync?.noWorkflows ?? false };
+    if (sync?.complete !== false) console.log(nothingRan(nothing));
     return printNote();
   }
 
@@ -254,7 +259,6 @@ async function main() {
     // Samples exist only where `up` runs, so elsewhere the report has no machine columns.
     const machine = machineDuringJobs(await readSamples(stateDir()));
     const summaries = summarizeJobs(records, { by, machine });
-    const redact = values.redact ? createRedactor(await loadRedactionKey(stateDir())) : undefined;
     const shown = redact ? redactJobs(summaries, redact) : summaries;
     if (values.wide) {
       console.log(formatSummary(shown));
@@ -266,7 +270,7 @@ async function main() {
     const overview = overviewOf(shown, { window, all: values.all });
     // Colour only on a terminal, and never when NO_COLOR is set to anything.
     const color = process.stdout.isTTY === true && !process.env.NO_COLOR;
-    console.log(values.markdown ? formatOverviewMarkdown(overview, { repo: redact ? redact("repo", repo) : repo, window }) : formatOverview(overview, { color }));
+    console.log(values.markdown ? formatOverviewMarkdown(overview, { repo: shownName("repo", repo), window }) : formatOverview(overview, { color }));
     return printNote();
   }
 

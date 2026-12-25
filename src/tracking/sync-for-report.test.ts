@@ -39,7 +39,7 @@ test("a read that runs out of its budget reports from the newest jobs and says h
   const dir = mkdtempSync(join(tmpdir(), "runnerbox-report-"));
   try {
     const store = createJobLog(join(dir, "owner__name.ndjson"));
-    const result = await syncForReport({ repo: "owner/name", days: 7, since: new Date("2026-01-01T00:00:00Z"), until, store, budgetMs: 1000 });
+    const result = await syncForReport({ repo: "owner/name", label: "owner/name", days: 7, since: new Date("2026-01-01T00:00:00Z"), until, store, budgetMs: 1000 });
     assert.equal(result.complete, false);
     assert.match(result.note ?? "", /^That's the first 1 second of reading, from the newest jobs\. The report covers every run back to .*Run it again to read on from there, or add --full/);
     // Every run from the newest back to where it says was stored.

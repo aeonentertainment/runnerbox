@@ -7,7 +7,8 @@ import { type SyncProgress, syncJobs } from "./sync-jobs.ts";
 
 // `budgetMs` stops reading after that long and reports from the newest jobs, as on a terminal,
 // where a first answer matters more than all of it. Null reads everything.
-type ReportSync = { repo: string; days: number; since: Date; until: Date; store: ReturnType<typeof createJobLog>; budgetMs: number | null };
+// `label` names the repository in what's printed, hashed under --redact.
+type ReportSync = { repo: string; label: string; days: number; since: Date; until: Date; store: ReturnType<typeof createJobLog>; budgetMs: number | null };
 
 const SIGN_IN = "run `gh auth login` or set GITHUB_TOKEN to a token that can read Actions";
 
@@ -15,10 +16,10 @@ const SIGN_IN = "run `gh auth login` or set GITHUB_TOKEN to a token that can rea
 // the rate limit ends it early with a note on what the report covers, and `readSince` says how far
 // back from the newest it read without a gap. Throws a sentence for the user when GitHub can't give
 // the history at all.
-export async function syncForReport({ repo, days, since, until, store, budgetMs }: ReportSync) {
+export async function syncForReport({ repo, label, days, since, until, store, budgetMs }: ReportSync) {
   const token = findToken();
-  const window = `${plural(days, "day")} of ${repo}`;
-  if (token === null) console.error(`No GitHub token, so reading ${repo} as a public repository, within GitHub's 60 requests an hour.`);
+  const window = `${plural(days, "day")} of ${label}`;
+  if (token === null) console.error(`No GitHub token, so reading ${label} as a public repository, within GitHub's 60 requests an hour.`);
 
   // The first Ctrl-C stops reading and still reports. A second one quits.
   const controller = new AbortController();
@@ -70,7 +71,7 @@ export async function syncForReport({ repo, days, since, until, store, budgetMs 
   } catch (error) {
     display.clear();
     if (controller.signal.aborted) return interrupted();
-    if (!(error instanceof RateLimitStop)) throw new Error(explainGitHubError(error, repo, token !== null));
+    if (!(error instanceof RateLimitStop)) throw new Error(explainGitHubError(error, label, token !== null));
     const note =
       token === null
         ? `Without a token GitHub allows 60 requests an hour. ${coverage(progress)} To read the rest, ${SIGN_IN}.`

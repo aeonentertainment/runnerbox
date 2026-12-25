@@ -17,8 +17,8 @@ export type Overview = {
 const TOP_ROWS = 10;
 // A typical wait shorter than this isn't worth a sentence.
 const WAIT_WORTH_SAYING_MS = 30_000;
-// Jobs with fewer waits than this aren't compared: their slowest tenth would be one or two waits.
-const WAIT_MIN_RUNS = 10;
+// Jobs with fewer measured waits than this aren't compared: their slowest tenth would be one or two.
+const WAIT_MIN = 10;
 
 // Seconds while they still matter, then hours and minutes.
 const formatRunnerTime = (ms: number) => {
@@ -27,9 +27,7 @@ const formatRunnerTime = (ms: number) => {
   return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
 };
 
-const formatShare = (share: number) => (share > 0 && share < 0.01 ? "<1%" : `${Math.round(share * 100)}%`);
-
-const times = (count: number) => (count === 1 ? "once" : count === 2 ? "twice" : `${count} times`);
+const formatShare = (share: number) => (share > 0 && share < 0.01 ? "<1%" : share > 0.99 && share < 1 ? ">99%" : `${Math.round(share * 100)}%`);
 
 // What the report says first and what its table shows: the jobs that use the most runner time.
 // `window` reads after "in", as "the last 7 days". Rows come sorted by runner time.
@@ -83,20 +81,20 @@ function verdict(summaries: readonly JobSummary[], totalMs: number, name: (row: 
     const others = flaky.length - 1;
     sentences.push([
       name(flakiest),
-      ` looks flaky: it failed, then passed on a retry of the same commit, ${times(flakiest.passedOnRetry)} out of ${flakiest.ran} times it ran.`,
+      ` looks flaky: ${flakiest.passedOnRetry} of the ${flakiest.ran} times it ran, it failed and a later retry of the same commit passed.`,
       ...(others > 0 ? [` ${others === 1 ? "One other job" : `${others} other jobs`} did too.`] : []),
     ]);
   }
 
   const waiting = summaries
-    .filter((row) => row.ran >= WAIT_MIN_RUNS && (row.queueP50Ms ?? 0) >= WAIT_WORTH_SAYING_MS)
+    .filter((row) => row.waits >= WAIT_MIN && (row.queueP50Ms ?? 0) >= WAIT_WORTH_SAYING_MS)
     .toSorted((a, b) => (b.queueP50Ms ?? 0) - (a.queueP50Ms ?? 0));
   const [longest] = waiting;
   if (longest?.queueP50Ms != null) {
     // With at least 10 waits, the nearest-rank P90 is a wait that 1 in 10 or more reached.
     sentences.push([
       name(longest),
-      ` waits longest for a runner of the jobs that ran ${WAIT_MIN_RUNS} times or more: typically ${formatDuration(longest.queueP50Ms)} over its ${longest.ran} runs${longest.queueP90Ms === null ? "" : `, and at least 1 in 10 waited ${formatDuration(longest.queueP90Ms)} or more`}.`,
+      ` waits longest for a runner of the jobs with ${WAIT_MIN} or more measured waits: typically ${formatDuration(longest.queueP50Ms)} over its ${longest.waits}${longest.queueP90Ms === null ? "" : `, and at least 1 in 10 waited ${formatDuration(longest.queueP90Ms)} or more`}.`,
     ]);
   }
   return sentences;

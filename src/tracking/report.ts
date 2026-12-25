@@ -11,6 +11,8 @@ export type JobSummary = {
   noRunner: number;
   p50Ms: number | null;
   p90Ms: number | null;
+  // How many jobs that ran have a measured wait, which the two percentiles below are taken over.
+  waits: number;
   queueP50Ms: number | null;
   queueP90Ms: number | null;
   // Of the time its jobs spent waiting and running, the part spent waiting, from 0 to 1.
@@ -89,6 +91,7 @@ export function summarizeJobs(records: readonly JobRecord[], { by = "labels", ma
       const ran = group.filter((record) => record.runner !== null);
       const passed = ran.filter((record) => record.conclusion === "success");
       const durations = passed.map(durationMs).filter(present);
+      const waits = ran.map(queueMs).filter(present);
       const first = group[0]!;
       const machines = machine ? ran.map(machine).filter((found) => found !== undefined) : [];
       const fromMachines = (field: "vmLowMiB" | "hostLowMiB" | "vmSwapPeakMiB", p: number) =>
@@ -104,8 +107,9 @@ export function summarizeJobs(records: readonly JobRecord[], { by = "labels", ma
         noRunner: group.filter(starved).length,
         p50Ms: percentile(durations, 50),
         p90Ms: percentile(durations, 90),
-        queueP50Ms: percentile(ran.map(queueMs).filter(present), 50),
-        queueP90Ms: percentile(ran.map(queueMs).filter(present), 90),
+        waits: waits.length,
+        queueP50Ms: percentile(waits, 50),
+        queueP90Ms: percentile(waits, 90),
         waitShare: waitShare(ran),
         totalMs: ran.map(durationMs).filter(present).reduce((sum, ms) => sum + ms, 0),
         vmLowP50MiB: fromMachines("vmLowMiB", 50),

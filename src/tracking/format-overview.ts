@@ -7,6 +7,8 @@ const WIDTH = 100;
 // The runner column gives way to the job's name past this.
 const RUNNER_WIDTH = 16;
 const JOB_MIN_WIDTH = 24;
+// Neither name column goes narrower than this, whatever the numbers need.
+const NAME_MIN_WIDTH = 8;
 
 const pad = (text: string, width: number, right: boolean) => {
   const gap = " ".repeat(Math.max(0, width - displayWidth(text)));
@@ -29,8 +31,16 @@ export function formatOverview({ sentences, header, rows, more }: Overview, { co
     const widest = Math.max(...headings[index]!.map(displayWidth), ...column(index).map(displayWidth));
     return index === 1 && runnerColumn ? Math.min(widest, RUNNER_WIDTH) : widest;
   });
-  const others = widths.slice(1).reduce((sum, width) => sum + width + 2, 0);
-  widths[0] = Math.min(widths[0]!, Math.max(JOB_MIN_WIDTH, WIDTH - others));
+  // Past 100 columns the job's name gives way down to its minimum, then the runner's, then the job's further.
+  let over = widths.reduce((sum, width) => sum + width, 0) + 2 * (widths.length - 1) - WIDTH;
+  const shrink = (index: number, floor: number) => {
+    const cut = Math.max(0, Math.min(over, widths[index]! - floor));
+    widths[index]! -= cut;
+    over -= cut;
+  };
+  shrink(0, JOB_MIN_WIDTH);
+  if (runnerColumn) shrink(1, NAME_MIN_WIDTH);
+  shrink(0, NAME_MIN_WIDTH);
 
   // Names are fitted a column at a time, so two cut alike can be told apart.
   const fitted = header.map((_, index) => (index < firstNumber ? fitColumn(column(index), widths[index]!) : column(index)));
