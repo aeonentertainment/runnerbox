@@ -1,5 +1,5 @@
 import { opensInBrowser } from "@runnerbox/client-runtime";
-import type { PullRequest, Review, ReviewsView } from "@runnerbox/contracts";
+import { coverageLine, localResult, type PullRequest, type Review, type ReviewsView } from "@runnerbox/contracts";
 import { useState } from "react";
 import { CAN_COPY, useCopyToClipboard } from "../../hooks/useCopyToClipboard.ts";
 import { useKeys } from "../../hooks/useKeys.ts";
@@ -54,6 +54,38 @@ function Verdict({ verdict, urgent }: { verdict: string | null; urgent: boolean 
   );
 }
 
+// Where a local model ran, as its account names it: this server's own machine, or another on the
+// owner's network.
+const LOOPBACK = /^(127\.|localhost(:|$)|\[::1\])/;
+const ranAt = (at: string | undefined) => (at === undefined || LOOPBACK.test(at) ? "this server's machine" : at);
+
+// What a local model's review says first: what it found, never an all-clear, and in one line what
+// it didn't read or settle, when anything.
+function LocalResult({ review }: { review: Review }) {
+  const missed = review.coverage === undefined ? null : coverageLine(review.coverage);
+  return (
+    <p className="max-w-[72ch] text-[15px] leading-relaxed">
+      <span className={`font-semibold ${review.findings.length > 0 ? "text-destructive" : ""}`}>{localResult(review)}</span>
+      {missed === null ? null : <span className="text-warning"> {missed}</span>}
+    </p>
+  );
+}
+
+// Earlier findings a local model's review didn't check, kept apart from its own.
+function Carried({ review }: { review: Review }) {
+  if (review.carried === undefined || review.carried.length === 0) return null;
+  return (
+    <div className="flex flex-col gap-1 text-[13px]">
+      <p className="text-muted-foreground">From earlier reviews, not checked again:</p>
+      {review.carried.map((finding) => (
+        <p key={`${finding.path}:${finding.startLine}:${finding.title}`}>
+          <span className={finding.priority === "P1" ? "text-destructive" : "text-muted-foreground"}>{finding.priority}</span> {finding.title} <span className="font-mono text-muted-foreground">{finding.path}:{finding.startLine}</span>
+        </p>
+      ))}
+    </div>
+  );
+}
+
 // The line under a verdict: how sure, how far it reaches, what it read, where it was posted, then
 // what it ran on.
 function ReviewFacts({ review, view }: { review: Review; view: ReviewsView }) {
@@ -61,7 +93,8 @@ function ReviewFacts({ review, view }: { review: Review; view: ReviewsView }) {
     <p className="flex flex-wrap gap-x-4 text-muted-foreground text-xs">
       {review.score !== null ? <span>Sure {review.score} of 5</span> : null}
       {review.impact ? <span>{impactWords[review.impact]} reach</span> : null}
-      {review.filesRead > 0 ? <span>Read {plural(review.filesRead, "more file", "more files")}</span> : null}
+      {/* A local model's count is of the change's own files, so it says nothing more was read. */}
+      {review.filesRead > 0 && review.local === undefined ? <span>Read {plural(review.filesRead, "more file", "more files")}</span> : null}
       {/* The address is the server's word, so it's a link only when it's a GitHub page. */}
       {review.comment && opensInBrowser(review.comment.url) ? (
         <a href={review.comment.url} target="_blank" rel="noreferrer noopener" className="text-foreground underline-offset-4 hover:underline">
@@ -71,7 +104,13 @@ function ReviewFacts({ review, view }: { review: Review; view: ReviewsView }) {
         <span>Not posted to GitHub</span>
       ) : null}
       {[review.commentProblem, review.botProblem, review.statusProblem].map((problem) => (problem ? <span key={problem} className="text-warning">{problem}</span> : null))}
-      <span>{view.models?.find((each) => each.id === review.model)?.label ?? review.model}</span>
+      {review.local ? (
+        <span>
+          Read by {review.local.model} on {ranAt(review.local.at)}
+        </span>
+      ) : (
+        <span>{view.models?.find((each) => each.id === review.model)?.label ?? review.model}</span>
+      )}
       {review.finishedAt ? <span>took {formatDuration(Date.parse(review.finishedAt) - Date.parse(review.startedAt))}</span> : null}
       <span className="font-mono">{review.headSha.slice(0, 7)}</span>
     </p>
@@ -136,10 +175,15 @@ export function PullReview({ pull, environmentId, view, start, stop, notOpen = f
           </p>
         ) : review.state === "done" ? (
           <div className="flex flex-col gap-3">
-            <p className="max-w-[72ch] text-[15px] leading-relaxed">
-              <Verdict verdict={review.verdict} urgent={review.findings.some((finding) => finding.priority === "P1")} /> {review.summary} {review.reach}
-            </p>
+            {review.local ? (
+              <LocalResult review={review} />
+            ) : (
+              <p className="max-w-[72ch] text-[15px] leading-relaxed">
+                <Verdict verdict={review.verdict} urgent={review.findings.some((finding) => finding.priority === "P1")} /> {review.summary} {review.reach}
+              </p>
+            )}
             <ReviewFacts review={review} view={view} />
+            <Carried review={review} />
           </div>
         ) : (
           unfinished(review)

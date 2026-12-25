@@ -59,6 +59,8 @@ export class ReviewWatch extends Context.Service<
     readonly changes: (may: Reviews.May) => Stream.Stream<ReviewsView, ReviewError>;
     // Makes `accountId` the account reviews run on, and returns the view.
     readonly setAccount: (accountId: string, may: Reviews.May) => Effect.Effect<ReviewsView, ReviewError>;
+    // Turns posting to GitHub on or off for reviews on the chosen local model, and returns the view.
+    readonly setLocalPosting: (post: boolean, may: Reviews.May) => Effect.Effect<ReviewsView, ReviewError>;
     // Picks the model reviews run on, under the same lock as the account, and returns the whole view.
     readonly setModel: (model: string, may: Reviews.May) => Effect.Effect<ReviewsView, ReviewError>;
   }
@@ -99,9 +101,10 @@ const make = Effect.gen(function* () {
     );
   // A local model costs nothing, so its reviews aren't counted toward the day's limit.
   const paidFor = (pull: ListedPull, rerun: boolean, recent: ReadonlyArray<string>, local: boolean) => (rerun ? { rerunOf: { headSha: pull.headSha, base: pull.base } } : local ? {} : { charge: count(recent) });
+  // Whether reviews run on a local model, and whether the owner turned posting on for it.
   const onLocal = runs.account.pipe(
-    Effect.map(({ chosen }) => chosen?.driver === "local"),
-    Effect.orElseSucceed(() => false),
+    Effect.map(({ chosen, localPosting }) => ({ local: chosen?.driver === "local", posts: localPosting === true })),
+    Effect.orElseSucceed(() => ({ local: false, posts: false })),
   );
   // Owed reviews set aside, by pull request, until when. In memory, so a restart tries each again.
   const setAside = new Map<string, number>();
@@ -120,10 +123,12 @@ const make = Effect.gen(function* () {
     let refused = false;
     const waiting = () => pause !== null && (!pause.due || tried || queued);
     const token = (yield* github.reach.pipe(Effect.orElseSucceed(() => null)))?.token ?? null;
-    // A local model's reviews set no status, nor does the pass while reviews run on one.
-    const local = yield* onLocal;
-    const on = (repo: string) => !local && settings.repos.includes(repo) && settings.post.includes(repo) && settings.rules.status;
-    const wordOf = (review: Review, merged?: boolean) => (review.local === undefined ? settledStatus(review, merged) : null);
+    // A local model's reviews set no status, nor does the pass while reviews run on one, until the
+    // owner turns posting on for it. Its word is then its findings, never a pass.
+    const { local, posts } = yield* onLocal;
+    const quiet = local && !posts;
+    const on = (repo: string) => !quiet && settings.repos.includes(repo) && settings.post.includes(repo) && settings.rules.status;
+    const wordOf = (review: Review, merged?: boolean) => (review.local === undefined || posts ? settledStatus(review, merged) : null);
     const headOf = (pull: ListedPull, merged = false) => ({ repo: pull.repo, number: pull.number, sha: pull.headSha, base: pull.base, merged });
     // `merged` for a merged pull request, whose word never shows over an open one's.
     const mark = (pull: ListedPull, status: CommitStatus | null, { reviewed = false, merged = false } = {}) => (status !== null && pull.headSha !== "" && on(pull.repo) ? statuses.claim(headOf(pull, merged), status, reviewed) : Effect.void);
@@ -241,7 +246,7 @@ const make = Effect.gen(function* () {
     if (pause?.due === true && !tried && !refused && !queued && soonest === null && readWhole) yield* pauses.lift(pause.held);
     // A repository counts as read whole only when its merges and the kept reviews were too.
     const heads = (list: ReadonlyArray<ListedPull>) => list.filter((pull) => pull.headSha !== "").map((pull) => headOf(pull));
-    if (token !== null) yield* statuses.settle(token, heads(pulls), heads(held), on, Option.isSome(everyReview) ? whole.filter((repo) => mergedWhole.includes(repo)) : [], local ? LOCAL_SETS_NONE : undefined);
+    if (token !== null) yield* statuses.settle(token, heads(pulls), heads(held), on, Option.isSome(everyReview) ? whole.filter((repo) => mergedWhole.includes(repo)) : [], quiet ? LOCAL_SETS_NONE : undefined);
     // A review after merging whose comment waits for a bot pass is posted here, found among the kept
     // reviews; after the settle, so this never sits between a start and it.
     const listed = new Set(pulls.map((pull) => `${pull.repo}#${pull.number}`));
@@ -258,12 +263,13 @@ const make = Effect.gen(function* () {
   const refusedOn = (repos: ReadonlyArray<string>) => (repos.length === 0 ? null : `GitHub refuses the RunnerBox review statuses on ${repos.join(", ")}, so they aren't set there until the server restarts, its GitHub sign-in changes, or the status is turned off and on. The GitHub App needs Commit statuses: Read and write.`);
   const status = (may: Reviews.May) =>
     Effect.all([reviews.status(may), budget, statuses.forbidden, runs.paused, runs.account]).pipe(
-      Effect.map(([view, { room }, forbidden, pause, { chosen, choices }]) => {
+      Effect.map(([view, { room }, forbidden, pause, { chosen, choices, localPosting }]) => {
         const paused = pause === null ? null : pausedSaid(pause.problem);
-        return { ...view, autoPaused: !room && chosen?.driver !== "local", problem: view.problem ?? paused ?? refusedOn(forbidden), ...(paused === null ? {} : { paused }), account: chosen, accounts: choices };
+        return { ...view, autoPaused: !room && chosen?.driver !== "local", problem: view.problem ?? paused ?? refusedOn(forbidden), ...(paused === null ? {} : { paused }), account: chosen, accounts: choices, ...(localPosting === undefined ? {} : { localPosting }) };
       }),
     );
   const setAccount = (accountId: string, may: Reviews.May) => runs.chooseAccount(accountId).pipe(Effect.andThen(status(may)));
+  const setLocalPosting = (post: boolean, may: Reviews.May) => runs.setLocalPosting(post).pipe(Effect.andThen(status(may)));
   const setModel = (model: string, may: Reviews.May) => runs.choosing(reviews.setModel(model, may)).pipe(Effect.andThen(status(may)));
 
   // Each watcher also asks on its own, as often as the view's pull requests stay fresh, so its ask
@@ -288,7 +294,7 @@ const make = Effect.gen(function* () {
         );
   yield* Effect.forkScoped(runEventPasses(events.events.pipe(Stream.filterEffect(reviewing)), passing));
   yield* Effect.forkScoped(check.pipe(Effect.repeat(Schedule.spaced(CHECK_EVERY))));
-  return ReviewWatch.of({ check, status, changes, setAccount, setModel });
+  return ReviewWatch.of({ check, status, changes, setAccount, setModel, setLocalPosting });
 });
 
 export const layer = Layer.effect(ReviewWatch, make);

@@ -5,11 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { openSession, pairWithCode } from "@runnerbox/client-runtime";
-import { ALL_SCOPES, type AuthScope, DEFAULT_REVIEW_RULES, type Review } from "@runnerbox/contracts";
+import { ALL_SCOPES, type AuthScope, DEFAULT_REVIEW_RULES, receivedReviews, type Review } from "@runnerbox/contracts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import { makeFakeProvider } from "../testing/FakeProvider.ts";
+import { startFakeModelServer } from "../testing/fakeModelServer.ts";
+import { localReviewAnswer } from "../testing/fakeLocalReviewer.ts";
 import { TEST_APP, USER_TOKEN, writeGitHubSession } from "../testing/githubSession.ts";
 import { makeReviewFixture, REVIEW_SCRIPT } from "../testing/reviewFixture.ts";
 import { startStandInRelay } from "../testing/standInRelay.ts";
@@ -131,7 +133,7 @@ async function start(options: { readonly askRelayAgainMs?: number; readonly app?
   await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
   const newest = async () => {
     const read = await session(["history:read"], (client) => client["reviews.read"]({ repo: "owner/name", number: 7 }));
-    return Exit.isSuccess(read) ? read.value.reviews[0] : undefined;
+    return Exit.isSuccess(read) ? receivedReviews(read.value).reviews[0] : undefined;
   };
   // Starts a review of pull request 7 and returns it once it says how posting went and the server
   // has let go of the pull request, which comes a moment later, so the next pass or start finds it
@@ -146,7 +148,7 @@ async function start(options: { readonly askRelayAgainMs?: number; readonly app?
     assert.ok(Exit.isSuccess(started), Exit.isFailure(started) ? Cause.pretty(started.cause) : "");
     for (let tries = 0; tries < 200; tries += 1) {
       const read = await session(["history:read"], (client) => client["reviews.read"]({ repo: "owner/name", number: 7 }));
-      const newest = Exit.isSuccess(read) ? read.value.reviews[0] : undefined;
+      const newest = Exit.isSuccess(read) ? receivedReviews(read.value).reviews[0] : undefined;
       if (newest?.id === started.value.id && newest.state === "done" && (newest.comment !== undefined || newest.commentProblem !== undefined) && !(await server.reviewing("owner/name", 7))) return newest;
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
@@ -482,6 +484,30 @@ test("a review waiting for a pass on a repository whose posting is turned off st
     assert.match(off?.commentProblem ?? "", /^Not posted: posting on GitHub was turned off for this repository/);
   } finally {
     await close();
+  }
+});
+
+test("a local model's review waiting for a pass stops waiting once the owner turns its posting off, and says so", async () => {
+  const model = await startFakeModelServer({ dialect: "ollama", answerFor: (body) => localReviewAnswer(body) ?? [{ text: "Nothing more." }] });
+  const { github, server, session, newest, posted, close } = await start();
+  try {
+    assert.equal((await posted()).comment?.id, 900);
+    const local = await session(ALL_SCOPES, (client) => client["providers.save"]({ driver: "local", label: "Workstation", model: null, local: { url: model.url, kind: "ollama", model: "example-model", contextSize: 32_768, lan: false } }));
+    assert.ok(Exit.isSuccess(local));
+    await session(ALL_SCOPES, (client) => client["reviews.setAccount"]({ accountId: local.value.id }));
+    await session(ALL_SCOPES, (client) => client["reviews.setLocalPosting"]({ post: true }));
+    github.script.refusePasses = true;
+    const waiting = await posted();
+    assert.deepEqual([waiting.local?.model, waiting.commentWaits], ["example-model", true]);
+    await session(ALL_SCOPES, (client) => client["reviews.setLocalPosting"]({ post: false }));
+    github.script.refusePasses = false;
+    await server.checkReviews();
+    const off = await newest();
+    assert.deepEqual([off?.commentWaits, off?.comment], [undefined, undefined]);
+    assert.match(off?.commentProblem ?? "", /^Not posted: posting on GitHub was turned off for this local model's reviews/);
+  } finally {
+    await close();
+    await model.close();
   }
 });
 

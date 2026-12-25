@@ -5,6 +5,7 @@ import { providersFrom } from "../lib/providersFrom.ts";
 import { appAtomRegistry } from "../rpc/atomRegistry.ts";
 import { runtime } from "../runtime.ts";
 import { accountsAtom, harnessesAtom, providersAtom } from "../state/providers.ts";
+import { reviewsAtom } from "../state/reviews.ts";
 import { useActiveEnvironment } from "./useEnvironment.ts";
 import { useServerCapabilities } from "./useServerCapabilities.ts";
 
@@ -26,6 +27,8 @@ export function useProviders() {
     appAtomRegistry.refresh(providersAtom(environmentId));
     appAtomRegistry.refresh(accountsAtom(environmentId));
     appAtomRegistry.refresh(harnessesAtom(environmentId));
+    // Settings, Reviews lists the accounts too, and which one's posting is on.
+    appAtomRegistry.refresh(reviewsAtom(environmentId));
   };
   // An older server runs Claude alone, and takes it as `accounts.save` names it.
   // Two runs, not one with a choice inside: each method answers its own account shape.

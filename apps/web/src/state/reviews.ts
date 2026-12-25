@@ -5,6 +5,7 @@ import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { polled } from "../lib/polled.ts";
+import { awaitsPosting } from "../lib/awaitsPosting.ts";
 import { going } from "../lib/reviewWords.ts";
 import { capabilitiesOf } from "../lib/serverCapabilities.ts";
 import { capabilitiesAtom, connectedAtom, environmentsAtom, serverMethodsAtom } from "./connections.ts";
@@ -71,17 +72,37 @@ const newestListedAtom = Atom.family(({ environmentId, repo, number }: PullKey) 
   }),
 );
 
+// The machine's posting switches, which say whether a finished review is still to post.
+const postingAtom = Atom.family((environmentId: string) =>
+  Atom.readable((get) => {
+    const view = Option.getOrUndefined(AsyncResult.value(get(reviewsAtom(environmentId))));
+    return view === undefined ? undefined : { repos: view.repos, ...(view.localPosting === undefined ? {} : { localPosting: view.localPosting }) };
+  }),
+);
+
+// How many more asks a finished review gets to say how its posting went, a minute's worth.
+const POSTING_ASKS = 20;
+
 // One pull request's reviews as the machine that ran them keeps them, the newest first. Asked
 // again when the machine's view lists a new review or state for it, and every few seconds while
-// the newest is still going: a finished review never changes. A failed ask is tried twice more
-// before the failure shows, beside what it last answered.
+// the newest is still going, or is done but still to say how its posting went: after that a
+// finished review never changes. A failed ask is tried twice more before the failure shows,
+// beside what it last answered.
 export const pullReviewsAtom = Atom.family((key: PullKey) =>
   Atom.make((get) => {
     get(newestListedAtom(key));
     const connection = get(connectedAtom(key.environmentId));
     if (connection === null) return Stream.never;
+    const posting = get(postingAtom(key.environmentId));
+    let asked = 0;
     return Stream.fromEffectSchedule(connection.client["reviews.read"]({ repo: key.repo, number: key.number }).pipe(Effect.map(receivedReviews)), Schedule.spaced("3 seconds")).pipe(
-      Stream.takeUntil((kept) => !going(kept.reviews[0])),
+      Stream.takeUntil((kept) => {
+        const newest = kept.reviews[0];
+        if (going(newest)) return false;
+        if (!awaitsPosting(newest, posting)) return true;
+        asked += 1;
+        return asked >= POSTING_ASKS;
+      }),
       Stream.retry(Schedule.max([Schedule.spaced("3 seconds"), Schedule.recurs(2)])),
     );
   }).pipe(Atom.setIdleTTL(KEPT)),

@@ -25,6 +25,8 @@ export function useReviews() {
     setRepo: (repo: string, review: boolean) => runtime.run(environmentId, (client) => client["reviews.setRepo"]({ repo, review })).then(show),
     setPost: (repo: string, post: boolean) => runtime.run(environmentId, (client) => client["reviews.setPost"]({ repo, post })).then(show),
     setModel: (model: string) => runtime.run(environmentId, (client) => client["reviews.setModel"]({ model })).then(show),
+    setAccount: (accountId: string) => runtime.run(environmentId, (client) => client["reviews.setAccount"]({ accountId })).then(show),
+    setLocalPosting: (post: boolean) => runtime.run(environmentId, (client) => client["reviews.setLocalPosting"]({ post })).then(show),
     setLimits: (limits: ReviewLimits) => runtime.run(environmentId, (client) => client["reviews.setLimits"]({ limits })).then(show),
     setRules: (rules: ReviewRules) => runtime.run(environmentId, (client) => client["reviews.setRules"]({ rules })).then(show),
   };

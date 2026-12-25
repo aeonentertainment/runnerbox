@@ -1,25 +1,32 @@
 import { Waiting } from "../../components/Waiting.tsx";
-import { REVIEW_AUTO_PER_DAY, RPC_METHODS } from "@runnerbox/contracts";
+import { REVIEW_AUTO_PER_DAY, type ReviewsView, RPC_METHODS } from "@runnerbox/contracts";
 import { Link } from "@tanstack/react-router";
+import packageJson from "../../../package.json" with { type: "json" };
 import { useState } from "react";
 import { ReviewDailyLimitField } from "../../components/settings/ReviewDailyLimitField.tsx";
 import { ReviewRulesSections } from "../../components/settings/ReviewRulesSections.tsx";
 import { SettingsIntro } from "../../components/settings/SettingsIntro.tsx";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "../../components/settings/settingsLayout.tsx";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../components/ui/select.tsx";
+import { Switch } from "../../components/ui/switch.tsx";
 import { useActiveEnvironment } from "../../hooks/useEnvironment.ts";
 import { useMay } from "../../hooks/useMay.ts";
 import { useReviews } from "../../hooks/useReviews.ts";
 import type { RootSearch } from "../../lib/search.ts";
+import { releaseRepository } from "../../lib/serverUpdate.ts";
 
 const link = "text-foreground underline-offset-4 hover:underline";
+// A release links the guide it shipped with; a build from source has no such page to point at.
+const REPOSITORY = releaseRepository(import.meta.env.RUNNERBOX_RELEASE_REPO);
+const LOCAL_GUIDE = REPOSITORY !== null && packageJson.version !== "0.0.0" ? `https://github.com/${REPOSITORY}/blob/v${packageJson.version}/docs/local-models.md#reviews` : null;
 const words = (cause: unknown) => (cause instanceof Error ? cause.message : "That didn't work.");
 
-// Reviews: the rules every reviewed repository shares, the model that reviews, and how many start on
-// their own a day across them all. Which repositories are read, and whether their reviews are
-// posted, is the Repositories page. The sign-in they read through is GitHub's page.
+// Reviews: first the account and model that review, whether a local model's reviews are posted and
+// how many Claude reviews start on their own a day, then the rules every reviewed repository shares. Which
+// repositories are read, and whether their reviews are posted, is the Repositories page. The
+// sign-in they read through is GitHub's page.
 export function ReviewsSettings() {
-  const { view, available, rulesAvailable, setModel, setLimits, setRules } = useReviews();
+  const { view, available, rulesAvailable, setModel, setAccount, setLocalPosting, setLimits, setRules } = useReviews();
   const { environment } = useActiveEnvironment();
   const may = useMay(environment?.environmentId ?? "");
   const [error, setError] = useState<string | null>(null);
@@ -33,6 +40,11 @@ export function ReviewsSettings() {
   const { app, canConfigure, limits } = view;
   // The model and the limits take more than the other review settings, and a session's own scopes say whether it holds that.
   const canPickModel = canConfigure && may(RPC_METHODS.reviewsSetModel);
+  const canPickAccount = canConfigure && may(RPC_METHODS.reviewsSetAccount);
+  const canSetPosting = canConfigure && may(RPC_METHODS.reviewsSetLocalPosting);
+  // A server older than the choice sends no accounts, and reviews run on its Claude account.
+  const chosen = view.account ?? null;
+  const local = chosen?.driver === "local";
   const canSetLimits = canConfigure && may(RPC_METHODS.reviewsSetLimits);
   return (
     <SettingsPageContainer>
@@ -49,6 +61,64 @@ export function ReviewsSettings() {
         </SettingsIntro>
       ) : (
         <>
+          {/* The first choice here: what reviews run on. */}
+          {view.accounts !== undefined || (view.models !== undefined && view.model !== undefined) || limits !== undefined ? (
+            <SettingsSection title="Reviewer">
+              {view.accounts !== undefined ? (
+                <SettingsRow
+                  title="Reviews run on"
+                  description={
+                    chosen === null
+                      ? "No account is picked, so reviews wait. Pick one."
+                      : local
+                        ? (
+                            <>
+                              A local model reads the change in parts, which takes minutes. It finds some real bugs and misses most, so its reviews never call a pull request safe to merge.{" "}
+                              {LOCAL_GUIDE === null ? "The local models guide" : <a href={LOCAL_GUIDE} target="_blank" rel="noreferrer" className={link}>The local models guide</a>} says how it was measured.
+                            </>
+                          )
+                        : "Your Claude account, one review at a time."
+                  }
+                  control={
+                    <div className="flex flex-wrap justify-end gap-2">
+                      <Select value={chosen?.id ?? ""} disabled={!canPickAccount} onValueChange={(value) => value && act(setAccount(value))}>
+                        <SelectTrigger className="w-auto min-w-44 max-w-full" aria-label="Review account">
+                          <SelectValue>{() => chosen?.label ?? "Pick an account"}</SelectValue>
+                        </SelectTrigger>
+                        <SelectPopup>
+                          {view.accounts.map((each) => (
+                            <SelectItem key={each.id} value={each.id}>
+                              {each.label}
+                            </SelectItem>
+                          ))}
+                        </SelectPopup>
+                      </Select>
+                      {chosen !== null && !local && view.models !== undefined && view.model !== undefined ? <ModelSelect view={view} disabled={!canPickModel} onPick={(value) => act(setModel(value))} /> : null}
+                    </div>
+                  }
+                />
+              ) : view.models !== undefined && view.model !== undefined ? (
+                <SettingsRow title="Model" description="Reviews run on your Claude account, one at a time." control={<ModelSelect view={view} disabled={!canPickModel} onPick={(value) => act(setModel(value))} />} />
+              ) : null}
+              {local && view.localPosting !== undefined ? (
+                <SettingsRow
+                  title="Post to GitHub"
+                  description="Off until you turn it on. Its comments and status then post where each repository's posting is on, and say a local model wrote them. Its status never passes, so a branch rule that requires it blocks every merge."
+                  control={<Switch checked={view.localPosting} disabled={!canSetPosting} aria-label="Post a local model's reviews to GitHub" onCheckedChange={(post) => act(setLocalPosting(post))} />}
+                />
+              ) : null}
+              {/* A local model's reviews cost nothing, so the day's limit doesn't apply to them. */}
+              {limits !== undefined && !local ? (
+                <SettingsRow
+                  title="Automatic reviews per day"
+                  description={`From ${REVIEW_AUTO_PER_DAY.minimum} to ${REVIEW_AUTO_PER_DAY.maximum}, across every reviewed repository, in any 24 hours. Reviews you start yourself don't count.`}
+                  control={
+                    <ReviewDailyLimitField saved={limits.autoPerDay} disabled={!canSetLimits} onSave={(autoPerDay) => act(setLimits({ ...limits, autoPerDay }))} />
+                  }
+                />
+              ) : null}
+            </SettingsSection>
+          ) : null}
           <SettingsSection title="Repositories">
             <SettingsRow
               title={`${view.repos.filter(({ review }) => review).length} of ${view.repos.length} reviewed`}
@@ -62,41 +132,26 @@ export function ReviewsSettings() {
             {error ? <p className="px-3 py-3 text-destructive text-xs sm:px-4">{error}</p> : null}
           </SettingsSection>
           {rulesAvailable && view.rules !== undefined ? <ReviewRulesSections rules={view.rules} disabled={!canConfigure} onChange={(next) => act(setRules(next))} /> : null}
-          {(view.models !== undefined && view.model !== undefined) || limits !== undefined ? (
-            <SettingsSection title="Reviewer">
-              {view.models !== undefined && view.model !== undefined ? (
-                <SettingsRow
-                  title="Model"
-                  description="Reviews run on your Claude account, one at a time."
-                  control={
-                    <Select value={view.model} disabled={!canPickModel} onValueChange={(value) => value && act(setModel(value))}>
-                      <SelectTrigger className="w-32" aria-label="Review model">
-                        <SelectValue>{() => view.models?.find((each) => each.id === view.model)?.label ?? view.model}</SelectValue>
-                      </SelectTrigger>
-                      <SelectPopup>
-                        {view.models.map((each) => (
-                          <SelectItem key={each.id} value={each.id}>
-                            {each.label}
-                          </SelectItem>
-                        ))}
-                      </SelectPopup>
-                    </Select>
-                  }
-                />
-              ) : null}
-              {limits !== undefined ? (
-                <SettingsRow
-                  title="Automatic reviews per day"
-                  description={`From ${REVIEW_AUTO_PER_DAY.minimum} to ${REVIEW_AUTO_PER_DAY.maximum}, across every reviewed repository, in any 24 hours. Reviews you start yourself don't count.`}
-                  control={
-                    <ReviewDailyLimitField saved={limits.autoPerDay} disabled={!canSetLimits} onSave={(autoPerDay) => act(setLimits({ ...limits, autoPerDay }))} />
-                  }
-                />
-              ) : null}
-            </SettingsSection>
-          ) : null}
         </>
       )}
     </SettingsPageContainer>
+  );
+}
+
+// The Claude model reviews run on, from the server's list.
+function ModelSelect({ view, disabled, onPick }: { view: ReviewsView; disabled: boolean; onPick: (model: string) => void }) {
+  return (
+    <Select value={view.model} disabled={disabled} onValueChange={(value) => value && onPick(value)}>
+      <SelectTrigger className="w-32" aria-label="Review model">
+        <SelectValue>{() => view.models?.find((each) => each.id === view.model)?.label ?? view.model}</SelectValue>
+      </SelectTrigger>
+      <SelectPopup>
+        {(view.models ?? []).map((each) => (
+          <SelectItem key={each.id} value={each.id}>
+            {each.label}
+          </SelectItem>
+        ))}
+      </SelectPopup>
+    </Select>
   );
 }

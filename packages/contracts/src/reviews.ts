@@ -112,7 +112,14 @@ export type ReviewFlowStep = typeof ReviewFlowStep.Type;
 // How much of a change a review on a local model read: the parts of the changed files it had to
 // read, those every question was answered for, and the bugs it suspected but couldn't prove or rule
 // out. It never says the change is clean however much it read: a local model misses bugs.
-export const ReviewCoverage = Schema.Struct({ parts: Schema.Int, read: Schema.Int, unsettled: Schema.Int });
+// `unread` names the files it left out, whole or in part, the first few by path; reviews from before
+// it say only how many parts.
+export const ReviewCoverage = Schema.Struct({
+  parts: Schema.Int,
+  read: Schema.Int,
+  unsettled: Schema.Int,
+  unread: Schema.optionalKey(Schema.Struct({ files: Schema.Int, named: Schema.Array(Schema.Struct({ path: Schema.String, whole: Schema.Boolean })) })),
+});
 export type ReviewCoverage = typeof ReviewCoverage.Type;
 
 // Whether a review may say there's nothing to fix, set a passing status or call a pull request safe
@@ -204,8 +211,9 @@ export const Review = Schema.Struct({
   // Open findings from earlier reviews this one didn't check again, kept apart from its own and
   // outside its count, as a review on a local model leaves them. Left out by every other review.
   carried: Schema.optionalKey(Schema.Array(ReviewFinding)),
-  // A review on a model on the owner's own hardware, by its name. Left out by every other.
-  local: Schema.optionalKey(Schema.Struct({ model: Schema.String })),
+  // A review on a model on the owner's own hardware, by its name, and the address of the machine
+  // it ran on, as its account names it. Left out by every other.
+  local: Schema.optionalKey(Schema.Struct({ model: Schema.String, at: Schema.optionalKey(Schema.String) })),
   // How much of the change a local model's review read. Left out by a Claude review, which reads it whole.
   coverage: Schema.optionalKey(ReviewCoverage),
   // While it runs, the parts read so far, of how many.
@@ -325,6 +333,9 @@ export const ReviewsView = Schema.Struct({
   // older than the choice leaves them out.
   account: Schema.optionalKey(Schema.NullOr(ReviewAccount)),
   accounts: Schema.optionalKey(Schema.Array(ReviewAccount)),
+  // Whether reviews on the chosen local model are posted to GitHub, which they aren't until the
+  // owner turns it on. Left out while reviews run on Claude.
+  localPosting: Schema.optionalKey(Schema.Boolean),
   models: Schema.optionalKey(Schema.Array(ReviewModel)),
   // True once as many reviews as a day allows have started unasked. Pressing Review still works.
   autoPaused: Schema.optionalKey(Schema.Boolean),
@@ -399,6 +410,7 @@ const REVIEW_ERROR_SAYS = {
   model_not_offered: "Reviews can't run on that model.",
   account_not_found: "That account isn't on the server any more.",
   account_cant_review: "That account's provider can't run reviews.",
+  not_local: "Reviews run on Claude, which posts as each repository's switch says. This one is for a local model.",
   memory_full: "That repository already has as many rules as it can keep. Remove one first.",
   account_not_approved: "The machine's owner hasn't approved that repository's account for Connect.",
   rules_reach_unapproved: "Rules apply to every repository with reviews on, and one of them is in an account the machine's owner hasn't approved for Connect. Only the machine's owner can approve it or turn its reviews off.",
