@@ -2,13 +2,14 @@
 
 `runnerbox report` answers why a job is slow, whether a failure passed on retry, and how long jobs wait for a runner. It works on any repository whose Actions you can read, with no runner installed.
 
-`runnerbox report` needs read access to the repository's Actions. It uses `GITHUB_TOKEN`, or your `gh` login if that isn't set.
-
 ```bash
-node runnerbox.js report --repo owner/name
-node runnerbox.js report --repo owner/name --since 30d
-node runnerbox.js report --repo owner/name --job test --offline
+node runnerbox.js report                 # inside a clone: the GitHub repository it came from
+node runnerbox.js report owner/name
+node runnerbox.js report owner/name --since 30d
+node runnerbox.js report owner/name --job test --offline
 ```
+
+Without a name, `report` uses the clone's `origin` remote, or `upstream` when `origin` isn't on GitHub. `--repo owner/name` works too. It reads with `GITHUB_TOKEN`, or your `gh` login if that isn't set, which needs read access to the repository's Actions. With neither, it reads a public repository without a token, within GitHub's 60 requests an hour, which covers the newest runs only, and says how far back it got.
 
 The first command summarizes each job per runner type: runs, failures, failures that passed on retry, jobs that never got a runner, how long jobs took and queued, and what part of that time was waiting, which shows the quick jobs stuck behind long ones. `--job` compares one job's steps across runner types, which shows where a slower runner spends its time. If two workflows use the same job name, add `--workflow`. `--by runner` groups by runner name without its trailing numbers instead of by label, which tells two launchers serving one label apart. On a host where `up` runs, the report also joins each job to the samples taken while it ran, and adds the median lowest memory available on the VM and host and the P90 of VM swap in use.
 
@@ -20,4 +21,4 @@ Flaky tests by name are in the [app](app.md), read from the logs of failed attem
 
 Each job becomes one line in `~/.local/state/runnerbox/<owner>__<name>.ndjson`, or under `XDG_STATE_HOME` if that's set. Syncs resume where they stopped. Job and branch names can be private, so the log stays outside your checkout.
 
-Syncing makes at least one GitHub request per run, so a busy repository can take a while. It stops with 1,000 requests left in the hourly limit, or 20% for tokens with a small limit, because that limit is shared with everything else using the same account. Run it again after the reset to continue.
+Syncing reads the newest runs first, four at once, with a progress line, and makes at least one GitHub request per run, so a busy repository can take a while. Ctrl-C stops it and reports on what it read so far, saying how far back that goes. It stops by itself with 1,000 requests left in the hourly limit, or 20% where the limit is small, as for some tokens and for no token, because that limit is shared with everything else using the same account. Run it again to continue: it skips every run already in the log, so nothing is left out. It also looks through the day before the window, and reads the runs from it that changed since the window began, such as a rerun of one created just before, so a later sync doesn't miss them.
