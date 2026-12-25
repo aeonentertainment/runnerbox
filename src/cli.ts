@@ -177,7 +177,8 @@ async function main() {
   }
   const repo = values.repo ?? named ?? localRepo(process.cwd());
   if (repo === null || !REPO_NAME.test(repo)) {
-    console.error(repo === null ? `Name a repository, as in \`runnerbox ${command} owner/name\`, or run this inside a clone of one from GitHub.` : `"${repo}" isn't a repository name like owner/name.`);
+    // What was typed isn't repeated: a pasted URL can carry a token.
+    console.error(repo === null ? `Name a repository, as in \`runnerbox ${command} owner/name\`, or run this inside a clone of one from GitHub.` : "That isn't a repository name like owner/name.");
     process.exitCode = 2;
     return;
   }
@@ -189,8 +190,9 @@ async function main() {
 
   // A summary reads only what's already recorded, so it can run from a timer without a token.
   const sync = !offline && command === "report" ? await syncForReport({ repo, days: Number(days), since, until, store }) : null;
-  // The note on what a sync that stopped early read goes last, under the report it qualifies.
-  const printNote = () => sync?.note && console.error(`\n${sync.note}`);
+  // The note on what a sync that stopped early read goes last, under the report it qualifies, and on
+  // stdout with it, so a report saved to a file still says it's partial.
+  const printNote = () => sync?.note && console.log(`\n${sync.note}`);
 
   // Oldest first, whatever order syncs appended them in, so steps are listed in the order jobs had them.
   const records = (await store.read())

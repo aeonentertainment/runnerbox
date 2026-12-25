@@ -39,30 +39,45 @@ test("without a token, requests carry no Authorization header", async () => {
   assert.equal(headers?.has("authorization"), false);
 });
 
-test("runs past GitHub's 1,000 results are reached by asking again for older ones, newest first", async () => {
-  // 1,500 runs a minute apart, the newest first, behind a list that stops at 1,000 like GitHub's.
+test("runs are listed by creation time from the window's first midnight, so one that reopens between pages hides no other", async () => {
+  // 250 runs a minute apart, the newest first. Once the first page is read, one of them reopens
+  // and leaves the list, which would shift an offset-paged list past a run.
   const start = Date.UTC(2026, 0, 1);
-  const all = Array.from({ length: 1500 }, (_, index) => ({ id: 1500 - index, run_attempt: 1, created_at: new Date(start + (1500 - index) * 60_000).toISOString(), conclusion: "success" }));
+  let all = Array.from({ length: 250 }, (_, index) => ({ id: 250 - index, run_attempt: 1, created_at: new Date(start + (250 - index) * 60_000).toISOString(), conclusion: "success" }));
   const asked: string[] = [];
   globalThis.fetch = async (input) => {
-    const params = new URL(String(input)).searchParams;
-    const [from, to] = params.get("created")!.split("..").map((time) => Date.parse(time));
-    const page = Number(params.get("page"));
-    if (page === 1) asked.push(params.get("created")!);
+    const created = new URL(String(input)).searchParams.get("created")!;
+    asked.push(created);
+    const [from, to] = created.split("..").map((time) => Date.parse(time));
     const matching = all.filter((run) => Date.parse(run.created_at) >= from! && Date.parse(run.created_at) <= to!);
-    const runs = page > 10 ? [] : matching.slice((page - 1) * 100, page * 100);
-    return new Response(JSON.stringify({ total_count: matching.length, workflow_runs: runs }));
+    const page = matching.slice(0, 100);
+    if (asked.length === 1) all = all.filter((run) => run.id !== 200);
+    return new Response(JSON.stringify({ total_count: matching.length, workflow_runs: page }));
   };
 
   const seen: number[] = [];
   let total = 0;
-  for await (const listed of createGitHubClient("t").runs("owner/name", new Date(start), new Date(start + 2000 * 60_000))) {
+  for await (const listed of createGitHubClient("t").runs("owner/name", new Date(start + 6 * 3_600_000), new Date(start + 300 * 60_000))) {
     seen.push(...listed.runs.map((run) => run.id));
     total = listed.total;
   }
-  assert.equal(asked.length, 2);
-  assert.deepEqual(seen, all.map((run) => run.id));
-  assert.equal(total, 1500);
+  assert.match(asked[0]!, /^2026-01-01T00:00:00Z\.\./);
+  assert.deepEqual(seen, Array.from({ length: 250 }, (_, index) => 250 - index));
+  assert.equal(total, 250);
+});
+
+test("once GitHub asks to wait, no other request is sent, and a bare 429 counts as asking", async () => {
+  for (const refusal of [{ status: 403, headers: { "retry-after": "60" } }, { status: 429, headers: {} }]) {
+    let sent = 0;
+    globalThis.fetch = async () => {
+      sent++;
+      return new Response(JSON.stringify({ message: "slow down" }), refusal);
+    };
+    const client = createGitHubClient("t");
+    await assert.rejects(client.jobs("owner/name", 1), RateLimitStop);
+    await assert.rejects(client.jobs("owner/name", 2), RateLimitStop);
+    assert.equal(sent, 1, `after a ${refusal.status}`);
+  }
 });
 
 test("a token with a small hourly limit can still sync", async () => {

@@ -8,7 +8,7 @@ export const GITHUB_API = "https://api.github.com";
 // owner/name. Dots are allowed in names like .github, but not `..`, which would change the API path.
 export const REPO_NAME = /^[\w-]+\/(?!\.\.?$)[\w.-]+$/;
 const PAGE_SIZE = 100;
-// GitHub stops returning results past this many when a run list is filtered.
+// GitHub returns at most this many results for a filtered run list, and counts exactly below it.
 const FILTERED_RESULT_CAP = 1000;
 // The rate limit belongs to the user, not to this tool, and that user's other tools may mint
 // runners. Stopping early means a large sync can't leave them unable to start jobs.
@@ -83,13 +83,18 @@ export function createGitHubClient(token: string | null, signal = new AbortContr
   let pending = 0;
   let nextStart = 0;
 
+  // Once GitHub says to wait, or the floor is reached, every request after refuses the same way.
+  let stopped: RateLimitStop | null = null;
+
   async function get(path: string, params: Record<string, string | number>): Promise<unknown> {
     const delay = nextStart - Date.now();
     nextStart = Math.max(Date.now(), nextStart) + REQUEST_GAP_MS;
     if (delay > 0) await wait(delay, undefined, { signal });
+    if (stopped) throw stopped;
     // Counting requests still out keeps a few at once from all passing the floor together.
-    if (budget && budget.remaining - pending < Math.min(REQUESTS_TO_LEAVE, budget.limit * SHARE_TO_LEAVE)) {
-      throw new RateLimitStop(`Stopped with ${budget.remaining} GitHub requests left this hour, to keep some for other tools.`, budget.reset);
+    if (budget && budget.remaining - pending <= Math.min(REQUESTS_TO_LEAVE, budget.limit * SHARE_TO_LEAVE)) {
+      stopped = new RateLimitStop(`Stopped with ${budget.remaining} GitHub requests left this hour, to keep some for other tools.`, budget.reset);
+      throw stopped;
     }
 
     const query = new URLSearchParams(Object.entries(params).map(([key, value]) => [key, String(value)]));
@@ -98,48 +103,51 @@ export function createGitHubClient(token: string | null, signal = new AbortContr
       const response = await fetch(`${GITHUB_API}/${path}?${query}`, { headers, signal });
       budget = laterBudget(budget, budgetOf(response));
       if (response.ok) return await response.json();
-      throw await refusal(response, path);
+      const refused = await refusal(response, path);
+      if (refused instanceof RateLimitStop) stopped ??= refused;
+      throw refused;
     } finally {
       pending--;
     }
   }
 
   return {
-    // Yields the completed runs created between `since` and `until`, newest first, a page at a time,
-    // each with an estimate of how many the window holds. A filtered list stops at 1,000 results,
-    // so past that it asks again for the runs older than the oldest it has.
+    // Yields the completed runs created from the start of `since`'s UTC day to `until`, newest first,
+    // a page at a time, each with an estimate of how many the window holds. Starting at midnight
+    // leaves a sync that runs again a little later the runs at the window's edge, and their reruns;
+    // the report filters to `since` itself. Each page asks for the runs created at or before the
+    // oldest one seen, never by offset, so a run that reopens between pages can't push another past
+    // a page, and GitHub's cap of 1,000 results for a filtered list never applies.
     async *runs(repo: string, since: Date, until: Date) {
+      const from = new Date(Date.UTC(since.getUTCFullYear(), since.getUTCMonth(), since.getUTCDate()));
+      const span = Math.max(1, until.getTime() - from.getTime());
       const seen = new Set<number>();
-      const span = Math.max(1, until.getTime() - since.getTime());
       let before = until;
       for (;;) {
-        const seenBefore = seen.size;
-        let oldest = before;
-        for (let page = 1; ; page++) {
-          const body = parse(
-            RunPage,
-            await get(`repos/${repo}/actions/runs`, {
-              created: `${searchTime(since)}..${searchTime(before)}`,
-              status: "completed",
-              exclude_pull_requests: "true",
-              per_page: PAGE_SIZE,
-              page,
-            }),
-          );
-          const fresh = body.workflow_runs.filter((run) => !seen.has(run.id));
-          for (const run of fresh) seen.add(run.id);
-          const last = body.workflow_runs.at(-1);
-          if (last) oldest = new Date(last.created_at);
-          // The count is exact below the cap. Past it, where GitHub's count also stops at 2,500, the
-          // pace of the runs listed so far says more.
-          const paced = body.total_count < FILTERED_RESULT_CAP ? 0 : (seen.size * span) / Math.max(1, until.getTime() - oldest.getTime());
-          const done = body.workflow_runs.length < PAGE_SIZE;
-          yield { runs: fresh, total: done ? seen.size : Math.round(Math.max(seenBefore + body.total_count, paced, seen.size)) };
-          if (done) return;
-          if (page * PAGE_SIZE >= FILTERED_RESULT_CAP) break;
-        }
-        // The next list ends on the oldest run's second, repeating it, so no run of that second is missed.
-        before = oldest.getTime() < before.getTime() ? oldest : new Date(before.getTime() - 1000);
+        const body = parse(
+          RunPage,
+          await get(`repos/${repo}/actions/runs`, {
+            created: `${searchTime(from)}..${searchTime(before)}`,
+            status: "completed",
+            exclude_pull_requests: "true",
+            per_page: PAGE_SIZE,
+          }),
+        );
+        const fresh = body.workflow_runs.filter((run) => !seen.has(run.id));
+        // Runs listed again, from the second the last page ended on, are in this page's count too.
+        const newer = seen.size - (body.workflow_runs.length - fresh.length);
+        for (const run of fresh) seen.add(run.id);
+        const last = body.workflow_runs.at(-1);
+        const oldest = last ? Date.parse(last.created_at) : before.getTime();
+        const done = body.workflow_runs.length < PAGE_SIZE;
+        // The count is exact below 1,000. Past that, where GitHub's count also stops at 2,500, the
+        // pace of the runs listed so far says more.
+        const paced = body.total_count < FILTERED_RESULT_CAP ? 0 : (seen.size * span) / Math.max(1, until.getTime() - oldest);
+        yield { runs: fresh, total: done ? seen.size : Math.round(Math.max(newer + body.total_count, paced, seen.size)) };
+        if (done) return;
+        // The next page ends on the oldest run's second, repeating it, so none of that second is
+        // missed. A full page with nothing new steps past that second.
+        before = new Date(fresh.length === 0 ? before.getTime() - 1000 : oldest);
       }
     },
 
@@ -195,7 +203,8 @@ async function refusal(response: Response, path: string) {
       return new RateLimitStop("GitHub's hourly limit for these requests is used up.", resetOf(response));
     }
     const retryAfter = Number(response.headers.get("retry-after"));
-    if (retryAfter > 0 || /secondary rate limit/i.test(detail)) {
+    // A 429 is always a limit. A 403 is one only when GitHub says so; otherwise it's a permission.
+    if (response.status === 429 || retryAfter > 0 || /secondary rate limit/i.test(detail)) {
       return new RateLimitStop("GitHub asked for fewer requests at once.", new Date(Date.now() + (retryAfter > 0 ? retryAfter * 1000 : SECONDARY_WAIT_MS)));
     }
   }

@@ -15,10 +15,15 @@ export function progressLine(window: string, progress: SyncProgress) {
   return `Reading ${window}: ${count(progress.jobsRead)} of ~${count(estimate)} jobs`;
 }
 
-// What a sync that stopped early read, for the note after the report.
-export function coverage(progress: SyncProgress) {
-  if (progress.readSince === null) return "No run was read.";
-  return `The report covers the newest ${count(progress.runsRead)} of ~${plural(progress.runs, "run")}, back to ${clockTime(progress.readSince)}.`;
+// What a sync that stopped early read, for the note after the report. It claims only the runs
+// from the newest that were all read, and counts the others apart.
+export function coverage({ runs, runsRead, newestRead, readSince }: SyncProgress) {
+  if (runsRead === 0) return "No run was read.";
+  const of = `of ~${plural(runs, "run")}`;
+  if (newestRead === 0 || readSince === null) return `It read ${count(runsRead)} ${of}, but not the newest, so the report leaves out the latest.`;
+  const older = runsRead - newestRead;
+  const besides = older > 0 ? `, and ${plural(older, "older run")} besides` : "";
+  return `The report covers every run back to ${clockTime(readSince)}: the newest ${count(newestRead)} ${of}${besides}.`;
 }
 
 export const clockTime = (time: string | Date) =>

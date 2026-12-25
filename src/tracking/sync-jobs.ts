@@ -19,8 +19,9 @@ export type SyncProgress = {
   runsRead: number;
   jobsRead: number;
   added: number;
-  // When the oldest run of the unbroken stretch read from the newest was created. Every run from
-  // then on has been read, even when a sync stops early.
+  // The runs from the newest that were all read, with none between them skipped, and when the
+  // oldest of them was created. A sync that stops early can have read others older than these.
+  newestRead: number;
   readSince: string | null;
 };
 
@@ -61,7 +62,7 @@ export async function syncJobs({ repo, since, until, source, store, onProgress =
     return attempts.has(attemptKey(runId, attempt)) && counts !== undefined && counts.recorded >= counts.listed;
   };
 
-  const progress: SyncProgress = { runs: 0, runsRead: 0, jobsRead: 0, added: 0, readSince: null };
+  const progress: SyncProgress = { runs: 0, runsRead: 0, jobsRead: 0, added: 0, newestRead: 0, readSince: null };
   // Listed runs in order, and how many from the newest have all been read.
   const listed: { createdAt: string; read: boolean }[] = [];
   let unbroken = 0;
@@ -69,6 +70,7 @@ export async function syncJobs({ repo, since, until, source, store, onProgress =
   const finish = (index: number, jobs: number) => {
     listed[index]!.read = true;
     while (listed[unbroken]?.read) unbroken++;
+    progress.newestRead = unbroken;
     progress.readSince = listed[unbroken - 1]?.createdAt ?? null;
     progress.runsRead++;
     progress.jobsRead += jobs;

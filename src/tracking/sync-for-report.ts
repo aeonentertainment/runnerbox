@@ -25,7 +25,11 @@ export async function syncForReport({ repo, days, since, until, store }: ReportS
   const client = createGitHubClient(token, controller.signal);
   const display = createProgressDisplay(process.stderr, window);
   const started = Date.now();
-  let progress: SyncProgress = { runs: 0, runsRead: 0, jobsRead: 0, added: 0, readSince: null };
+  let progress: SyncProgress = { runs: 0, runsRead: 0, jobsRead: 0, added: 0, newestRead: 0, readSince: null };
+  const interrupted = () => {
+    process.exitCode = 130;
+    return { complete: false, noWorkflows: false, note: `Stopped at Ctrl-C. ${coverage(progress)} Run it again to read the rest.` };
+  };
   try {
     progress = await syncJobs({
       repo,
@@ -40,10 +44,7 @@ export async function syncForReport({ repo, days, since, until, store }: ReportS
     });
   } catch (error) {
     display.clear();
-    if (controller.signal.aborted) {
-      process.exitCode = 130;
-      return { complete: false, noWorkflows: false, note: `Stopped at Ctrl-C. ${coverage(progress)} Run it again to read the rest.` };
-    }
+    if (controller.signal.aborted) return interrupted();
     if (!(error instanceof RateLimitStop)) throw new Error(explainGitHubError(error, repo, token !== null));
     const note =
       token === null
@@ -55,6 +56,8 @@ export async function syncForReport({ repo, days, since, until, store }: ReportS
   }
 
   display.clear();
+  // Ctrl-C while the last runs were being stored lets the sync finish, but it was still asked to stop.
+  if (controller.signal.aborted) return interrupted();
   const seconds = Math.round((Date.now() - started) / 1000);
   console.error(`Read ${window}: ${plural(progress.jobsRead, "job")}, ${count(progress.added)} new, in ${seconds}s.`);
   // Telling "no workflows" from "nothing ran lately" costs a request, so it's asked only when it matters.

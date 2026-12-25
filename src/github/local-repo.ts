@@ -2,8 +2,8 @@ import { execFileSync } from "node:child_process";
 import { REPO_NAME } from "./github-client.ts";
 
 // https://github.com/owner/name, git@github.com:owner/name and ssh://git@github.com/owner/name,
-// each with or without `.git`, a user or a port.
-const GITHUB_REMOTE = /^(?:(?:https?|ssh|git):\/\/(?:[^@/]+@)?github\.com(?::\d+)?\/|(?:[^@/:]+@)?github\.com:)([^/]+\/[^/]+?)(?:\.git)?\/?$/i;
+// each with or without `.git`, a user or a port, and ssh.github.com, GitHub's SSH over port 443.
+const GITHUB_REMOTE = /^(?:(?:https?|ssh|git):\/\/(?:[^@/]+@)?(?:ssh\.)?github\.com(?::\d+)?\/|(?:[^@/:]+@)?github\.com:)([^/]+\/[^/]+?)(?:\.git)?\/?$/i;
 
 // The owner/name a remote URL points at on github.com, or null for any other host.
 export function githubRepoOf(url: string) {

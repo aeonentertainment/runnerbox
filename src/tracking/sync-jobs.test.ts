@@ -83,7 +83,7 @@ test("runs are read newest first, a few at once", async () => {
   const progress = await syncJobs({ ...window, source, store });
   assert.deepEqual(calls.slice(0, 4), [12, 11, 10, 9]);
   assert.ok(mostAtOnce() > 1 && mostAtOnce() <= 4, `${mostAtOnce()} at once`);
-  assert.deepEqual(progress, { runs: 12, runsRead: 12, jobsRead: 12, added: 12, readSince: run(1).created_at });
+  assert.deepEqual(progress, { runs: 12, runsRead: 12, jobsRead: 12, added: 12, newestRead: 12, readSince: run(1).created_at });
 });
 
 test("a sync that stops says how far back it read without a gap, and the next one fills in the rest", async () => {
@@ -95,12 +95,25 @@ test("a sync that stops says how far back it read without a gap, and the next on
   await assert.rejects(syncJobs({ ...window, source: stopping.source, store: stopping.store, onProgress: (progress) => (last = progress) }), /stopped/);
   // Runs 10 to 8 were read before 7 failed. Others already started may have been read too.
   assert.equal(last?.readSince, run(8).created_at);
+  assert.equal(last?.newestRead, 3);
+  assert.ok((last?.runsRead ?? 0) >= 3);
 
   const resumed = fakes(newestFirst(ids), jobs);
   await resumed.store.append(stopping.records);
   await syncJobs({ ...window, source: resumed.source, store: resumed.store });
   assert.ok(!resumed.calls.some((id) => stopping.records.some((record) => record.runId === id)), "nothing stored is fetched again");
   assert.deepEqual(resumed.records.map((record) => record.runId).toSorted((a, b) => a - b), ids);
+});
+
+test("a run stopped between others leaves the ones after it out of the unbroken stretch", async () => {
+  const ids = [1, 2, 3, 4];
+  for (const [failOn, newestRead] of [[3, 1], [4, 0]] as const) {
+    const { source, store, records } = fakes(newestFirst(ids), ids.map((id) => githubJob(id * 10, id, 1)), { failOn });
+    let last: SyncProgress | undefined;
+    await assert.rejects(syncJobs({ ...window, source, store, onProgress: (progress) => (last = progress) }));
+    assert.equal(records.length, 3);
+    assert.deepEqual([last?.runsRead, last?.newestRead], [3, newestRead]);
+  }
 });
 
 test("an empty runner name becomes null", async () => {

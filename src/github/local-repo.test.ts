@@ -12,6 +12,7 @@ test("every way git names a GitHub remote gives owner/name", () => {
     "git@github.com:owner/name",
     "ssh://git@github.com/owner/name.git",
     "ssh://git@github.com:22/owner/name.git",
+    "ssh://git@ssh.github.com:443/owner/name.git",
     "git://github.com/owner/name.git\n",
   ]) {
     assert.equal(githubRepoOf(url), "owner/name", url);
