@@ -15,6 +15,10 @@ import { isHttpsPage } from "./httpsPage.ts";
 import { CHANNELS } from "./ipc/channels.ts";
 import { handOff, relaunchArgs } from "./localNetwork/handOff.ts";
 import { comesForward, frontmostApp } from "./localNetwork/comeForward.ts";
+import { helperPage } from "./localNetwork/helper/helperPage.ts";
+import { appIcon, isHelperWindow, listHasAdd, makeHelperWindow, workArea } from "./localNetwork/helper/helperWindow.ts";
+import { localNetworkHelper } from "./localNetwork/helper/localNetworkHelper.ts";
+import { watchSettingsWindow } from "./localNetwork/helper/settingsWindow.ts";
 import { waitUntilReachable } from "./localNetwork/reachProbe.ts";
 import { sshTarget } from "./localNetwork/sshTarget.ts";
 import { localNetworkWaits } from "./localNetwork/waits.ts";
@@ -79,8 +83,15 @@ const sshConfigPath = () => (!app.isPackaged && process.env.RUNNERBOX_DESKTOP_SS
 // checkout may see only this machine's own registrations, so a hand test never browses a real network.
 const browsing = pageTasks();
 const browseLocalOnly = () => !app.isPackaged && process.env.RUNNERBOX_DESKTOP_BROWSE_LOCAL_ONLY === "1";
+// The window floated over System Settings while a page's wait runs. It's a guide and nothing
+// more: when it can't show, the pane is still open and the wait still runs.
+const helper = localNetworkHelper({ makeWindow: makeHelperWindow, watch: watchSettingsWindow, page: () => helperPage(appIcon(), listHasAdd()), area: workArea });
 // Each window's wait for the machine macOS kept its ssh from, once the page has opened Local Network settings.
-const waits = localNetworkWaits({ resolve: (route) => sshTarget(route), probe: (target, onEnd) => waitUntilReachable(target, onEnd) });
+const waits = localNetworkWaits({
+  resolve: (route) => sshTarget(route),
+  probe: (target, onEnd) => waitUntilReachable(target, onEnd),
+  helper: { show: (owner) => helper.show(owner).catch(() => helper.closeFor(owner)), closeFor: helper.closeFor },
+});
 // System Settings at Privacy & Security, Local Network: the one pane the app opens.
 const LOCAL_NETWORK_SETTINGS = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_LocalNetwork";
 const handedOff = handOff(process.argv);
@@ -362,7 +373,7 @@ function bringToFront(window: BrowserWindow | null) {
 // A second launch focuses this app's window instead of starting another copy, which would open
 // its own tunnels and run its own update checks.
 function focusWindow() {
-  const [window] = BrowserWindow.getAllWindows();
+  const window = BrowserWindow.getAllWindows().find((each) => !isHelperWindow(each));
   if (!window) return createWindow();
   bringToFront(window);
 }
@@ -389,6 +400,7 @@ app.on("will-quit", () => {
   tunnels.closeAll();
   browsing.stopAll();
   waits.stopAll();
+  helper.close();
 });
 
 app.on("window-all-closed", () => {

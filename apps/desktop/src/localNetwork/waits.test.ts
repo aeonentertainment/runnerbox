@@ -51,3 +51,28 @@ test("the app comes forward only while runnerbox or System Settings is in front,
   assert.equal(await comesForward({ appInFront: false, sincePressMs: 600_000, frontmost: frontmost("com.apple.systempreferences") }), true);
   assert.equal(await comesForward({ appInFront: false, sincePressMs: 600_000, frontmost: frontmost("com.example.mail") }), false);
 });
+
+test("the helper floats only while a wait runs: shown when it starts or the pane is opened again, closed whenever it ends", async () => {
+  const seen: string[] = [];
+  const running: { end?: (reached: boolean) => void } = {};
+  const waits = localNetworkWaits({
+    resolve: async () => ({ host: "example.local", port: 22 }),
+    probe: (_target, onEnd) => ((running.end = onEnd), () => undefined),
+    helper: { show: (owner) => seen.push(`show ${owner}`), closeFor: (owner) => void seen.push(`close ${owner}`) },
+  });
+  const one = page(1);
+  await waits.keptOff(one, route("example"));
+  waits.pressed(1);
+  assert.deepEqual(seen, [], "no helper before the wait starts");
+  waits.start(one, () => undefined);
+  waits.pressed(1);
+  running.end?.(true);
+  waits.pressed(1);
+  assert.deepEqual(seen, ["show 1", "show 1", "close 1"], "none after the machine answered");
+  for (const end of [() => waits.stop(1), () => one.emit("did-navigate"), () => waits.stopAll(), () => running.end?.(false)]) {
+    seen.length = 0;
+    waits.start(one, () => undefined);
+    end();
+    assert.deepEqual(seen, ["show 1", "close 1"]);
+  }
+});

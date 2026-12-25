@@ -33,6 +33,7 @@ export function pageTasks() {
       });
     },
     stop,
+    running: (id: number) => running.has(id),
     stopAll() {
       for (const id of [...running.keys()]) stop(id);
     },
