@@ -24,6 +24,19 @@ In semver, which the updater compares with, each nightly sorts above the stable 
 
 Hosts download `runnerbox.js` from a release by its tag, and every release still carries it. A running `serve` downloads the same two files when it updates itself, so a release must carry both under those names. Pushing a `v*` tag yourself still releases `runnerbox.js` alone, exactly as before; a tag with a hyphen, like `v0.2.0-rc.4`, becomes a prerelease. Tags the workflow creates for nightly and stable releases never start it again. Nightlies are prereleases, so GitHub's "latest release" is always the newest stable.
 
+## npm
+
+`pnpm build` also writes `dist/npm`, the package `runnerbox` that `npx runnerbox report --repo owner/name` runs: `runnerbox.js` as the `runnerbox` command, a short README, `LICENSE` and `THIRD_PARTY_NOTICES.md`, which MIT asks every copy to carry. Its version and repository are the ones the bundle prints with `--version`, and `engines` is the root package's. Nothing publishes it: the release workflow builds it and leaves it, and this repository's CI holds no npm token.
+
+To publish a release by hand, from the bundle the release carries, so npm and GitHub ship the same bytes:
+
+1. Download `runnerbox.js` and `runnerbox.js.sha256` from the release and run `sha256sum -c runnerbox.js.sha256`. Check that `node runnerbox.js --version` prints the version you mean.
+2. From a checkout of the release's tag: `node scripts/npm-package.ts <path>/runnerbox.js dist/npm`.
+3. Check what will ship: `cd dist/npm && npm pack`, then from an empty directory `npx -p <path>/runnerbox-<version>.tgz runnerbox report --repo owner/name`. `npx <file>.tgz` alone runs the file instead of installing it.
+4. Sign in to npm with an account that has two-factor authentication on (`npm login`), or use a granular token that may bypass it. Then `npm publish` in `dist/npm`. An unscoped package is public, so it needs no `--access`. npm refuses a version it has seen before, even one unpublished since, and 0.0.0 is a checkout build's version, which should never ship.
+
+The first publish claims the name. npm lists `runnerbox` as unpublished on 2026-10-30, so it was taken once; npm's policy blocks a name only for 24 hours after it's unpublished, but check `npm view runnerbox` first, and that the account publishing becomes its owner. A nightly can be published under a dist-tag, `npm publish --tag nightly`, so `npx runnerbox` keeps running the newest stable.
+
 ## The desktop app
 
 Each nightly and stable release builds:
