@@ -94,10 +94,12 @@ export function inboxRows(machines: ReadonlyArray<MachineAnswers>) {
     return state === "done" && p1 + p2 > 0 ? [{ ...row, status: "review_done" }] : [];
   });
   // Each machine titles its quiet groups with its own counts, "3 flaky jobs"; per kind, the machine
-  // that counted most stands for them all.
-  const handled = [...Map.groupBy(machines.flatMap(({ inbox }) => inbox?.quiet ?? []), (group) => group.kind).values()].map(
-    (groups) => groups.reduce((largest, group) => (group.items.length > largest.items.length ? group : largest)).title,
-  );
+  // that counted most stands for them all, and its newest item is where the title leads.
+  const handled = [...Map.groupBy(machines.flatMap(({ inbox }) => inbox?.quiet ?? []), (group) => group.kind).values()].map((groups) => {
+    const { title, items } = groups.reduce((largest, group) => (group.items.length > largest.items.length ? group : largest));
+    const newest = items.toSorted((a, b) => Date.parse(b.at) - Date.parse(a.at))[0];
+    return { title, itemId: newest?.id ?? null };
+  });
   // Quiet items aren't listed, but still open from a notification, the command palette or a pull request.
   const quiet = mergeItems(machines, (inbox) => inbox.quiet.flatMap((group) => group.items)).map((row): ItemRow => ({ ...row, status: "handled" }));
   return {

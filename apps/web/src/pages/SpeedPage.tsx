@@ -26,6 +26,7 @@ import { useRange } from "../hooks/useRange.ts";
 import { useRepo } from "../hooks/useRepo.ts";
 import { useRuns } from "../hooks/useRuns.ts";
 import { useServerCapabilityState } from "../hooks/useServerCapabilities.ts";
+import { addMachines, addTotals, rangeDays } from "../lib/addTotals.ts";
 import { answerOf } from "../lib/answer.ts";
 import { dailyTotalsEverywhereAtom } from "../state/history.ts";
 import { healthEverywhereAtom, jobTrendsAtom, kindUsageEverywhereAtom, overviewAtom } from "../state/speed.ts";
@@ -101,9 +102,6 @@ export function SpeedPage() {
   const reports = answered.map((answer) => answer.report);
   const kinds = reports.flatMap((report) => report.kinds);
   const priced = reports.flatMap((report) => (report.totalCost ? [report.totalCost.usd] : []));
-  // What the picked machines' runners recorded, which is the time that's priced. Job history, below,
-  // also covers jobs no runner here recorded, so the two can differ.
-  const pricedMs = kinds.reduce((total, kind) => total + kind.runnerMs, 0);
   const trends = trendsQuery.data !== undefined && trendsQuery.data.repo === repo ? trendsQuery.data.trends : undefined;
   const settled = (query: { data: unknown; isError: boolean }) => query.data !== undefined || query.isError;
   const active = usage.find((answer) => answer.environment.environmentId === environment?.environmentId);
@@ -120,6 +118,11 @@ export function SpeedPage() {
     const reviewDays = answers.flatMap((answer) => (answer.data && shown(answer.environment.environmentId) ? answer.data : []));
     return { reviews: reviewDays.reduce((total, day) => total + day.reviews, 0), usd: reviewDays.reduce((total, day) => total + day.reviewCostUsd, 0) };
   };
+  // The same daily totals and range Overview adds up, for the picked repository and machines, so
+  // the two pages never give the same week two figures.
+  const repoDays = addTotals(rangeDays(addMachines(repoTotals.map((answer) => (shown(answer.environment.environmentId) ? answer.data : undefined))), days));
+  // A server too old for daily totals has only the inbox's summary, over every repository.
+  const facts = repoTotals.some((answer) => answer.data !== undefined) ? repoDays : summary;
   const allSpend = spend(totals);
   const repoSpend = spend(repoTotals);
   const reviews = allSpend.reviews > 0 || allSpend.usd > 0 ? { ...allSpend, repo: repo && repoTotals.some((answer) => answer.data) && repoSpend.usd !== allSpend.usd ? { name: repo, ...repoSpend } : null } : null;
@@ -134,8 +137,8 @@ export function SpeedPage() {
             150 ms, so a fast reload never shows. */}
         <div className={`flex flex-col gap-10 transition-opacity ${reloading ? "opacity-40 delay-150" : ""}`}>
           <div className="flex flex-col gap-7">
-            {shownRepo ? <Savings usd={priced.length > 0 ? priced.reduce((total, usd) => total + usd, 0) : null} pricedMs={pricedMs} pricesReadOn={reports[0]?.pricesReadOn ?? null} days={days} reviewUsd={reviews?.usd ?? null} /> : <SavingsGhost />}
-            {shownRepo ? <Facts ownMs={summary?.ownMachinesMs ?? null} githubMs={summary?.githubMachinesMs ?? null} typicalJobMs={overview.data?.p50Ms ?? null} typicalWaitMs={summary?.typicalWaitMs ?? null} /> : <FactsGhost />}
+            {shownRepo ? <Savings usd={priced.length > 0 ? priced.reduce((total, usd) => total + usd, 0) : null} pricesReadOn={reports[0]?.pricesReadOn ?? null} days={days} reviewUsd={reviews?.usd ?? null} /> : <SavingsGhost />}
+            {shownRepo ? <Facts ownMs={facts?.ownMachinesMs ?? null} githubMs={facts?.githubMachinesMs ?? null} typicalJobMs={overview.data?.p50Ms ?? null} typicalWaitMs={facts?.typicalWaitMs ?? null} /> : <FactsGhost />}
           </div>
           <Section title="Health, machine by machine" note={`last ${HEALTH_DAYS} days`}>
             {shownRepo ? (

@@ -63,25 +63,40 @@ function Findings({ environmentId, review, canConfigure }: { environmentId: stri
   );
 }
 
-// The line under a verdict: how sure, how far it reaches, what it ran on and where it was posted.
+// A review's verdict, its first word red when a finding must be fixed: the verb says what to do,
+// and the rest reads as a sentence.
+function Verdict({ verdict, urgent }: { verdict: string | null; urgent: boolean }) {
+  if (verdict === null) return null;
+  const space = verdict.indexOf(" ");
+  const verb = space < 0 ? verdict : verdict.slice(0, space);
+  return (
+    <span className="font-semibold">
+      <span className={urgent ? "text-destructive" : undefined}>{verb}</span>
+      {space < 0 ? "" : verdict.slice(space)}
+    </span>
+  );
+}
+
+// The line under a verdict: how sure, how far it reaches, what it read, where it was posted, then
+// what it ran on.
 function ReviewFacts({ review, view }: { review: Review; view: ReviewsView }) {
   return (
     <p className="flex flex-wrap gap-x-4 text-muted-foreground text-xs">
-      <span>{review.score}/5</span>
-      {review.impact ? <span>{impactWords[review.impact]} impact</span> : null}
-      <span>{plural(review.filesRead, "file", "files")} read beyond the diff</span>
-      <span>{view.models?.find((each) => each.id === review.model)?.label ?? review.model}</span>
-      {review.finishedAt ? <span>took {formatDuration(Date.parse(review.finishedAt) - Date.parse(review.startedAt))}</span> : null}
-      <span className="font-mono">{review.headSha.slice(0, 7)}</span>
+      {review.score !== null ? <span>Sure {review.score} of 5</span> : null}
+      {review.impact ? <span>{impactWords[review.impact]} reach</span> : null}
+      {review.filesRead > 0 ? <span>Read {plural(review.filesRead, "more file", "more files")}</span> : null}
       {/* The address is the server's word, so it's a link only when it's a GitHub page. */}
       {review.comment && opensInBrowser(review.comment.url) ? (
         <a href={review.comment.url} target="_blank" rel="noreferrer noopener" className="text-foreground underline-offset-4 hover:underline">
-          posted on the pull request
+          Posted to GitHub
         </a>
       ) : review.commentProblem === undefined ? (
-        <span>held here, not posted</span>
+        <span>Not posted to GitHub</span>
       ) : null}
       {[review.commentProblem, review.botProblem, review.statusProblem].map((problem) => (problem ? <span key={problem} className="text-warning">{problem}</span> : null))}
+      <span>{view.models?.find((each) => each.id === review.model)?.label ?? review.model}</span>
+      {review.finishedAt ? <span>took {formatDuration(Date.parse(review.finishedAt) - Date.parse(review.startedAt))}</span> : null}
+      <span className="font-mono">{review.headSha.slice(0, 7)}</span>
     </p>
   );
 }
@@ -145,7 +160,7 @@ export function PullReview({ pull, environmentId, view, start, stop, notOpen = f
         ) : review.state === "done" ? (
           <div className="flex flex-col gap-3">
             <p className="max-w-[72ch] text-[15px] leading-relaxed">
-              <span className={review.findings.some((finding) => finding.priority === "P1") ? "font-semibold text-destructive" : "font-semibold"}>{review.verdict}</span> {review.summary} {review.reach}
+              <Verdict verdict={review.verdict} urgent={review.findings.some((finding) => finding.priority === "P1")} /> {review.summary} {review.reach}
             </p>
             <ReviewFacts review={review} view={view} />
           </div>

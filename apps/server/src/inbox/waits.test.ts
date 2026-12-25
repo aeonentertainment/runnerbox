@@ -107,7 +107,7 @@ test("memory waits seconds long are not blamed for jobs that waited many minutes
     item.why,
     "The logs don't show why. There are 2 runners for these jobs on example, and they were never all busy at once. Free memory ran short for 14 seconds of the 25 minutes these jobs were waiting, too little to explain it.",
   );
-  assert.equal(item.action, "Check that Runnerbox is running on example.");
+  assert.equal(item.action, "Check that runnerbox is running on example.");
   assert.equal(item.evidence.launcher.length, 2);
 });
 

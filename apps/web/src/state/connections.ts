@@ -5,6 +5,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { capabilitiesOf, NO_CAPABILITIES } from "../lib/serverCapabilities.ts";
 import { sessionScopesOf } from "../lib/sessionScopes.ts";
 import { runtime } from "../runtime.ts";
+import { useKnownMethods } from "./knownMethods.ts";
 
 // The client runtime's saved environments and their connections, as atoms, the way T3 Code's state
 // reads its connection runtime. An atom built on a connection runs again only when that connection
@@ -37,18 +38,25 @@ export const serverMethodsAtom = Atom.family((environmentId: string) =>
   Atom.make((get) => {
     const connection = get(connectedAtom(environmentId));
     if (connection === null) return Effect.never;
-    return connection.client["server.methods"]().pipe(Effect.catchDefect((defect) => (String(defect).includes("Unknown request tag") ? Effect.succeed(null) : Effect.die(defect))));
+    return connection.client["server.methods"]().pipe(
+      Effect.catchDefect((defect) => (String(defect).includes("Unknown request tag") ? Effect.succeed(null) : Effect.die(defect))),
+      Effect.tap((methods) => Effect.sync(() => useKnownMethods.getState().remember(environmentId, methods))),
+    );
   }),
 );
 
 export const sessionScopesAtom = Atom.family((environmentId: string) => Atom.readable((get) => sessionScopesOf(get(clientStateAtom), environmentId)));
 
-// What an environment's server can do, from the methods it answers, and its session may. Nothing
-// newer is offered until it has answered.
+// What an environment's server can do, from the methods it answers, and its session may. Before it
+// has answered, what it answered last time, so an app opened while it's offline keeps its pages;
+// nothing newer is offered for a server never heard from.
 export const capabilitiesAtom = Atom.family((environmentId: string) =>
   Atom.readable((get) =>
     Option.match(AsyncResult.value(get(serverMethodsAtom(environmentId))), {
-      onNone: () => NO_CAPABILITIES,
+      onNone: () => {
+        const known = useKnownMethods.getState().byEnvironment[environmentId];
+        return known === undefined ? NO_CAPABILITIES : capabilitiesOf(known, get(sessionScopesAtom(environmentId)));
+      },
       onSome: (methods) => capabilitiesOf(methods, get(sessionScopesAtom(environmentId))),
     }),
   ),

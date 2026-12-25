@@ -15,7 +15,8 @@ const QUARTERS = ["an hour ago", "45 min", "30 min", "15 min", "now"];
 
 // Each runner on one machine as a lane of its last hour, ending in what it's doing now. The hour is
 // measured back from the moment the machine's server wrote it. `running` is what GitHub says its
-// runners run. `children` are more rows on the same hour, such as its free memory.
+// runners run. `children` are more rows on the same hour, such as its free memory. A machine seen
+// only as it last reported has no now column: its title and headline say when that was.
 export function RunnerLanes({ machine, install, running, children }: { machine: RunnerMachine; install: InstallExplained; running: ReadonlyArray<RunningJob>; children?: ReactNode }) {
   const { now } = machine;
   const seen = lastSeen(machine);
@@ -34,7 +35,7 @@ export function RunnerLanes({ machine, install, running, children }: { machine: 
                 <LaneSpan key={`${span.start}-${span.state}`} span={span} now={now} />
               ))}
             </span>
-            {seen ? <span className="text-muted-foreground">last seen</span> : <RunnerNow tile={tile} job={job} now={now} />}
+            {seen ? <span /> : <RunnerNow tile={tile} job={job} now={now} />}
           </div>
         );
       })}

@@ -76,7 +76,7 @@ test("only a session with access:write can restart runners, so never Connect's o
   });
 });
 
-test("an install the server can't ask, such as one whose Runnerbox isn't running, is shown with its command and no reason", async () => {
+test("an install the server can't ask, such as one whose runnerbox isn't running, is shown with its command and no reason", async () => {
   await withUp(async (server) => {
     const status = value(await withClient(server, await session(server, "desktop"), (client) => client["runners.restartStatus"]({ install: "elsewhere" })));
     assert.deepEqual(status, { install: "elsewhere", available: false, unavailable: null, waiting: null, last: null });

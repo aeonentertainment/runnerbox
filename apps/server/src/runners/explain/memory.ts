@@ -19,7 +19,7 @@ const runsInOf = (install: InstallState) => install.kinds.find((kind) => kind.ru
 export function memoryPicture(input: ExplainInput): MemoryPicture {
   const { install, now } = input;
   const runsIn = runsInOf(install);
-  if (runsIn === "host") return { _tag: "none", why: "Jobs here run on the machine itself, and Runnerbox doesn't measure its memory yet." };
+  if (runsIn === "host") return { _tag: "none", why: "Jobs here run on the machine itself, and runnerbox doesn't measure its memory yet." };
   const latest = input.samples.findLast(({ sample }) => now - Date.parse(sample.time) <= FRESH_MS)?.sample;
   const machine = runsIn === "job_vm" ? latest?.host : latest?.vm;
   if (!latest || !machine) return { _tag: "none", why: NO_READING };

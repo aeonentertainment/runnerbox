@@ -6,7 +6,7 @@ export const fixFor = (kind: MachineCause["kind"], machine: string) => {
     case "memory":
       return `Run fewer jobs at once on ${machine}, so each one has the memory it needs.`;
     case "connection":
-      return `Restart Runnerbox on ${machine}.`;
+      return `Restart runnerbox on ${machine}.`;
     case "container":
       return `Ask the agent to find out why. It reads ${machine}'s logs, reports back here and changes nothing.`;
   }

@@ -11,7 +11,7 @@ const CONFIG = { availableMiB: { label: "Free", color: "var(--foreground)" } } s
 const clock = (ms: number) => new Date(ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 
 // A machine's free memory on the same hour as its runners' lanes, so a runner that paused sits over
-// the dip that paused it. The dashed line is where Runnerbox pauses runners.
+// the dip that paused it. The dashed line is where runnerbox pauses runners.
 export function FreeMemoryChart({ memory, now }: { memory: FreeMemory; now: number }) {
   const { points, totalMiB, floorMiB } = memory;
   const draw = useDrawOnce();

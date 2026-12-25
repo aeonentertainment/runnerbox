@@ -65,7 +65,7 @@ link: signs in to a Runnerbox Connect relay and links this environment, so your 
   GitHub token serve signs in with, so it can deliver GitHub events and bot passes. Whoever runs
   the relay could read that token. Off by default; an app paired with access:write can change it.
 unlink: removes the link and its tunnel. link-status: shows the link.
-codex-login: signs in Runnerbox's own Codex home, under the state directory, for Codex accounts
+codex-login: signs in runnerbox's own Codex home, under the state directory, for Codex accounts
   that use a login. It never touches ~/.codex. Opens a browser, or with --device shows a code to
   approve from any browser. --sign-out signs that home out and deletes it.
 mcp-token: prints a token for an MCP client to send as a Bearer token to /mcp. It reads history
@@ -219,7 +219,7 @@ export function runServerCommand(args: string[]) {
   NodeRuntime.runMain(Layer.launch(layerServer({ host: values.host, port, stateDir: dir, noAnnounce: values["no-announce"], ...(values.label ? { label: values.label } : {}) }, announce)));
 }
 
-// Runs `codex login` or `codex logout` against Runnerbox's own Codex home, with the same
+// Runs `codex login` or `codex logout` against runnerbox's own Codex home, with the same
 // allow-listed environment turns get, so a CODEX_HOME or key in this shell can't redirect it.
 async function codexLogin(serverDir: string, device: boolean, signOut: boolean) {
   const executable = findCodex();

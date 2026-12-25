@@ -9,7 +9,8 @@ export function machineTrouble(install: InstallExplained, connection: Connection
   const failing = install.runners.filter((tile) => tile.state === "retrying");
   const aside = install.runners.filter((tile) => tile.state === "stepped_aside");
   if (connection === "disconnected") return { note: "offline, as it last reported", tone: "quiet", why: null };
-  if (install.stale) return { note: "not taking jobs", tone: "bad", why: "Runnerbox on it isn't running, or hasn't reported for a while." };
+  // The page's headline already says when it stopped reporting and what that means.
+  if (install.stale) return { note: "as it last reported", tone: "quiet", why: null };
   if (failing.length > 0) {
     const why = failing.find((tile) => tile.why)?.why ?? null;
     return { note: failing.length === install.runners.length ? "failing to start" : `${failing.length} failing to start`, tone: "bad", why };

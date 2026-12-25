@@ -37,7 +37,7 @@ export function ConnectionNotice() {
         <span className="text-destructive">{connection.message}</span>
         <span className="text-muted-foreground">
           {connection.retryAt === null ? "Not retrying." : "Retrying on its own."}
-          {cached ? " Showing what was loaded before." : ""}
+          {cached ? " Showing what was loaded before." : " Check that the machine is on and runnerbox runs there."}
         </span>
         <span className="flex-1" />
         {PAIR_AGAIN.has(connection.reason) ? (

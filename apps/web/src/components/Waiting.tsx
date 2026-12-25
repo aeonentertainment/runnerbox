@@ -26,13 +26,13 @@ export function Waiting({ failed = false }: { failed?: boolean }) {
   const { environmentId, label } = environment;
   const offline = connection?.status === "disconnected";
   const unanswered = connection?.status === "connected" && (failed || overdue);
-  const title = offline ? `Can't reach ${label}` : unanswered ? `${label} didn't answer` : connection?.status === "connected" ? `Reading from ${label}` : `Connecting to ${label}`;
+  // The connection notice above says why it's offline, once, so here it's only what's missing.
+  const title = offline ? `Nothing from ${label} yet` : unanswered ? `${label} didn't answer` : connection?.status === "connected" ? `Reading from ${label}` : `Connecting to ${label}`;
   return (
     <m.div key={offline || unanswered ? "stuck" : "waiting"} role="status" className="flex flex-1" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: offline || unanswered ? 0 : SHOWS_AFTER_SECONDS }}>
       <Empty>
         <EmptyHeader>
           <EmptyTitle>{title}</EmptyTitle>
-          {offline ? <EmptyDescription>This fills in when it answers. Check that the machine is on and Runnerbox is running there.</EmptyDescription> : null}
           {unanswered ? <EmptyDescription>It's connected, but it couldn't answer for this page. It may be busy, or its server may be older than this app.</EmptyDescription> : null}
         </EmptyHeader>
         {unanswered ? (

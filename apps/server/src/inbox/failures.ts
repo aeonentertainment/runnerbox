@@ -62,7 +62,8 @@ export function failureItems(input: InboxInput): InboxItem[] {
     const runs = new Set(input.jobs.filter((other) => jobKey(other) === jobKey(job)).map((other) => other.runId)).size;
     const isFixed = own.length === 0 && fixed(job);
     const later = isFixed ? " A later run on this branch passed." : "";
-    const howOften = `${capitalize(check)} failed ${group.length === 1 ? "once" : `${group.length} times`} in ${plural(runs, "run")}.`;
+    const times = group.length === 1 ? "once" : `${group.length} times`;
+    const howOften = `${capitalize(check)} failed ${times} in ${plural(runs, "run")}.`;
     const evidence = { ...evidenceFor(failedAttempt, unit.attempts, input.jobs, input), reasons: unit.reasons };
     const base = { id: `failure:${jobKey(job)}:${unit.verdict}`, kind: "failure" as const, verdict: unit.verdict, repo: job.repo, install: null, at: at(job), evidence };
     const item = (quiet: QuietKind | null, words: { title: string; happened: string; why: string; action: string }, cost: InboxCost = NOTHING_YET): InboxItem => ({
@@ -79,7 +80,8 @@ export function failureItems(input: InboxInput): InboxItem[] {
         // Every machine it failed on, since the owner has to change each one.
         const machines = machinesOf(group.flatMap((each) => each.attempts.filter(isFailure)), input.events);
         const machine = machines.name;
-        const happened = `${howOften} ${plainCause(causes, machine)}`;
+        // Said as the machine's failures, so it never reads as the check's total beside its run history.
+        const happened = `${capitalize(check)} failed because of the machine ${times} in ${plural(runs, "run")}. ${plainCause(causes, machine)}`;
         const retried = unit.retried ? " The same code passed when it ran again." : "";
         const why = `The code isn't at fault.${retried} You run ${machine}, so only a change on ${machine} fixes it.`;
         // A retry that passed on a commit cleared its check, so only the commits still failing block.
