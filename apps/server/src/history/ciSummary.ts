@@ -1,6 +1,6 @@
 import type { CiSummary } from "@runnerbox/contracts";
 import { elapsedMs, type JobRecord } from "runnerbox/src/tracking/job-record.ts";
-import { percentile, summarizeJobs } from "runnerbox/src/tracking/report.ts";
+import { groupWorkflow, percentile, summarizeJobs } from "runnerbox/src/tracking/report.ts";
 import { hostedRate } from "./hostedRates.ts";
 import { ranOnGitHub, ranOnRunnerbox } from "./whoRan.ts";
 
@@ -9,7 +9,9 @@ import { ranOnGitHub, ranOnRunnerbox } from "./whoRan.ts";
 // it went, the jobs that failed and then passed on a retry, and the typical job and wait. GitHub's
 // time is priced where its price table has the runner. `ownMachine` says a runnerbox runner took
 // one of these jobs.
-export function ciSummary(jobs: readonly JobRecord[]): Omit<CiSummary, "upRunning" | "readBackTo" | "isPrivate"> {
+export function ciSummary(records: readonly JobRecord[]): Omit<CiSummary, "upRunning" | "readBackTo" | "isPrivate"> {
+  // Workflows named after each pull request are one, as `report` groups them.
+  const jobs = records.map((record) => ({ ...record, workflow: groupWorkflow(record.workflow) }));
   const rows = summarizeJobs(jobs);
   const ran = jobs.filter((job) => job.runner !== null && job.conclusion !== "skipped");
   const time = (job: JobRecord) => elapsedMs(job.startedAt, job.completedAt) ?? 0;

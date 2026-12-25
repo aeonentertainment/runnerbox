@@ -62,3 +62,8 @@ test("GitHub's runners are the ones GitHub named, a label of its own isn't, and 
   assert.equal(minutes(summary.githubUnpricedMs), 3);
   assert.equal(ciSummary(log.filter((record) => record.job === "test (windows)")).githubPricedUsd, null, "nothing could be priced");
 });
+
+test("workflows named after each pull request count as one, as in `runnerbox report`", () => {
+  const prs = [job({ workflow: "PR #100", runId: 900, conclusion: "failure" }), job({ workflow: "PR #100", runId: 900, attempt: 2 }), job({ workflow: "PR #101", runId: 901 })];
+  assert.deepEqual(ciSummary(prs).passedOnRetry, [{ workflow: "PR #N", job: "test", runnerType: "ubuntu-latest", passedOnRetry: 1, ran: 3 }]);
+});

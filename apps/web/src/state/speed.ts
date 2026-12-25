@@ -102,4 +102,13 @@ export const ciSummaryAtom = Atom.family(({ environmentId, repo, days }: Summary
     return polledOrFailed(connection.client["history.ciSummary"]({ repo, days }), EVERY);
   }).pipe(latest, Atom.setIdleTTL(KEPT)),
 );
-export const ciSummaryEverywhereAtom = Atom.family(({ repo, days }: { readonly repo: string | undefined; readonly days: number }) => everywhere((environmentId) => ciSummaryAtom({ environmentId, repo, days })));
+// Every machine's, each with whether it can answer at all: connected, on a server that has the
+// summary. One that's offline or older is never waited for.
+export const ciSummaryEverywhereAtom = Atom.family(({ repo, days }: { readonly repo: string | undefined; readonly days: number }) =>
+  Atom.readable((get) =>
+    get(everywhere((environmentId) => ciSummaryAtom({ environmentId, repo, days }))).map((answer) => ({
+      ...answer,
+      canAnswer: get(connectedAtom(answer.environment.environmentId)) !== null && get(capabilitiesAtom(answer.environment.environmentId)).ciSummary,
+    })),
+  ),
+);

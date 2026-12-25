@@ -7,6 +7,8 @@ import { NoHistory } from "../components/NoHistory.tsx";
 import { FlakyJobs } from "../components/speed/FlakyJobs.tsx";
 import { YourCi } from "../components/speed/YourCi.tsx";
 import { useHistoryReading } from "../hooks/useHistoryReading.ts";
+import { useWaitOver } from "../hooks/useWaitOver.ts";
+import { speedLayout } from "../lib/speedLayout.ts";
 import { PageBar } from "../components/PageBar.tsx";
 import { PageBody } from "../components/PageBody.tsx";
 import { RangeMenu } from "../components/RangeMenu.tsx";
@@ -46,6 +48,9 @@ const HEALTH_DAYS = 30;
 // picked and added up. Job history is the same on every machine that syncs a repository, so it's
 // read from the active one alone, which picking a machine changes. A server too old for any of
 // this gets the tables alone.
+// How long the page waits for a slow machine's summary before deciding its layout without it.
+const SUMMARY_WAIT_MS = 8_000;
+
 export function SpeedPage() {
   const { days } = useRange();
   const { repo, loaded, failed } = useRepo();
@@ -56,6 +61,7 @@ export function SpeedPage() {
   const environmentId = environment?.environmentId ?? "";
   const usage = useAtomValue(kindUsageEverywhereAtom(days));
   const summaries = useAtomValue(ciSummaryEverywhereAtom({ repo, days }));
+  const summaryWaitOver = useWaitOver(SUMMARY_WAIT_MS, `${environmentId} ${repo} ${days}`);
   const health = useAtomValue(healthEverywhereAtom(HEALTH_DAYS));
   // Each machine runs its own reviews on its own Claude account, so their cost adds up across machines.
   const totals = useAtomValue(dailyTotalsEverywhereAtom({ days, repo: null }));
@@ -117,8 +123,12 @@ export function SpeedPage() {
   // as they answer, and one that's offline never holds the page back.
   // Every machine's summary has answered, or failed, or its server is too old for one, so the
   // layout is decided once and can't flip as they come in.
-  const summariesIn = summaries.every((answer) => !shown(answer.environment.environmentId) || settled(answer) || !capabilities.ciSummary);
-  const ready = (active === undefined || settled(active)) && (trends !== undefined || trendsQuery.isError) && settled(runs) && settled(overview) && settled(inbox) && summariesIn;
+  const layout = speedLayout(
+    summaries.filter((answer) => shown(answer.environment.environmentId)).map((answer) => ({ environmentId: answer.environment.environmentId, canAnswer: answer.canAnswer, data: answer.data, isError: answer.isError })),
+    environmentId,
+    summaryWaitOver,
+  );
+  const ready = (active === undefined || settled(active)) && (trends !== undefined || trendsQuery.isError) && settled(runs) && settled(overview) && settled(inbox) && layout.decided;
   const reloading = trendsQuery.isPlaceholderData || overview.isPlaceholderData;
   const pickedTrend = trends?.find((trend) => trendKey(trend) === picked) ?? trends?.[0];
   const grid = waitGrid(runs.data ?? []);
@@ -143,11 +153,8 @@ export function SpeedPage() {
   // The active machine's summary of the repository, by `runnerbox report`'s rules, which the page's
   // numbers come from. Job history is the same on every machine that syncs it.
   const ci = summaries.find((answer) => answer.environment.environmentId === environmentId)?.data;
-  // The machine layout only when a runnerbox runner took one of the repository's jobs in the range,
-  // or `up` runs on a machine now. Otherwise the page leads with their CI and the sections about
-  // their machines give way to what job history says. A server too old for summaries keeps the
-  // machine layout.
-  const own = ci === undefined ? true : summaries.some((answer) => shown(answer.environment.environmentId) && (answer.data?.ownMachine || answer.data?.upRunning));
+  // The machine layout or the one that leads with their CI (lib/speedLayout.ts).
+  const { own } = layout;
   const rangeStart = Date.now() - days * 86_400_000;
   const readBackTo = ci?.readBackTo && Date.parse(ci.readBackTo) > rangeStart + 3_600_000 ? ci.readBackTo : null;
   return (

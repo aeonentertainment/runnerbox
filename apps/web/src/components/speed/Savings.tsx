@@ -14,7 +14,9 @@ type Props = {
 // it names no hours of its own.
 export function Savings({ usd, pricesReadOn, days, reviewUsd }: Props) {
   const readOn = pricesReadOn ? new Date(`${pricesReadOn}T12:00:00Z`).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : null;
-  if (usd === null) return <p className="text-muted-foreground">No time on your machines to price in {rangeWords(days)}.</p>;
+  // Nothing this machine's runners recorded to price, as when it's viewed from another computer:
+  // the facts under it still say where the time went.
+  if (usd === null) return null;
   return (
     <div className="flex flex-wrap items-end gap-x-6 gap-y-2">
       <b className="text-6xl leading-none font-semibold">{dollars(usd)}</b>

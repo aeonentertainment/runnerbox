@@ -11,8 +11,9 @@ export function RepoPicker() {
   if (repos.length < 2) return <span className="truncate text-muted-foreground max-sm:hidden">{repo}</span>;
   return (
     <Select value={repo ?? null} onValueChange={(value) => value && void navigate({ to: ".", search: (previous: RootSearch) => ({ ...previous, repo: value }) })}>
-      <SelectTrigger aria-label="Repository" size="sm" className="w-auto min-w-0 font-medium">
-        <SelectValue />
+      {/* On a phone the name shortens before the page's title does. */}
+      <SelectTrigger aria-label="Repository" size="sm" className="w-auto min-w-0 font-medium max-sm:max-w-[42vw]">
+        <SelectValue className="truncate" />
       </SelectTrigger>
       <SelectPopup>
         {repos.map((name) => (
