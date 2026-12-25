@@ -10,7 +10,7 @@ const job = (createdAt: string, fields: { waitS: number; ranS: number; conclusio
   const started = Date.parse(createdAt) + fields.waitS * 1000;
   return {
     v: 1, repo: "owner/name", workflow: "ci", job: "build", jobId: id++, runId: id, attempt: 1, branch: "main", conclusion: fields.conclusion,
-    runner: fields.runner === undefined ? (fields.hosted ? "GitHub Actions 3" : "example-linux-1") : fields.runner, labels: fields.hosted ? ["ubuntu-latest"] : ["self-hosted", "example-linux"],
+    runner: fields.runner === undefined ? (fields.hosted ? "GitHub Actions 3" : "example-linux-1-1766534400") : fields.runner, labels: fields.hosted ? ["ubuntu-latest"] : ["self-hosted", "example-linux"],
     createdAt, startedAt: new Date(started).toISOString(), completedAt: new Date(started + fields.ranS * 1000).toISOString(), steps: [],
   };
 };
@@ -43,8 +43,8 @@ test("a day adds up its jobs and reviews, and a day with nothing on it is still 
     ],
   });
   assert.deepEqual(days, [
-    { day: "2026-06-13", jobs: 0, passed: 0, failed: 0, typicalWaitMs: null, ownMachinesMs: 0, githubMachinesMs: 0, reviews: 0, reviewsWithFindings: 0, typicalReviewMs: null, reviewCostUsd: 0 },
-    { day: "2026-06-14", jobs: 3, passed: 1, failed: 1, typicalWaitMs: 20_000, ownMachinesMs: 90_000, githubMachinesMs: 120_000, reviews: 2, reviewsWithFindings: 1, typicalReviewMs: 120_000, reviewCostUsd: 0.875 },
-    { day: "2026-06-15", jobs: 0, passed: 0, failed: 0, typicalWaitMs: null, ownMachinesMs: 0, githubMachinesMs: 0, reviews: 0, reviewsWithFindings: 0, typicalReviewMs: null, reviewCostUsd: 0 },
+    { day: "2026-06-13", jobs: 0, passed: 0, failed: 0, typicalWaitMs: null, ownMachinesMs: 0, githubMachinesMs: 0, otherRunnersMs: 0, reviews: 0, reviewsWithFindings: 0, typicalReviewMs: null, reviewCostUsd: 0 },
+    { day: "2026-06-14", jobs: 3, passed: 1, failed: 1, typicalWaitMs: 20_000, ownMachinesMs: 90_000, githubMachinesMs: 120_000, otherRunnersMs: 0, reviews: 2, reviewsWithFindings: 1, typicalReviewMs: 120_000, reviewCostUsd: 0.875 },
+    { day: "2026-06-15", jobs: 0, passed: 0, failed: 0, typicalWaitMs: null, ownMachinesMs: 0, githubMachinesMs: 0, otherRunnersMs: 0, reviews: 0, reviewsWithFindings: 0, typicalReviewMs: null, reviewCostUsd: 0 },
   ]);
 });

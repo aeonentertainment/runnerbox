@@ -29,6 +29,7 @@ export function OverviewTotals({ current, compared, before }: { current: DayTota
       <Total label="Passed" value={rate(current) ?? "-"} under={passedBefore ? `${passedBefore} ${before}` : null} why={why} />
       <Total label="Typical wait" value={formatDuration(current.typicalWaitMs)} under={jobs?.before.typicalWaitMs != null ? `${formatDuration(jobs.before.typicalWaitMs)} ${before}` : null} why={why} />
       <Total label="On your machines" value={hoursText(current.ownMachinesMs)} under={jobs ? change(jobs.recent.ownMachinesMs, jobs.before.ownMachinesMs, before, true) : null} why={why} />
+      {current.otherRunnersMs ? <Total label="On other runners" value={hoursText(current.otherRunnersMs)} under={null} why="Runners neither runnerbox nor GitHub named, such as rented ones or another tool's." /> : null}
       <Total label="Reviews" value={current.reviews.toLocaleString()} under={reviews ? change(reviews.recent.reviews, reviews.before.reviews, before, false) : null} why={why} />
       <Total label="Caught before merge" value={current.reviewsWithFindings.toLocaleString()} under={reviews ? change(reviews.recent.reviewsWithFindings, reviews.before.reviewsWithFindings, before, false) : null} why={why} />
     </div>

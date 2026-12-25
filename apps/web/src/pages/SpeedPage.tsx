@@ -178,9 +178,9 @@ export function SpeedPage() {
             {!shownRepo ? (
               <FactsGhost />
             ) : ci ? (
-              <Facts own={own} jobs={ci.jobs} failed={ci.failed} ownMs={ci.totalMs - ci.githubMs} githubMs={ci.githubMs} typicalJobMs={ci.typicalJobMs} typicalWaitMs={ci.typicalWaitMs} />
+              <Facts own={own} jobs={ci.jobs} failed={ci.failed} ownMs={ci.runnerboxMs} githubMs={ci.githubMs} otherMs={ci.totalMs - ci.githubMs - ci.runnerboxMs} typicalJobMs={ci.typicalJobMs} typicalWaitMs={ci.typicalWaitMs} />
             ) : (
-              <Facts own={own} jobs={facts?.jobs ?? null} failed={null} ownMs={facts?.ownMachinesMs ?? null} githubMs={facts?.githubMachinesMs ?? null} typicalJobMs={overview.data?.p50Ms ?? null} typicalWaitMs={facts?.typicalWaitMs ?? null} />
+              <Facts own={own} jobs={facts?.jobs ?? null} failed={null} ownMs={facts?.ownMachinesMs ?? null} githubMs={facts?.githubMachinesMs ?? null} otherMs={facts !== undefined && "otherRunnersMs" in facts ? (facts.otherRunnersMs ?? 0) : 0} typicalJobMs={overview.data?.p50Ms ?? null} typicalWaitMs={facts?.typicalWaitMs ?? null} />
             )}
           </div>
           {own ? (
