@@ -105,7 +105,9 @@ export const WeeklySummary = Schema.Struct({
 export type WeeklySummary = typeof WeeklySummary.Type;
 
 // How many of a repository's jobs ran on self-hosted runners, and how many on GitHub's.
-export const RepoRuns = Schema.Struct({ repo: Schema.String, here: Schema.Number, github: Schema.Number });
+// `here` counts runnerbox's runners, `github` GitHub's, and `other` any other runner, such as a rented
+// one or another tool's; a server older than `other` counted those as here or GitHub's by label.
+export const RepoRuns = Schema.Struct({ repo: Schema.String, here: Schema.Number, github: Schema.Number, other: Schema.optionalKey(Schema.Number) });
 export type RepoRuns = typeof RepoRuns.Type;
 
 // The figures across the top of the inbox, over every repo with a job log.
@@ -130,8 +132,11 @@ export const DayTotals = Schema.Struct({
   passed: Schema.Number,
   failed: Schema.Number,
   typicalWaitMs: NullableNumber,
+  // On runnerbox's runners, on GitHub's, and on any other runner (whoRan.ts). A server older than
+  // `otherRunnersMs` counted other runners' time in the first two, by the labels jobs asked for.
   ownMachinesMs: Schema.Number,
   githubMachinesMs: Schema.Number,
+  otherRunnersMs: Schema.optionalKey(Schema.Number),
   // Reviews that finished, and how many of them found something to fix.
   reviews: Schema.Number,
   reviewsWithFindings: Schema.Number,

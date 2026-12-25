@@ -6,8 +6,9 @@ import { Total } from "./Total.tsx";
 
 type Compared = NonNullable<ReturnType<typeof comparedPeriods>>;
 
-// "9% more than last week", or "same as".
+// "9% more than last week", or "same as". Nothing when a share of nothing would be asked for.
 function change(now: number, before: number, words: string, percent: boolean) {
+  if (percent && before === 0) return now === 0 ? `same as ${words}` : null;
   const difference = percent ? Math.round(((now - before) / before) * 100) : now - before;
   if (difference === 0) return `same as ${words}`;
   return `${Math.abs(difference).toLocaleString()}${percent ? "%" : ""} ${difference > 0 ? "more" : "fewer"} than ${words}`;
@@ -29,6 +30,7 @@ export function OverviewTotals({ current, compared, before }: { current: DayTota
       <Total label="Passed" value={rate(current) ?? "-"} under={passedBefore ? `${passedBefore} ${before}` : null} why={why} />
       <Total label="Typical wait" value={formatDuration(current.typicalWaitMs)} under={jobs?.before.typicalWaitMs != null ? `${formatDuration(jobs.before.typicalWaitMs)} ${before}` : null} why={why} />
       <Total label="On your machines" value={hoursText(current.ownMachinesMs)} under={jobs ? change(jobs.recent.ownMachinesMs, jobs.before.ownMachinesMs, before, true) : null} why={why} />
+      {current.otherRunnersMs ? <Total label="On other runners" value={hoursText(current.otherRunnersMs)} under={null} why="Runners neither runnerbox nor GitHub named, such as rented ones or another tool's." /> : null}
       <Total label="Reviews" value={current.reviews.toLocaleString()} under={reviews ? change(reviews.recent.reviews, reviews.before.reviews, before, false) : null} why={why} />
       <Total label="Caught before merge" value={current.reviewsWithFindings.toLocaleString()} under={reviews ? change(reviews.recent.reviewsWithFindings, reviews.before.reviewsWithFindings, before, false) : null} why={why} />
     </div>

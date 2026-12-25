@@ -9,16 +9,19 @@ const job = (repo: string, labels: string[], over: Partial<JobRecord> = {}): Job
   createdAt: "2026-06-10T12:00:00Z", startedAt: "2026-06-10T12:00:05Z", completedAt: "2026-06-10T12:05:00Z", steps: [], ...over,
 });
 
-test("each repository's jobs are counted here when they asked for self-hosted, and on GitHub otherwise", () => {
+test("each repository's jobs are counted by who ran them: runnerbox's runners here, GitHub's, and any other, whatever labels they asked for", () => {
   const jobs = [
-    job("owner/name", ["self-hosted", "example-linux"]),
-    job("owner/name", ["self-hosted", "example-docker"]),
-    job("owner/name", ["ubuntu-24.04"]),
-    job("owner/other", ["ubuntu-latest"]),
+    job("owner/name", ["self-hosted", "example-linux"], { runner: "example-linux-1-1766534400" }),
+    job("owner/name", ["self-hosted", "example-docker"], { runner: "example-docker-2-1766534400" }),
+    job("owner/name", ["ubuntu-24.04"], { runner: "GitHub Actions 7" }),
+    // A label of its own on a rented runner, and a foreign self-hosted one: neither here nor GitHub's.
+    job("owner/name", ["linux-box"], { runner: "linux-box-x7f2" }),
+    job("owner/other", ["self-hosted", "gpu"], { runner: "gpu-box" }),
+    job("owner/other", ["ubuntu-latest"], { runner: "GitHub Actions 3" }),
   ];
   assert.deepEqual(whereRan(jobs), [
-    { repo: "owner/name", here: 2, github: 1 },
-    { repo: "owner/other", here: 0, github: 1 },
+    { repo: "owner/name", here: 2, github: 1, other: 1 },
+    { repo: "owner/other", here: 0, github: 1, other: 1 },
   ]);
 });
 
