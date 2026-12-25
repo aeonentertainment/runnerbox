@@ -49,14 +49,15 @@ serve: answers the desktop app over HTTP and WebSocket, and serves the web app i
   device backs with private addresses alone, never a VM or container bridge, VPN or tailnet, and on
   Linux only while Avahi runs. Connecting still goes over SSH. --no-announce turns it off for this
   run; an app paired with access:write turns it off for good.
-open: opens the app in this machine's browser, paired, on the repository's speed and cost, and reads its last
-  7 days of job history from GitHub while you watch, with your gh login or GITHUB_TOKEN. Inside
-  a clone it reads that clone's repository. It uses the serve already running for this machine
-  on --port (default 4517), or starts one on 127.0.0.1 that doesn't announce itself, and Ctrl-C
-  stops it. The browser pairs through a one-time link, with the scopes pair gives, which works
-  once within 15 minutes. With $BROWSER set it opens that; with no browser it prints the link.
-  Nothing is sent anywhere but GitHub, unless this machine is linked to Runnerbox Connect, whose
-  relay the server it starts reaches as serve does.
+open: opens the app in this machine's browser, paired, on the repository's speed and cost, and
+  reads its last 7 days of job history from GitHub while you watch, with your gh login or
+  GITHUB_TOKEN. Inside a clone it reads that clone's repository. It uses the serve already
+  running for this machine on --port (default 4517), or starts one on 127.0.0.1 that doesn't
+  announce itself, and Ctrl-C stops it. The browser pairs through a one-time link, with the
+  scopes pair gives, which works once: within 2 minutes when a browser opens it, or 15 when
+  it's printed. With $BROWSER set it opens that; with no browser it prints the link. Nothing is
+  sent anywhere but GitHub, unless this machine is linked to Runnerbox Connect, whose relay the
+  server it starts reaches as serve does.
 pair: prints a one-time code, valid for 15 minutes, that pairs one client. --scopes is a
   comma-separated subset of ${ALL_SCOPES.join(",")} (default: all). With --address, where a
   browser reaches this server, and --app, where the hosted web app is served, it also prints a

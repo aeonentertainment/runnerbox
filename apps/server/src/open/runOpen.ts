@@ -1,3 +1,5 @@
+import { access } from "node:fs/promises";
+import { join } from "node:path";
 import { ALL_SCOPES, DESCRIPTOR_PATH, pairingLink } from "@runnerbox/contracts";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -11,6 +13,8 @@ import * as EnvironmentIdentity from "../environment/EnvironmentIdentity.ts";
 import { layerServer } from "../server.ts";
 import { explainGitHubError } from "runnerbox/src/github/explain-github-error.ts";
 import { createGitHubClient, findToken } from "runnerbox/src/github/github-client.ts";
+import { GitHubResponseError } from "runnerbox/src/github/github-response-error.ts";
+import { RateLimitStop } from "runnerbox/src/github/rate-limit-stop.ts";
 import { firstRead } from "./firstRead.ts";
 import { openBrowser } from "./openBrowser.ts";
 
@@ -31,17 +35,24 @@ async function whoAnswers(origin: string, environmentId: string) {
   return body.environmentId === environmentId ? ("ours" as const) : ("another" as const);
 }
 
-const CODE_MS = 2 * 60_000;
+const OPENED_MS = 2 * 60_000;
+const PRINTED_MS = 15 * 60_000;
 
-// Throws the sentence a person can act on when this machine's GitHub login, or none, can't read the
-// repository's Actions: one request.
+// Whether this machine's GitHub login, or none, can read the repository's Actions, with one request:
+// "readable", or the sentence for why GitHub couldn't be asked now (no network, its limit). Throws
+// the sentence a person can act on when GitHub refused, as for a private repository with no login
+// or a mistyped name.
 async function canRead(repo: string) {
   const token = findToken();
-  await createGitHubClient(token)
+  return createGitHubClient(token)
     .workflowCount(repo)
-    .catch((error: unknown) => {
-      throw new Error(explainGitHubError(error, repo, token !== null));
-    });
+    .then(
+      () => "readable" as const,
+      (error: unknown) => {
+        if (error instanceof GitHubResponseError) throw new Error(explainGitHubError(error, repo, token !== null));
+        return error instanceof RateLimitStop ? `GitHub's hourly limit is used up until ${error.until.toLocaleTimeString()}.` : `${explainGitHubError(error, repo, token !== null)}`;
+      },
+    );
 }
 
 const servesApp = (origin: string) =>
@@ -57,8 +68,14 @@ export const runOpen = ({ repo, port, stateDir, label }: OpenOptions) =>
   Effect.gen(function* () {
     const origin = `http://127.0.0.1:${port}`;
     // Before anything opens: a repository this machine's GitHub login can't read would open the app
-    // on nothing, so it says what to fix instead.
-    if (repo !== null) yield* Effect.tryPromise({ try: () => canRead(repo), catch: (error) => (error instanceof Error ? error : new Error(String(error))) });
+    // on nothing, so it says what to fix instead. With GitHub out of reach, the history already
+    // stored still opens, and isn't read again.
+    const reach = repo === null ? "none" : yield* Effect.tryPromise({ try: () => canRead(repo), catch: (error) => (error instanceof Error ? error : new Error(String(error))) });
+    if (repo !== null && reach !== "readable") {
+      const stored = yield* Effect.promise(() => access(join(stateDir, `${repo.replace("/", "__")}.ndjson`)).then(() => true, () => false));
+      if (!stored) return yield* Effect.fail(new Error(`${reach} Nothing of ${repo} is stored here yet, so there's nothing to show.`));
+      console.log(`${reach} The app shows what's stored, without reading it again.`);
+    }
     if (repo === null) console.log("This isn't a clone of a GitHub repository, so no history is read. Name one: runnerbox open owner/name");
     const { descriptor } = yield* EnvironmentIdentity.EnvironmentIdentity;
     const auth = yield* AuthStore.AuthStore;
@@ -86,14 +103,18 @@ export const runOpen = ({ repo, port, stateDir, label }: OpenOptions) =>
     console.log(started ? `Started runnerbox at ${origin}, for as long as this runs.` : `Using the runnerbox server at ${origin}.`);
 
     // The same scopes a person at the machine gets from `serve` or `pair`, for one use, within
-    // CODE_MS: the browser opens it within seconds, and a page already paired throws it away.
-    const { code, expiresAt } = yield* auth.createPairingCode(ALL_SCOPES, { ttlMs: CODE_MS });
+    // OPENED_MS when a browser opens it, which it does within seconds, and a page already paired
+    // throws it away; within PRINTED_MS when it's printed for a person to open.
     const to = landing(repo);
-    const link = pairingLink(origin, { address: origin, code, ...(to === undefined ? {} : { to }) });
-    const opened = yield* Effect.promise(() => openBrowser(link));
+    const linkFor = (code: string) => pairingLink(origin, { address: origin, code, ...(to === undefined ? {} : { to }) });
+    const first = yield* auth.createPairingCode(ALL_SCOPES, { ttlMs: OPENED_MS });
+    const opened = yield* Effect.promise(() => openBrowser(linkFor(first.code)));
+    if (!opened) yield* auth.cancelPairingCode(first.code);
+    const { code, expiresAt } = opened ? first : yield* auth.createPairingCode(ALL_SCOPES, { ttlMs: PRINTED_MS });
+    const link = linkFor(code);
     if (opened) console.log("Opened it in your browser.");
     else {
-      console.log(`Open this link in a browser on this machine. It works once, within 2 minutes:\n${link}`);
+      console.log(`Open this link in a browser on this machine. It works once, within 15 minutes:\n${link}`);
       if (process.env.SSH_CONNECTION) console.log(`Over SSH, first run this on your own computer, then open the link there: ssh -N -L ${port}:127.0.0.1:${port} <this machine>`);
     }
     // "Paired" once the page has used the code, or thrown it away as one already paired does.
@@ -106,11 +127,12 @@ export const runOpen = ({ repo, port, stateDir, label }: OpenOptions) =>
       ),
     );
 
-    if (repo !== null) {
+    if (repo !== null && reach === "readable") {
       const controller = new AbortController();
       const reading = firstRead(repo, stateDir, controller.signal);
       // Ctrl-C stops the read, which lets go of its lock once its last requests have settled.
-      const line = yield* Effect.tryPromise({ try: () => reading, catch: (error) => (error instanceof Error ? error : new Error(String(error))) }).pipe(
+      // A read that fails partway, such as on one 502, says so, and the app keeps what it read.
+      const line = yield* Effect.promise(() => reading.catch((error: unknown) => `${error instanceof Error ? error.message : String(error)} The app shows what was read; run runnerbox open again to read on.`)).pipe(
         Effect.onInterrupt(() => Effect.promise(() => (controller.abort(), reading.catch(() => undefined)))),
       );
       console.log(line);
