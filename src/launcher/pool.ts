@@ -32,12 +32,12 @@ export type PoolSlots = () => number;
 // `now` is a monotonic clock, such as performance.now, so a wall clock set back can't stop demand
 // being read again or a grace from ending.
 export function createPool({ slots: slotsNow, warm, kinds, demand, now }: { slots: PoolSlots; warm: number; kinds: ReadonlyArray<Kind>; demand: Demand; now: () => number }) {
-  // `admitted` is when the kind last took a place, so kinds with queued jobs take turns, and `asked`
-  // when one of its slots last asked for one.
+  // `admitted` is when the kind last took a place, so kinds with queued jobs take turns, `asked`
+  // when one of its slots last asked for one, and `pending` how many asks wait on a demand read.
   const byName = new Map(
     kinds.map((kind) => [
       kind.name,
-      { kind, registered: new Map<number, number>(), busy: new Set<number>(), leaving: new Set<number>(), admitted: Number.NEGATIVE_INFINITY, asked: Number.NEGATIVE_INFINITY },
+      { kind, registered: new Map<number, number>(), busy: new Set<number>(), leaving: new Set<number>(), admitted: Number.NEGATIVE_INFINITY, asked: Number.NEGATIVE_INFINITY, pending: 0 },
     ]),
   );
   let lastGood: { at: number; waiting: ReadonlyMap<string, number> } | null = null;
@@ -71,7 +71,20 @@ export function createPool({ slots: slotsNow, warm, kinds, demand, now }: { slot
   // Places free now, plus those runners already leaving will free.
   const room = () => slotsNow() - total() + sum(all(), (each) => each.leaving.size);
   // The other kinds still asking for places, the only ones anything is kept for.
-  const contending = (each: Each) => all().filter((other) => other !== each && now() - other.asked < ASKED_MS);
+  const contending = (each: Each) => all().filter((other) => other !== each && (other.pending > 0 || now() - other.asked < ASKED_MS));
+
+  const decide = (each: Each, slot: number) => {
+    if (each.registered.size >= each.kind.slots) return `all ${each.kind.slots} of ${each.kind.name}'s slots have runners`;
+    if (idle(each) >= need(each)) return `no job is waiting for ${each.kind.label}`;
+    const slots = slotsNow();
+    if (total() >= slots) return slots === 0 ? "quiet hours: the pool has no slots now" : `the pool's ${slots} slots are in use`;
+    const forJob = idle(each) < queued(each);
+    const first = contending(each).filter((other) => !forJob || other.admitted < each.admitted);
+    if (total() + sum(first, uncovered) >= slots) return "the pool's free slots are kept for jobs queued for other kinds";
+    each.registered.set(slot, now());
+    each.admitted = now();
+    return null;
+  };
 
   // Starts a read at most every DEMAND_FRESH_MS, shared by every slot, and waits for it.
   const refresh = async () => {
@@ -96,18 +109,15 @@ export function createPool({ slots: slotsNow, warm, kinds, demand, now }: { slot
     // for a queued job leaves them to kinds with queued jobs that took a place less recently.
     admit: async (kind: string, slot: number): Promise<string | null> => {
       const each = state(kind);
-      each.asked = now();
-      await refresh();
-      if (each.registered.size >= each.kind.slots) return `all ${each.kind.slots} of ${kind}'s slots have runners`;
-      if (idle(each) >= need(each)) return `no job is waiting for ${each.kind.label}`;
-      const slots = slotsNow();
-      if (total() >= slots) return slots === 0 ? "quiet hours: the pool has no slots now" : `the pool's ${slots} slots are in use`;
-      const forJob = idle(each) < queued(each);
-      const first = contending(each).filter((other) => !forJob || other.admitted < each.admitted);
-      if (total() + sum(first, uncovered) >= slots) return "the pool's free slots are kept for jobs queued for other kinds";
-      each.registered.set(slot, now());
-      each.admitted = now();
-      return null;
+      // An ask still waiting on a slow read contends all the while, until it's decided.
+      each.pending++;
+      try {
+        await refresh();
+        return decide(each, slot);
+      } finally {
+        each.pending--;
+        each.asked = now();
+      }
     },
     // The slot's runner took a job, even one it was leaving, since GitHub then refuses to remove it.
     started: (kind: string, slot: number) => {

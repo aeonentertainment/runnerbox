@@ -205,3 +205,24 @@ test("demand is judged by its age when it's used, so a read that hangs doesn't k
   void p.admit("busy", 1);
   assert.equal(p.surplus("warm-a", 1), false, "the answer is 31 seconds old, so nothing is known to be queued");
 });
+
+test("an ask still waiting on a slow demand read contends, however long the read takes", async () => {
+  const two = ["first", "second"].map((name) => ({ name, label: `example-${name}`, slots: 1 }));
+  const clock = { now: 0 };
+  const queued = new Map([["first", 1], ["second", 1]]);
+  let answer = (_waiting: Map<string, number>) => {};
+  let reads = 0;
+  const demand = () => (reads++ === 0 ? Promise.resolve(queued) : new Promise<Map<string, number>>((resolve) => (answer = resolve)));
+  const p = createPool({ slots: () => 1, warm: 0, kinds: two, now: () => clock.now, demand });
+  assert.equal(await p.admit("first", 1), null);
+  p.started("first", 1);
+  clock.now = 60_000;
+  p.leave("first", 1);
+  // Both ask while the read takes 11 seconds, first before second.
+  const asks = [p.admit("first", 1), p.admit("second", 1)];
+  clock.now = 71_000;
+  answer(queued);
+  const [first, second] = await Promise.all(asks);
+  assert.match(first ?? "", /kept for jobs queued for other kinds/);
+  assert.equal(second, null);
+});
