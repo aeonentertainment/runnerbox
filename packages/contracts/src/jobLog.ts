@@ -6,17 +6,24 @@ import * as Schema from "effect/Schema";
 export const JobLogLine = Schema.Struct({ text: Schema.String, error: Schema.optionalKey(Schema.Boolean) });
 export const JobLogSection = Schema.Struct({ title: Schema.String, lines: Schema.Array(JobLogLine), failed: Schema.Boolean });
 export type JobLogSection = typeof JobLogSection.Type;
-export const JobLog = Schema.Struct({
-  sections: Schema.Array(JobLogSection),
-  // True when only the end of a longer log is here.
-  cut: Schema.Boolean,
-});
-export type JobLog = typeof JobLog.Type;
-
 // What one failing test in a job's log expected and got, in the log's own words: untrusted text.
 // Null when the log names no test, or doesn't say which value was which.
 export const JobFailure = Schema.Struct({ test: Schema.String, expected: Schema.String, received: Schema.String });
 export type JobFailure = typeof JobFailure.Type;
+
+// The same failure in the log it was read from, with the section and line, counted from 0, that
+// name its test, so the values and the lines shown around them are one failure.
+export const JobLogFailure = Schema.Struct({ ...JobFailure.fields, section: Schema.Int, line: Schema.Int });
+export type JobLogFailure = typeof JobLogFailure.Type;
+
+export const JobLog = Schema.Struct({
+  sections: Schema.Array(JobLogSection),
+  // True when only the end of a longer log is here.
+  cut: Schema.Boolean,
+  // Older servers send none; a client then asks history.jobFailure.
+  failure: Schema.optionalKey(Schema.NullOr(JobLogFailure)),
+});
+export type JobLog = typeof JobLog.Type;
 
 export class JobLogError extends Schema.TaggedError<JobLogError>()("JobLogError", {
   reason: Schema.Literals(["not_connected", "not_installed", "gone", "github_unreachable"]),

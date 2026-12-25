@@ -55,8 +55,9 @@ export function InboxItemView({ row, machines, writes, onAway }: { row: ItemRow;
     }
   }, [item.id, unreadOn]);
   const memory = memoryCopy(row);
-  // A failure in a test is worth its values; one the machine caused isn't about them.
-  const failed = item.kind === "failure" && item.verdict !== "infra" ? item.evidence.attempts.find((attempt) => attempt.conclusion === "failure") : undefined;
+  // A failure in a test is worth its values; one the machine caused isn't about them. The newest
+  // failed attempt is the one the item's evidence is from.
+  const failed = item.kind === "failure" && item.verdict !== "infra" ? item.evidence.attempts.findLast((attempt) => attempt.conclusion === "failure" || attempt.conclusion === "timed_out") : undefined;
   const where = rowWhere(row, label);
   return (
     <EnvironmentScope value={environmentId}>
@@ -73,11 +74,13 @@ export function InboxItemView({ row, machines, writes, onAway }: { row: ItemRow;
               <p className="max-w-[68ch] text-[15px] leading-relaxed">
                 {item.happened} {item.why}
               </p>
-              {item.repo && failed ? <FailureValues repo={item.repo} jobId={failed.jobId} /> : null}
               {item.repo && failed && (item.verdict === "code" || item.verdict === "unconfirmed") ? (
                 <ChangeBrokeIt item={item} repo={item.repo} jobId={failed.jobId} environmentId={environmentId} />
               ) : (
-                <Reading.Section heading="The fix">{item.action}</Reading.Section>
+                <>
+                  {item.repo && failed ? <FailureValues repo={item.repo} jobId={failed.jobId} /> : null}
+                  <Reading.Section heading="The fix">{item.action}</Reading.Section>
+                </>
               )}
               {item.repo && item.pulls && item.pulls.length > 0 ? <ItemPulls repo={item.repo} pulls={item.pulls} /> : null}
               {memory ? (

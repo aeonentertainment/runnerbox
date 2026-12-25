@@ -44,9 +44,16 @@ export function failureItems(input: InboxInput): InboxItem[] {
         Date.parse(other.createdAt) > Date.parse(job.createdAt) &&
         !sameUnit(other, job),
     );
+  const headsOf = (some: readonly Unit[]) => new Set(some.map((each) => latestOf(each).headSha).filter(present));
+  // A failure in the code still failing on the owner's own open pull request.
+  const owned = (unit: Unit) => unit.verdict === "code" && !fixed(latestOf(unit)) && ownBlocked(latestOf(unit).repo, headsOf([unit]), input) !== null;
   const groups = Map.groupBy(units, (unit) => `${jobKey(latestOf(unit))}\0${unit.verdict}`);
   return [...groups.values()].map((group) => {
-    const unit = group.toSorted((a, b) => Date.parse(at(latestOf(b))) - Date.parse(at(latestOf(a))))[0]!;
+    const newestFirst = group.toSorted((a, b) => Date.parse(at(latestOf(b))) - Date.parse(at(latestOf(a))));
+    // The owner's own failing commits come first, so the item's commit, evidence and whether it's
+    // fixed are all theirs, whoever else's branch failed or passed later.
+    const own = newestFirst.filter(owned);
+    const unit = own[0] ?? newestFirst[0]!;
     const job = latestOf(unit);
     const check = `the ${jobName(job)} check`;
     const failedAttempt = unit.attempts.findLast(isFailure) ?? job;
@@ -113,7 +120,7 @@ export function failureItems(input: InboxInput): InboxItem[] {
             : `It failed ${failed.length === 2 ? "both" : `all ${failed.length}`} tries, and the machine looked fine, so the code is at fault.`;
         if (isFixed) return item("resolved", { title: `${capitalize(check)} failed in its own code, and a later run passed`, happened: `${howOften}${later}`, why, action: RESOLVED_ACTION });
         // Someone else's code is theirs to fix and stays counted; the owner's own pull request is theirs.
-        const yours = ownBlocked(job.repo, new Set(group.map((each) => latestOf(each).headSha).filter(present)), input);
+        const yours = own.length > 0 ? ownBlocked(job.repo, headsOf(own), input) : null;
         const words = { title: `${capitalize(check)} fails in its own code`, happened: howOften, why, action: CODE_ACTION };
         return yours === null ? item("own_code", words) : item(null, words, yours);
       }

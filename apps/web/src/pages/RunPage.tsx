@@ -81,7 +81,7 @@ export function RunPage() {
               <Reading.Meta>{[run.repo, run.headSha?.slice(0, 7), `${formatAge(run.createdAt)} ago`].filter(Boolean).join(", ")}</Reading.Meta>
             </Reading.Header>
             <Reading.Section heading="What happened">{runHappened(run)}</Reading.Section>
-            {runFailed && run.verdict !== "infra" ? <FailureValues repo={run.repo} jobId={run.jobId} /> : null}
+            {runFailed && run.verdict !== "infra" ? <FailureValues repo={run.repo} jobId={run.jobId} fromLog={jobLog} /> : null}
             {/* A failure opens on its evidence, so the log is read as the page opens. */}
             {jobLog && runFailed ? <FailingLines key={run.jobId} environmentId={environmentId} repo={run.repo} jobId={run.jobId} /> : null}
             {!settled ? null : finding ? (

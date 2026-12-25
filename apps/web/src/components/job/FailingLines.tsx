@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { answerOf } from "../../lib/answer.ts";
 import { failingTail } from "../../lib/fixPrompt.ts";
 import { cn } from "../../lib/utils.ts";
-import { jobFailureAtom, jobLogAtom } from "../../state/history.ts";
+import { jobLogAtom } from "../../state/history.ts";
 import { Reading } from "../Reading.tsx";
 import { JobLog } from "./JobLogView.tsx";
 
@@ -14,17 +14,19 @@ type Job = { readonly environmentId: string; readonly repo: string; readonly job
 // why in one line.
 export function FailingLines({ environmentId, repo, jobId }: Job) {
   const log = answerOf(useAtomValue(jobLogAtom({ environmentId, repo, jobId })));
-  const failure = answerOf(useAtomValue(jobFailureAtom({ environmentId, repo, jobId }))).data;
   const [whole, setWhole] = useState(false);
-  // The failure is at the end, so the lines open scrolled to it.
+  // The lines open scrolled to the marked one, a third of the way down, or to the end.
   const lines = useRef<HTMLDivElement>(null);
   const ready = log.data !== undefined;
   useEffect(() => {
-    if (ready && lines.current) lines.current.scrollTop = lines.current.scrollHeight;
+    const box = lines.current;
+    if (!ready || !box) return;
+    const mark = box.querySelector<HTMLElement>('[aria-current="true"]');
+    box.scrollTop = mark ? mark.offsetTop - box.clientHeight / 3 : box.scrollHeight;
   }, [ready]);
   if (log.error) return <Reading.Section heading="Log">{log.error instanceof Error ? log.error.message : "The log couldn't be read."}</Reading.Section>;
   if (log.data === undefined) return <Reading.Section heading="Log">Reading the log from GitHub.</Reading.Section>;
-  const tail = failingTail(log.data, failure?.test ?? null);
+  const tail = failingTail(log.data);
   if (whole || tail === null) {
     return (
       <Reading.Section heading="Log">
@@ -38,7 +40,7 @@ export function FailingLines({ environmentId, repo, jobId }: Job) {
       <div
         ref={lines}
         tabIndex={0}
-        className="max-h-[16lh] overflow-auto rounded-sm py-1 font-mono text-xs leading-5 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="relative max-h-[16lh] overflow-auto rounded-sm py-1 font-mono text-xs leading-5 outline-none focus-visible:ring-2 focus-visible:ring-ring"
         role="region"
         aria-label={`The last ${tail.lines.length} lines of the failing step`}
       >

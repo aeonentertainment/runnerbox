@@ -33,10 +33,11 @@ const make = Effect.gen(function* () {
     if (fetched.kind === "gone") return yield* new JobLogError({ reason: "gone" });
     if (fetched.kind === "error") return yield* unreachable();
     const log = parseJobLog(fetched.text);
-    return { ...log, cut: log.cut || fetched.cut };
+    return { ...log, cut: log.cut || fetched.cut, failure: failedValues(log) };
   });
 
-  const failure = (repo: string, jobId: number) => read(repo, jobId).pipe(Effect.map(failedValues));
+  // The values alone, for a client older than the log carrying them.
+  const failure = (repo: string, jobId: number) => read(repo, jobId).pipe(Effect.map((log) => (log.failure ? { test: log.failure.test, expected: log.failure.expected, received: log.failure.received } : null)));
 
   return JobLogs.of({ read, failure });
 });

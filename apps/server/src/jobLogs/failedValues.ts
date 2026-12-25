@@ -1,4 +1,4 @@
-import type { JobFailure, JobLog } from "@runnerbox/contracts";
+import type { JobLog, JobLogFailure } from "@runnerbox/contracts";
 
 // The line that names the test whose failure follows it.
 const NAMES: ReadonlyArray<RegExp> = [
@@ -23,8 +23,8 @@ const REACH = 40;
 // Vitest, Jest and Go's testify print them. A runner that prints only a left and a right value, as
 // Rust's and pytest do, doesn't say which was expected, so it gives nothing, as does a long value,
 // which is better read in the log.
-export function failedValues(log: JobLog): JobFailure | null {
-  for (const { lines } of log.sections) {
+export function failedValues(log: Pick<JobLog, "sections">): JobLogFailure | null {
+  for (const [section, { lines }] of log.sections.entries()) {
     let found: { test: string; at: number; expected?: string | undefined; received?: string | undefined } | null = null;
     for (const [at, { text }] of lines.entries()) {
       const name = NAMES.map((pattern) => pattern.exec(text)?.[1]?.trim()).find((each) => each !== undefined);
@@ -39,7 +39,7 @@ export function failedValues(log: JobLog): JobFailure | null {
       found.expected ??= both?.[2] ?? EXPECTED.exec(text)?.[1];
       const { test, expected, received } = found;
       if (expected === undefined || received === undefined) continue;
-      if (expected.length <= MAX_CHARS && received.length <= MAX_CHARS && expected !== received) return { test, expected, received };
+      if (expected.length <= MAX_CHARS && received.length <= MAX_CHARS && expected !== received) return { test, expected, received, section, line: found.at };
       found = null;
     }
   }
