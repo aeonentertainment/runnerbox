@@ -38,6 +38,8 @@ import { createMemoryLine } from "./memory-line.ts";
 import { memoryMiB } from "./memory-size.ts";
 import { createPool } from "./pool.ts";
 import { poolSlots } from "./quiet-hours.ts";
+import { removeWaiting } from "./remove-waiting.ts";
+import type { RunnerRemoval } from "./runner-removal.ts";
 import { runSlots } from "./run-slots.ts";
 import { runWithSecret } from "./run-with-secret.ts";
 import { withStderrFile } from "./stderr-file.ts";
@@ -79,8 +81,8 @@ export async function startRunners(configPath: string) {
   const config = await loadLauncherConfig(configPath);
   // Before anything else, since a second `up` would start by removing the first one's containers.
   await holdInstallLock(join(stateDir(), config.name, "up.lock"));
-  // Each runner type's slots, mapped to the runner each has registered and not seen finish.
-  const registered = config.runners.map(() => new Map<number, number>());
+  // Each runner type's slots, mapped to the removal of the runner each has registered and not seen finish.
+  const registered = config.runners.map(() => new Map<number, RunnerRemoval>());
   // What `up` did and what the machines looked like, kept locally for `report`. See docs/analytics.md.
   const events = createRotatingLog(join(stateDir(), config.name, "events.ndjson"));
   const record: RecordEvent = (event) => void events.append({ time: new Date().toISOString(), ...event });
@@ -147,27 +149,19 @@ export async function startRunners(configPath: string) {
     "vm" in config && config.changes
       ? startChanges(config, configPath, {
           busy: async () =>
-            (await Promise.all(registered.map((slots, index) => (slots.size > 0 ? registrarAt(index).anyBusy([...slots.values()]) : false)))).some(Boolean),
+            (await Promise.all(registered.map((slots, index) => (slots.size > 0 ? registrarAt(index).anyBusy([...slots.values()].map(({ runnerId }) => runnerId)) : false)))).some(Boolean),
           drain,
         })
       : null;
   // `runnerbox serve`'s way in, only when the config turns on something it can ask for.
   const control = reproduce || changes ? await listenForControl(join(stateDir(), config.name), { reproducer: reproduce?.reproducer ?? null, changes }) : null;
 
-  // A runner still waiting for a job would otherwise stay listed until GitHub notices it's gone.
-  async function removeWaitingRunners() {
-    const runnerIds = registered.flatMap((slots, index) => [...slots.values()].map((runnerId) => ({ runnerId, remove: registrarAt(index).remove })));
-    await Promise.all(
-      runnerIds.map(async ({ runnerId, remove }) => {
-        try {
-          await remove(runnerId);
-          console.log(`removed runner ${runnerId}`);
-        } catch (error) {
-          console.log(`could not remove runner ${runnerId}, it may be running a job: ${message(error)}`);
-        }
-      }),
+  // A runner still waiting for a job would otherwise take one, and stay listed until GitHub notices it's gone.
+  const removeWaitingRunners = () =>
+    removeWaiting(
+      registered.flatMap((slots) => [...slots.values()]),
+      { wait: async (ms) => void (await wait(ms)), monotonic: () => performance.now(), log: (line) => console.log(line) },
     );
-  }
   // An `up` that was killed, or whose machine lost power, never removed its runners. They can't take
   // jobs, but they'd stay listed until GitHub drops them itself.
   async function removeDeadRunners(before: number) {
@@ -237,7 +231,7 @@ export async function startRunners(configPath: string) {
         image: job.image,
         roomForJob: () => roomForJob(floor),
         joinLine: () => joinLine(floor),
-        release: (runnerId) => registrarAt(index).remove(runnerId).then(() => true, () => false),
+        release: (runnerId, signal) => registrarAt(index).remove(runnerId, signal),
         every,
         wait: async (ms) => void (await wait(ms)),
         now: Date.now,

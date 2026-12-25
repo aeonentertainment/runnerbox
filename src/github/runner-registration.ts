@@ -1,5 +1,6 @@
 import { type } from "arktype";
 import { GITHUB_API, githubHeaders } from "./github-client.ts";
+import { GitHubRefused, retryAfterMs } from "./github-refused.ts";
 
 const Registration = type({ encoded_jit_config: "string", runner: { id: "number" } });
 
@@ -37,10 +38,22 @@ export async function mintRegistration({ scope, token, runnerName, label }: Regi
   return { runnerId: body.runner.id, jitConfig: body.encoded_jit_config };
 }
 
-// Removes a runner that hasn't taken a job yet. GitHub refuses to remove one that is running a job.
-export async function removeRunner({ scope, token, runnerId }: { scope: RunnerScope; token: string; runnerId: number }) {
-  const response = await fetch(`${runnersPath(scope)}/${runnerId}`, { method: "DELETE", headers: githubHeaders(token) });
-  if (!response.ok) throw new Error(`GitHub returned ${response.status}`);
+// What removing a runner came to. GitHub refuses, with a 422, to remove one that is running a job.
+export type Removal = "removed" | "busy" | "gone";
+
+// A removal that hangs is given up on after this, so the caller can try again.
+const REMOVE_TIMEOUT_MS = 30_000;
+
+// Removes a runner that hasn't taken a job yet. Throws when GitHub can't say, so callers can try
+// again, with how long GitHub asked them to wait when it did.
+// `signal` lets the caller give up sooner than the timeout.
+export async function removeRunner({ scope, token, runnerId, signal }: { scope: RunnerScope; token: string; runnerId: number; signal?: AbortSignal | undefined }): Promise<Removal> {
+  const deadline = AbortSignal.timeout(REMOVE_TIMEOUT_MS);
+  const response = await fetch(`${runnersPath(scope)}/${runnerId}`, { method: "DELETE", headers: githubHeaders(token), signal: signal ? AbortSignal.any([signal, deadline]) : deadline });
+  if (response.ok) return "removed";
+  if (response.status === 422) return "busy";
+  if (response.status === 404) return "gone";
+  throw new GitHubRefused(`GitHub returned ${response.status}`, retryAfterMs(response));
 }
 
 const RunnerPage = type({ runners: type({ id: "number", name: "string", status: "string", busy: "boolean" }).array() });
@@ -85,7 +98,7 @@ export async function removeDeadRunners({ scope, token, prefix, before }: DeadRu
   const removed: string[] = [];
   for (const { id, name } of dead) {
     // One GitHub refuses, or that went in the meantime, doesn't keep the others listed.
-    await removeRunner({ scope, token, runnerId: id }).then(() => removed.push(name), () => {});
+    if ((await removeRunner({ scope, token, runnerId: id }).catch(() => null)) === "removed") removed.push(name);
   }
   return removed;
 }

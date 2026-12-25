@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { refusePublicScope } from "runnerbox/src/github/public-scope.ts";
+import { waitAsked } from "runnerbox/src/github/github-refused.ts";
 import { anyRunnerBusy, mintRegistration, removeDeadRunners, removeRunner } from "runnerbox/src/github/runner-registration.ts";
 import type { RegistrarAnswer } from "runnerbox/src/registrar/protocol.ts";
 import { GitHubSignIn } from "../github/GitHubSignIn.ts";
@@ -65,15 +66,21 @@ export const make = (calls: RunnerCalls) =>
             const { runnerId, jitConfig } = await calls.mint({ scope, token, runnerName: request.runnerName, label: request.label });
             return { ok: true, runnerId, jitConfig };
           }
-          case "remove":
-            await calls.remove({ scope, token, runnerId: request.runnerId });
-            return { ok: true, removed: true };
+          case "remove": {
+            const removal = await calls.remove({ scope, token, runnerId: request.runnerId });
+            return removal === "removed" ? { ok: true, removed: true } : { ok: true, removed: false, because: removal };
+          }
           case "busy":
             return { ok: true, busy: await calls.anyBusy({ scope, token, runnerIds: request.runnerIds }) };
           case "remove-dead":
             return { ok: true, dead: await calls.removeDead({ scope, token, prefix: request.prefix, before: request.before }) };
         }
-      }).pipe(Effect.catch((error) => Effect.succeed({ ok: false, error: withHint(error.cause) } as const)));
+      }).pipe(
+        Effect.catch((error) => {
+          const retryAfterMs = waitAsked(error.cause);
+          return Effect.succeed({ ok: false, error: withHint(error.cause), ...(retryAfterMs === null ? {} : { retryAfterMs: Math.round(retryAfterMs) }) } as const);
+        }),
+      );
     });
     return RunnerRegistrar.of({ answer });
   });

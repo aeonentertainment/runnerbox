@@ -14,8 +14,10 @@ export function serveRegistrar({ org, allowPublicRepos, stateDir }: ServeInstall
       if (!("jitConfig" in answer)) throw new Error("runnerbox serve answered a registration without one");
       return { runnerId: answer.runnerId, jitConfig: answer.jitConfig };
     },
-    remove: async (runnerId) => {
-      await ask(path, { op: "remove", org, runnerId });
+    remove: async (runnerId, signal) => {
+      const answer = await ask(path, { op: "remove", org, runnerId }, signal);
+      if (!("removed" in answer)) throw new Error("runnerbox serve didn't say whether it removed the runner");
+      return answer.removed ? "removed" : answer.because;
     },
     anyBusy: async (runnerIds) => {
       const answer = await ask(path, { op: "busy", org, runnerIds: [...runnerIds] });
