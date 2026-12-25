@@ -53,14 +53,33 @@ test("in a shared folder only the job user's own files go, and the check finds a
   done();
 });
 
-test("the home check passes only an empty home, and fails on one it can't read", () => {
+const KEPT = ["Library/Containers", "Library/Group Containers", "Library/ContainerManager", "Library/Application Scripts", "Library/Mail"];
+
+test("the home check passes an empty home, or the folders macOS keeps only while they can't be removed", () => {
   const { home, done } = scratch();
-  const check = () => cleanTree("left", home);
-  assert.equal(check().status, 0);
-  // On a real Mac, jobs that made app containers left none root couldn't remove, so none may stay.
-  mkdirSync(join(home, "Library", "Containers", "app"), { recursive: true });
-  assert.deepEqual([check().status, check().stdout], [1, `${home}/Library\n`]);
-  rmSync(join(home, "Library"), { recursive: true });
+  const check = () => cleanTree("left", home, ...KEPT);
+  assert.deepEqual([check().status, check().stdout], [0, ""]);
+
+  // A kept folder that can go, goes, and what can go inside one does.
+  mkdirSync(join(home, "Library", "Mail", "inbox"), { recursive: true });
+  mkdirSync(join(home, "Library", "Containers", "app", "Data"), { recursive: true });
+  writeFileSync(join(home, "Library", "Containers", "app", "Data", "stays"), "");
+  writeFileSync(join(home, "Library", "Containers", "goes"), "");
+  // What root can't remove, stood in for by a folder this user can't write to.
+  chmodSync(join(home, "Library", "Containers", "app", "Data"), 0o500);
+  const kept = check();
+  assert.deepEqual([kept.status, kept.stdout], [0, `kept: ${home}/Library/Containers\n`]);
+  assert.deepEqual(readdirSync(join(home, "Library")).sort(), ["Containers"]);
+  assert.deepEqual(readdirSync(join(home, "Library", "Containers")), ["app"]);
+
+  // Anything else is refused, as is the same kept folder at another depth.
+  mkdirSync(join(home, "Library", "Caches"));
+  assert.deepEqual([check().status, check().stdout.split("\n").at(-2)], [1, `${home}/Library/Caches`]);
+  rmSync(join(home, "Library", "Caches"), { recursive: true });
+  mkdirSync(join(home, "Containers"));
+  assert.equal(check().status, 1);
+  rmSync(join(home, "Containers"), { recursive: true });
+  chmodSync(join(home, "Library", "Containers", "app", "Data"), 0o700);
 
   chmodSync(home, 0o000);
   const unreadable = check();

@@ -6,7 +6,9 @@
 //   empty DIR...           removes everything under each DIR, keeping DIR
 //   own UID DIR...         removes what UID owns under each DIR, and everything inside a folder UID
 //                          owns, whoever owns it; it skips other accounts' folders UID can't enter
-//   left DIR               prints the first entry under DIR, and exits 1
+//   left DIR KEPT...       prints the first entry under DIR, and exits 1. A KEPT path, relative to
+//                          DIR, may stay only if removing it fails for want of permission alone,
+//                          as with folders macOS keeps from root; it prints "kept: PATH" then
 //   owned UID DIR...       prints the first entry UID owns under each DIR, and exits 1, skipping the
 //                          same folders own does
 // A check that can't read a folder, or a tree that changed under it, exits 2, so it fails closed.
@@ -14,10 +16,10 @@
 export const CLEAN_TREE = String.raw`
 use strict; use warnings; no warnings "recursion"; use Fcntl qw(:mode);
 my ($how, @rest) = @ARGV;
-my ($uid, @tops) = (-1);
+my ($uid, @kept, @tops) = (-1);
 if ($how eq "empty") { @tops = @rest }
 elsif ($how eq "own" || $how eq "owned") { ($uid, @tops) = @rest }
-elsif ($how eq "left") { @tops = @rest }
+elsif ($how eq "left") { my $top; ($top, @kept) = @rest; @tops = ($top) }
 else { die "clean-tree: no such command: $how\n" }
 my ($top, $dev, @stack);
 sub id { my @s = lstat(shift); return @s ? "$s[0]:$s[1]" : "" }
@@ -48,11 +50,16 @@ sub names {
 sub closed { my @st = @_; return $uid >= 0 && $st[4] != $uid && !($st[2] & 0011) }
 # A job can lock a file or a folder with chflags uchg or uappnd, which stops even root removing it
 # or anything in it. Root can clear those, from the entry and the folder holding it.
+# Set when something could not be removed for a reason other than permission.
+my $stuck = 0;
+sub denied { return $!{EPERM} || $!{EACCES} }
 sub remove {
   my ($name, $dir) = @_;
   return 1 if $dir ? rmdir($name) : unlink($name);
   system("chflags", "-h", "nouchg,nouappnd", $name, ".");
-  return $dir ? rmdir($name) : unlink($name);
+  return 1 if $dir ? rmdir($name) : unlink($name);
+  $stuck = 1 unless denied() || ($dir && $!{ENOTEMPTY});
+  return 0;
 }
 # Inside a folder of the job user, or with empty, everything goes, a hard link to a file of another
 # account included: only that name goes, and the file stays wherever else it is linked.
@@ -66,7 +73,7 @@ sub clear {
     my $mine = $all || $st[4] == $uid;
     if (S_ISDIR($st[2]) && $st[0] == $dev) {
       if (!$mine && closed(@st)) { $empty = 0; next }
-      if (!enter($name, "$st[0]:$st[1]")) { $empty = 0; next }
+      if (!enter($name, "$st[0]:$st[1]")) { $stuck = 1 unless denied(); $empty = 0; next }
       my $cleared = clear($mine);
       leave($here);
       $empty = 0 unless $mine && $cleared && remove($name, 1);
@@ -78,13 +85,34 @@ sub clear {
   }
   return $empty;
 }
+# A KEPT folder: what can go inside it does, and it may stay only if the rest failed for permission.
+sub keep {
+  my ($name, $here, @st) = @_;
+  $stuck = 0;
+  if (enter($name, "$st[0]:$st[1]")) {
+    clear(1);
+    leave($here);
+  } else {
+    $stuck = 1 unless denied();
+  }
+  return if !lstat($name) || remove($name, 1);
+  found($name) if $stuck;
+  print "kept: ", where($name), "\n";
+}
 sub look {
   my $here = id(".");
   my $names = names() or stop("cannot read: $!");
   for my $name (@$names) {
     my @st = lstat($name) or next;
     my $dir = S_ISDIR($st[2]);
-    if ($how eq "left" || $st[4] == $uid) {
+    if ($how eq "left") {
+      my $path = @stack < 3 ? join("/", @stack, $name) : "";
+      if ($path ne "" && grep { $path eq $_ } @kept) {
+        keep($name, $here, @st);
+        next;
+      }
+      found($name) unless $dir && $path ne "" && grep { index($_, "$path/") == 0 } @kept;
+    } elsif ($st[4] == $uid) {
       found($name);
     }
     next unless $dir && $st[0] == $dev && !closed(@st);

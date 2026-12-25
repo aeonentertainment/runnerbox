@@ -32,6 +32,8 @@ fail() { echo "run-job: $*" >&2; exit 1; }
 
 # Removes, and then checks, what a job left however deep it goes. See src/host/clean-tree.ts.
 clean_tree() { perl -e '${CLEAN_TREE}' "$@" 9>&-; }
+# What macOS may keep in the job user's home even from root. See clean().
+KEPT=(Library/Containers "Library/Group Containers" Library/ContainerManager "Library/Application Scripts" Library/Mail)
 # The folders outside its home that every account can write to.
 SHARED=(/private/tmp /private/var/tmp /Users/Shared)
 
@@ -79,15 +81,27 @@ clean() {
     rmdir "$dir" 2>/dev/null || true
   done
   clean_tree own "$JOB_UID" "\${SHARED[@]}" || true
-  # Root can't remove an account's home folder, so it's emptied, and the job only starts if nothing at
-  # all is left in it, nor anything of the job user's where others can write. On a real Mac, jobs that
-  # made app containers under Library left nothing root couldn't remove.
+  # Root can't remove an account's home folder, so it's emptied, and the job only starts if nothing is
+  # left in it, nor anything of the job user's where others can write. With System Integrity
+  # Protection on, macOS keeps some folders of an account that has run Xcode even from root: those
+  # alone may stay, and only while removing them fails for want of permission.
   install -d -o "$JOB_USER" -g "$(id -g "$JOB_USER")" -m 700 "$JOB_HOME"
   clean_tree empty "$JOB_HOME" || true
-  local left
-  if ! left="$(clean_tree left "$JOB_HOME")"; then
-    echo "run-job: couldn't clean up after the last job: $left" >&2
+  # A second and third try, a second apart, as for the temp folders below.
+  local left out kept try settled=""
+  for try in 1 2 3; do
+    if out="$(clean_tree left "$JOB_HOME" "\${KEPT[@]}")"; then settled=1; break; fi
+    [ "$try" -eq 3 ] || { sleep 1; clean_tree empty "$JOB_HOME" || true; }
+  done
+  if [ -z "$settled" ]; then
+    left="$(tail -n 1 <<<"$out")"
+    echo "run-job: remove $left as root, or if macOS won't let you, delete $JOB_USER with sysadminctl -deleteUser and run setup.sh again: the clean-up after the last job couldn't." >&2
     return 1
+  fi
+  kept="$(sed -n 's|^kept: '"$JOB_HOME"'/||p' <<<"$out" | paste -sd ',' -)"
+  if [ -n "$kept" ] && [ -z "\${KEPT_SAID:-}" ]; then
+    echo "run-job: macOS kept $kept in $JOB_HOME, which root can't remove. A job could pass data to a later one through them." >&2
+    KEPT_SAID=1
   fi
   if ! left="$(clean_tree owned "$JOB_UID" "\${SHARED[@]}")"; then
     echo "run-job: couldn't clean up after the last job: $left" >&2
