@@ -90,7 +90,7 @@ test("with some kinds full and another ready, it names which wait and which can 
 
 test("a machine that stopped reporting says so once, and not what it last said was running", () => {
   const result = explain({ install: install({ linux: busy }, { stale: true, updatedAt: iso(NOW - 2 * MINUTE) }) });
-  assert.equal(result.headline, "Runnerbox stopped reporting 2 minutes ago, so no new job starts here, and the rest is how it last looked.");
+  assert.equal(result.headline, "Runnerbox stopped reporting 2 minutes ago, so what's below is how it last looked.");
 });
 
 test("a quiet machine says how many runners are ready, and never that a label's jobs will wait", () => {

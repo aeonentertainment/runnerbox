@@ -26,7 +26,7 @@ import { useRange } from "../hooks/useRange.ts";
 import { useRepo } from "../hooks/useRepo.ts";
 import { useRuns } from "../hooks/useRuns.ts";
 import { useServerCapabilityState } from "../hooks/useServerCapabilities.ts";
-import { addMachines, addTotals, rangeDays } from "../lib/addTotals.ts";
+import { addTotals, rangeDays } from "../lib/addTotals.ts";
 import { answerOf } from "../lib/answer.ts";
 import { dailyTotalsEverywhereAtom } from "../state/history.ts";
 import { healthEverywhereAtom, jobTrendsAtom, kindUsageEverywhereAtom, overviewAtom } from "../state/speed.ts";
@@ -118,11 +118,12 @@ export function SpeedPage() {
     const reviewDays = answers.flatMap((answer) => (answer.data && shown(answer.environment.environmentId) ? answer.data : []));
     return { reviews: reviewDays.reduce((total, day) => total + day.reviews, 0), usd: reviewDays.reduce((total, day) => total + day.reviewCostUsd, 0) };
   };
-  // The same daily totals and range Overview adds up, for the picked repository and machines, so
-  // the two pages never give the same week two figures.
-  const repoDays = addTotals(rangeDays(addMachines(repoTotals.map((answer) => (shown(answer.environment.environmentId) ? answer.data : undefined))), days));
-  // A server too old for daily totals has only the inbox's summary, over every repository.
-  const facts = repoTotals.some((answer) => answer.data !== undefined) ? repoDays : summary;
+  // The same daily totals and range Overview reads, for the picked repository. Job history is the
+  // same on every machine that syncs it, so like the rest of the page they're the active machine's
+  // own answer, never another machine's. A server too old for daily totals has only the inbox's
+  // summary, over every repository.
+  const activeDays = repoTotals.find((answer) => answer.environment.environmentId === environmentId)?.data;
+  const facts = activeDays ? addTotals(rangeDays(activeDays, days)) : summary;
   const allSpend = spend(totals);
   const repoSpend = spend(repoTotals);
   const reviews = allSpend.reviews > 0 || allSpend.usd > 0 ? { ...allSpend, repo: repo && repoTotals.some((answer) => answer.data) && repoSpend.usd !== allSpend.usd ? { name: repo, ...repoSpend } : null } : null;

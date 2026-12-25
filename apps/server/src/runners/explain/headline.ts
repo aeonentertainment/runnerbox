@@ -11,8 +11,8 @@ export function headline(install: InstallState, runners: readonly RunnerTile[], 
   const ready = count("ready");
   const unsure = count("maybe_running");
 
-  // A machine that stopped reporting takes no job, so what it last said about its jobs isn't told as now.
-  if (install.stale) return `Runnerbox stopped reporting ${plainDuration(now - Date.parse(install.updatedAt))} ago, so no new job starts here, and the rest is how it last looked.`;
+  // Stale records don't say what the machine does now, so what it last said about its jobs isn't told as now.
+  if (install.stale) return `Runnerbox stopped reporting ${plainDuration(now - Date.parse(install.updatedAt))} ago, so what's below is how it last looked.`;
   const status = [install.stopping ? "Runnerbox is finishing its jobs and then stopping." : null];
   const work = running > 0 ? `${plural(running, "job")} running.` : unsure > 0 ? null : "Nothing running.";
   // A kind can take a job now when one of its runners is ready, or may be on an older `up`.
