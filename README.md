@@ -14,7 +14,7 @@ node runnerbox.js report --repo owner/name
 
 That reads your repository's Actions history with your `gh` login and answers: which job is slow, which failures passed on retry, and how long jobs wait for a runner. It only reads, and nothing is sent anywhere but GitHub. [More about the report](docs/report.md).
 
-![Speed and cost in the runnerbox app: what CI cost, where the time goes, and when jobs wait for a runner](docs/images/speed.png)
+![Home in the runnerbox app, on a check that fails in its own code: it's blocking your pull request #42, its last 26 runs as bars with the failures in red, why the code is at fault, the expected and received values, and the failing lines of the test log](docs/images/home.png)
 
 ## What it does
 
@@ -23,7 +23,7 @@ That reads your repository's Actions history with your `gh` login and answers: w
 - **Reviews pull requests.** Run from your machine through the Claude subscription you already have, with no per-seat or per-review price. Claude reads the change and the code around it.
 - **Answers questions.** Ask an agent about any failure, beside the log and memory readings it has, on Claude, Codex or a [model on your own hardware](docs/local-models.md). Or point your own agent at it over MCP.
 
-![A pull request review in the app, with a finding beside the diff](docs/images/review.png)
+![A pull request review in the runnerbox app: the diff of src/queue.ts with each finding under its line, and the one to fix before merging open at line 10, with the case that shows it, a suggested fix, and Copy prompt, Ask the agent and Not a problem](docs/images/review.png)
 
 ## Pick a start
 
