@@ -87,13 +87,13 @@ A review runs in short steps rather than one long conversation, which is what ma
 2. **Trace.** Each suspect is traced in a conversation of its own, quoting the lines the code runs. The server checks every quote is really in the file near the line it names, and keeps a suspect only when two different quotes hold, one at the suspect's own lines. A trace that doesn't hold is tried once more, then left unsettled.
 3. **Judgement.** The traced suspects, three at a time with their code in view, are judged real or not. Only those judged real are findings.
 
-What to expect, from ten past pull requests reviewed with this method on Gemma 4 26B (Q4), on a 48 GB M-series Mac busy with other work. It's a small sample, all from one owner's repositories:
+What to expect, on Gemma 4 26B (Q4) on a 48 GB M-series Mac busy with other work. It's a small sample, all from one owner's repositories:
 
-- Seven of the pull requests had 12 bugs between them that another reviewer had found. Gemma found 3 of the 12. One of the three was a real bug with money at stake, which both Claude models had missed in an earlier test, run with an older review prompt.
-- On the five pull requests all three models read with the current prompts, holding 8 of those bugs, Gemma found 2, Claude Opus 5.5 found 3 and Claude Fable 5.2 found 5.
-- Three were clean. On two it said nothing, and on the third it raised one small point.
-- It reported 8 findings in all. Three were known bugs, and one repeated one of those, which a review now keeps once. The other four aren't confirmed either way.
-- A review took 2 to 15 minutes. One stops asking at 45 minutes, judges what it has traced for at most 4 more, and keeps what it proved.
+- Ten past pull requests, first run with a prototype of this method: seven held 12 bugs another reviewer had found, and Gemma found 3 of the 12, one of them a real bug with money at stake. Three were clean: nothing on two, one small point on the third.
+- With the prototype, on the five pull requests all three models read with the current prompts, holding 8 of those bugs, Gemma found 2, Claude Opus 5.5 found 3 and Claude Fable 5.2 found 5.
+- This code, run again on the three where the prototype had found something, found the same 3. On one of the clean ones it again said nothing.
+- Most of its other findings aren't confirmed either way.
+- A review took 2 to 39 minutes. One stops asking at 45 minutes, judges what it has traced for at most 4 more, and keeps what it proved.
 
 So it finds some real bugs and misses most, and a local review gives findings and never an all-clear. It never says there's nothing to fix, never sets a passing status, and never makes a pull request safe to merge in the app. Its result says what it found, or that it found nothing and that this isn't an all-clear, then names the files it didn't read, whole or in part, and counts the suspects it couldn't settle. Earlier findings it can't check are kept apart, as not checked again; one closes once none of the code it quoted is left.
 

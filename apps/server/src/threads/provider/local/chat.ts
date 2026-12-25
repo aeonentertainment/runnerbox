@@ -18,6 +18,7 @@ export type ToolSpec = { readonly name: string; readonly description: string; re
 // server's own, which the loop budgets for. `maxTokens` bounds the answer. `schema`, a JSON schema,
 // asks for an answer that matches it, where the server takes one; the caller checks it either way.
 // `think` turns a reasoning model's thinking off or on for one request, where the server takes it.
+// `temperature` sets how much the model varies its answer; left out, the model's own default holds.
 export type ChatRequest = {
   readonly model: string;
   readonly messages: ReadonlyArray<ChatMessage>;
@@ -26,6 +27,7 @@ export type ChatRequest = {
   readonly maxTokens: number;
   readonly schema?: unknown;
   readonly think?: boolean;
+  readonly temperature?: number;
 };
 
 // What a server streams back. `End` closes each answer, with the tool calls it asked for and the

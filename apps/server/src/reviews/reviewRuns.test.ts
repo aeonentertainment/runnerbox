@@ -12,6 +12,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { type FakeStep, makeFakeProvider } from "../testing/FakeProvider.ts";
@@ -1821,6 +1822,9 @@ test("a review on a local model gives only what its trace and judgement hold, sa
     assert.equal(JSON.parse(await readFile(join(server.stateDir, ".server", "reviews", "owner", "name", "7.json"), "utf8").catch(() => '{"reviews":[]}')).reviews.length, 0);
     assert.equal(JSON.parse(await readFile(join(server.stateDir, ".server", "reviews-local", "owner", "name", "7.json"), "utf8")).reviews.length, 1);
     assert.ok(model.chats().some((body) => typeof body === "object" && body !== null && "format" in body));
+    // Every request asks the model to vary little, so a review reads alike from run to run.
+    const Asked = Schema.Struct({ options: Schema.Struct({ temperature: Schema.Number }) });
+    assert.ok(model.chats().every((body) => Schema.decodeUnknownOption(Asked)(body).pipe(Option.map((asked) => asked.options.temperature === 0.2), Option.getOrElse(() => false))));
     assert.deepEqual([provider.inputs.length, github.statuses.length, github.comments.length], [0, 0, 0]);
   } finally {
     await close();

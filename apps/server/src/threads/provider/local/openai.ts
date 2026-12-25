@@ -171,6 +171,7 @@ export const openaiChat =
       stream: true,
       stream_options: { include_usage: true },
       max_tokens: request.maxTokens,
+      ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
       ...(request.schema === undefined ? {} : { response_format: { type: "json_schema", json_schema: { name: "answer", schema: request.schema } } }),
     };
     const reply = await send(endpoint, "POST", "/v1/chat/completions", body, limits, signal).catch((error: unknown) => {

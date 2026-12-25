@@ -33,6 +33,7 @@ import {
   TRACE_SHARE,
   TRACE_STEPS,
   TRACE_SYSTEM,
+  TRACE_TOKENS,
   UNIT_DIFF_CHARS,
 } from "./prompts.ts";
 import type { Unit } from "./units.ts";
@@ -209,7 +210,7 @@ async function traceOf(model: Model, code: CodeReader, changed: ReadonlyArray<st
   const near = (await code.numbered(suspect.path, suspect.startLine - TRACE_CONTEXT_LINES, suspect.endLine + TRACE_CONTEXT_LINES, model.signal)) ?? "";
   const messages = await gather(model, code, TRACE_SYSTEM, `Suspected bug in ${suspect.path}:${suspect.startLine}-${suspect.endLine}\n${suspect.title}\n${suspect.body}\n\n${suspect.path}:\n${near}`, TRACE_STEPS);
   for (const ask of [TRACE_ASK, `${TRACE_AGAIN} ${TRACE_ASK}`]) {
-    const trace = await answer(model, messages, ask, Trace, true);
+    const trace = await answer(model, messages, ask, Trace, false, TRACE_TOKENS);
     const own = trace._tag === "Given" ? await held(code, changed, suspect, trace.value.steps, model.signal) : null;
     if (trace._tag === "Given" && own !== null) return { trigger: trace.value.trigger, guards: trace.value.whatGuardsIt, wrongResult: trace.value.wrongResult, own };
   }

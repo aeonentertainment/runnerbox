@@ -176,7 +176,7 @@ export const ollamaChat =
       // Only a model Ollama says reasons is told whether to; others refuse the option.
       ...(thinks ? { think: request.think ?? true } : {}),
       ...(request.schema === undefined ? {} : { format: request.schema }),
-      options: { num_ctx: request.contextSize, num_predict: request.maxTokens },
+      options: { num_ctx: request.contextSize, num_predict: request.maxTokens, ...(request.temperature === undefined ? {} : { temperature: request.temperature }) },
     };
     const reply = await send(endpoint, "POST", "/api/chat", body, limits, signal).catch((error: unknown) => {
       throw error instanceof LocalModelError && isOverflow(error.detail) ? new ContextOverflow(error.detail) : error;
