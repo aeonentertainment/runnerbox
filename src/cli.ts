@@ -5,7 +5,8 @@ import { parseArgs } from "node:util";
 import serverPackage from "../apps/server/package.json" with { type: "json" };
 import { SERVER_COMMANDS } from "../apps/server/src/commandNames.ts";
 import { releaseRepository } from "../apps/server/src/update/releaseRepository.ts";
-import { createGitHubClient, REPO_NAME, resolveToken } from "./github/github-client.ts";
+import { REPO_NAME } from "./github/github-client.ts";
+import { localRepo } from "./github/local-repo.ts";
 import { renderHost } from "./host/render-host.ts";
 import { checkMachine, isReady } from "./setup/check-machine.ts";
 import { FIXES, fixScript, isFixId, isScriptFix, USER_FIXES } from "./setup/fixes.ts";
@@ -28,7 +29,9 @@ import { createJobLog, defaultLogPath } from "./tracking/job-log.ts";
 import { readSamples } from "./tracking/sample-log.ts";
 import { stateDir } from "./tracking/state-dir.ts";
 import { compareSteps, summarizeJobs } from "./tracking/report.ts";
-import { DAY_MS, syncJobs } from "./tracking/sync-jobs.ts";
+import { syncForReport } from "./tracking/sync-for-report.ts";
+import { DAY_MS } from "./tracking/sync-jobs.ts";
+import { plural } from "./tracking/sync-progress.ts";
 import { renderVm } from "./vm/render-vm.ts";
 import { loadVmConfig } from "./vm/vm-config.ts";
 
@@ -39,8 +42,8 @@ const USAGE = `Usage:
   runnerbox setup fix --needed [--print]
   runnerbox vm render --config <file> --out <dir>
   runnerbox host render --config <file> --out <dir>
-  runnerbox report --repo <owner/name> [options]
-  runnerbox summary --repo <owner/name> [--since <days>d] [--by labels|runner] [--redact]
+  runnerbox report [owner/name] [options]
+  runnerbox summary [owner/name] [--since <days>d] [--by labels|runner] [--redact]
   runnerbox serve | pair | mcp-token | link | unlink | link-status | codex-login   (see runnerbox serve --help)
   runnerbox --version
 
@@ -54,11 +57,13 @@ vm render: writes the VM's cloud-init seed, firewall and a create.sh to run on t
 host render: for an install whose jobs run on this Mac's own OS, writes a setup.sh to run with sudo.
 summary: markdown from the local logs alone: the slowest jobs, what \`up\` did, and how close
   the machines came to running out. --redact hashes every name with a key kept on this host.
-report: copies job history from GitHub to a local log, then summarizes it.
+report: copies job history from GitHub to a local log, newest first, then summarizes it.
+  Without a name it reports on the GitHub repository this clone came from. Ctrl-C stops
+  reading and reports on what was read.
 serve: answers the desktop app and agents with this host's history and runner state, read-only.
 
 Report options:
-  --repo <owner/name>  Repository to report on
+  --repo <owner/name>  Repository to report on, the same as naming it after report
   --since <days>d      How far back to report (default: 7d)
   --workflow <name>    Only include this workflow
   --job <name>         Compare one job's steps across runner types
@@ -156,14 +161,13 @@ async function main() {
     return console.log(`Wrote ${written.join(", ")} to ${values.out}. Review setup.sh and run-job, then run: sudo ${values.out}/setup.sh`);
   }
 
-  const { repo, since: sinceArg, workflow, job, offline, by } = values;
-  const command = positionals[0];
+  const { since: sinceArg, workflow, job, offline, by } = values;
+  const [command, named, ...extra] = positionals;
   const days = /^(\d+)d$/.exec(sinceArg)?.[1];
   if (
     (command !== "report" && command !== "summary") ||
-    positionals.length !== 1 ||
-    !repo ||
-    !REPO_NAME.test(repo) ||
+    extra.length > 0 ||
+    (values.repo !== undefined && named !== undefined && values.repo !== named) ||
     !days ||
     (by !== "labels" && by !== "runner")
   ) {
@@ -171,27 +175,27 @@ async function main() {
     process.exitCode = 2;
     return;
   }
+  const repo = values.repo ?? named ?? localRepo(process.cwd());
+  if (repo === null || !REPO_NAME.test(repo)) {
+    console.error(repo === null ? `Name a repository, as in \`runnerbox ${command} owner/name\`, or run this inside a clone of one from GitHub.` : `"${repo}" isn't a repository name like owner/name.`);
+    process.exitCode = 2;
+    return;
+  }
 
   const until = new Date();
   const since = new Date(until.getTime() - Number(days) * DAY_MS);
   const store = createJobLog(defaultLogPath(repo));
+  const lastDays = `the last ${plural(Number(days), "day")}`;
 
   // A summary reads only what's already recorded, so it can run from a timer without a token.
-  if (!offline && command === "report") {
-    console.error(`Syncing ${repo} since ${since.toISOString().slice(0, 10)}...`);
-    const source = createGitHubClient(resolveToken());
-    const onRunSynced = (added: number) => {
-      if (process.stderr.isTTY) process.stderr.write(`\r${added} jobs added`);
-    };
-    const added = await syncJobs({ repo, since, until, source, store, onRunSynced });
-    if (process.stderr.isTTY) process.stderr.write("\n");
-    console.error(`Added ${added} jobs to ${store.path}`);
-  }
+  const sync = !offline && command === "report" ? await syncForReport({ repo, days: Number(days), since, until, store }) : null;
+  // The note on what a sync that stopped early read goes last, under the report it qualifies.
+  const printNote = () => sync?.note && console.error(`\n${sync.note}`);
 
-  const records = (await store.read()).filter(
-    (record) =>
-      Date.parse(record.createdAt) >= since.getTime() && (workflow === undefined || record.workflow === workflow),
-  );
+  // Oldest first, whatever order syncs appended them in, so steps are listed in the order jobs had them.
+  const records = (await store.read())
+    .filter((record) => Date.parse(record.createdAt) >= since.getTime() && (workflow === undefined || record.workflow === workflow))
+    .toSorted((a, b) => a.createdAt.localeCompare(b.createdAt));
 
   if (command === "summary") {
     const dir = stateDir();
@@ -212,10 +216,18 @@ async function main() {
     return console.log(formatWeeklySummary(redact ? redactSummary(summary, redact) : summary));
   }
 
+  const ran = records.filter((record) => record.conclusion !== "skipped" && (job === undefined || record.job === job));
+  if (ran.length === 0) {
+    // A sync that stopped early may simply not have reached them, which its note says.
+    if (sync?.complete !== false) console.log(nothingRan({ repo, lastDays, workflow, job, offline, noWorkflows: sync?.noWorkflows ?? false }));
+    return printNote();
+  }
+
   if (!job) {
     // Samples exist only where `up` runs, so elsewhere the report has no machine columns.
     const machine = machineDuringJobs(await readSamples(stateDir()));
-    return console.log(formatSummary(summarizeJobs(records, { by, machine })));
+    console.log(formatSummary(summarizeJobs(records, { by, machine })));
+    return printNote();
   }
 
   const workflows = new Set(records.filter((record) => record.job === job).map((record) => record.workflow));
@@ -223,6 +235,18 @@ async function main() {
     throw new Error(`Job "${job}" is in ${workflows.size} workflows. Pick one with --workflow.`);
   }
   console.log(formatStepComparison(compareSteps(records, job, by)));
+  printNote();
+}
+
+type NothingRan = { repo: string; lastDays: string; workflow: string | undefined; job: string | undefined; offline: boolean; noWorkflows: boolean };
+
+// The one sentence a report with no jobs prints instead of an empty table.
+function nothingRan({ repo, lastDays, workflow, job, offline, noWorkflows }: NothingRan) {
+  if (noWorkflows) return `${repo} has no GitHub Actions workflows.`;
+  const inWorkflow = workflow === undefined ? "" : ` in the workflow "${workflow}"`;
+  const subject = job === undefined ? (workflow === undefined ? `No ${repo} jobs` : `No jobs${inWorkflow}`) : `No job called "${job}"${inWorkflow}`;
+  if (offline) return `${subject} are recorded for ${lastDays}. Run without --offline to read them from GitHub.`;
+  return job === undefined && workflow === undefined ? `${repo} ran no Actions jobs in ${lastDays}.` : `${subject} ran in ${lastDays}.`;
 }
 
 // After a fix ran as root: why it stopped, or the check as it now reads.

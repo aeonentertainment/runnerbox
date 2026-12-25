@@ -6,10 +6,10 @@
 
 ```bash
 curl -fsSLO https://github.com/aeonentertainment/runnerbox/releases/download/v0.2.0-nightly.20261223.74/runnerbox.js
-node runnerbox.js report --repo owner/name
+node runnerbox.js report owner/name
 ```
 
-That reads your repository's Actions history with your `gh` login and answers: which job is slow, which failures passed on retry, and how long jobs wait for a runner. It only reads, and nothing is sent anywhere but GitHub. [More about the report](docs/report.md).
+That reads your repository's Actions history with your `gh` login, or without one for a public repository, and answers: which job is slow, which failures passed on retry, and how long jobs wait for a runner. It only reads, and nothing is sent anywhere but GitHub. [More about the report](docs/report.md).
 
 ## What it does
 

@@ -29,3 +29,17 @@ test("a repository that isn't owner/name fails the build", () => {
   const result = spawnSync(process.execPath, ["scripts/build.ts", join(tmpdir(), "never.js")], { env: { ...process.env, RUNNERBOX_UPDATE_REPO: "owner/name; rm -rf ~" } });
   assert.notEqual(result.status, 0);
 });
+
+test("on a Node older than package.json's engines, the bundle says so instead of failing somewhere inside", () => {
+  const dir = mkdtempSync(join(tmpdir(), "runnerbox-build-"));
+  try {
+    const outfile = join(dir, "runnerbox.js");
+    execFileSync(process.execPath, ["scripts/build.ts", outfile], { stdio: "pipe" });
+    const older = `data:text/javascript,Object.defineProperty(process, "versions", { value: { ...process.versions, node: "22.18.0" } })`;
+    const result = spawnSync(process.execPath, ["--import", older, outfile, "--version"], { encoding: "utf8" });
+    assert.equal(result.status, 1);
+    assert.equal(result.stderr.trim(), "runnerbox needs Node 22.19 or newer; this is 22.18.0.");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
