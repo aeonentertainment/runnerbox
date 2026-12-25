@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -53,28 +53,20 @@ test("in a shared folder only the job user's own files go, and the check finds a
   done();
 });
 
-test("the home check passes only the containers macOS keeps, and fails on what it can't read", () => {
+test("the home check passes only an empty home, and fails on one it can't read", () => {
   const { home, done } = scratch();
-  const check = () => cleanTree("left", home, "Library/Containers", "Library/Group Containers");
-  mkdirSync(join(home, "Library", "Containers", "app"), { recursive: true });
-  mkdirSync(join(home, "Library", "Group Containers", "group"), { recursive: true });
+  const check = () => cleanTree("left", home);
   assert.equal(check().status, 0);
+  // On a real Mac, jobs that made app containers left none root couldn't remove, so none may stay.
+  mkdirSync(join(home, "Library", "Containers", "app"), { recursive: true });
+  assert.deepEqual([check().status, check().stdout], [1, `${home}/Library\n`]);
+  rmSync(join(home, "Library"), { recursive: true });
 
-  mkdirSync(join(home, "Library", "Keychains"));
-  assert.deepEqual([check().status, check().stdout], [1, `${home}/Library/Keychains\n`]);
-  rmSync(join(home, "Library", "Keychains"), { recursive: true });
-
-  // Anything else under Library, where the old check let it stay.
-  mkdirSync(join(home, "Library", "Caches"));
-  assert.deepEqual([check().status, check().stdout], [1, `${home}/Library/Caches\n`]);
-  rmSync(join(home, "Library", "Caches"), { recursive: true });
-
-  chmodSync(join(home, "Library"), 0o000);
+  chmodSync(home, 0o000);
   const unreadable = check();
-  chmodSync(join(home, "Library"), 0o700);
+  chmodSync(home, 0o700);
   assert.equal(unreadable.status, 2);
-  assert.match(unreadable.stdout, /: cannot enter Library: /);
-  assert.ok(existsSync(join(home, "Library", "Containers", "app")));
+  assert.match(unreadable.stdout, /home: cannot enter: /);
   done();
 });
 

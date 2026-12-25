@@ -6,7 +6,7 @@
 //   empty DIR...           removes everything under each DIR, keeping DIR
 //   own UID DIR...         removes what UID owns under each DIR, and everything inside a folder UID
 //                          owns, whoever owns it; it skips other accounts' folders UID can't enter
-//   left HOME ALLOWED...   prints the first entry under HOME outside the ALLOWED paths, and exits 1
+//   left DIR               prints the first entry under DIR, and exits 1
 //   owned UID DIR...       prints the first entry UID owns under each DIR, and exits 1, skipping the
 //                          same folders own does
 // A check that can't read a folder, or a tree that changed under it, exits 2, so it fails closed.
@@ -14,10 +14,10 @@
 export const CLEAN_TREE = String.raw`
 use strict; use warnings; no warnings "recursion"; use Fcntl qw(:mode);
 my ($how, @rest) = @ARGV;
-my ($uid, @allowed, @tops) = (-1);
+my ($uid, @tops) = (-1);
 if ($how eq "empty") { @tops = @rest }
 elsif ($how eq "own" || $how eq "owned") { ($uid, @tops) = @rest }
-elsif ($how eq "left") { my $top; ($top, @allowed) = @rest; @tops = ($top) }
+elsif ($how eq "left") { @tops = @rest }
 else { die "clean-tree: no such command: $how\n" }
 my ($top, $dev, @stack);
 sub id { my @s = lstat(shift); return @s ? "$s[0]:$s[1]" : "" }
@@ -84,11 +84,7 @@ sub look {
   for my $name (@$names) {
     my @st = lstat($name) or next;
     my $dir = S_ISDIR($st[2]);
-    if ($how eq "left") {
-      my $path = @stack < 4 ? join("/", @stack, $name) : "";
-      next if grep { $path eq $_ } @allowed;
-      found($name) unless $dir && $path ne "" && grep { index($_, "$path/") == 0 } @allowed;
-    } elsif ($st[4] == $uid) {
+    if ($how eq "left" || $st[4] == $uid) {
       found($name);
     }
     next unless $dir && $st[0] == $dev && !closed(@st);

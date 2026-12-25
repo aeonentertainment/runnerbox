@@ -72,17 +72,20 @@ clean() {
   # these don't fail.
   local dir temp=()
   while IFS= read -r -d '' dir; do temp+=("$dir"); done < <(find /private/var/folders -mindepth 2 -maxdepth 2 -user "$JOB_USER" -print0 2>/dev/null)
+  # Removed, not just emptied: macOS makes them again as the next job starts, and a tool that finds
+  # one empty, without the folders macOS keeps in it, can stall.
   for dir in \${temp[@]+"\${temp[@]}"}; do
     clean_tree empty "$dir" || true
+    rmdir "$dir" 2>/dev/null || true
   done
   clean_tree own "$JOB_UID" "\${SHARED[@]}" || true
-  # macOS won't let even root remove an account's home folder, or the app containers it keeps under
-  # Library. So the home is emptied as far as it goes, and the job only starts if nothing is left but
-  # those containers, and if nothing of the job user's is left where others can write.
+  # Root can't remove an account's home folder, so it's emptied, and the job only starts if nothing at
+  # all is left in it, nor anything of the job user's where others can write. On a real Mac, jobs that
+  # made app containers under Library left nothing root couldn't remove.
   install -d -o "$JOB_USER" -g "$(id -g "$JOB_USER")" -m 700 "$JOB_HOME"
   clean_tree empty "$JOB_HOME" || true
   local left
-  if ! left="$(clean_tree left "$JOB_HOME" "Library/Containers" "Library/Group Containers")"; then
+  if ! left="$(clean_tree left "$JOB_HOME")"; then
     echo "run-job: couldn't clean up after the last job: $left" >&2
     return 1
   fi
@@ -90,12 +93,24 @@ clean() {
     echo "run-job: couldn't clean up after the last job: $left" >&2
     return 1
   fi
-  for dir in \${temp[@]+"\${temp[@]}"}; do
-    if ! left="$(clean_tree left "$dir")"; then
-      echo "run-job: couldn't clean up after the last job: $left" >&2
-      return 1
-    fi
+  # macOS may make the job user's temp folders again just after they're emptied, so a second try
+  # a moment later tells that apart from what a job left.
+  local try
+  for try in 1 2 3; do
+    left=""
+    for dir in \${temp[@]+"\${temp[@]}"}; do
+      left="$(clean_tree left "$dir")" && continue
+      clean_tree empty "$dir" || true
+      rmdir "$dir" 2>/dev/null || true
+      break
+    done
+    [ -n "$left" ] || break
+    [ "$try" -eq 3 ] || sleep 1
   done
+  if [ -n "$left" ]; then
+    echo "run-job: couldn't clean up after the last job: $left" >&2
+    return 1
+  fi
 }
 
 # The ports other accounts are listening on, as a pf list. pf sees who sent a loopback packet or
