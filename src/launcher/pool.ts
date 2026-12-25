@@ -1,8 +1,8 @@
 // Shares one install's slots across its kinds by demand. Each kind keeps `warm` runners waiting,
-// plus one for each job queued for its label in its org, up to its own `slots`, and every kind together stays
-// within the pool's `slots`. When the pool is full and another kind needs a slot, an idle runner
-// beyond its kind's need gives its slot up, and a queued job outranks another kind's warm runners.
-// Without demand, as when `runnerbox serve` can't say and
+// plus one for each job queued for its label in its org, up to its own `slots`, and every kind
+// together stays within the pool's `slots`. Queued jobs come first: a free slot goes to a queued job
+// before another kind's warm runner, and when the pool is full an idle runner beyond its kind's own
+// queued jobs gives its slot up for one. Without demand, as when `runnerbox serve` can't say and
 // hasn't for LAST_GOOD_MS, every kind may fill its own slots, so CI never drops to the warm runners
 // alone.
 
@@ -24,30 +24,39 @@ const LAST_GOOD_MS = 30_000;
 
 // How many slots the pool has now, so quiet hours can lower it.
 export type PoolSlots = () => number;
-// What a kind the full pool keeps waiting is asking for: a runner for a queued job, or a warm one.
-type Asking = "job" | "warm" | null;
 
 // `now` is a monotonic clock, such as performance.now, so a wall clock set back can't stop demand
 // being read again or a grace from ending.
 export function createPool({ slots: slotsNow, warm, kinds, demand, now }: { slots: PoolSlots; warm: number; kinds: ReadonlyArray<Kind>; demand: Demand; now: () => number }) {
-  const byName = new Map(
-    kinds.map((kind) => [kind.name, { kind, registered: new Map<number, number>(), busy: new Set<number>(), leaving: new Set<number>(), asking: null as Asking }]),
-  );
+  const byName = new Map(kinds.map((kind) => [kind.name, { kind, registered: new Map<number, number>(), busy: new Set<number>(), leaving: new Set<number>() }]));
   let known: { at: number; waiting: ReadonlyMap<string, number> | null } = { at: Number.NEGATIVE_INFINITY, waiting: null };
   let lastGood: { at: number; waiting: ReadonlyMap<string, number> } | null = null;
   let reading: Promise<void> | null = null;
 
+  type Each = NonNullable<ReturnType<typeof byName.get>>;
   const state = (name: string) => {
     const each = byName.get(name);
     if (!each) throw new Error(`the pool has no kind ${name}`);
     return each;
   };
-  const total = () => [...byName.values()].reduce((sum, each) => sum + each.registered.size, 0);
-  const idle = (each: ReturnType<typeof state>) => each.registered.size - each.busy.size - each.leaving.size;
-  const queued = (each: ReturnType<typeof state>) => known.waiting?.get(each.kind.name) ?? 0;
+  const all = () => [...byName.values()];
+  const sum = (kinds: Each[], count: (each: Each) => number) => kinds.reduce((total, each) => total + count(each), 0);
+  const total = () => sum(all(), (each) => each.registered.size);
+  const idle = (each: Each) => each.registered.size - each.busy.size - each.leaving.size;
+  const queued = (each: Each) => known.waiting?.get(each.kind.name) ?? 0;
   // How many idle runners this kind should keep: its warm ones plus its queued jobs, or all its
   // slots when demand isn't known.
-  const need = (each: ReturnType<typeof state>) => (known.waiting === null ? each.kind.slots : warm + queued(each));
+  const need = (each: Each) => (known.waiting === null ? each.kind.slots : warm + queued(each));
+  // How many more runners a kind could start, within its own slots, for `wanted` idle ones.
+  const short = (each: Each, wanted: number) => Math.max(0, Math.min(wanted, each.kind.slots - each.registered.size));
+  // Queued jobs a kind has no runner for yet. A runner that took a job within its grace still
+  // counts, since the queue may not have seen the job leave.
+  const uncovered = (each: Each) => {
+    const recent = [...each.busy].filter((slot) => now() - (each.registered.get(slot) ?? Number.NEGATIVE_INFINITY) < ADMITTED_GRACE_MS).length;
+    return short(each, queued(each) - idle(each) - recent);
+  };
+  // Places free now, plus those runners already leaving will free.
+  const room = () => slotsNow() - total() + sum(all(), (each) => each.leaving.size);
 
   // Reads demand at most every DEMAND_FRESH_MS, shared by every slot. A failed read keeps the last
   // good answer for LAST_GOOD_MS, then is unknown.
@@ -67,21 +76,17 @@ export function createPool({ slots: slotsNow, warm, kinds, demand, now }: { slot
   };
 
   return {
-    // Why this slot can't register a runner yet, or null once it has taken a place in the pool.
+    // Why this slot can't register a runner yet, or null once it has taken a place in the pool. A
+    // slot asking for a warm runner leaves free places to other kinds' queued jobs.
     admit: async (kind: string, slot: number): Promise<string | null> => {
       await refresh();
       const each = state(kind);
       if (each.registered.size >= each.kind.slots) return `all ${each.kind.slots} of ${kind}'s slots have runners`;
-      if (idle(each) >= need(each)) {
-        each.asking = null;
-        return `no job is waiting for ${each.kind.label}`;
-      }
+      if (idle(each) >= need(each)) return `no job is waiting for ${each.kind.label}`;
       const slots = slotsNow();
-      if (total() >= slots) {
-        each.asking = idle(each) < queued(each) ? "job" : "warm";
-        return slots === 0 ? "quiet hours: the pool has no slots now" : `the pool's ${slots} slots are in use`;
-      }
-      each.asking = null;
+      if (total() >= slots) return slots === 0 ? "quiet hours: the pool has no slots now" : `the pool's ${slots} slots are in use`;
+      const forJob = idle(each) < queued(each);
+      if (!forJob && total() + sum(all().filter((other) => other !== each), uncovered) >= slots) return "the pool's free slots are kept for jobs queued for other kinds";
       each.registered.set(slot, now());
       return null;
     },
@@ -98,20 +103,23 @@ export function createPool({ slots: slotsNow, warm, kinds, demand, now }: { slot
       each.busy.delete(slot);
       each.leaving.delete(slot);
     },
-    // Whether this slot's idle runner should give its place up: to a kind the full pool keeps
-    // waiting, once it's past its grace, or because quiet hours left the pool with fewer slots than
-    // runners. Warm runners give way to another kind's queued job, but not to its warm ones. A yes
-    // counts the runner as leaving at once, so a second idle one of its kind stays.
+    // Whether this slot's idle runner, or its slot still waiting to start one, should give its place
+    // up: because quiet hours left the pool with fewer slots than runners, or, once past its grace,
+    // to other kinds whose queued jobs or warm runners the places already freeing don't cover.
+    // Warm runners give way to queued jobs, but only spare ones to warm ones. A yes counts the
+    // runner as leaving at once, so the next one asked sees its place as freeing.
     surplus: (kind: string, slot: number) => {
       const each = state(kind);
       const admittedAt = each.registered.get(slot);
       if (admittedAt === undefined || each.busy.has(slot) || each.leaving.has(slot)) return false;
-      const slots = slotsNow();
-      const over = total() - [...byName.values()].reduce((sum, other) => sum + other.leaving.size, 0) > slots;
-      const others = [...byName.values()].filter((other) => other !== each);
-      const keeps = others.some((other) => other.asking === "job") ? queued(each) : others.some((other) => other.asking === "warm") ? need(each) : Number.POSITIVE_INFINITY;
-      const yields = now() - admittedAt >= ADMITTED_GRACE_MS && idle(each) > keeps && total() >= slots;
-      if (!over && !yields) return false;
+      const over = room() < 0;
+      if (!over) {
+        if (now() - admittedAt < ADMITTED_GRACE_MS) return false;
+        const others = all().filter((other) => other !== each);
+        const forJobs = idle(each) > queued(each) && sum(others, uncovered) > room();
+        const forWarm = idle(each) > need(each) && sum(others, (other) => short(other, need(other) - idle(other))) > room();
+        if (!forJobs && !forWarm) return false;
+      }
       each.leaving.add(slot);
       return true;
     },

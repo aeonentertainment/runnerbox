@@ -242,7 +242,8 @@ test("in a pool, a slot registers only once admitted, gives its place back after
   const pool = {
     admit: async (slot: number) => (events.push(`admit ${slot}`), asked.shift() ?? null),
     leave: (slot: number) => void events.push(`leave ${slot}`),
-    surplus: (_slot: number) => true,
+    // Spare once its runner is up, as when another kind's job arrives.
+    surplus: (_slot: number) => events.some((event) => event.startsWith("run ")),
   };
   await assert.rejects(runSlots("box", 1, { ...actions, pool }), Stop);
 
@@ -251,4 +252,17 @@ test("in a pool, a slot registers only once admitted, gives its place back after
   assert.ok(events.includes("log slot 1: removed idle box-1-1700000000: another kind needs its place in the pool"));
   assert.ok(events.indexOf("leave 1") > events.indexOf("release 7"));
   assert.equal(recorded.find((event) => event.event === "runner")?.released, "surplus");
+});
+
+test("a slot waiting for memory gives its place up, before minting, when quiet hours take it", async () => {
+  const { actions, events } = fakes({ rooms: ["the host is short"], waitsBeforeStop: 2 });
+  let asked = 0;
+  const pool = {
+    admit: async (slot: number) => (events.push(`admit ${slot}`), asked > 1 ? "quiet hours: the pool has no slots now" : null),
+    leave: (slot: number) => void events.push(`leave ${slot}`),
+    // Quiet hours start while it waits.
+    surplus: (_slot: number) => ++asked > 1,
+  };
+  await assert.rejects(runSlots("box", 1, { ...actions, pool }), Stop);
+  assert.deepEqual(events.filter((event) => !event.startsWith("log")), ["admit 1", "wait 15000", "leave 1", "wait 1000"]);
 });

@@ -79,23 +79,32 @@ async function runSlot(installName: string, slot: number, actions: SlotActions, 
       }
     }
     // A runner takes any job it's offered, so the only time to hold a job back is before registering.
+    // A slot waiting for memory still holds its place in the pool, so it gives it up as an idle
+    // runner would, to quiet hours or another kind's queued job.
     const turn = joinLine();
     let waitedFor = await turn.room();
+    let givenUp = false;
     if (waitedFor) {
       const waitStarted = { at: now(), mono: monotonic() };
       log(`slot ${slot}: waiting for memory: ${waitedFor}`);
-      while (waitedFor && !stopping()) {
+      while (waitedFor && !stopping() && !(givenUp = pool?.surplus(slot) ?? false)) {
         report(slot, "waiting", { detail: waitedFor });
         await wait(CHECK_MS);
         waitedFor = await turn.room();
       }
       record({ event: "memory_wait", slot, startedAt: iso(waitStarted.at), durationMs: monotonic() - waitStarted.mono });
-      if (!stopping()) log(`slot ${slot}: memory is back above the floor`);
+      if (!stopping() && !waitedFor) log(`slot ${slot}: memory is back above the floor`);
     }
     turn.leave();
     if (stopping()) {
       pool?.leave(slot);
       return report(slot, "stopped");
+    }
+    if (pool && (givenUp || pool.surplus(slot))) {
+      log(`slot ${slot}: gave its place in the pool up before registering`);
+      pool.leave(slot);
+      await wait(POOL_CHECK_MS);
+      continue;
     }
 
     const runnerName = `${installName}-${slot}-${Math.floor(now() / 1000)}`;

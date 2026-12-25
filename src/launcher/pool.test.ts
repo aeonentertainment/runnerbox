@@ -146,3 +146,31 @@ test("quiet hours that start within a runner's grace still take it back", async 
   slots.now = 1;
   assert.deepEqual([p.surplus("linux", 1), p.surplus("linux", 2)], [true, false]);
 });
+
+test("one queued job takes back one warm runner, not every one, and none once the queue is empty", async () => {
+  const three = ["warm-a", "warm-b", "busy"].map((name) => ({ name, label: `example-${name}`, slots: 1 }));
+  const clock = { now: 0 };
+  const waiting = { now: new Map<string, number>() };
+  const p = createPool({ slots: () => 2, warm: 1, kinds: three, now: () => clock.now, demand: async () => waiting.now });
+  assert.equal(await p.admit("warm-a", 1), null);
+  assert.equal(await p.admit("warm-b", 1), null);
+  waiting.now = new Map([["busy", 1]]);
+  clock.now = 30_000;
+  assert.match((await p.admit("busy", 1)) ?? "", /pool's 2 slots are in use/);
+  assert.deepEqual([p.surplus("warm-a", 1), p.surplus("warm-b", 1)], [true, false]);
+
+  // The job went elsewhere before warm-a's runner left, so warm-b's stays.
+  p.leave("warm-a", 1);
+  waiting.now = new Map();
+  clock.now = 40_000;
+  assert.equal(await p.admit("warm-a", 1), null);
+  clock.now = 80_000;
+  assert.deepEqual([p.surplus("warm-a", 1), p.surplus("warm-b", 1)], [false, false]);
+});
+
+test("a free place is kept for another kind's queued job, not given to a warm runner that asks first", async () => {
+  const two = ["warm-a", "busy"].map((name) => ({ name, label: `example-${name}`, slots: 1 }));
+  const p = createPool({ slots: () => 1, warm: 1, kinds: two, now: () => 0, demand: async () => new Map([["busy", 1]]) });
+  assert.match((await p.admit("warm-a", 1)) ?? "", /kept for jobs queued for other kinds/);
+  assert.equal(await p.admit("busy", 1), null);
+});
