@@ -1,6 +1,6 @@
 # runnerbox
 
-Throwaway GitHub Actions runners on your own hardware, plus job history. [README.md](README.md) holds the boundary between runnerbox and the projects that use it. [docs/threat-model.md](docs/threat-model.md) holds every security control and its status.
+Throwaway GitHub Actions runners on your own hardware, plus job history. [docs/linux-runners.md](docs/linux-runners.md#use-it-from-a-workflow) holds the boundary between runnerbox and the projects that use it. [docs/threat-model.md](docs/threat-model.md) holds every security control and its status.
 
 ## Principles
 

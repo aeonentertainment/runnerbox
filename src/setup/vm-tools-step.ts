@@ -6,7 +6,7 @@ import { anyFileHas } from "./settings-files.ts";
 
 const GROUPS = ["libvirt", "kvm"];
 
-// What the README's VM setup asks of the host, plus the storage pool a fresh libvirt lacks and
+// What docs/linux-runners.md asks of the host, plus the storage pool a fresh libvirt lacks and
 // linger, which starts the user's services at boot without a login.
 export async function vmToolsStep(probe: Probe): Promise<SetupStep> {
   const fix = fixFor("vm-tools");

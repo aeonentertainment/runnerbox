@@ -57,7 +57,7 @@ for volume in "$NAME.qcow2" "$NAME-seed.iso"; do
   virsh vol-info "$volume" --pool "$POOL" >/dev/null 2>&1 && leftovers+=("volume $volume")
 done
 virsh net-dumpxml "$NETWORK" | grep -E "mac='$MAC'|ip='$ADDRESS'" >/dev/null && leftovers+=("DHCP reservation for $ADDRESS")
-[ \${#leftovers[@]} -eq 0 ] || fail "Already exists: $(IFS=,; echo "\${leftovers[*]}"). See the README's rebuilding steps."
+[ \${#leftovers[@]} -eq 0 ] || fail "Already exists: $(IFS=,; echo "\${leftovers[*]}"). See Rebuilding in docs/linux-runners.md."
 
 # The cache is named by checksum, so changing the configured image downloads the new one.
 IMAGE="base-$IMAGE_SHA256.img"
