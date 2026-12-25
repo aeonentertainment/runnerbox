@@ -41,7 +41,7 @@ async function fakeGitHub(script: { remaining: number; jobsDelayMs: number; only
     if (url.pathname.startsWith("/user/installations")) return void response.writeHead(200, headers).end(JSON.stringify({ total_count: 0, installations: [] }));
     // A repository only one token can see, as one only the App is installed on.
     if (script.onlyFor !== undefined && request.headers.authorization !== `Bearer ${script.onlyFor}`) return void response.writeHead(404, headers).end(JSON.stringify({ message: "Not Found" }));
-    if (url.pathname === "/repos/owner/name/actions/runs") return void response.writeHead(200, headers).end(JSON.stringify({ total_count: 1, workflow_runs: [{ id: 3, run_attempt: 1, run_number: 7, created_at: at, updated_at: at, conclusion: "success" }] }));
+    if (url.pathname === "/repos/owner/name/actions/runs") return void response.writeHead(200, headers).end(JSON.stringify({ total_count: 1, workflow_runs: [{ id: 3, run_attempt: 1, run_number: 7, created_at: at, updated_at: at, conclusion: "success", repository: { private: false } }] }));
     if (url.pathname === "/repos/owner/name/actions/runs/3/jobs") return void setTimeout(() => response.writeHead(200, headers).end(JSON.stringify({ jobs: [job] })), script.jobsDelayMs);
     response.writeHead(404, headers).end("{}");
   });
@@ -97,7 +97,7 @@ test("serve reads a repository again once its read is an hour old, with the run'
     await until(() => Date.now() - Date.parse(views.at(-1)?.repos[0]?.readAt ?? "0") < 60_000, "the read in the view");
     const { readAt: _readAt, writtenAt, readBackTo, ...rest } = views.at(-1)?.repos[0] ?? { readAt: null, writtenAt: null, readBackTo: null };
     assert.ok(Date.now() - Date.parse(writtenAt ?? "0") < 60_000, "the job's write shows");
-    assert.deepEqual(rest, { repo: "owner/name", reading: false, added: null, complete: true, problem: null });
+    assert.deepEqual(rest, { repo: "owner/name", reading: false, added: null, complete: true, problem: null, isPrivate: false });
     assert.ok(Date.parse(readBackTo ?? "") < Date.now() - 7 * 24 * HOUR, "the new read joins the last one");
     assert.equal(views.at(-1)?.canRead, true);
   } finally {

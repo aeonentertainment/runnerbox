@@ -15,6 +15,8 @@ export function useHistoryReading(repo: string | undefined) {
   return {
     reading: view?.repos.some((each) => each.reading && (repo === undefined || each.repo === repo)) ?? false,
     partial: view?.repos.some((each) => !each.complete && each.readAt !== null && (repo === undefined || each.repo === repo)) ?? false,
+    // Whether `repo` is private, or null when no read has said.
+    isPrivate: view?.repos.find((each) => each.repo === repo)?.isPrivate ?? null,
     line: view === null ? null : readingLine(view, repo, now),
   };
 }

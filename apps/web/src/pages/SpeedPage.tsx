@@ -158,7 +158,7 @@ export function SpeedPage() {
             ) : own ? (
               <Savings usd={priced.length > 0 ? priced.reduce((total, usd) => total + usd, 0) : null} pricesReadOn={reports[0]?.pricesReadOn ?? null} days={days} reviewUsd={reviews?.usd ?? null} />
             ) : (
-              <YourCi githubMs={facts?.githubMachinesMs ?? 0} pricedUsd={day?.githubPricedUsd ?? null} unpricedMs={day?.githubUnpricedMs ?? 0} days={days} />
+              <YourCi githubMs={facts?.githubMachinesMs ?? 0} pricedUsd={day?.githubPricedUsd ?? null} unpricedMs={day?.githubUnpricedMs ?? 0} isPrivate={reading.isPrivate} days={days} />
             )}
             {shownRepo ? <Facts own={own} jobs={facts?.jobs ?? null} failed={day?.failed ?? null} ownMs={facts?.ownMachinesMs ?? null} githubMs={facts?.githubMachinesMs ?? null} typicalJobMs={overview.data?.p50Ms ?? null} typicalWaitMs={facts?.typicalWaitMs ?? null} /> : <FactsGhost />}
           </div>
@@ -213,7 +213,7 @@ export function SpeedPage() {
             </Section>
           ) : null}
           {shownRepo && !own ? (
-            <Link to="/runners/setup" search={(previous: RootSearch) => previous} className="self-start text-muted-foreground underline-offset-4 hover:text-foreground hover:underline">
+            <Link to="/runners/setup" search={(previous: RootSearch) => previous} className="self-start text-muted-foreground underline decoration-muted-foreground/40 underline-offset-4 hover:text-foreground hover:decoration-foreground">
               Run these on a machine you own
             </Link>
           ) : null}

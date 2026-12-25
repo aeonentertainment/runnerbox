@@ -20,6 +20,7 @@ import * as GitHub from "../github/GitHub.ts";
 import { GitHubSignIn } from "../github/GitHubSignIn.ts";
 import { type ReadingToken, readingTokens } from "../github/readingToken.ts";
 import { QueueConfig } from "../runners/QueueConfig.ts";
+import { noteVisibility, withVisibility } from "./repoVisibility.ts";
 import * as StateLogs from "./StateLogs.ts";
 
 // Keeps job history current, as `report` and its hourly timer do, through the core's own sync,
@@ -117,12 +118,14 @@ const make = Effect.gen(function* () {
       const by: ReadMark["by"] = mark?.by === "cli" || !installed.includes(repo) ? "cli" : "app";
       const controller = new AbortController();
       let latest: SyncProgress | null = null;
+      // Whether the repository is private, once a listed run said.
+      let visibility: boolean | undefined;
       // The runs from the newest that were all read, when a read stops early.
       const partly = (): Covered | null => {
         const progress: SyncProgress | null = latest;
-        return progress !== null && progress.newestRead > 0 && progress.readSince !== null ? { since: progress.readSince, through: window.until.toISOString() } : null;
+        return progress !== null && progress.newestRead > 0 && progress.readSince !== null ? withVisibility({ since: progress.readSince, through: window.until.toISOString() }, visibility) : null;
       };
-      const full = { since: window.since.toISOString(), through: window.until.toISOString() };
+      const full = () => withVisibility({ since: window.since.toISOString(), through: window.until.toISOString() }, visibility);
       let running: Promise<{ readonly finished: boolean; readonly cause: unknown }> = Promise.resolve({ finished: false, cause: null });
       const release = (covered: Covered | null) => Effect.promise(() => lock.release(covered, by).catch(() => undefined));
       reading.set(repo, 0);
@@ -138,13 +141,15 @@ const make = Effect.gen(function* () {
       const attempts = Effect.gen(function* () {
         let outcome: { readonly finished: boolean; readonly cause: unknown } = { finished: false, cause: new Error("No token to read it with.") };
         for (const candidate of ordered(repo, tokens, installed)) {
+          const noted = noteVisibility(createGitHubClient(candidate.token, controller.signal, config.apiBase));
           running = syncJobs({
             repo,
             ...window,
-            source: createGitHubClient(candidate.token, controller.signal, config.apiBase),
+            source: noted.source,
             store: lock.guard(createJobLog(path)),
             onProgress: (progress) => {
               latest = progress;
+              visibility ??= noted.private();
               reading.set(repo, progress.added);
             },
           }).then(
@@ -152,6 +157,7 @@ const make = Effect.gen(function* () {
             (cause: unknown) => ({ finished: false, cause }),
           );
           outcome = yield* Effect.promise(() => running);
+          visibility ??= noted.private();
           if (outcome.finished) working.set(repo, candidate.from);
           if (outcome.finished || !refusedFor(outcome.cause)) break;
         }
@@ -163,7 +169,7 @@ const make = Effect.gen(function* () {
         Effect.ensuring(Fiber.interrupt(watch)),
         Effect.ensuring(Effect.sync(() => reading.delete(repo))),
       );
-      yield* release(outcome.finished ? full : partly());
+      yield* release(outcome.finished ? full() : partly());
       return yield* recordOutcome(repo, outcome, controller.signal.aborted, now);
     });
 
@@ -233,7 +239,7 @@ const make = Effect.gen(function* () {
         const path = logPath(stateDir, repo);
         const [holder, mark, log] = await Promise.all([lockHolder(path, now), readMark(path), stat(path).catch(() => null)]);
         const added = reading.get(repo);
-        return { repo, reading: added !== undefined || holder !== null, added: added ?? null, writtenAt: log === null ? null : log.mtime.toISOString(), readAt: mark?.through ?? null, readBackTo: mark?.since ?? null, complete: reachesBack(mark, now), problem: problems.get(repo)?.problem ?? null };
+        return { repo, reading: added !== undefined || holder !== null, added: added ?? null, writtenAt: log === null ? null : log.mtime.toISOString(), readAt: mark?.through ?? null, readBackTo: mark?.since ?? null, complete: reachesBack(mark, now), problem: problems.get(repo)?.problem ?? null, isPrivate: mark?.private ?? null };
       }),
     );
     return { canRead, pausedUntil: pausedUntil !== null && now < pausedUntil ? new Date(pausedUntil).toISOString() : null, repos: each } satisfies HistorySyncView;

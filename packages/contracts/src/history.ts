@@ -160,6 +160,9 @@ export const RepoSync = Schema.Struct({
   readBackTo: NullableString,
   complete: Schema.Boolean,
   problem: NullableString,
+  // Whether the repository is private, as the last read that listed a run saw, or null when none
+  // has. Missing from a server older than it.
+  isPrivate: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
 });
 export type RepoSync = typeof RepoSync.Type;
 
