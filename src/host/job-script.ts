@@ -1,5 +1,6 @@
 import { shellQuote } from "../launcher/docker-command.ts";
 import type { HostInstall } from "../launcher/launcher-config.ts";
+import { CLEAN_TREE } from "./clean-tree.ts";
 import { installPaths } from "./install-paths.ts";
 import { jobUserLine, jobUserLock, otherInstallsFunction } from "./other-installs.ts";
 
@@ -28,6 +29,13 @@ PF_RULES=${q(paths.pfRules)}
 LOCK=${q(jobUserLock(config))}
 
 fail() { echo "run-job: $*" >&2; exit 1; }
+
+# Removes, and then checks, what a job left however deep it goes. See src/host/clean-tree.ts.
+clean_tree() { perl -e '${CLEAN_TREE}' "$@" 9>&-; }
+# What macOS may keep in the job user's home even from root. See clean().
+KEPT=(Library/Containers "Library/Group Containers" Library/ContainerManager "Library/Application Scripts" Library/Mail)
+# The folders outside its home that every account can write to.
+SHARED=(/private/tmp /private/var/tmp /Users/Shared)
 
 [ "$(id -u)" -eq 0 ] || fail "must run as root, through sudo."
 # The caller's folder is usually inside the owner's home, which the job user can't enter.
@@ -62,19 +70,61 @@ clean() {
   if pgrep -U "$JOB_UID" >/dev/null; then echo "run-job: $JOB_USER still has processes running." >&2; return 1; fi
   crontab -u "$JOB_USER" -r 2>/dev/null || true
   # The places a standard user can write outside its home. Its own temp folders sit two levels
-  # down in /private/var/folders.
-  find /private/var/folders -mindepth 2 -maxdepth 2 -user "$JOB_USER" -exec rm -rf {} + 2>/dev/null || true
-  find /private/tmp /private/var/tmp /Users/Shared -xdev -user "$JOB_USER" -delete 2>/dev/null || true
-  # macOS won't let even root remove an account's home folder, or the app containers and a few
-  # other folders it keeps under Library. So the home is emptied as far as it goes, and the job only
-  # starts if what's left is under Library and isn't a keychain or a launch agent: nothing the next
-  # job would run or sign with. A file the job locked would survive too.
+  # down in /private/var/folders, and hold its caches. A check below finds what removing misses, so
+  # these don't fail.
+  local dir temp=()
+  while IFS= read -r -d '' dir; do temp+=("$dir"); done < <(find /private/var/folders -mindepth 2 -maxdepth 2 -user "$JOB_USER" -print0 2>/dev/null)
+  # Removed, not just emptied: macOS makes them again as the next job starts, and a tool that finds
+  # one empty, without the folders macOS keeps in it, can stall.
+  for dir in \${temp[@]+"\${temp[@]}"}; do
+    clean_tree empty "$dir" || true
+    rmdir "$dir" 2>/dev/null || true
+  done
+  clean_tree own "$JOB_UID" "\${SHARED[@]}" || true
+  # Root can't remove an account's home folder, so it's emptied, and the job only starts if nothing is
+  # left in it, nor anything of the job user's where others can write. With System Integrity
+  # Protection on, macOS keeps some folders of an account that has run Xcode even from root: those
+  # alone may stay, and only while removing them fails for want of permission.
   install -d -o "$JOB_USER" -g "$(id -g "$JOB_USER")" -m 700 "$JOB_HOME"
-  chflags -R nouchg "$JOB_HOME" 2>/dev/null || true
-  find "$JOB_HOME" -mindepth 1 -delete 2>/dev/null || true
-  left="$(find "$JOB_HOME" -mindepth 1 \\( -path "$JOB_HOME/Library/Keychains/*" -o -path "$JOB_HOME/Library/LaunchAgents/*" \\
-    -o \\( ! -path "$JOB_HOME/Library" ! -path "$JOB_HOME/Library/*" \\) \\) -print -quit 2>/dev/null || true)"
-  if [ -n "$left" ]; then echo "run-job: couldn't remove $left." >&2; return 1; fi
+  clean_tree empty "$JOB_HOME" || true
+  # A second and third try, a second apart, as for the temp folders below.
+  local left out kept try settled=""
+  for try in 1 2 3; do
+    if out="$(clean_tree left "$JOB_HOME" "\${KEPT[@]}")"; then settled=1; break; fi
+    [ "$try" -eq 3 ] || { sleep 1; clean_tree empty "$JOB_HOME" || true; }
+  done
+  if [ -z "$settled" ]; then
+    left="$(tail -n 1 <<<"$out")"
+    echo "run-job: remove $left as root, or if macOS won't let you, delete $JOB_USER with sysadminctl -deleteUser and run setup.sh again: the clean-up after the last job couldn't." >&2
+    return 1
+  fi
+  kept="$(sed -n 's|^kept: '"$JOB_HOME"'/||p' <<<"$out" | paste -sd ',' -)"
+  if [ -n "$kept" ] && [ -z "\${KEPT_SAID:-}" ]; then
+    echo "run-job: macOS kept $kept in $JOB_HOME, which root can't remove. A job could pass data to a later one through them." >&2
+    KEPT_SAID=1
+  fi
+  if ! left="$(clean_tree owned "$JOB_UID" "\${SHARED[@]}")"; then
+    echo "run-job: couldn't clean up after the last job: $left" >&2
+    return 1
+  fi
+  # macOS may make the job user's temp folders again just after they're emptied, so a second try
+  # a moment later tells that apart from what a job left.
+  local try
+  for try in 1 2 3; do
+    left=""
+    for dir in \${temp[@]+"\${temp[@]}"}; do
+      left="$(clean_tree left "$dir")" && continue
+      clean_tree empty "$dir" || true
+      rmdir "$dir" 2>/dev/null || true
+      break
+    done
+    [ -n "$left" ] || break
+    [ "$try" -eq 3 ] || sleep 1
+  done
+  if [ -n "$left" ]; then
+    echo "run-job: couldn't clean up after the last job: $left" >&2
+    return 1
+  fi
 }
 
 # The ports other accounts are listening on, as a pf list. pf sees who sent a loopback packet or
