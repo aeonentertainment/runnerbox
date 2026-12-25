@@ -8,15 +8,18 @@ import { MIN_QUOTE_CHARS, QUOTE_NEAR_LINES, READ_LINES, SEARCH_MATCHES, TOOL_RES
 
 export type Code = { readonly dir: string; readonly commit: string; readonly changed: ReadonlyArray<string> };
 
-// Models write paths as `a/src/file.ts`, `src/file.ts:194`, `src/file.ts#L194` or a file's tail;
-// each is taken as the changed file it names when there is one. Only a line number at the end is
-// taken off, so a name such as `copy(2).ts` stays whole.
+// Models write paths as `a/src/file.ts`, `src/file.ts:194`, `src/file.ts#L194`,
+// `src/file.ts:someFunction` or a file's tail; each is taken as the changed file it names when there
+// is one, whatever follows the name. Otherwise only a line number at the end is taken off, so a name
+// such as `copy(2).ts` stays whole.
 const LINE_SUFFIX = /(?::L?\d+(?:-L?\d+)?|#L\d+(?:-L?\d+)?)$/;
+const names = (name: string, path: string) => path === name || (path.startsWith(name) && /^[:#\s]/.test(path.slice(name.length)));
+const tails = (path: string) => path.split("/").map((_, at, parts) => parts.slice(at).join("/"));
 export const pathIn = (changed: ReadonlyArray<string>, written: string) => {
   const trimmed = written.trim();
   if (changed.includes(trimmed)) return trimmed;
-  const path = trimmed.replace(/^[ab]\//, "").replace(LINE_SUFFIX, "").replace(/^\/+/, "");
-  return changed.find((each) => each === path) ?? changed.find((each) => each.endsWith(`/${path}`)) ?? path;
+  const path = trimmed.replace(/^[ab]\//, "").replace(/^\/+/, "");
+  return changed.find((each) => names(each, path)) ?? changed.find((each) => tails(each).some((tail) => names(tail, path))) ?? path.replace(LINE_SUFFIX, "");
 };
 
 const cut = (text: string) => (text.length > TOOL_RESULT_CHARS ? `${text.slice(0, TOOL_RESULT_CHARS)}\n[cut at ${TOOL_RESULT_CHARS} characters]` : text);

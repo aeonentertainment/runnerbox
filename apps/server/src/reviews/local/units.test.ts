@@ -23,10 +23,13 @@ test("only what the head has to read is a part, under git's exact path, each wit
   assert.deepEqual([...renamesOf(diff)], [["src/a.ts", "src/b.ts"]]);
 });
 
-test("a path a model writes is the changed file it names, with a line number at its end taken off and nothing else", () => {
+test("a path a model writes is the changed file it names, whatever follows the name, and otherwise loses only a line number at its end", () => {
   const files = ["src/copy(2).ts", "src/queue.ts"];
   assert.equal(pathIn(files, "src/copy(2).ts"), "src/copy(2).ts");
   assert.equal(pathIn(files, "b/src/queue.ts:9"), "src/queue.ts");
   assert.equal(pathIn(files, "queue.ts#L9-L12"), "src/queue.ts");
   assert.equal(pathIn(files, "src/other.ts:3"), "src/other.ts");
+  // A function's name where a line goes.
+  assert.equal(pathIn(files, "src/queue.ts:label"), "src/queue.ts");
+  assert.equal(pathIn(files, "queue.ts:label"), "src/queue.ts");
 });
