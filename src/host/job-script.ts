@@ -1,5 +1,6 @@
 import { shellQuote } from "../launcher/docker-command.ts";
 import type { HostInstall } from "../launcher/launcher-config.ts";
+import { CLEAN_TREE } from "./clean-tree.ts";
 import { installPaths } from "./install-paths.ts";
 import { jobUserLine, jobUserLock, otherInstallsFunction } from "./other-installs.ts";
 
@@ -28,6 +29,11 @@ PF_RULES=${q(paths.pfRules)}
 LOCK=${q(jobUserLock(config))}
 
 fail() { echo "run-job: $*" >&2; exit 1; }
+
+# Removes, and then checks, what a job left however deep it goes. See src/host/clean-tree.ts.
+clean_tree() { perl -e '${CLEAN_TREE}' "$@" 9>&-; }
+# The folders outside its home that every account can write to.
+SHARED=(/private/tmp /private/var/tmp /Users/Shared)
 
 [ "$(id -u)" -eq 0 ] || fail "must run as root, through sudo."
 # The caller's folder is usually inside the owner's home, which the job user can't enter.
@@ -62,19 +68,27 @@ clean() {
   if pgrep -U "$JOB_UID" >/dev/null; then echo "run-job: $JOB_USER still has processes running." >&2; return 1; fi
   crontab -u "$JOB_USER" -r 2>/dev/null || true
   # The places a standard user can write outside its home. Its own temp folders sit two levels
-  # down in /private/var/folders.
-  find /private/var/folders -mindepth 2 -maxdepth 2 -user "$JOB_USER" -exec rm -rf {} + 2>/dev/null || true
-  find /private/tmp /private/var/tmp /Users/Shared -xdev -user "$JOB_USER" -delete 2>/dev/null || true
-  # macOS won't let even root remove an account's home folder, or the app containers and a few
-  # other folders it keeps under Library. So the home is emptied as far as it goes, and the job only
-  # starts if what's left is under Library and isn't a keychain or a launch agent: nothing the next
-  # job would run or sign with. A file the job locked would survive too.
+  # down in /private/var/folders. A check below finds what removing misses, so these don't fail.
+  local dir
+  while IFS= read -r -d '' dir; do
+    clean_tree own "$JOB_UID" "$dir" || true
+    rmdir "$dir" 2>/dev/null || true
+  done < <(find /private/var/folders -mindepth 2 -maxdepth 2 -user "$JOB_USER" -print0 2>/dev/null)
+  clean_tree own "$JOB_UID" "\${SHARED[@]}" || true
+  # macOS won't let even root remove an account's home folder, or the app containers it keeps under
+  # Library. So the home is emptied as far as it goes, and the job only starts if nothing is left but
+  # those containers, and if nothing of the job user's is left where others can write.
   install -d -o "$JOB_USER" -g "$(id -g "$JOB_USER")" -m 700 "$JOB_HOME"
-  chflags -R nouchg "$JOB_HOME" 2>/dev/null || true
-  find "$JOB_HOME" -mindepth 1 -delete 2>/dev/null || true
-  left="$(find "$JOB_HOME" -mindepth 1 \\( -path "$JOB_HOME/Library/Keychains/*" -o -path "$JOB_HOME/Library/LaunchAgents/*" \\
-    -o \\( ! -path "$JOB_HOME/Library" ! -path "$JOB_HOME/Library/*" \\) \\) -print -quit 2>/dev/null || true)"
-  if [ -n "$left" ]; then echo "run-job: couldn't remove $left." >&2; return 1; fi
+  clean_tree empty "$JOB_HOME" || true
+  local left
+  if ! left="$(clean_tree left "$JOB_HOME" "Library/Containers" "Library/Group Containers")"; then
+    echo "run-job: couldn't clean up after the last job: $left" >&2
+    return 1
+  fi
+  if ! left="$(clean_tree owned "$JOB_UID" "\${SHARED[@]}")"; then
+    echo "run-job: couldn't clean up after the last job: $left" >&2
+    return 1
+  fi
 }
 
 # The ports other accounts are listening on, as a pf list. pf sees who sent a loopback packet or

@@ -1,0 +1,98 @@
+// The Perl run-job cleans with, because find and rm work with whole paths and can give up on a deep
+// tree, and rm then still says it succeeded. This moves through folders with chdir, so no path grows
+// long. It never follows a link or leaves the filesystem it started on, checks that each folder it
+// enters is the one it looked at, and stops if one isn't. It has no single quote, so it can sit
+// inside one in the script.
+//   empty DIR...           removes everything under each DIR, keeping DIR
+//   own UID DIR...         removes only what UID owns under each DIR, and any folder that empties
+//   left HOME ALLOWED...   prints the first entry under HOME outside the ALLOWED paths, and exits 1
+//   owned UID DIR...       prints the first entry UID owns under each DIR, and exits 1
+// A check that can't read a folder, or a tree that changed under it, exits 2, so it fails closed.
+export const CLEAN_TREE = String.raw`
+use strict; use warnings; no warnings "recursion"; use Fcntl qw(:mode);
+my ($how, @rest) = @ARGV;
+my ($uid, @allowed, @tops) = (-1);
+if ($how eq "empty") { @tops = @rest }
+elsif ($how eq "own" || $how eq "owned") { ($uid, @tops) = @rest }
+elsif ($how eq "left") { my $top; ($top, @allowed) = @rest; @tops = ($top) }
+else { die "clean-tree: no such command: $how\n" }
+my ($top, $dev, @stack);
+sub id { my @s = lstat(shift); return @s ? "$s[0]:$s[1]" : "" }
+sub where { my @p = ($top, @stack, @_); return join("/", @p) if @p <= 8; return join("/", @p[0 .. 4], "...", @p[-2, -1]) }
+sub stop { print where(), ": ", shift, "\n"; exit 2 }
+sub found { print where(shift), "\n"; exit 1 }
+sub enter {
+  my ($name, $want) = @_;
+  chdir($name) or return 0;
+  push @stack, $name;
+  id(".") eq $want or stop("changed while it was cleaned");
+  return 1;
+}
+sub leave {
+  my $here = shift;
+  chdir("..") or stop("cannot go back up");
+  pop @stack;
+  id(".") eq $here or stop("changed while it was cleaned");
+}
+sub names {
+  opendir(my $dh, ".") or return;
+  my @names = grep { $_ ne "." && $_ ne ".." } readdir($dh);
+  closedir($dh);
+  return \@names;
+}
+sub remove {
+  my ($name, $dir) = @_;
+  return 1 if $dir ? rmdir($name) : unlink($name);
+  # A file the job locked, with chflags uchg.
+  system("chflags", "-h", "nouchg", $name);
+  return $dir ? rmdir($name) : unlink($name);
+}
+sub clear {
+  my $here = id(".");
+  my $names = names() or return 0;
+  my $empty = 1;
+  for my $name (@$names) {
+    my @st = lstat($name) or next;
+    my $mine = $uid < 0 || $st[4] == $uid;
+    if (S_ISDIR($st[2]) && $st[0] == $dev) {
+      if (!enter($name, "$st[0]:$st[1]")) { $empty = 0; next }
+      my $cleared = clear();
+      leave($here);
+      $empty = 0 unless $mine && $cleared && remove($name, 1);
+    } elsif ($mine && !S_ISDIR($st[2])) {
+      $empty = 0 unless remove($name, 0);
+    } else {
+      $empty = 0;
+    }
+  }
+  return $empty;
+}
+sub look {
+  my $here = id(".");
+  my $names = names() or stop("cannot read: $!");
+  for my $name (@$names) {
+    my @st = lstat($name) or next;
+    my $dir = S_ISDIR($st[2]);
+    if ($how eq "left") {
+      my $path = @stack < 4 ? join("/", @stack, $name) : "";
+      next if grep { $path eq $_ } @allowed;
+      found($name) unless $dir && $path ne "" && grep { index($_, "$path/") == 0 } @allowed;
+    } elsif ($st[4] == $uid) {
+      found($name);
+    }
+    next unless $dir && $st[0] == $dev;
+    enter($name, "$st[0]:$st[1]") or stop("cannot enter $name: $!");
+    look();
+    leave($here);
+  }
+}
+for my $each (@tops) {
+  ($top, @stack) = ($each);
+  my @st = lstat($top) or next;
+  S_ISDIR($st[2]) or stop("is not a folder");
+  $dev = $st[0];
+  chdir($top) or stop("cannot enter: $!");
+  id(".") eq "$st[0]:$st[1]" or stop("changed while it was cleaned");
+  if ($how eq "empty" || $how eq "own") { clear() } else { look() }
+}
+`;
