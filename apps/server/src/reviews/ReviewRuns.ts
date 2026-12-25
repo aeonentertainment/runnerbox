@@ -228,17 +228,19 @@ const make = Effect.gen(function* () {
   const unreadableAccounts = () => new ReviewError({ reason: "unreadable" });
   const choice = yield* makeAccountFile(fs, serverDir);
   // The account reviews ran on before the owner could pick one: the default when it's a Claude
-  // account, else runnerbox's own login, as also when the default is gone. Written out as the
-  // choice the first time it's missing, so nobody's reviews change until the owner picks one.
+  // account, else runnerbox's own login. Written out as the choice the first time it's missing, so
+  // nobody's reviews change until the owner picks one. A default that's gone ran none: then there's
+  // nothing to write, and reviews pause until the owner picks one.
   const ranOn = accounts.resolve(undefined).pipe(
-    Effect.map((preferred) => (preferred.driver === "claude" ? preferred.id : BUILT_IN_ACCOUNT_ID)),
-    Effect.catch((error) => (error.reason === "not_found" ? Effect.succeed(BUILT_IN_ACCOUNT_ID) : Effect.fail(unreadableAccounts()))),
+    Effect.map((preferred): string | null => (preferred.driver === "claude" ? preferred.id : BUILT_IN_ACCOUNT_ID)),
+    Effect.catch((error) => (error.reason === "not_found" ? Effect.succeed(null) : Effect.fail(unreadableAccounts()))),
   );
   const chosenId = choice.chosen(ranOn);
   // The account reviews run on, or null once it's gone or can't review: then reviews pause, and
   // nothing else runs them.
   const reviewer = Effect.gen(function* () {
     const id = yield* chosenId;
+    if (id === null) return null;
     return yield* accounts.resolve(id).pipe(
       Effect.map((account) => (canReview(account.driver) ? account : null)),
       Effect.catch((error) => (error.reason === "not_found" ? Effect.succeed(null) : Effect.fail(unreadableAccounts()))),
@@ -582,7 +584,9 @@ const make = Effect.gen(function* () {
         return yield* new NotTried();
       }
       run.account = accountKey(account);
+      // The model too, as it is now, so the review says what ran it.
       const { model } = yield* reviews.settings;
+      if (run.review.model !== model) yield* keep(run, { model });
       return { label: account.label, model, apiKey: account.apiKey, home: account.home };
     });
 

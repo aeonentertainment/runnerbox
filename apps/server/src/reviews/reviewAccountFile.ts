@@ -32,12 +32,13 @@ export const makeAccountFile = (fs: FileSystem.FileSystem, serverDir: string) =>
       );
     return {
       // The chosen account, or, before there is one, `first`'s, written out as the choice unless
-      // one was made while it was worked out.
-      chosen: <E>(first: Effect.Effect<string, E>) =>
+      // one was made while it was worked out. Null, and nothing written, when `first` has none.
+      chosen: <E>(first: Effect.Effect<string | null, E>) =>
         Effect.gen(function* () {
           const found = yield* read;
           if (Option.isSome(found)) return found.value;
           const id = yield* first;
+          if (id === null) return null;
           return yield* lock.withPermits(1)(
             Effect.gen(function* () {
               const now = yield* read;

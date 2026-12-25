@@ -1522,21 +1522,47 @@ test("reviews keep the account they ran on before it could be picked, written ou
   }
 });
 
-test("reviews that never had an account picked stay on the Claude login when the default was a local model that's gone", async () => {
+test("reviews that never had an account picked, on a default that's a local model since gone, pause for a choice and never fall back to Claude", async () => {
   const model = await startFakeModelServer({ dialect: "ollama" });
-  const { server, session, close } = await start(REVIEW_SCRIPT);
+  const { provider, server, session, close } = await start(REVIEW_SCRIPT);
   try {
     const local = await session(ALL_SCOPES, (client) => client["providers.save"]({ driver: "local", label: "Workstation", model: null, local: { url: model.url, kind: "ollama", model: "example-model", contextSize: 32_768, lan: false } }));
     assert.ok(Exit.isSuccess(local));
     await session(ALL_SCOPES, (client) => client["accounts.setDefault"]({ id: local.value.id }));
     await session(ALL_SCOPES, (client) => client["accounts.remove"]({ id: local.value.id }));
-    await rm(join(server.stateDir, ".server", "review-account.json"), { force: true });
+    const path = join(server.stateDir, ".server", "review-account.json");
+    await rm(path, { force: true });
     const view = await session(["history:read"], (client) => client["reviews.status"]());
     assert.ok(Exit.isSuccess(view), Exit.isFailure(view) ? Cause.pretty(view.cause) : "");
-    assert.equal(view.value.account?.id, "claude-subscription");
+    assert.equal(view.value.account, null);
+    assert.match(view.value.paused ?? "", /Pick another under Settings, Reviews/);
+    const pressed = await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    assert.ok(Exit.isFailure(pressed));
+    assert.deepEqual([existsSync(path), provider.inputs.length], [false, 0]);
   } finally {
     await close();
     await model.close();
+  }
+});
+
+test("a review waiting its turn records the model that ran it, as it is when its turn comes", async () => {
+  const { provider, server, session, close } = await start((turn) => (turn === 0 ? [{ hang: true }] : REVIEW_SCRIPT));
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    await until(() => provider.inputs.length === 1);
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 8 }));
+    const models = await session(["history:read"], (client) => client["reviews.status"]());
+    assert.ok(Exit.isSuccess(models));
+    const other = models.value.models?.find((each) => each.id !== models.value.model);
+    assert.ok(other !== undefined);
+    await session(ALL_SCOPES, (client) => client["reviews.setModel"]({ model: other.id }));
+    await session(ALL_SCOPES, (client) => client["reviews.stop"]({ repo: "owner/name", number: 7 }));
+    await idle(server, 8);
+    const eight = await session(["history:read"], (client) => client["reviews.read"]({ repo: "owner/name", number: 8 }));
+    assert.ok(Exit.isSuccess(eight));
+    assert.equal(eight.value.reviews[0]?.model, other.id);
+  } finally {
+    await close();
   }
 });
 
