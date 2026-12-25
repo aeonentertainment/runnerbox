@@ -52,7 +52,7 @@ async function startReleases(release: Release = {}) {
 type Asked = { version: string; path: string; sha256: string; signature: string | null };
 
 // A server under a stand-in supervisor that accepts every update, or answers `refuse`.
-async function withUpdates(options: { release?: Release; refuse?: string; supervised?: boolean; source?: "none"; keys?: ReadonlyArray<ReleaseKey> }, body: (context: { server: Awaited<ReturnType<typeof startTestServer>>; file: string; asked: Asked[] }) => Promise<void>, provider?: ReturnType<typeof makeFakeProvider>) {
+async function withUpdates(options: { release?: Release; refuse?: string; dies?: string; supervised?: boolean; source?: "none"; keys?: ReadonlyArray<ReleaseKey> }, body: (context: { server: Awaited<ReturnType<typeof startTestServer>>; file: string; asked: Asked[] }) => Promise<void>, provider?: ReturnType<typeof makeFakeProvider>) {
   const dir = await mkdtemp(join(tmpdir(), "runnerbox-server-update-"));
   const file = join(dir, "runnerbox.js");
   await writeFile(file, "// runnerbox.js 0.0.0\n");
@@ -60,6 +60,7 @@ async function withUpdates(options: { release?: Release; refuse?: string; superv
   const asked: Asked[] = [];
   const supervision = Supervision.layerTest(options.supervised === false ? null : { protocol: 1, file, role: "active" }, (request) => {
     asked.push(request);
+    if (options.dies) return Effect.die(new Error(options.dies));
     return options.refuse ? Effect.fail(new Supervision.UpdateRefused({ reason: options.refuse })) : Effect.succeed("0123456789abcdef");
   });
   const server = await startTestServer({ updates: { source: options.source === "none" ? null : releases.source, keys: options.keys ?? [], supervision }, ...(provider ? { provider } : {}) });
@@ -129,6 +130,17 @@ for (const [name, release, why] of [
     });
   });
 }
+
+test("an update that can't make its staging folder fails, and the next one isn't held up", async () => {
+  await withUpdates({}, async ({ server, file, asked }) => {
+    // An ordinary file where the staging folder goes.
+    await writeFile(updatePaths(file).dir, "");
+    const token = await session(server);
+    assert.match(failure(await updateTo(server, token)), /couldn't be made/);
+    assert.deepEqual(asked, []);
+    assert.equal((await statusOf(server, token)).blocker, null);
+  });
+});
 
 test("a supervisor's refusal reaches the app in its own words, and the download goes", async () => {
   await withUpdates({ refuse: "The new version won't run on this machine. SyntaxError: this needs Node 99" }, async ({ server, file }) => {
@@ -249,17 +261,22 @@ test("once an update is handed over, no new turn starts for the restart to cut",
   );
 });
 
-test("an update the supervisor refuses lets turns start again", async () => {
-  await withUpdates(
-    { refuse: "The new version won't run on this machine. SyntaxError: this needs Node 99" },
-    async ({ server }) => {
-      const token = await session(server);
-      assert.ok(Exit.isFailure(await updateTo(server, token)));
-      assert.ok(Exit.isSuccess(await ask(server, token)), "the turn started");
-    },
-    makeFakeProvider({ turns: [[{ text: "Because." }]] }),
-  );
-});
+for (const [name, answer] of [
+  ["refuses", { refuse: "The new version won't run on this machine. SyntaxError: this needs Node 99" }],
+  ["breaks on", { dies: "the supervisor's channel closed" }],
+] as const) {
+  test(`an update the supervisor ${name} lets turns start again`, async () => {
+    await withUpdates(
+      answer,
+      async ({ server }) => {
+        const token = await session(server);
+        assert.ok(Exit.isFailure(await updateTo(server, token)));
+        assert.ok(Exit.isSuccess(await ask(server, token)), "the turn started");
+      },
+      makeFakeProvider({ turns: [[{ text: "Because." }]] }),
+    );
+  });
+}
 
 // A throwaway signing key, made for the test, and the signature it gives a release.
 const throwawayKey = (id: string) => {

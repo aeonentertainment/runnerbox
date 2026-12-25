@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -282,6 +282,85 @@ test("a failure to put the new file in place, such as a full disk, keeps the old
       assert.equal(await readFile(install.file, "utf8"), standIn(OLD));
       await until("the old version to start again", async () => (await events(install)).filter((line) => line === `start ${OLD} active`).length === 2);
     } finally {
+      await killGroup(started);
+    }
+  });
+});
+
+// Root reads and writes any folder, so taking a folder's permissions away fails nothing.
+const asRoot = process.getuid?.() === 0 && "root ignores folder permissions";
+
+// The rename is the commit point: whatever fails after it, the new version is the one in place.
+test("a failure after the rename, syncing the folder, still commits the new version, even when it can't be read back", { skip: asRoot }, async () => {
+  await withInstall(async (install) => {
+    const started = supervise(install, "-", { HOLD_AT: "previous-kept" });
+    try {
+      await serving(install, OLD);
+      const staged = await stage(install, NEW);
+      await ask(install, staged);
+      await stepReached(install, "previous-kept");
+      // Without read access the folder can't be opened to sync it, though files in it still rename.
+      // An execute-only runnerbox.js passes its mode on, so the new one can't be hashed either.
+      await chmod(install.dir, 0o300);
+      await chmod(install.file, 0o100);
+      await writeFile(join(install.dir, "release-previous-kept"), "");
+      const done = await settled(install);
+      assert.equal(done?.status, "committed");
+      await chmod(install.file, 0o600);
+      assert.equal(sha256(await readFile(install.file, "utf8")), staged.sha256);
+      assert.deepEqual(await events(install), [`start ${OLD} active`, `stop ${OLD}`, `start ${NEW} trial`], "the new version kept serving");
+    } finally {
+      await chmod(install.dir, 0o755);
+      await killGroup(started);
+    }
+  });
+});
+
+test("an update whose record can't be made sure of on disk is refused, and leaves no pending record", { skip: asRoot }, async () => {
+  await withInstall(async (install) => {
+    const started = supervise(install);
+    const records = updatePaths(install.file).dir;
+    try {
+      await serving(install, OLD);
+      const staged = await stage(install, NEW);
+      // Without read access the folder can't be opened to sync the record, though it's written.
+      await chmod(records, 0o300);
+      await ask(install, staged);
+      const answer = await reply(install);
+      assert.equal(answer.type, "update-refused");
+      assert.match(answer.reason, /couldn't be recorded/);
+      assert.equal(await record(install), null);
+      assert.deepEqual(await events(install), [`start ${OLD} active`], "the old server never stopped");
+    } finally {
+      await chmod(records, 0o700);
+      await killGroup(started);
+    }
+  });
+});
+
+test("a failure to record a committed update still lets the next update start", { skip: asRoot }, async () => {
+  await withInstall(async (install) => {
+    const started = supervise(install, "-", { HOLD_AT: "renamed" });
+    const records = updatePaths(install.file).dir;
+    try {
+      await serving(install, OLD);
+      await ask(install, await stage(install, NEW));
+      const next = await stage(install, "0.3.3");
+      await stepReached(install, "renamed");
+      await chmod(records, 0o500);
+      await writeFile(join(install.dir, "release-renamed"), "");
+      // Asked until the supervisor stops saying one is running; the record can't be written, so
+      // the next one is refused for that instead.
+      const answer = await until("the update to end", async () => {
+        const asked = (await readFile(join(install.dir, "replies.ndjson"), "utf8").catch(() => "")).trim().split("\n").filter(Boolean).length;
+        await ask(install, next);
+        const each = await reply(install, asked + 1);
+        return /already running/.test(each.reason ?? "") ? null : each;
+      });
+      assert.equal(answer.type, "update-refused");
+      assert.match(answer.reason, /couldn't be recorded/);
+    } finally {
+      await chmod(records, 0o700);
       await killGroup(started);
     }
   });

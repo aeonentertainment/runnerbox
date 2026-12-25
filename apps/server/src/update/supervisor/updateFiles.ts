@@ -52,7 +52,7 @@ export async function readRecord(path: string): Promise<UpdateRecord | null> {
   }
 }
 
-async function syncPath(path: string) {
+export async function syncPath(path: string) {
   const handle = await open(path, "r");
   try {
     await handle.sync();
@@ -84,11 +84,11 @@ export async function keepPrevious(file: string) {
   await syncPath(previous);
 }
 
-// Moves `staged` over `file`, with the mode `file` had.
+// Moves `staged` over `file`, with the mode `file` had. Once it returns the new file is in place;
+// syncing its folder is the caller's next step.
 export async function putInPlace(staged: string, file: string) {
   await chmod(staged, (await stat(file)).mode & 0o7777);
   await rename(staged, file);
-  await syncPath(dirname(file));
 }
 
 // What a pending record means once the supervisor starts again: the new file is in place exactly

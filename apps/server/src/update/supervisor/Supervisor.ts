@@ -1,11 +1,12 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { rm } from "node:fs/promises";
 import { constants } from "node:os";
+import { dirname } from "node:path";
 import { lastLine, preflight } from "./preflight.ts";
 import { type ChildContext, type ChildMessage, decodeChildMessage, SUPERVISED_ENV, SUPERVISOR_PROTOCOL, type SupervisorMessage } from "./protocol.ts";
 import { builtInReleaseKeys } from "./releaseKeys.ts";
 import { type ReleaseKey, verifyRelease } from "./signature.ts";
-import { keepPrevious, newUpdateId, putInPlace, settle, sha256File, type UpdateRecord, updatePaths, writeRecord } from "./updateFiles.ts";
+import { keepPrevious, newUpdateId, putInPlace, readRecord, settle, sha256File, syncPath, type UpdateRecord, updatePaths, writeRecord } from "./updateFiles.ts";
 import { compareVersions, isExactVersion } from "./version.ts";
 
 // The points an update passes, in order, for tests that stop the supervisor at each one.
@@ -195,6 +196,8 @@ export class Supervisor {
     try {
       await writeRecord(this.#paths.record, record);
     } catch (error) {
+      // It may be in place though not synced: a refused update leaves no pending record.
+      if ((await readRecord(this.#paths.record))?.id === record.id) await rm(this.#paths.record, { force: true }).catch((removing: unknown) => this.#log(`couldn't remove the record: ${String(removing)}`));
       this.#updating = false;
       return `The update couldn't be recorded: ${error instanceof Error ? error.message : String(error)}`;
     }
@@ -248,13 +251,16 @@ export class Supervisor {
       await keepPrevious(this.#options.file);
       await this.#step("previous-kept");
       await putInPlace(pending.staged, this.#options.file);
-      await this.#step("renamed");
     } catch (error) {
       if (this.#active === pending.trial) this.#active = null;
       await this.#retire(pending.trial);
       return this.#rollBack(pending.record, pending.staged, `The new version couldn't be put in place: ${error instanceof Error ? error.message : String(error)}`);
     }
-    await writeRecord(this.#paths.record, { ...pending.record, status: "committed", finishedAt: new Date().toISOString() });
+    // The rename is the commit point: the new version is in place whatever fails after it.
+    await syncPath(dirname(this.#options.file)).catch((error: unknown) => this.#log(`the new version is in place, but its folder couldn't be synced: ${String(error)}`));
+    await this.#step("renamed");
+    // A record left pending is settled as committed by the next start, which finds the checksum.
+    await writeRecord(this.#paths.record, { ...pending.record, status: "committed", finishedAt: new Date().toISOString() }).catch((error: unknown) => this.#log(`couldn't record it: ${String(error)}`));
     this.#updating = false;
   }
 
@@ -271,7 +277,7 @@ export class Supervisor {
   async #rollBack(record: UpdateRecord, staged: string, reason: string) {
     this.#log(`the update to ${record.to} didn't go through: ${reason}`);
     await writeRecord(this.#paths.record, { ...record, status: "rolled-back", reason, finishedAt: new Date().toISOString() }).catch((error: unknown) => this.#log(`couldn't record it: ${String(error)}`));
-    await rm(staged, { force: true });
+    await rm(staged, { force: true }).catch((error: unknown) => this.#log(`couldn't remove the download: ${String(error)}`));
     this.#updating = false;
     if (this.#stopping) return this.#finish(0);
     this.#startActive();
