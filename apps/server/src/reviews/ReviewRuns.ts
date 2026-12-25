@@ -11,7 +11,6 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
-import * as Stream from "effect/Stream";
 import * as AccountStore from "../accounts/AccountStore.ts";
 import * as AuthStore from "../auth/AuthStore.ts";
 import { newId } from "../auth/secrets.ts";
@@ -42,7 +41,8 @@ import { anchorOf, commentableLines } from "./diffLines.ts";
 import { dismissedOn, earlierOpen, findingKey, openFindings, scoreWith } from "./openFindings.ts";
 import { matchesAny } from "./pathPatterns.ts";
 import { ACCOUNT_PAUSED, type CommitStatus, didntFinish, QUEUED, reviewing, settledStatus, tooLarge } from "./pullStatus.ts";
-import { reviewPrompt, reviewSystemPrompt } from "./reviewPrompt.ts";
+import { claudeStrategy, type Reading as ClaudeReading } from "./claudeStrategy.ts";
+import { ReviewFailed } from "./ReviewFailed.ts";
 import * as Reviews from "./Reviews.ts";
 import * as ReviewMemory from "./ReviewMemory.ts";
 import * as ReviewPause from "./ReviewPause.ts";
@@ -50,9 +50,10 @@ import * as ReviewStore from "./ReviewStore.ts";
 import * as ReviewStatus from "./ReviewStatus.ts";
 
 // Runs a review: fetches the pull request's head and base commits into a bare repository on this
-// machine, gives a Claude turn the diff, the repository's brief and the rule files covering the
-// change, both from the base (reviewBrief.ts, ruleFiles.ts), the findings earlier reviews left
-// open and tools that read the head commit, and keeps what it hands in, with every open finding it
+// machine, gives a review strategy (ReviewStrategy.ts; a Claude turn, claudeStrategy.ts) the diff,
+// the repository's brief and the rule files covering the change, both from the base
+// (reviewBrief.ts, ruleFiles.ts), the findings earlier reviews left open and the head commit's
+// code, and keeps what it hands in, with every open finding it
 // didn't say no longer holds and the owner didn't dismiss, so its summary and status agree with
 // the findings left on the pull request's lines. A pull request that merged is reviewed too, at the
 // head and base it merged with, when Review is pressed on it or the once-a-minute pass owes it one.
@@ -75,11 +76,6 @@ const REVIEW_LIMIT = "20 minutes";
 // The turn's MCP token is revoked when the review ends. This only bounds one a crash left behind.
 const TOKEN_TTL_MS = 30 * 60_000;
 const EXCERPT_LINES = 40;
-// A turn that ends on its own without handing anything in has nearly always answered in text
-// instead, so it gets one more turn, told so. Turns keep no session: it's a fresh turn, same tools.
-const HAND_IN_AGAIN = "An earlier try at this review ended without calling submit_review, so nothing was kept. Finish by calling submit_review.";
-// How much of what a reviewer last wrote a failed review keeps, so its problem says why.
-const LAST_WORDS_CHARS = 300;
 // GitHub's clock and this machine's may differ by this much, so a summary whose answer was lost is
 // looked for among comments made from this long before its request was sent to this long after the
 // request's own timeout.
@@ -93,14 +89,6 @@ const LOST_PAGES = 5;
 const MERGED_WAIT_MS = 7 * 24 * 60 * 60_000;
 const PAGE_SIZE = 100;
 
-// Says what the reviewer last wrote, on one line, so a review that failed this way has a reason.
-const handedInNothing = (said: string) => {
-  const words = said.replace(/\s+/g, " ").trim();
-  if (words === "") return "The reviewer ended twice without handing in a review.";
-  return `The reviewer ended twice without handing in a review. It last wrote: ${words.length > LAST_WORDS_CHARS ? `${words.slice(0, LAST_WORDS_CHARS)}…` : words}`;
-};
-
-class ReviewFailed extends Schema.TaggedError<ReviewFailed>()("ReviewFailed", { why: Schema.String }) {}
 // An automatic review that came up while reviews wait for the account, and wasn't its try.
 class NotTried extends Schema.TaggedError<NotTried>()("NotTried", {}) {}
 // A press of Review this soon after a try failed on the account is told so rather than tried again.
@@ -109,7 +97,7 @@ const DAY_MS = 24 * 3_600_000;
 export type ToolRefused = { readonly message: string };
 
 // What a review's turn may read, and what it handed in.
-type Reading = { readonly dir: string; readonly commit: string; readonly opened: Set<string>; submitted: SubmittedReview | null };
+type Reading = ClaudeReading & { readonly dir: string; readonly commit: string };
 // `checked` holds the token a status check was set with, so however the review ends its check is
 // settled and never left pending on the commit. `auto` when the pass started it, and `account` the
 // review account it runs on, as accountKey names it. `quiet` for one run while reviews wait for the
@@ -202,6 +190,21 @@ const make = Effect.gen(function* () {
   const runs = new Map<string, Run>();
   const notReviews = new Set<string>();
   const readings = new Map<string, Reading>();
+  // How every review runs: a Claude turn with runnerbox's review tools over the head commit, which
+  // reach its code through `readings` for as long as it runs.
+  const strategy = claudeStrategy({
+    runTurn: claude.runTurn,
+    open: (code) =>
+      Effect.gen(function* () {
+        const grant = yield* Effect.acquireRelease(auth.mintMcpToken("review", { ttlMs: TOKEN_TTL_MS }), ({ session }) => auth.revoke(session.id).pipe(Effect.ignore));
+        const reading: Reading = { ...code, opened: new Set(), submitted: null };
+        yield* Effect.acquireRelease(
+          Effect.sync(() => readings.set(grant.session.id, reading)),
+          () => Effect.sync(() => readings.delete(grant.session.id)),
+        );
+        return { mcp: { url: `${yield* endpoint.baseUrl}/mcp`, token: grant.token }, reading };
+      }),
+  });
   const lock = yield* Semaphore.make(1);
   const oneAtATime = yield* Semaphore.make(1);
 
@@ -433,7 +436,7 @@ const make = Effect.gen(function* () {
 
   // The lines a finding points at, as the owner will see them. A path or range the agent got wrong leaves it without.
   // Generic so whatever else the finding carries, such as the earlier id it names, reaches `openFindings`.
-  const excerpt = <Finding extends Omit<ReviewFinding, "code">>(reading: Reading, finding: Finding) => {
+  const excerpt = <Finding extends Omit<ReviewFinding, "code">>(reading: { readonly dir: string; readonly commit: string }, finding: Finding) => {
     const [from, to] = finding.startLine <= finding.endLine ? [finding.startLine, finding.endLine] : [finding.endLine, finding.startLine];
     return Effect.promise((signal) => readLines(reading.dir, reading.commit, finding.path, from, Math.min(to, from + EXCERPT_LINES - 1), signal)).pipe(
       Effect.map((read) => ({ ...finding, startLine: from, endLine: to, code: read.ok ? read.value.lines : [] })),
@@ -476,43 +479,10 @@ const make = Effect.gen(function* () {
         ? yield* Effect.tryPromise((signal) => readRuleFiles(dir, pull.baseSha, changedPaths(shown.diff), signal)).pipe(Effect.orElseSucceed(() => unreadRuleFiles(pull.baseSha, "Couldn't read the rule files at the base commit.")))
         : unreadRuleFiles(pull.baseSha, "Couldn't fetch the base commit.");
       if (ruleFiles !== null) yield* keep(run, { ruleFiles: { commit: ruleFiles.commit, files: ruleFiles.files.map((file) => file.path), cut: ruleFiles.cut } });
-      const grant = yield* Effect.acquireRelease(auth.mintMcpToken("review", { ttlMs: TOKEN_TTL_MS }), ({ session }) => auth.revoke(session.id).pipe(Effect.ignore));
-      const reading: Reading = { dir, commit: pull.headSha, opened: new Set(), submitted: null };
-      yield* Effect.acquireRelease(
-        Effect.sync(() => readings.set(grant.session.id, reading)),
-        () => Effect.sync(() => readings.delete(grant.session.id)),
-      );
       const remembered = yield* memory.rulesOf(pull.repo);
       const earlier = yield* openBefore(run.review, remembered);
-      let costUsd: number | null = null;
-      const systemPrompt = reviewSystemPrompt(
-        rules,
-        remembered.map((rule) => rule.text),
-        { brief: brief !== null && brief.files.length > 0, rules: ruleFiles !== null && ruleFiles.files.length > 0, earlier: earlier.shown.length > 0, merged: pull.state === "merged" },
-      );
-      const prompt = reviewPrompt(pull, shown.diff, brief, ruleFiles, earlier.shown);
-      const mcp = { url: `${yield* endpoint.baseUrl}/mcp`, token: grant.token };
-      // How the turn ended, and the last text it wrote.
-      const turn = (message: string) => {
-        let said = "";
-        return claude.runTurn({ systemPrompt, prompt: message, images: [], mcp, reproduce: false, propose: false, review: true, effort: null, account }).pipe(
-          Stream.runForEach((event) =>
-            Effect.sync(() => {
-              if (event._tag === "Done" && event.costUsd !== null) costUsd = (costUsd ?? 0) + event.costUsd;
-              if (event._tag === "Text") said = event.text;
-            }),
-          ),
-          Effect.exit,
-          Effect.map((exit) => ({ exit, said })),
-        );
-      };
-      const first = yield* turn(prompt);
-      run.asked = true;
-      const last = reading.submitted !== null || Exit.isFailure(first.exit) ? first : yield* turn(`${prompt}\n\n${HAND_IN_AGAIN}`);
-      // A review that was handed in is kept however the turn ended after it, such as out of steps on
-      // its last call. Only a turn that handed nothing in fails, with its own reason when it has one.
-      const submitted = reading.submitted;
-      if (submitted === null) return yield* Exit.isFailure(last.exit) ? Effect.failCause(last.exit.cause) : new ReviewFailed({ why: handedInNothing(last.said) });
+      const code = { dir, commit: pull.headSha };
+      const submitted = yield* strategy({ pull, diff: shown.diff, brief, ruleFiles, earlier: earlier.shown, rules, remembered: remembered.map((rule) => rule.text), code, account }, { asked: Effect.sync(() => void (run.asked = true)) });
       // The prompt already asks for P1s only; a P2 the reviewer reports anyway is still left out.
       const asked = rules.strictness === "high" ? submitted.findings.filter((finding) => finding.priority === "P1") : submitted.findings;
       // A finding is a rule's only when its rule is a whole rule, or a whole sentence of one, from a
@@ -526,12 +496,13 @@ const make = Effect.gen(function* () {
         const quoted = finding.rule === null || ruleFile === undefined || ruleFile === null ? null : quotedRule(ruleFiles?.files ?? [], ruleFile, finding.rule);
         return quoted === null ? { ...finding, earlier: was, rule: null } : { ...finding, earlier: was, rule: quoted.rule, ruleFile: quoted.path };
       });
-      const { findings, fixed, dismissed, unchecked, dropped } = openFindings(earlier, yield* Effect.forEach(grounded, (finding) => excerpt(reading, finding)), submitted.fixed ?? []);
+      const { findings, fixed, dismissed, unchecked, dropped } = openFindings(earlier, yield* Effect.forEach(grounded, (finding) => excerpt(code, finding)), submitted.fixed ?? []);
       // A score held below the reviewer's means its verdict didn't count the findings it carried,
       // so the verdict, which could read "safe to merge" beside "Fix 1 before merging", is left out.
-      const score = scoreWith(submitted.score, findings);
-      const verdict = score < submitted.score ? null : submitted.verdict;
-      yield* keep(run, { state: "done", finishedAt: yield* nowIso, costUsd, filesRead: reading.opened.size, score, impact: submitted.impact, reach: submitted.reach, verdict, findings, ...(fixed.length > 0 ? { fixed } : {}), ...(dismissed.length > 0 ? { dismissed } : {}), ...(unchecked > 0 ? { unchecked } : {}), ...(dropped > 0 ? { dropped } : {}), ...(submitted.summary ? { summary: submitted.summary } : {}), ...(submitted.flow && submitted.flow.length > 0 ? { flow: submitted.flow } : {}) });
+      // A strategy that can't judge the change as a whole gives no score, and so no verdict.
+      const score = submitted.score === undefined ? null : scoreWith(submitted.score, findings);
+      const verdict = score === null || score < (submitted.score ?? 0) ? null : (submitted.verdict ?? null);
+      yield* keep(run, { state: "done", finishedAt: yield* nowIso, costUsd: submitted.costUsd, filesRead: submitted.filesRead, score, impact: submitted.impact ?? null, reach: submitted.reach ?? null, verdict, findings, ...(fixed.length > 0 ? { fixed } : {}), ...(dismissed.length > 0 ? { dismissed } : {}), ...(unchecked > 0 ? { unchecked } : {}), ...(dropped > 0 ? { dropped } : {}), ...(submitted.summary ? { summary: submitted.summary } : {}), ...(submitted.flow && submitted.flow.length > 0 ? { flow: submitted.flow } : {}) });
       // After the review is kept as done, so a comment that can't be posted doesn't cost the review.
       // Uninterruptible, so a stop or the time limit can't land between GitHub taking the comment
       // and its ID being kept, which would leave a second comment for the next review to make.
