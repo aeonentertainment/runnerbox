@@ -37,6 +37,8 @@ import * as StateLogs from "./history/StateLogs.ts";
 import * as ConnectRoutes from "./http/connectRoutes.ts";
 import * as GitHubEventRoute from "./http/githubEventRoute.ts";
 import * as Routes from "./http/routes.ts";
+import * as AppRoute from "./http/appRoute.ts";
+import * as WebApp from "./web/WebApp.ts";
 import * as Mcp from "./mcp/route.ts";
 import * as Inbox from "./inbox/Inbox.ts";
 import * as InboxState from "./inbox/InboxState.ts";
@@ -111,6 +113,8 @@ type ServicesInput = {
   announce?: Announcement.AnnounceWiring | undefined;
   // Where looking for local model servers goes, for tests and the fixture server; their usual ports otherwise.
   localPorts?: LocalModels.Ports | undefined;
+  // The app's files at `/`: `runnerbox.js`'s own, or a test's.
+  webApp?: Layer.Layer<WebApp.WebApp> | undefined;
 };
 
 // Every service, shared by the RPC socket and MCP. Built outside `HttpRouter.serve` so all routes
@@ -146,7 +150,7 @@ export const layerCore = (input: ServicesInput) =>
     Layer.provideMerge(Proposals.layer.pipe(Layer.provideMerge(UpSocket.layer))),
     Layer.provideMerge(Layer.mergeAll(StateLogs.layer, RunnerState.layer, ReviewStore.layer, PullSummaries.layer, PoolScopes.layer)),
     Layer.provideMerge(ToolReleases.layer.pipe(Layer.provideMerge(input.queue ?? QueueConfig.layer))),
-    Layer.provideMerge(Layer.mergeAll(AuthStore.layer, EnvironmentIdentity.layer(input.label), Announcement.layer(input.announce ?? Announcement.quietWiring))),
+    Layer.provideMerge(Layer.mergeAll(input.webApp ?? WebApp.layer, AuthStore.layer, EnvironmentIdentity.layer(input.label), Announcement.layer(input.announce ?? Announcement.quietWiring))),
     Layer.provideMerge(ServerPaths.layer(input.stateDir)),
     Layer.provideMerge(ListeningPorts.layer({ port: input.port, tunnelPort: input.tunnelPort ?? null })),
     Layer.provideMerge(NodeServices.layer),
@@ -155,7 +159,7 @@ export const layerCore = (input: ServicesInput) =>
 // What each listener serves. The loopback one serves everything. The tunnel one, which only
 // `cloudflared` points at, serves the relay's Connect requests and forwarded GitHub events, what a
 // Connect session needs, and nothing that takes a CLI pairing code, an app session or an MCP token.
-const layerLocalRoutes = (without: ReadonlyArray<RpcMethod>) => Layer.mergeAll(Routes.layer("local"), Ws.layer("local", without), Mcp.layer);
+const layerLocalRoutes = (without: ReadonlyArray<RpcMethod>) => Layer.mergeAll(Routes.layer("local"), Ws.layer("local", without), Mcp.layer, AppRoute.layer);
 const layerTunnelRoutes = (without: ReadonlyArray<RpcMethod>) => Layer.mergeAll(Routes.layer("tunnel"), ConnectRoutes.layer, GitHubEventRoute.layer, Ws.layer("tunnel", without));
 const serveOptions = { disableLogger: true, disableListenLog: true } as const;
 
@@ -205,6 +209,7 @@ export const layerApp = (input: {
   updates?: UpdateWiring;
   announce?: Announcement.AnnounceWiring;
   localPorts?: LocalModels.Ports;
+  webApp?: Layer.Layer<WebApp.WebApp>;
 }) =>
   layerListeners(input).pipe(Layer.provideMerge(layerServices(input)));
 

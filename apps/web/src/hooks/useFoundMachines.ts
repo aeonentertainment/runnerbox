@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { THIS_MACHINE } from "../lib/thisMachine.ts";
+import { thisMachine as thisMachineAddress } from "../platform.ts";
 import { runtime } from "../runtime.ts";
 
 // How long the page waits for a server on this machine; loopback answers or refuses at once.
@@ -13,7 +13,7 @@ export type FoundMachines = {
 };
 
 // What the first-run page can know without asking anyone for anything: whether a runnerbox server
-// on this machine proves itself on its usual port, asked with no credential, again each time the
+// on this machine (the one that served this page, or else on its usual port) proves itself, asked with no credential, again each time the
 // window comes back (as after starting it in a terminal); and, on the desktop app, the host names
 // in the ssh config and the runnerbox machines announcing themselves on the network while the page
 // is open, none of which is contacted.
@@ -24,7 +24,7 @@ export function useFoundMachines({ thisMachine, sshConfig, network }: { thisMach
   useEffect(() => {
     if (!thisMachine) return;
     let live = true;
-    const look = () => void runtime.lookFor(THIS_MACHINE, LOOK_MS).then((found) => live && setLocal(found));
+    const look = () => void runtime.lookFor(thisMachineAddress, LOOK_MS).then((found) => live && setLocal(found));
     look();
     window.addEventListener("focus", look);
     return () => {

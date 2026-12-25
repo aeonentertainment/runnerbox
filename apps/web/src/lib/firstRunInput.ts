@@ -17,7 +17,7 @@ export type FirstRunInput =
   | { readonly kind: "unknown"; readonly why: string };
 
 // What the platform can do with each. `ssh`: the desktop app runs ssh. `thisMachine`: a code alone
-// pairs with the server on 127.0.0.1, which the hosted page doesn't offer. `hosted`: the hosted
+// pairs with the server on this machine, which the hosted page offers only when that server served it. `hosted`: the hosted
 // page's rule on which addresses it can reach.
 export type InputRules = { readonly ssh: boolean; readonly thisMachine: boolean; readonly hosted: boolean };
 
@@ -75,7 +75,9 @@ function readSshHost(text: string): FirstRunInput | null {
 
 // What the field says it takes, on this platform.
 export const accepted = (rules: InputRules) =>
-  rules.hosted
+  rules.hosted && rules.thisMachine
+    ? "Type the pairing code runnerbox pair printed, or a server's address starting with https://."
+    : rules.hosted
     ? "Type the server's address, starting with https://."
     : rules.ssh
       ? "Type an SSH host, an address starting with https://, or a pairing code."

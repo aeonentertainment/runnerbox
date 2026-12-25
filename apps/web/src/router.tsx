@@ -4,6 +4,7 @@ import { WaitingForServer } from "./components/WaitingForServer.tsx";
 import { parseSearch } from "./lib/search.ts";
 import { pendingPairing } from "./pairingLink.ts";
 import { platformKind } from "./platform.ts";
+import { linksToItself } from "./state/servedPairing.ts";
 import { FlakyTestsPage } from "./pages/FlakyTestsPage.tsx";
 import { MemoryPage } from "./pages/MemoryPage.tsx";
 import { NeedsYouPage } from "./pages/NeedsYouPage.tsx";
@@ -29,13 +30,13 @@ import { NotificationsSettings } from "./pages/settings/NotificationsSettings.ts
 import { ReviewsSettings } from "./pages/settings/ReviewsSettings.tsx";
 import { SpeedPage } from "./pages/SpeedPage.tsx";
 
-// A load from a pairing link opens Environments, where the form waits filled in. Only the app's
-// first route counts.
+// A load from a pairing link opens Environments, where the form waits filled in, unless the link
+// names the server that served this page, which pairs by itself. Only the app's first route counts.
 let launched = false;
 function onLaunch() {
   const first = !launched;
   launched = true;
-  if (first && pendingPairing() !== null) throw redirect({ to: "/settings/connections", search: true });
+  if (first && pendingPairing() !== null && !linksToItself()) throw redirect({ to: "/settings/connections", search: true });
 }
 
 // The time range and repo live in the URL, so a view can be reloaded or linked as it is.

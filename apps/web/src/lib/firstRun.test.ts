@@ -55,3 +55,10 @@ test("the desktop app offers SSH, the hosts in the ssh config, machines on the n
     connect: "sign-in",
   });
 });
+
+test("a page its own server served looks for that server and pairs a code alone with it, with nothing to set up", async () => {
+  const choice = await choosePlatform(undefined, serve(JSON.stringify({ self: true })), false, "http://127.0.0.1:4517");
+  assert.equal(choice.servedFrom, "http://127.0.0.1:4517");
+  assert.equal(choice.relayUrl, undefined);
+  assert.deepEqual(firstRun(choice), { setup: "none", input: { ssh: false, thisMachine: true, hosted: true }, sshConfig: false, network: false, connect: "none" });
+});

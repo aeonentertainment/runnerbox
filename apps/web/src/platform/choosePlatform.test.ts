@@ -30,6 +30,11 @@ test("a config.json naming no relay makes it the hosted app that only pairs by a
   assert.notEqual(platform.pairingKeys, undefined);
 });
 
+test("a config.json saying its own server served it, with anything else beside it, is refused", async () => {
+  const { kind } = await choosePlatform(undefined, serve(JSON.stringify({ self: true, relayUrl: "https://relay.example.com" })), false, "http://127.0.0.1:4517");
+  assert.equal(kind, "refused");
+});
+
 test("no config.json on the dev server is today's dev platform", async () => {
   const choice = await choosePlatform(undefined, serve("not found", 404), true);
   assert.deepEqual(choice, { kind: "dev", platform: browserPlatform });

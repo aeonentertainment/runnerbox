@@ -5,7 +5,7 @@ import { type FirstRunInput, type InputRules, readCode } from "../lib/firstRunIn
 import { type Failure, pairingFailure } from "../lib/pairingFailure.ts";
 import type { PairTarget } from "../lib/pairTarget.ts";
 import { optionsAfterFailure, optionsAfterTyping, planSsh, type SshOptions } from "../lib/sshPlan.ts";
-import { THIS_MACHINE } from "../lib/thisMachine.ts";
+import { thisMachine } from "../platform.ts";
 import { clearPendingPairing, pendingPairing } from "../pairingLink.ts";
 import { runtime } from "../runtime.ts";
 import { type PairedBy, useFirstRunPaired } from "../state/firstRunPaired.ts";
@@ -130,7 +130,7 @@ export function usePairingField(rules: InputRules, knownHosts: ReadonlyArray<str
       case "address":
         return askForCode(input.address, input.host, "address");
       case "code":
-        return start({ kind: "direct", address: THIS_MACHINE, host: "this machine", code: input.code, by: "this-machine" }, phase);
+        return start({ kind: "direct", address: thisMachine, host: "this machine", code: input.code, by: "this-machine" }, phase);
       case "link":
         return start({ kind: "direct", address: input.address, host: input.host, code: input.code, by: "address" }, phase);
       case "empty":
@@ -190,7 +190,7 @@ export function usePairingField(rules: InputRules, knownHosts: ReadonlyArray<str
       setChosen({ text, host, name: host, sshPort: null });
       startSsh({ host, name: host, sshPort: null }, options);
     },
-    pickThisMachine: () => askForCode(THIS_MACHINE, "this machine", "this-machine"),
+    pickThisMachine: () => askForCode(thisMachine, "this machine", "this-machine"),
   };
 }
 
