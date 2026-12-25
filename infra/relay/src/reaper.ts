@@ -14,6 +14,9 @@ const DOWN_GRACE_MS = 5 * 60_000;
 const NEVER_CONNECTED_GRACE_MS = 60 * 60_000;
 const PAGE_SIZE = 100;
 const LIST_REQUEST_LIMIT = 10;
+// Each status gets half the listing, so a crowd of down tunnels can't keep the inactive ones from
+// ever being looked at.
+const PAGES_PER_STATUS = LIST_REQUEST_LIMIT / 2;
 const DELETE_LIMIT = 100;
 // Inside the scheduled run's time limit, with room to report.
 const DELETE_BUDGET_MS = 90_000;
@@ -40,7 +43,13 @@ export type SweepResult = {
 
 const idleSince = (tunnel: TunnelStatus, status: "down" | "inactive") => Date.parse((status === "down" ? tunnel.connsInactiveAt : tunnel.createdAt) ?? "");
 
-export async function sweepIdleTunnels(deps: { store: RelayStore; tunnels: TunnelProvider; mode: CleanupMode; tunnelBaseDomain: string; now: () => number }): Promise<SweepResult> {
+export async function sweepIdleTunnels(deps: {
+  store: Pick<RelayStore, "allocationByTunnel" | "allocationByHostname" | "claimTunnelRelease" | "restoreTunnel">;
+  tunnels: Pick<TunnelProvider, "list" | "get" | "release">;
+  mode: CleanupMode;
+  tunnelBaseDomain: string;
+  now: () => number;
+}): Promise<SweepResult> {
   const { store, tunnels, mode, now } = deps;
   const result: SweepResult = {
     mode,
@@ -61,18 +70,39 @@ export async function sweepIdleTunnels(deps: { store: RelayStore; tunnels: Tunne
   const isIdle = (tunnel: TunnelStatus, status: "down" | "inactive") =>
     TUNNEL_NAME.test(tunnel.name) && tunnel.status === status && idleSince(tunnel, status) <= started - (status === "down" ? DOWN_GRACE_MS : NEVER_CONNECTED_GRACE_MS);
 
+  const slot = Math.floor(started / DOWN_GRACE_MS);
   const found = new Map<string, { tunnel: TunnelStatus; status: "down" | "inactive" }>();
-  try {
-    for (const status of ["down", "inactive"] as const) {
-      for (let page = 1; result.listRequests < LIST_REQUEST_LIMIT; page++) {
-        result.listRequests++;
-        const { tunnels: listed, totalCount } = await tunnels.list({ status, namePrefix: "rbx-", page, perPage: PAGE_SIZE });
-        for (const tunnel of listed) if (isIdle(tunnel, status)) found.set(tunnel.id, { tunnel, status });
-        const more = totalCount === null ? listed.length === PAGE_SIZE : page * PAGE_SIZE < totalCount;
-        if (!more) break;
-        if (result.listRequests >= LIST_REQUEST_LIMIT) result.truncated = true;
+  const listPage = async (status: "down" | "inactive", page: number) => {
+    result.listRequests++;
+    const listed = await tunnels.list({ status, namePrefix: "rbx-", page, perPage: PAGE_SIZE });
+    for (const tunnel of listed.tunnels) if (isIdle(tunnel, status)) found.set(tunnel.id, { tunnel, status });
+    return listed;
+  };
+  // The first page, which gives the count, then as many of the rest as fit, starting one share
+  // further along each sweep, so every page is reached in turn. With no count, pages are read in
+  // order while they come back full.
+  const listStatus = async (status: "down" | "inactive") => {
+    const first = await listPage(status, 1);
+    if (first.totalCount === null) {
+      let listed = first.tunnels;
+      for (let page = 2; listed.length === PAGE_SIZE; page++) {
+        if (page > PAGES_PER_STATUS) {
+          result.truncated = true;
+          return;
+        }
+        listed = (await listPage(status, page)).tunnels;
       }
+      return;
     }
+    const rest = Math.max(0, Math.ceil(first.totalCount / PAGE_SIZE) - 1);
+    const share = Math.min(rest, PAGES_PER_STATUS - 1);
+    if (share < rest) result.truncated = true;
+    const start = rest === 0 ? 0 : (slot * share) % rest;
+    for (let index = 0; index < share; index++) await listPage(status, 2 + ((start + index) % rest));
+  };
+  try {
+    await listStatus("down");
+    await listStatus("inactive");
   } catch (error) {
     if (!(error instanceof RateLimited)) throw error;
     result.truncated = true;
@@ -82,7 +112,6 @@ export async function sweepIdleTunnels(deps: { store: RelayStore; tunnels: Tunne
   // starve the tunnels listed after them.
   const candidates = [...found.values()].toSorted((a, b) => a.tunnel.id.localeCompare(b.tunnel.id));
   result.candidates = candidates.length;
-  const slot = Math.floor(started / DOWN_GRACE_MS);
   const offset = candidates.length === 0 ? 0 : (slot * DELETE_LIMIT) % candidates.length;
   const ordered = [...candidates.slice(offset), ...candidates.slice(0, offset)];
 
