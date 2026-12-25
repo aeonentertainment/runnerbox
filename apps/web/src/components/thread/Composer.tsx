@@ -10,7 +10,7 @@ import { useReferenceCandidates } from "../../hooks/useReferenceCandidates.ts";
 import type { useThread } from "../../hooks/useThread.ts";
 import { type ReferenceCandidate, referenceToken, withReferences } from "../../lib/composerReferences.ts";
 import type { Capabilities } from "../../lib/serverCapabilities.ts";
-import { effortsOf, rememberedChoice, type TurnChoice } from "../../lib/turnChoice.ts";
+import { choiceAccount, effortsOf, rememberedChoice, type TurnChoice } from "../../lib/turnChoice.ts";
 import { detectComposerTrigger, replaceTextRange } from "../../t3tools/shared/composerTrigger.ts";
 import { type ComposerPromptEditorHandle, ComposerPromptEditorTiptap } from "../ComposerPromptEditorTiptap.tsx";
 import { EMPTY_COMPOSER_CONTEXT_RECORDS } from "../composerContextPresentation.tsx";
@@ -70,16 +70,20 @@ export function Composer({ thread, attachments, capabilities, placeholder }: { t
   const active = Math.min(highlight, Math.max(0, matches.length - 1));
 
   const status = account?.status ?? thread.provider;
+  // The account the thread ran on is gone, and it isn't swapped for another unasked.
+  const gone = accountId !== undefined && account === undefined && accounts.length > 0;
   const unavailable = !thread.permitted
     ? "This session can't run the agent. Pair again by address or over SSH to use it."
-    : status && !status.available
+    : gone
+      ? "The account this thread ran on is gone. Pick another to go on."
+      : status && !status.available
       ? `${account?.label ?? status.provider} can't run here. ${status.fix ?? ""}`
       : null;
   if (unavailable) {
     return (
       <div className="flex flex-col gap-1 text-muted-foreground">
         <p>{unavailable}</p>
-        {accounts.length > 1 ? (
+        {accounts.length > 1 || gone ? (
           <div className="text-xs">
             {modelMenu}
           </div>
@@ -268,7 +272,7 @@ export function Composer({ thread, attachments, capabilities, placeholder }: { t
       <div className="flex items-center gap-2 text-muted-foreground text-xs">
         {/* Gives way first when the thread's actions need the room. */}
         <span className="min-w-0 flex-1 truncate">{thread.reproduce.running ? "The agent reads, runs commands in the container, and proposes changes for you." : "The agent reads and proposes changes for you."}</span>
-        <ReproduceControl thread={thread} />
+        <ReproduceControl thread={thread} local={choiceAccount(providers, accountId)?.provider.driver === "local"} />
         {view.items.length > 0 && !view.running ? (
           <>
             <Button variant="link" size="xs" onClick={thread.startFresh}>

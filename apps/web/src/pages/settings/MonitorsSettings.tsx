@@ -8,7 +8,7 @@ import { Input } from "../../components/ui/input.tsx";
 import { NumberField, NumberFieldDecrement, NumberFieldGroup, NumberFieldIncrement, NumberFieldInput } from "../../components/ui/number-field.tsx";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../components/ui/select.tsx";
 import { Switch } from "../../components/ui/switch.tsx";
-import { useAccounts } from "../../hooks/useAccounts.ts";
+import { useProviders } from "../../hooks/useProviders.ts";
 import { useMonitors } from "../../hooks/useMonitors.ts";
 import { formatAge } from "../../lib/format.ts";
 import type { RootSearch } from "../../lib/search.ts";
@@ -31,7 +31,9 @@ function todayWords(status: MonitorStatus) {
 // read what it means.
 export function MonitorsSettings() {
   const { status, save } = useMonitors();
-  const { accounts } = useAccounts();
+  // Every driver's accounts, local models' included; an older server lists Claude's alone.
+  const { providers, loaded } = useProviders();
+  const accounts = providers.flatMap((provider) => provider.accounts);
   const [error, setError] = useState<string | null>(null);
   if (!status) return <Waiting />;
   const { settings, canConfigure } = status;
@@ -40,6 +42,12 @@ export function MonitorsSettings() {
     save({ ...settings, ...next }).catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "That didn't work."));
   };
   const account = accounts.find((each) => (settings.accountId === null ? each.isDefault : each.id === settings.accountId));
+  // With accounts listed and none the default, the default was a local model that's gone: looks
+  // are refused until another is picked, never run on Claude. Nothing is named while they load.
+  const defaultLabel = !loaded ? null : (accounts.find((each) => each.isDefault)?.label ?? "gone, pick another");
+  const defaultWords = defaultLabel === null ? "Default" : `Default (${defaultLabel})`;
+  // A picked account that's gone shows as gone, never by its ID.
+  const pickedWords = account?.label ?? (loaded ? "A removed account" : "");
   return (
     <SettingsPageContainer>
       <SettingsIntro>When something new needs you, the agent looks into it on its own and leaves what it found in that item's thread. It only reads.</SettingsIntro>
@@ -77,10 +85,10 @@ export function MonitorsSettings() {
           control={
             <Select value={settings.accountId ?? DEFAULT_ACCOUNT} disabled={!canConfigure} onValueChange={(value) => value && change({ accountId: value === DEFAULT_ACCOUNT ? null : value })}>
               <SelectTrigger className="w-56" aria-label="Account">
-                <SelectValue>{() => (settings.accountId === null ? `Default (${account?.label ?? "Claude"})` : (account?.label ?? settings.accountId))}</SelectValue>
+                <SelectValue>{() => (settings.accountId === null ? defaultWords : pickedWords)}</SelectValue>
               </SelectTrigger>
               <SelectPopup>
-                <SelectItem value={DEFAULT_ACCOUNT}>Default ({accounts.find((each) => each.isDefault)?.label ?? "Claude"})</SelectItem>
+                <SelectItem value={DEFAULT_ACCOUNT}>{defaultWords}</SelectItem>
                 {accounts.map((each) => (
                   <SelectItem key={each.id} value={each.id}>
                     {each.label}
@@ -92,7 +100,7 @@ export function MonitorsSettings() {
         />
         <SettingsRow
           title="Model"
-          description="Haiku unless you name another."
+          description={account?.local ? "A local model's account looks on its own model." : "Haiku unless you name another."}
           resetAction={canConfigure && settings.model !== null ? <SettingResetButton label="model" onClick={() => change({ model: null })} /> : null}
           control={
             <Input

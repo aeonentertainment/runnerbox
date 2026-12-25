@@ -51,6 +51,9 @@ export function ModelPicker(props: { providers: ReadonlyArray<Provider>; environ
   const efforts = effortsOf(providers, choice);
   const effort = choice.effort ?? efforts?.default ?? null;
   const effortLabel = efforts?.levels.find((level) => level.id === effort)?.label ?? null;
+  // Effort belongs to the picked model: hidden when it has none, and while another account's
+  // models are open, so one provider's levels never sit beside another's models.
+  const showEfforts = efforts !== undefined && efforts.levels.length > 0 && (rail === "favorites" || rail === choice.accountId || query.trim() !== "");
 
   const needle = query.trim().toLowerCase();
   const rows = needle
@@ -145,6 +148,7 @@ export function ModelPicker(props: { providers: ReadonlyArray<Provider>; environ
               )}
             </div>
           </div>
+          {showEfforts ? (
           <div className="flex w-40 shrink-0 flex-col border-border/70 border-l">
             <div className="shrink-0 px-3 pt-2.5">
               <div className={COLUMN_HEAD}>
@@ -171,11 +175,10 @@ export function ModelPicker(props: { providers: ReadonlyArray<Provider>; environ
                     {level.id === effort ? <CheckIcon className="ms-auto size-3.5 shrink-0" aria-hidden /> : null}
                   </button>
                 ))
-              ) : (
-                <div className="flex h-8 items-center px-2 text-muted-foreground text-sm">No effort levels</div>
-              )}
+              ) : null}
             </div>
           </div>
+          ) : null}
         </div>
       </PopoverPopup>
     </Popover>

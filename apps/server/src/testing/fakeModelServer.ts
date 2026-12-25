@@ -15,7 +15,7 @@ export type ModelStep =
   // Sends the start of an answer, then waits until the client goes.
   | { readonly hang: true };
 
-export type FakeModel = { readonly name: string; readonly tools: boolean; readonly context: number; readonly cloud?: boolean };
+export type FakeModel = { readonly name: string; readonly tools: boolean; readonly context: number; readonly cloud?: boolean; readonly sizeBytes?: number; readonly parameters?: string };
 
 export async function startFakeModelServer(options: {
   readonly dialect: "ollama" | "llamacpp" | "lmstudio";
@@ -123,12 +123,12 @@ export async function startFakeModelServer(options: {
         return;
       }
       if (options.dialect === "ollama") {
-        if (path === "/api/tags") return json(res, 200, { models: models.map((model) => ({ name: model.name, size: 13_000_000_000, details: { parameter_size: "20.9B" }, ...(model.cloud ? { remote_host: "https://ollama.com:443", remote_model: model.name } : {}) })) });
+        if (path === "/api/tags") return json(res, 200, { models: models.map((model) => ({ name: model.name, size: model.sizeBytes ?? 13_000_000_000, details: { parameter_size: model.parameters ?? "20.9B" }, ...(model.cloud ? { remote_host: "https://ollama.com:443", remote_model: model.name } : {}) })) });
         if (path === "/api/ps") return json(res, 200, { models: [] });
         if (path === "/api/show") {
           const model = models.find((each) => each.name === named);
           if (!model) return json(res, 404, { error: `model '${named}' not found` });
-          return json(res, 200, { capabilities: model.tools ? ["completion", "tools"] : ["completion"], model_info: { "example.rope.scaling.original_context_length": 4096, "example.context_length": model.context } });
+          return json(res, 200, { capabilities: model.tools ? ["completion", "tools"] : ["completion"], model_info: { "example.rope.scaling.original_context_length": 4096, "example.context_length": model.context, "example.block_count": 24, "example.attention.head_count_kv": 8, "example.attention.key_length": 64, "example.attention.value_length": 64 } });
         }
       }
       if (options.dialect === "llamacpp") {

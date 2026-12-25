@@ -28,13 +28,19 @@ export function effortsOf(providers: ReadonlyArray<Provider>, choice: Pick<TurnC
 const keptEffort = (providers: ReadonlyArray<Provider>, next: Pick<TurnChoice, "accountId" | "model">, effort: string | null | undefined) =>
   effort != null && effortsOf(providers, next)?.levels.some((level) => level.id === effort) ? effort : null;
 
+// A local model's account, by the ID the server gives it, so one that's gone is still known as one.
+const LOCAL_ID_PREFIX = "local-";
+
 // What a thread last ran on, if its account still exists, or the default account on its own
-// setting, so a thread whose account was removed stays usable.
+// setting, so a thread whose account was removed stays usable. A thread that ran on a local model
+// keeps that account even once it's gone, and is refused, rather than moving to Claude: the owner
+// chose that nothing leave their hardware.
 export function rememberedChoice(
   providers: ReadonlyArray<Provider>,
   last: { readonly accountId?: string | undefined; readonly model?: string | undefined; readonly effort?: string | undefined } | undefined,
 ): TurnChoice {
   const found = choiceAccount(providers, last?.accountId);
+  if (!found && last?.accountId?.startsWith(LOCAL_ID_PREFIX)) return { accountId: last.accountId, model: null, effort: null };
   if (!found) return { accountId: accountsOf(providers).find((each) => each.isDefault)?.id, model: null, effort: null };
   const next = { accountId: found.account.id, model: last?.model !== undefined && offers(found.provider, last.model) ? last.model : null };
   return { ...next, effort: keptEffort(providers, next, last?.effort) };

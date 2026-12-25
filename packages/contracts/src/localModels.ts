@@ -42,17 +42,30 @@ export const LocalModel = Schema.Struct({
   contextRuns: Schema.Int,
   tools: Schema.Literals(["yes", "no", "unknown"]),
   unusable: Schema.NullOr(Schema.String),
+  // What each token of context holds in memory, where the server's metadata says (Ollama's layer
+  // and head counts), for a rough "will it fit".
+  kvBytesPerToken: Schema.optionalKey(Schema.Number),
 });
 export type LocalModel = typeof LocalModel.Type;
 
 // `hidden`: models the server lists that don't run on it, such as Ollama's cloud models.
-export const LocalServer = Schema.Struct({ url: LocalServerUrl, kind: LocalServerKind, label: Schema.String, models: Schema.Array(LocalModel), hidden: Schema.Int });
+// `machineMemoryBytes`: this machine's memory, when the server is on its loopback, and
+// `ciMemoryBytes` what CI holds of it: its VMs and the memory it keeps free for jobs.
+export const LocalServer = Schema.Struct({
+  url: LocalServerUrl,
+  kind: LocalServerKind,
+  label: Schema.String,
+  models: Schema.Array(LocalModel),
+  hidden: Schema.Int,
+  machineMemoryBytes: Schema.optionalKey(Schema.Number),
+  ciMemoryBytes: Schema.optionalKey(Schema.Number),
+});
 export type LocalServer = typeof LocalServer.Type;
 
 // What answered on this machine's own loopback at each known port, and what didn't, with what to start.
 export const LocalDiscovery = Schema.Struct({
   servers: Schema.Array(LocalServer),
-  silent: Schema.Array(Schema.Struct({ label: Schema.String, url: LocalServerUrl, start: Schema.String })),
+  silent: Schema.Array(Schema.Struct({ label: Schema.String, url: LocalServerUrl, start: Schema.String, command: Schema.optionalKey(Schema.String) })),
 });
 export type LocalDiscovery = typeof LocalDiscovery.Type;
 
