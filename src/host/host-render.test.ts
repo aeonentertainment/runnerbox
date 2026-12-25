@@ -236,6 +236,9 @@ test("every socket others may write to in the shared folders is denied to the jo
   // A file gone during the search is no failure. Any other error, such as a folder it couldn't
   // walk through, stops the job.
   assert.equal(close([`${dir}/app.sock`], "find: /private/tmp/x: No such file or directory").stdout, "");
+  // A folder macOS closes even to root, as in /Library/Caches, is closed to the job too.
+  assert.equal(close([`${dir}/app.sock`], "find: /Library/Caches/com.apple.x: Operation not permitted").stdout, "");
+  assert.match(close([`${dir}/app.sock`], "find: /Library/Caches/x: Permission denied").stdout, /^couldn't finish looking for sockets runnerbox could connect to: find: \/Library\/Caches\/x: Permission denied\n$/);
   const cut = close([`${dir}/app.sock`], "find: fts_read: File name too long");
   assert.equal(cut.stdout, "couldn't finish looking for sockets runnerbox could connect to: find: fts_read: File name too long\n");
   assert.deepEqual(cut.chmod, []);

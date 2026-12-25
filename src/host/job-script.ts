@@ -181,8 +181,9 @@ close_sockets() {
   SEARCH_FAILED=""
   find "\${SHARED[@]}" -xdev \\( -type d \\( ! -perm +0011 -o -user "$JOB_USER" \\) -prune \\) \\
     -o -type s ! -user "$JOB_USER" \\( -perm -0002 -o -perm -0020 \\) -print0 >"$WORK/sockets" 2>"$WORK/search" || true
-  # A file that goes during the search is no failure. Any other error is.
-  SEARCH_FAILED="$(grep -m 1 -v 'No such file or directory$' "$WORK/search" || true)"
+  # A file that goes during the search is no failure, nor a folder macOS closes even to root, which
+  # is closed to the job too. Any other error is.
+  SEARCH_FAILED="$(grep -m 1 -v -e 'No such file or directory$' -e 'Operation not permitted$' "$WORK/search" || true)"
   [ -z "$SEARCH_FAILED" ] || return 1
   while IFS= read -r -d '' socket; do sockets+=("$socket"); done <"$WORK/sockets"
   [ "\${#sockets[@]}" -gt 0 ] || return 0
