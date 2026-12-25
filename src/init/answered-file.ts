@@ -52,7 +52,10 @@ export function answeredFile({ id, title, path, expected, mode, beforeRewrite }:
         const asked = (await beforeRewrite?.(context)) ?? null;
         const rewrite = asked ?? (await prompter.confirm(`Rewrite ${file} to match the answers?${asWritten ? "" : " It changed since init wrote it."} The file as it is now is kept beside it as a .bak.`, asWritten));
         if (!rewrite) return prompter.say("  Kept as it is.");
-        await copyFile(file, `${file}.${new Date().toISOString().replaceAll(":", "-")}.bak`);
+        const backup = `${file}.${new Date().toISOString().replaceAll(":", "-")}.bak`;
+        await copyFile(file, backup);
+        // A copy of init's own file is init's to remove; one of a person's file holds their original.
+        if ((await readMade(paths.made)).files.includes(file)) await madeFiles(paths.made, backup);
       }
       const text = `${JSON.stringify(now, null, 2)}\n`;
       await mkdir(dirname(file), { recursive: true, mode: 0o700 });

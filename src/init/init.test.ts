@@ -283,6 +283,11 @@ test("a config edited since init wrote it is kept on Enter and under --yes, and 
   const backups = (await readdir(dirname(paths.runnerConfig))).filter((name) => name.startsWith("runnerbox.json.") && name.endsWith(".bak"));
   assert.equal(backups.length, 1);
   assert.equal(JSON.parse(await readFile(join(dirname(paths.runnerConfig), backups[0] ?? ""), "utf8")).runners.length, 2);
+
+  // The .bak is of init's own file, so undo takes it with the rest.
+  answers.push("y");
+  await undoInit(context);
+  assert.equal(await fileExists(join(dirname(paths.runnerConfig), backups[0] ?? "")), false);
 });
 
 test("a runner that registers and exits at once isn't counted as listening", async (t) => {
