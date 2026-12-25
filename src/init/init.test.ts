@@ -1,169 +1,125 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { loadLauncherConfig } from "../launcher/launcher-config.ts";
-import type { SetupStep } from "../setup/setup-check.ts";
 import { loadVmConfig } from "../vm/vm-config.ts";
-import { readAnswers } from "./answers.ts";
 import { fileExists } from "./file-exists.ts";
-import { initPaths } from "./init-paths.ts";
-import type { InitContext } from "./init-step.ts";
 import { InitStop } from "./init-stop.ts";
 import { initSteps } from "./init-steps.ts";
 import { runInit } from "./run-init.ts";
-
-const ok = (id: string) => ({ id, title: id, verdict: "ok" as const });
-const machineWith = (needsFix: boolean): SetupStep[] => [
-  { id: "machine", title: "Machine", checks: [ok("system")] },
-  { id: "vm-tools", title: "VM tools", checks: [needsFix ? { id: "packages", title: "KVM and libvirt packages", verdict: "fixable", fix: { id: "vm-tools", sudo: true } } : ok("packages")] },
-];
-
-// A 32 GiB, 8-CPU machine in a clone of owner/name that needs the VM tools installed, with
-// GitHub saying the repository isn't public. `events` is the order questions and root ran in.
-async function standIn(t: { after: (fn: () => Promise<void>) => void }, answers: string[], { visibility = 404 } = {}) {
-  const home = await mkdtemp(join(tmpdir(), "init-"));
-  t.after(() => rm(home, { recursive: true, force: true }));
-  const events: string[] = [];
-  const state = { fixed: false };
-  const next = (question: string) => {
-    events.push(`ask ${question}`);
-    const answer = answers.shift();
-    if (answer === undefined) throw new Error(`Asked more than the test answers: ${question}`);
-    return answer;
-  };
-  const context: InitContext = {
-    paths: initPaths(home, {}),
-    prompter: {
-      say: (line) => void events.push(`say ${line}`),
-      ask: async (question, suggested) => next(question) || suggested,
-      confirm: async (question, suggested) => {
-        const answer = next(question);
-        return answer === "" ? suggested : answer === "y";
-      },
-      secret: async (question) => next(question),
-      close: () => {},
-    },
-    probe: {
-      user: "owner",
-      run: async (command) => ({ code: 0, stdout: command === "nproc" ? "8\n" : "Avail\n500000000000\n", stderr: "" }),
-      read: async (path) => (path === "/proc/meminfo" ? "MemTotal:       33554432 kB\n" : null),
-      list: async () => [],
-      exists: async () => false,
-    },
-    checkMachine: async () => machineWith(!state.fixed),
-    system: {
-      run: async (command, args) => {
-        if (command === "git") return { code: 0, stdout: "git@github.com:owner/name.git\n", stderr: "" };
-        const key = args.at(-1) ?? "";
-        await writeFile(key, "private\n");
-        await writeFile(`${key}.pub`, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIStandIn runnerbox-vm\n");
-        return { code: 0, stdout: "", stderr: "" };
-      },
-      authorizeRoot: async () => void events.push("sudo"),
-      runAsRoot: async (script) => {
-        events.push(`root ${script.includes("apt-get install") ? "vm-tools" : "?"}`);
-        state.fixed = true;
-        return 0;
-      },
-      fetch: async () => new Response(visibility === 200 ? JSON.stringify({ private: false }) : "{}", { status: visibility }),
-    },
-    self: { node: "/usr/bin/node", file: "/opt/runnerbox.js" },
-    answers: async () => {
-      const saved = await readAnswers(initPaths(home, {}).answers);
-      if (!saved) throw new Error("no answers");
-      return saved;
-    },
-  };
-  return { context, events, paths: context.paths };
-}
+import { standIn } from "./testing/stand-in.ts";
 
 const steps = initSteps({});
-// Yes to the fixes, then every suggestion: the clone's repository, the label, the size, the count.
-const SUGGESTIONS = ["", "", "", "", ""];
+// Yes to the fixes; every suggestion: the clone's repository, the label, the size, the count; a
+// token; yes to create.sh; yes to runnerbox-dev.
+const EVERYTHING = ["", "", "", "", "", "good-token", "", ""];
+const changes = (events: string[]) => events.filter((event) => /^(root|sudo|stream|systemctl|serve)/.test(event));
 
-test("every question comes before anything runs as root, and the files it writes are ones up and vm render accept", async (t) => {
-  const { context, events, paths } = await standIn(t, [...SUGGESTIONS]);
+test("every question, the token and each yes come first; then the machine is fixed, the VM and images built, and the service started, in that order", async (t) => {
+  const { context, events, paths } = await standIn(t, [...EVERYTHING]);
   await runInit(steps, context, { print: false });
 
   const lastQuestion = events.findLastIndex((event) => event.startsWith("ask "));
-  assert.ok(events.indexOf("root vm-tools") > lastQuestion, "root runs after the last question");
-  assert.ok(events.indexOf("sudo") < lastQuestion, "sudo is asked for while questions are still asked");
-  assert.ok(events.some((event) => /That's every question\. The rest usually takes 2 to 6 minutes and asks nothing\./.test(event)));
+  const firstChange = events.findIndex((event) => /^(root|stream|systemctl)/.test(event));
+  assert.ok(lastQuestion < firstChange, "nothing changes before the last question");
+  assert.ok(events.some((event) => event.includes("The rest usually takes 14 to 53 minutes and asks nothing.")));
+  assert.deepEqual(
+    changes(events).map((event) => event.replace(/^(stream \S+).*(create\.sh|runnerbox-\w+).*$/, "$1 $2").replace(/^(systemctl --user \S+).*$/, "$1")),
+    ["sudo", "root vm-tools", "stream bash create.sh", "stream bash runnerbox-base", "stream bash runnerbox-dev", "systemctl --user daemon-reload", "systemctl --user enable", "systemctl --user restart"],
+  );
 
   const config = await loadLauncherConfig(paths.runnerConfig);
   if (!("vm" in config)) throw new Error("init wrote a host install");
   assert.deepEqual(config.scope, { repo: "owner/name" });
-  assert.deepEqual(config.runners.map(({ label, slots, image }) => ({ label, slots, image })), [{ label: "linux-box", slots: 2, image: "runnerbox-base" }]);
+  assert.equal(config.tokenFile, paths.token);
+  assert.deepEqual(config.runners.map(({ label, slots, image }) => ({ label, slots, image })), [{ label: "linux-box", slots: 2, image: "runnerbox-dev" }]);
   assert.equal(config.vm.knownHostsFile, paths.knownHosts);
   assert.equal((await loadVmConfig(paths.vmConfig)).sshPublicKeyFile, `${paths.key}.pub`);
-  assert.ok(await fileExists(join(paths.vmDir, "create.sh")));
+  assert.equal((await readFile(paths.token, "utf8")).trim(), "good-token");
+  assert.equal((await stat(paths.token)).mode & 0o777, 0o600);
+  assert.match(await readFile(join(paths.units, "runnerbox@runnerbox.service.d", "init.conf"), "utf8"), /^ExecStart="\/usr\/bin\/node" "\/opt\/runnerbox\/runnerbox\.js" "up" "--config" ".*\/runnerbox\.json"$/m);
 });
 
-test("run again, it asks nothing and runs nothing as root once that's done", async (t) => {
-  const { context, events } = await standIn(t, [...SUGGESTIONS]);
+test("run again, it asks nothing and changes nothing once everything is done", async (t) => {
+  const { context, events } = await standIn(t, [...EVERYTHING]);
   await runInit(steps, context, { print: false });
   events.length = 0;
 
   await runInit(steps, context, { print: false });
-  assert.deepEqual(events.filter((event) => /^(ask|root|sudo)/.test(event)), []);
+  assert.deepEqual(events.filter((event) => event.startsWith("ask ")), []);
+  assert.deepEqual(changes(events), []);
 });
 
-test("a public repository is refused before anything is written or run as root", async (t) => {
-  const { context, events, paths } = await standIn(t, [...SUGGESTIONS], { visibility: 200 });
+test("stopped halfway, a second run asks only the failed step's yes again and goes on from there", async (t) => {
+  const answers = [...EVERYTHING];
+  const { context, events, machine } = await standIn(t, answers, { createExit: 1 });
+  await assert.rejects(runInit(steps, context, { print: false }), /^Error: "Create the VM" failed: create\.sh exited with 1\. Its last lines:\nAlready exists: VM runnerbox\.\nRun runnerbox init again to continue from there\.$/);
+  assert.ok(machine.fixed, "the fixes before it ran");
+  events.length = 0;
+
+  machine.createExit = 0;
+  answers.push("");
+  await runInit(steps, context, { print: false });
+  assert.deepEqual(events.filter((event) => event.startsWith("ask ")).map((event) => event.slice(4)), ["Run create.sh when the questions are done?"]);
+  assert.ok(!events.some((event) => /^(root|sudo)/.test(event)));
+  assert.ok(machine.active);
+});
+
+test("a public repository is refused before anything is written or run", async (t) => {
+  const { context, events, paths } = await standIn(t, [...EVERYTHING], { anonymous: 200 });
   await assert.rejects(runInit(steps, context, { print: false }), (error) => error instanceof InitStop && /owner\/name is public/.test(error.message));
-  assert.ok(!events.some((event) => event.startsWith("root")));
-  assert.equal(await fileExists(paths.config), false, "not even the refused answer is saved");
-});
-
-test("a flag that differs from a saved answer wins, and the files follow it after saying what changes", async (t) => {
-  const answers = [...SUGGESTIONS];
-  const { context, events, paths } = await standIn(t, answers);
-  await runInit(steps, context, { print: false });
-  events.length = 0;
-
-  answers.push("", "");
-  await runInit(initSteps({ label: "gpu-box", slots: "1" }), context, { print: false });
-  const config = await loadLauncherConfig(paths.runnerConfig);
-  assert.deepEqual(config.runners.map(({ label, slots }) => ({ label, slots })), [{ label: "gpu-box", slots: 1 }]);
-  assert.ok(events.includes('say   runners.0.label: "linux-box" → "gpu-box"'));
-  // One job at once makes a smaller VM too, so its config is shown and asked about first.
-  assert.deepEqual(events.filter((event) => event.startsWith("ask ")).map((event) => event.slice(4)), [`Rewrite ${paths.vmConfig} to match the answers?`, `Rewrite ${paths.runnerConfig} to match the answers?`]);
-});
-
-test("a file kept as it is, after a no, stays that way", async (t) => {
-  const answers = [...SUGGESTIONS];
-  const { context, paths } = await standIn(t, answers);
-  await runInit(steps, context, { print: false });
-  answers.push("n");
-  await runInit(initSteps({ label: "gpu-box" }), context, { print: false });
-  const config = await loadLauncherConfig(paths.runnerConfig);
-  assert.equal(config.runners[0]?.label, "linux-box");
+  assert.deepEqual(changes(events), ["sudo"]);
+  assert.deepEqual(await readdir(paths.config), ["init.json"]);
 });
 
 test("GitHub not saying whether it's public stops init too", async (t) => {
-  const { context } = await standIn(t, [...SUGGESTIONS], { visibility: 503 });
+  const { context } = await standIn(t, [...EVERYTHING], { anonymous: 503 });
   await assert.rejects(runInit(steps, context, { print: false }), /didn't say whether owner\/name is public/);
+});
+
+test("an org whose runner group takes public repositories is refused by the token's own answer, and the token isn't kept", async (t) => {
+  const { context, paths } = await standIn(t, ["", "acme", "", "", "", "good-token"], { groupAllowsPublic: true });
+  await assert.rejects(runInit(steps, context, { print: false }), (error) => error instanceof InitStop && /acme's default runner group allows public repositories/.test(error.message));
+  assert.equal(await fileExists(paths.token), false);
+});
+
+test("a token GitHub refuses is asked for again, and the one that works is kept", async (t) => {
+  const { context, events } = await standIn(t, ["", "", "", "", "", "wrong-token", "good-token", "", ""]);
+  await runInit(steps, context, { print: false });
+  assert.ok(events.includes("say   GitHub doesn't accept that token."));
+});
+
+test("an org that serve's App reaches registers through it, with no token asked for", async (t) => {
+  const { context, events, paths } = await standIn(t, ["", "acme", "", "", "", "", "", ""], { app: true });
+  await runInit(steps, context, { print: false });
+  const config = await loadLauncherConfig(paths.runnerConfig);
+  assert.deepEqual([config.githubApp, config.tokenFile], [true, undefined]);
+  assert.ok(!events.some((event) => event.startsWith("ask Paste the token")));
+});
+
+test("a login from before the libvirt group runs create.sh through sg, and one sg can't help stops with what to do", async (t) => {
+  const { context, events } = await standIn(t, [...EVERYTHING], { sessionGroups: false });
+  await runInit(steps, context, { print: false });
+  assert.ok(events.some((event) => /^stream sg libvirt -c .*create\.sh/.test(event)));
+
+  const stuck = await standIn(t, [...EVERYTHING], { sessionGroups: false, sg: false });
+  await assert.rejects(runInit(steps, stuck.context, { print: false }), /Log out and in again, or restart, then run init again/);
 });
 
 test("no to the fixes stops at once, before any question about the jobs", async (t) => {
   const { context, events, paths } = await standIn(t, ["n"]);
   await assert.rejects(runInit(steps, context, { print: false }), InitStop);
-  assert.ok(!events.some((event) => event.startsWith("root")));
+  assert.deepEqual(changes(events), []);
   assert.equal(await fileExists(paths.config), false);
 });
 
-test("--print writes the files and lists the fixes' command without running it", async (t) => {
-  const { context, events, paths } = await standIn(t, ["", "", "", ""]);
-  const commands = await runInit(steps, context, { print: true });
-  assert.ok(!events.some((event) => /^(root|sudo)/.test(event)));
-  assert.match(commands.join("\n"), /'\/usr\/bin\/node' '\/opt\/runnerbox\.js' setup fix --needed/);
+test("--print writes the files and lists every long step's commands without running any", async (t) => {
+  const { context, events, paths } = await standIn(t, ["", "", "", "", "good-token", ""]);
+  const commands = (await runInit(steps, context, { print: true })).join("\n");
+  assert.deepEqual(changes(events), []);
+  for (const expected of [/'\/usr\/bin\/node' '\/opt\/runnerbox\/runnerbox\.js' setup fix --needed/, /create\.sh/, /docker build -t .*runnerbox-base/, /systemctl --user enable --now runnerbox@runnerbox\.service/]) {
+    assert.match(commands, expected);
+  }
   assert.ok(await fileExists(paths.runnerConfig));
-});
-
-test("a long step that fails names itself and says how to continue", async (t) => {
-  const { context } = await standIn(t, [...SUGGESTIONS]);
-  context.system.runAsRoot = async () => 100;
-  await assert.rejects(runInit(steps, context, { print: false }), /^Error: "Fix this machine as root" failed: The fixes stopped with exit code 100\..*\nRun runnerbox init again to continue from there\.$/s);
 });

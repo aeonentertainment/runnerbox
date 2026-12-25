@@ -1,6 +1,8 @@
+import type { RegistrarAnswer, RegistrarRequest } from "../registrar/protocol.ts";
 import type { Probe } from "../setup/probe.ts";
 import type { SetupStep } from "../setup/setup-check.ts";
 import type { Answers } from "./answers.ts";
+import type { ImageSource } from "./image-source.ts";
 import type { InitPaths } from "./init-paths.ts";
 import type { Prompter } from "./prompter.ts";
 
@@ -8,11 +10,18 @@ import type { Prompter } from "./prompter.ts";
 export type InitSystem = {
   // Runs a command as this user and returns its exit code and output.
   run: (command: string, args: string[]) => Promise<{ code: number; stdout: string; stderr: string }>;
+  // Runs a long command as this user with its output shown as it comes, and returns its exit code
+  // and last lines, for saying why it failed.
+  stream: (command: string, args: string[]) => Promise<{ code: number; tail: string[] }>;
+  // Waits, so a test's clock can skip it.
+  sleep: (ms: number) => Promise<void>;
   // Asks for sudo now, while questions are still being asked, so the long part runs without one.
   authorizeRoot: () => Promise<void>;
   // Runs a script as root through sudo and returns its exit code.
   runAsRoot: (script: string) => Promise<number>;
   fetch: typeof fetch;
+  // One request to `runnerbox serve`'s registrar socket, as `up` sends it. Throws what serve said.
+  askServe: (request: RegistrarRequest) => Promise<RegistrarAnswer>;
 };
 
 export type InitContext = {
@@ -23,8 +32,13 @@ export type InitContext = {
   // What `runnerbox setup check` reports now.
   checkMachine: () => Promise<SetupStep[]>;
   system: InitSystem;
-  // How to run this runnerbox again, for the commands init prints: node, then runnerbox.js.
+  home: string;
+  // How to run this runnerbox again, for the commands init prints and the service: node, then runnerbox.js.
   self: { node: string; file: string };
+  // Where `up` and `serve` keep their state: the slots' state.json and serve's registrar socket.
+  stateDir: string;
+  // Where the runner image's Dockerfiles come from.
+  images: { base: ImageSource; dev: ImageSource };
   // The answers once the questions step has them; steps after it may rely on them.
   answers: () => Promise<Answers>;
 };

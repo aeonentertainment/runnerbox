@@ -15,7 +15,8 @@ const xdg = (env: Env, name: string, home: string, fallback: string) => {
 // Every file `runnerbox init` writes, where docs/linux-runners.md puts them, so the manual steps and
 // init describe the same machine.
 export function initPaths(home: string, env: Env = process.env) {
-  const config = join(xdg(env, "XDG_CONFIG_HOME", home, ".config"), "runnerbox");
+  const configHome = xdg(env, "XDG_CONFIG_HOME", home, ".config");
+  const config = join(configHome, "runnerbox");
   const vmDir = join(xdg(env, "XDG_DATA_HOME", home, ".local/share"), "runnerbox", "vm");
   return {
     config,
@@ -27,6 +28,8 @@ export function initPaths(home: string, env: Env = process.env) {
     knownHosts: join(vmDir, "known_hosts"),
     runnerConfig: join(config, `${INIT_INSTALL}.json`),
     token: join(config, `${INIT_INSTALL}.token`),
+    // The user's systemd units, where the service goes.
+    units: join(configHome, "systemd", "user"),
   };
 }
 
