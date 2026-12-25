@@ -10,6 +10,9 @@ export const fixesApply = (steps: ReadonlyArray<SetupStep>) => steps.some((step)
 // Only a fix id counts, and only one FIXES has, so nothing else in a report can reach root.
 export function neededRootFixes(steps: ReadonlyArray<SetupStep>): ScriptFixId[] {
   const named = new Set(steps.flatMap((step) => step.checks.flatMap((check) => (check.verdict === "fixable" && check.fix ? [check.fix.id] : []))));
+  // A login that can't read libvirt yet can't tell whether its pool is there; the pool's fix checks
+  // first, so it comes along whenever the VM tools are being fixed.
+  if (named.has("vm-tools")) named.add("storage-pool");
   return Object.keys(FIXES)
     .filter(isScriptFix)
     .filter((id) => FIXES[id].sudo && named.has(id));

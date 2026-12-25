@@ -6,10 +6,11 @@ import type { InitContext } from "../init-step.ts";
 import { readMachine } from "../read-machine.ts";
 import { sizeInstall } from "../sizing.ts";
 
-// The config `up` runs from, checked as `up` checks it: one kind of runner on the base image,
-// registered with the token file, reaching the VM at the address its config has.
+// The config `up` runs from, checked as `up` checks it: one kind of runner, on runnerbox-dev if
+// the answers chose it, registered as the GitHub step settled, reaching the VM at the address its
+// config has.
 async function expectedRunnerConfig({ paths, answers, probe }: InitContext) {
-  const { scope, label, size, slots } = await answers();
+  const { scope, label, size, slots, registration, devImage } = await answers();
   const machine = await readMachine(probe);
   if (!machine) throw new Error("Couldn't read this machine's memory, CPUs or free disk to size the runners by.");
   const { limits, memoryFloor } = sizeInstall(machine, size, slots);
@@ -17,10 +18,10 @@ async function expectedRunnerConfig({ paths, answers, probe }: InitContext) {
   return parseLauncherConfig({
     name: INIT_INSTALL,
     scope,
-    tokenFile: paths.token,
+    ...(registration === "app" ? { githubApp: true } : { tokenFile: paths.token }),
     vm: { host: `ci@${network.address}`, keyFile: paths.key, knownHostsFile: paths.knownHosts },
     memoryFloor,
-    runners: [{ name: "linux", label, slots, image: "runnerbox-base", limits, env: {} }],
+    runners: [{ name: "linux", label, slots, image: devImage ? "runnerbox-dev" : "runnerbox-base", limits, env: {} }],
   });
 }
 

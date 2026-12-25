@@ -3,6 +3,9 @@ import { type Answers, readAnswers, writeAnswers } from "../answers.ts";
 import { InitStop } from "../init-stop.ts";
 import type { InitContext, InitStep } from "../init-step.ts";
 import type { Prompter } from "../prompter.ts";
+import { loadVmConfig } from "../../vm/vm-config.ts";
+import { madeFiles } from "../made.ts";
+import { ownedVm } from "../owned-vm.ts";
 import { readMachine } from "../read-machine.ts";
 import { repoFromRemote } from "../scope-from-git.ts";
 import { JOB_SIZE_NAMES, type JobSize, type Machine, maxSlots, sizeChoices, sizingReason, suggestedSize } from "../sizing.ts";
@@ -58,6 +61,13 @@ async function machineOf({ probe }: InitContext) {
   return machine;
 }
 
+// A VM init made would be made again at a new size, so its disk counts as free for sizing.
+async function withOwnDisk(context: InitContext, machine: Machine): Promise<Machine> {
+  if ((await ownedVm(context.paths))?.state !== "made") return machine;
+  const { diskGiB } = await loadVmConfig(context.paths.vmConfig);
+  return { ...machine, diskFreeGiB: machine.diskFreeGiB + diskGiB };
+}
+
 // The flags that differ from the saved answers, with their checked values. A flag that doesn't
 // pass its check stops init, saying why.
 async function overrides(context: InitContext, saved: Answers, suggestions: Suggestions) {
@@ -71,7 +81,7 @@ async function overrides(context: InitContext, saved: Answers, suggestions: Sugg
   const label = suggestions.label !== undefined && suggestions.label !== saved.label ? take(suggestions.label, "label", parseLabel) : null;
   const changesSize = (suggestions.size !== undefined && suggestions.size !== saved.size) || (suggestions.slots !== undefined && suggestions.slots !== String(saved.slots));
   if (!scope && !label && !changesSize) return null;
-  const machine = changesSize ? await machineOf(context) : null;
+  const machine = changesSize ? await withOwnDisk(context, await machineOf(context)) : null;
   const size = machine ? (take(suggestions.size ?? saved.size, "size", parseSize(machine))?.size ?? saved.size) : saved.size;
   // A new size without --slots keeps the saved count, or as many as now fit.
   const slots = machine ? (take(suggestions.slots ?? String(Math.min(saved.slots, maxSlots(machine, size))), "slots", parseSlots(maxSlots(machine, size)))?.slots ?? saved.slots) : saved.slots;
@@ -109,6 +119,7 @@ export const questions = (suggestions: Suggestions): InitStep => ({
     if (!answers) return;
     await refusePublicRepo(answers.scope, system.fetch);
     await writeAnswers(paths.answers, answers);
+    await madeFiles(paths.made, paths.answers);
     prompter.say(saved ? `The flags replace answers saved in ${paths.answers}.` : `Saved to ${paths.answers}. Delete it to answer again.`);
   },
 });
