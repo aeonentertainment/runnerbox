@@ -125,27 +125,29 @@ test("interrupting a turn stops it, keeps the text already streamed, and frees t
     assert.equal(secondEnd?._tag === "TurnEnded" && secondEnd.outcome, "completed");
   }));
 
-test("Stop while a turn is still checking the account's sign-in keeps the turn from starting", async () => {
-  // A first sign-in check takes a moment, as `claude auth status` does.
-  const fake = makeFakeProvider({ turns: [[{ text: "Should not run." }]], statusDelayMs: 300 });
-  const server = await startTestServer({ provider: fake });
-  try {
-    const { token } = await appSession(server);
-    const started = await withClient(server, token, (client) =>
-      Effect.gen(function* () {
-        const { thread } = yield* newThread(client);
-        const starting = yield* client["threads.startTurn"]({ id: thread.id, text: "Why?" }).pipe(Effect.flip, Effect.forkChild);
-        yield* Effect.sleep("100 millis");
-        yield* client["threads.interrupt"]({ id: thread.id });
-        return yield* Fiber.join(starting);
-      }),
-    );
-    assert.equal(started._tag === "ThreadError" && started.reason, "turn_stopped");
-    assert.equal(fake.inputs.length, 0);
-  } finally {
-    await server.close();
-  }
-});
+for (const method of ["threads.startTurn", "threads.queueTurn"] as const) {
+  test(`Stop while a turn from ${method} is still checking the account's sign-in keeps it from starting`, async () => {
+    // A first sign-in check takes a moment, as `claude auth status` does.
+    const fake = makeFakeProvider({ turns: [[{ text: "Should not run." }]], statusDelayMs: 300 });
+    const server = await startTestServer({ provider: fake });
+    try {
+      const { token } = await appSession(server);
+      const started = await withClient(server, token, (client) =>
+        Effect.gen(function* () {
+          const { thread } = yield* newThread(client);
+          const starting = yield* client[method]({ id: thread.id, text: "Why?" }).pipe(Effect.flip, Effect.forkChild);
+          yield* Effect.sleep("100 millis");
+          yield* client["threads.interrupt"]({ id: thread.id });
+          return yield* Fiber.join(starting);
+        }),
+      );
+      assert.equal(started._tag === "ThreadError" && started.reason, "turn_stopped");
+      assert.equal(fake.inputs.length, 0);
+    } finally {
+      await server.close();
+    }
+  });
+}
 
 test("a thread survives a server restart: the cut-off turn reads as interrupted and the next turn sees the history", async () => {
   const first = await startTestServer({ provider: makeFakeProvider({ turns: [[{ text: "Starting " }, { hang: true }]] }) });
