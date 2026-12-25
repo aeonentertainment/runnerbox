@@ -1,5 +1,6 @@
 import * as Schema from "effect/Schema";
 import { Account, HarnessModel, ModelEfforts, SaveAccount } from "./accounts.ts";
+import { LocalAccountServer } from "./localModels.ts";
 import { ProviderStatus } from "./threads.ts";
 
 // What `providers.*` send: each driver this server runs, with its status, models and accounts,
@@ -13,7 +14,8 @@ export const DriverId = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,
 // account uses Runnerbox's own home for that CLI. The server only points the CLI at it.
 export const LoginHome = Schema.String.check(Schema.isPattern(/^(~|~\/[^\n\0]{1,500}|\/[^\n\0]{1,500})$/));
 
-export const ProviderAccount = Schema.Struct({ ...Account.fields, driver: DriverId, home: Schema.optionalKey(Schema.NullOr(LoginHome)) });
+// `local`: on a local model's account, the server and model it runs on, and the context it runs with.
+export const ProviderAccount = Schema.Struct({ ...Account.fields, driver: DriverId, home: Schema.optionalKey(Schema.NullOr(LoginHome)), local: Schema.optionalKey(LocalAccountServer) });
 export type ProviderAccount = typeof ProviderAccount.Type;
 
 export const Provider = Schema.Struct({
@@ -33,5 +35,6 @@ export const Provider = Schema.Struct({
 });
 export type Provider = typeof Provider.Type;
 
-export const SaveProviderAccount = Schema.Struct({ ...SaveAccount.fields, driver: DriverId, home: Schema.optionalKey(Schema.NullOr(LoginHome)) });
+// A local model's account needs `local`, and its model is `local.model`, as those names don't fit `ModelName`.
+export const SaveProviderAccount = Schema.Struct({ ...SaveAccount.fields, driver: DriverId, home: Schema.optionalKey(Schema.NullOr(LoginHome)), local: Schema.optionalKey(LocalAccountServer) });
 export type SaveProviderAccount = typeof SaveProviderAccount.Type;

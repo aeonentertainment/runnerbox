@@ -3,7 +3,7 @@ import * as Schema from "effect/Schema";
 
 // The drivers this server is built with. `accounts.*` and `threads.harnesses` carry Claude's alone,
 // as older apps read them; `providers.*` carry each driver the server runs.
-export const Driver = Schema.Literals(["claude", "codex"]);
+export const Driver = Schema.Literals(["claude", "codex", "local"]);
 export type Driver = typeof Driver.Type;
 
 // Each effort level's name in the composer, as T3 Code names them. A level a CLI adds that isn't
@@ -28,6 +28,7 @@ export const HARNESSES = {
     // A login folder other than the machine's own, as T3 Code's CLAUDE_CONFIG_DIR path, so each of
     // the owner's Claude accounts can be its own provider account.
     ownerLogin: true,
+    modelPerAccount: false,
     efforts: CLAUDE_EFFORTS,
     models: [
       { id: "haiku", label: "Haiku", efforts: CLAUDE_EFFORTS },
@@ -43,6 +44,7 @@ export const HARNESSES = {
     // That home is Runnerbox's own, or the owner's, which Codex is pointed at with their MCP servers
     // and hooks off and its provider pinned to OpenAI's built-in one; their global AGENTS.md may load.
     ownerLogin: true,
+    modelPerAccount: false,
     efforts: null,
     models: [
       { id: "gpt-6.1-sol", label: "GPT-6.1 Sol" },
@@ -52,9 +54,20 @@ export const HARNESSES = {
       { id: "gpt-6-luna", label: "GPT-6 Luna" },
     ],
   },
-} as const satisfies Record<Driver, { readonly label: string; readonly acceptsKeys: boolean; readonly ownerLogin: boolean; readonly efforts: ModelEfforts | null; readonly models: ReadonlyArray<HarnessModel> }>;
+  local: {
+    label: "Local model",
+    // Only for a model server that asks for one; it goes nowhere else.
+    acceptsKeys: true,
+    ownerLogin: false,
+    // Each account is one model on one server, so a turn runs on the account's model and nothing
+    // a composer or a monitor names.
+    modelPerAccount: true,
+    efforts: null,
+    models: [],
+  },
+} as const satisfies Record<Driver, { readonly label: string; readonly acceptsKeys: boolean; readonly ownerLogin: boolean; readonly modelPerAccount: boolean; readonly efforts: ModelEfforts | null; readonly models: ReadonlyArray<HarnessModel> }>;
 
-export const offersModel = (driver: Driver, model: string) => HARNESSES[driver].models.some((offered) => offered.id === model);
+export const offersModel = (driver: Driver, model: string) => HARNESSES[driver].models.some((offered: HarnessModel) => offered.id === model);
 
 // Whether a turn may run at `effort`: a level of the model it runs on, from the models the driver
 // offers now, or the driver's default model's when it names none.

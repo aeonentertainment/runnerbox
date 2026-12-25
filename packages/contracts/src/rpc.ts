@@ -22,8 +22,9 @@ import { InstallName, InstallState, LauncherEvent, MachineSample, RunnerRestart,
 import { QueueView } from "./queue.ts";
 import { RunnersExplained } from "./runnersExplained.ts";
 import { ATTACHMENT_LIMITS, AttachmentChunk, AttachmentError, AttachmentId, ChunkReceived, StageAttachment } from "./attachments.ts";
-import { Account, AccountError, AccountId, EffortName, Harness, ModelName, SaveAccount } from "./accounts.ts";
+import { Account, AccountError, AccountId, ApiKey, EffortName, Harness, ModelName, SaveAccount } from "./accounts.ts";
 import { Provider, ProviderAccount, SaveProviderAccount } from "./providers.ts";
+import { LocalContextSize, LocalDiscovery, LocalModelError, LocalModelName, LocalServer, LocalServerKind, LocalServerUrl, LocalTestResult } from "./localModels.ts";
 import { ApplyWhen, Proposal, ProposalError, ProposalList } from "./proposals.ts";
 import { MonitorError, MonitorSettings, MonitorStatus } from "./monitors.ts";
 import { MoveCiError, MoveCiView, RunnerLabel, RunnerVariable } from "./moveCi.ts";
@@ -134,6 +135,9 @@ export const RPC_METHODS = {
   accountsSetDefault: "accounts.setDefault",
   providersList: "providers.list",
   providersSave: "providers.save",
+  localDiscover: "local.discover",
+  localInspect: "local.inspect",
+  localTest: "local.test",
   serverAbout: "server.about",
   serverMethods: "server.methods",
   serverUpdateStatus: "server.updateStatus",
@@ -340,7 +344,22 @@ export const RunnerboxRpcGroup = RpcGroup.make(
   // its own shape for older apps. Removing an account or making it the default goes by ID alone, so
   // `accounts.remove` and `accounts.setDefault` serve every driver.
   Rpc.make(RPC_METHODS.providersList, { success: Schema.Array(Provider), error: Schema.Union([AuthorizationError, AccountError]) }),
-  Rpc.make(RPC_METHODS.providersSave, { payload: SaveProviderAccount, success: ProviderAccount, error: Schema.Union([AuthorizationError, AccountError]) }),
+  Rpc.make(RPC_METHODS.providersSave, { payload: SaveProviderAccount, success: ProviderAccount, error: Schema.Union([AuthorizationError, AccountError, LocalModelError]) }),
+  // Model servers on this machine's own loopback, at each one's usual port. Only when asked, never the network.
+  Rpc.make(RPC_METHODS.localDiscover, { success: LocalDiscovery, error: Schema.Union([AuthorizationError, LocalModelError]) }),
+  // The models at one address the owner typed, once the server's address policy allows it. `accountId`
+  // uses that account's stored key, when `apiKey` isn't given.
+  Rpc.make(RPC_METHODS.localInspect, {
+    payload: { url: LocalServerUrl, lan: Schema.Boolean, apiKey: Schema.optionalKey(ApiKey), accountId: Schema.optionalKey(AccountId) },
+    success: LocalServer,
+    error: Schema.Union([AuthorizationError, LocalModelError]),
+  }),
+  // One real tool call on a model, timed.
+  Rpc.make(RPC_METHODS.localTest, {
+    payload: { url: LocalServerUrl, kind: LocalServerKind, model: LocalModelName, contextSize: LocalContextSize, lan: Schema.Boolean, apiKey: Schema.optionalKey(ApiKey), accountId: Schema.optionalKey(AccountId) },
+    success: LocalTestResult,
+    error: Schema.Union([AuthorizationError, LocalModelError]),
+  }),
   Rpc.make(RPC_METHODS.proposalsList, { success: ProposalList, error: ProposalFailure }),
   // The owner's approval of one exact proposal: `hash` is what the screen showed, and must match.
   Rpc.make(RPC_METHODS.proposalsApprove, { payload: { ...ProposalId, hash: Schema.String, when: ApplyWhen }, success: Proposal, error: ProposalFailure }),
@@ -526,6 +545,10 @@ export const RPC_SCOPES = {
   [RPC_METHODS.accountsSetDefault]: ["access:write", "threads:operate"],
   [RPC_METHODS.providersList]: THREADS,
   [RPC_METHODS.providersSave]: ["access:write", "threads:operate"],
+  // Each sends requests from the server to an address, and a test spends the model's machine.
+  [RPC_METHODS.localDiscover]: ["access:write", "threads:operate"],
+  [RPC_METHODS.localInspect]: ["access:write", "threads:operate"],
+  [RPC_METHODS.localTest]: ["access:write", "threads:operate"],
   // Public already: the descriptor says the same to anyone.
   [RPC_METHODS.serverAbout]: [],
   // Public already: which methods exist says nothing about any data.

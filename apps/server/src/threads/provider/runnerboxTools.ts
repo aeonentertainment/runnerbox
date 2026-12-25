@@ -15,3 +15,8 @@ export const MAX_AGENT_STEPS = 12;
 export const MAX_REVIEW_STEPS = 150;
 // Rerunning a step and narrowing it down takes more steps than reading.
 export const MAX_REPRODUCE_STEPS = 30;
+
+// The tools one turn may use, and its steps, for a driver whose loop is Runnerbox's own.
+export const turnToolNames = (turn: { readonly review: boolean; readonly propose: boolean; readonly reproduce: boolean }) =>
+  turn.review ? REVIEW_TOOL_NAMES : [...READ_ONLY_TOOL_NAMES, ...(turn.propose ? [PROPOSE_TOOL_NAME] : []), ...(turn.reproduce ? [REPRODUCE_TOOL_NAME] : [])];
+export const turnMaxSteps = (turn: { readonly review: boolean; readonly reproduce: boolean }) => (turn.review ? MAX_REVIEW_STEPS : turn.reproduce ? MAX_REPRODUCE_STEPS : MAX_AGENT_STEPS);

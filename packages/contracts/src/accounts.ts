@@ -59,7 +59,7 @@ export const SaveAccount = Schema.Struct({
 export type SaveAccount = typeof SaveAccount.Type;
 
 export class AccountError extends Schema.TaggedError<AccountError>()("AccountError", {
-  reason: Schema.Literals(["not_found", "built_in", "unreadable", "unknown_driver", "login_only", "no_owner_login"]),
+  reason: Schema.Literals(["not_found", "built_in", "unreadable", "unknown_driver", "login_only", "no_owner_login", "no_server"]),
 }) {
   override get message() {
     switch (this.reason) {
@@ -75,6 +75,8 @@ export class AccountError extends Schema.TaggedError<AccountError>()("AccountErr
         return "This provider doesn't take a login home.";
       case "login_only":
         return "Codex runs on a ChatGPT sign-in for now, so it takes no API key.";
+      case "no_server":
+        return "A local model's account needs its server and model.";
     }
   }
 }
