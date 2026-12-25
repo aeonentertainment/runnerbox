@@ -8,11 +8,12 @@
 </picture>
 
 ```bash
-curl -fsSLO https://github.com/aeonentertainment/runnerbox/releases/download/v0.2.0-nightly.20261223.74/runnerbox.js
-node runnerbox.js report --repo owner/name
+curl -fsSLO https://github.com/aeonentertainment/runnerbox/releases/download/v0.2.0-nightly.20261225.78/runnerbox.js
+node runnerbox.js report owner/name   # in the terminal
+node runnerbox.js open owner/name     # the same in your browser, with every run behind it
 ```
 
-That reads your repository's Actions history with your `gh` login and answers: which job is slow, which failures passed on retry, and how long jobs wait for a runner. It only reads, and nothing is sent anywhere but GitHub. [More about the report](docs/report.md).
+Both read your repository's Actions history with your `gh` login and answer: which job is slow, which failures passed on retry, and how long jobs wait for a runner. They only read, and nothing is sent anywhere but GitHub. [More about the report](docs/report.md).
 
 ![Home in the runnerbox app, on a check that fails in its own code: it's blocking your pull request #42, its last 26 runs as bars with the failures in red, why the code is at fault, the expected and received values, and the failing lines of the test log](docs/images/home.png)
 
@@ -20,7 +21,7 @@ That reads your repository's Actions history with your `gh` login and answers: w
 
 - **Explains your CI.** Every failure with its likely cause in plain words: your code, a test that passed on retry, or a machine that ran out of memory.
 - **Runs it on your hardware.** On a Linux box each job gets a fresh container inside a firewalled VM, or a VM of its own, thrown away after. A Mac runs macOS jobs as a separate user, wiped after each one.
-- **Reviews pull requests.** Run from your machine through the Claude subscription you already have, with no per-seat or per-review price. Claude reads the change and the code around it.
+- **Reviews pull requests.** Run from your machine through the Claude subscription you already have, with no per-seat or per-review price. Or on [a model you run yourself](docs/local-models.md#reviews): free, and your code goes only to that model. In an early test on ten past pull requests Gemma 4 found 3 of 12 known bugs, so it lists what it finds and never says a change is safe to merge.
 - **Answers questions.** Ask an agent about any failure, beside the log and memory readings it has, on Claude, Codex or a [model on your own hardware](docs/local-models.md). Or point your own agent at it over MCP.
 
 ![A pull request review in the runnerbox app: the diff of src/queue.ts with each finding under its line, and the one to fix before merging open at line 10, with the case that shows it, a suggested fix, and Copy prompt, Ask the agent and Not a problem](docs/images/review.png)
@@ -30,8 +31,8 @@ That reads your repository's Actions history with your `gh` login and answers: w
 | You want | You need | Guide |
 | --- | --- | --- |
 | To see why CI is slow | A repository | [The report](docs/report.md) |
-| AI reviews on your pull requests | A machine that stays on, Claude Code | [Reviews](docs/reviews.md) |
-| Linux jobs on your own machine | An Ubuntu box with KVM | [Linux runners](docs/linux-runners.md) |
+| AI reviews on your pull requests | A machine that stays on, with Claude Code or a local model | [Reviews](docs/reviews.md) |
+| Linux jobs on your own machine | An Ubuntu box with KVM, and `runnerbox init` | [Linux runners](docs/linux-runners.md) |
 | macOS jobs on your own Mac | A Mac with Apple silicon | [Mac runners](docs/mac-runners.md) |
 
 Moving a job is one line, and one repository variable moves it back:

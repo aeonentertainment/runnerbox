@@ -87,7 +87,7 @@ Once the first nightly by hand looks right, set `NIGHTLY_ENABLED` to `true` (abo
 node scripts/release-signature.ts verify <version> <folder>
 ```
 
-`<version>` is the tag without its `v`, such as `0.2.0-nightly.20261223.74`. It passes only if the signature is by a key in that checkout's `release-keys.json`, over that version and the file's sha256. A release made by pushing a tag has no signature, so it fails. Releases carry no build provenance attestation.
+`<version>` is the tag without its `v`, such as `0.2.0-nightly.20261225.78`. It passes only if the signature is by a key in that checkout's `release-keys.json`, over that version and the file's sha256. A release made by pushing a tag has no signature, so it fails. Releases carry no build provenance attestation.
 
 Who can push a `v*` tag, and so publish a release that hosts installing by tag will download, is a repository setting: restrict it with a tag ruleset.
 
