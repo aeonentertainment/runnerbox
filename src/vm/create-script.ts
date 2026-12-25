@@ -102,6 +102,12 @@ done
 [ -n "$reachable" ] || fail "The VM didn't answer SSH at $ADDRESS within 5 minutes. Check virsh console $NAME."
 # Exit code 2 means it finished with warnings only.
 "\${SSH[@]}" -o StrictHostKeyChecking=yes "ci@$ADDRESS" 'cloud-init status --wait --long || [ $? -eq 2 ]'
+# The first boot ends when cloud-init does. A docker kind's job runs under sysbox, so its services
+# must be up too: both are notify units, active once ready, and the check needs no root. Each is
+# asked alone, since \`is-active\` with several passes when any one is.
+"\${SSH[@]}" -o StrictHostKeyChecking=yes "ci@$ADDRESS" \
+  'for _ in $(seq 30); do systemctl is-active --quiet sysbox-mgr && systemctl is-active --quiet sysbox-fs && exit 0; sleep 2; done; systemctl --no-pager status sysbox-mgr sysbox-fs; exit 1' \
+  || fail "sysbox's services didn't come up in the VM within a minute, so jobs of a docker kind couldn't start. Their status is above."
 echo "VM $NAME is ready at ci@$ADDRESS. Its host key is in $(pwd)/known_hosts."
 `;
 }
