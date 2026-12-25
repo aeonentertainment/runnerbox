@@ -19,7 +19,7 @@ import { organizationNamed } from "./cloud/organizationNamed.ts";
 import { refusalSaid } from "./cloud/refusalSaid.ts";
 import * as ServerPaths from "./config/ServerPaths.ts";
 import { runOpen } from "./open/runOpen.ts";
-import { localRepo } from "runnerbox/src/github/local-repo.ts";
+import { githubRepoOf, localRepo } from "runnerbox/src/github/local-repo.ts";
 import { REPO_NAME } from "runnerbox/src/github/github-client.ts";
 import * as EnvironmentIdentity from "./environment/EnvironmentIdentity.ts";
 import { SERVER_COMMANDS } from "./commandNames.ts";
@@ -49,7 +49,7 @@ serve: answers the desktop app over HTTP and WebSocket, and serves the web app i
   device backs with private addresses alone, never a VM or container bridge, VPN or tailnet, and on
   Linux only while Avahi runs. Connecting still goes over SSH. --no-announce turns it off for this
   run; an app paired with access:write turns it off for good.
-open: opens the app in this machine's browser, paired, on the repository's runs, and reads its last
+open: opens the app in this machine's browser, paired, on the repository's speed and cost, and reads its last
   7 days of job history from GitHub while you watch, with your gh login or GITHUB_TOKEN. Inside
   a clone it reads that clone's repository. It uses the serve already running for this machine
   on --port (default 4517), or starts one on 127.0.0.1 that doesn't announce itself, and Ctrl-C
@@ -235,7 +235,8 @@ export function runServerCommand(args: string[]) {
 
 // `open`, for the repository named, or else the clone this runs in, or none.
 function open(named: string | undefined, portText: string, label: string | undefined) {
-  const repo = named ?? localRepo(process.cwd());
+  // A pasted GitHub URL names its repository too.
+  const repo = named === undefined ? localRepo(process.cwd()) : (githubRepoOf(named) ?? named);
   if (repo !== null && !REPO_NAME.test(repo)) {
     console.error("That isn't a repository name like owner/name.");
     process.exitCode = 2;

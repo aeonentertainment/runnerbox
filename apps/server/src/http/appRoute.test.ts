@@ -49,7 +49,7 @@ test("serve answers its app at a loopback address only, by exact name, under a s
     const config = await get(server.port, "/config.json");
     assert.deepEqual(JSON.parse(config.body), { self: true });
 
-    for (const path of ["/assets/missing.js", "/../package.json", "/assets/..%2F..%2Fpackage.json", "/%2e%2e/%2e%2e/package.json", "/index.html/x.js"]) {
+    for (const path of ["/api/nothing", "/.well-known/nothing", "/assets/missing.js", "/../package.json", "/assets/..%2F..%2Fpackage.json", "/%2e%2e/%2e%2e/package.json", "/index.html/x.js"]) {
       assert.equal((await get(server.port, path)).status, 404, path);
     }
     // A name pointed at 127.0.0.1 by someone else's DNS, or the machine's address on a network.

@@ -6,7 +6,8 @@ import { runtime } from "../runtime.ts";
 
 // A pairing link that names the server which served this page pairs at once, with no form to
 // press: the page is that server's own, so there's no other server the link could be steering it
-// to. Already paired with it counts as paired, and leaves the code unspent.
+// to. Already paired with it counts as paired, and the code is thrown away unspent, so it can't be
+// used from the browser's history.
 type ServedPairing = { readonly state: "none" | "pairing" | "paired" | "failed"; readonly error: string | null };
 
 export const linksToItself = () => {
@@ -24,7 +25,11 @@ export async function pairWithItself(): Promise<string | null> {
   clearPendingPairing();
   const error = await runtime.pairDirect(link.address, link.code, "web app").then(
     () => null,
-    (cause: unknown) => (cause instanceof ConnectionError && cause.reason === "already_paired" ? null : cause instanceof Error ? cause.message : "Pairing failed."),
+    async (cause: unknown) => {
+      if (!(cause instanceof ConnectionError && cause.reason === "already_paired")) return cause instanceof Error ? cause.message : "Pairing failed.";
+      await fetch(`${link.address}/api/auth/cancel-pairing`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code: link.code }) }).catch(() => undefined);
+      return null;
+    },
   );
   const paired = error === null;
   useServedPairing.setState(paired ? { state: "paired", error: null } : { state: "failed", error });

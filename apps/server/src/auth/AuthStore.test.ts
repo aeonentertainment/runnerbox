@@ -284,3 +284,28 @@ test("a stored origin longer than any real one lists as unknown, so the access l
     await rm(stateDir, { recursive: true, force: true });
   }
 });
+
+test("a code waits until it's used, thrown away or out of time, and one thrown away pairs nothing", async () => {
+  const stateDir = await mkdtemp(join(tmpdir(), "runnerbox-auth-"));
+  try {
+    const layer = AuthStore.layer.pipe(Layer.provideMerge(ServerPaths.layer(stateDir)), Layer.provideMerge(NodeServices.layer));
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* AuthStore.AuthStore;
+        const used = yield* store.createPairingCode(["history:read"]);
+        assert.equal(yield* store.pairingCodeWaiting(used.code), true);
+        yield* store.pair({ code: used.code, label: "test" });
+        assert.equal(yield* store.pairingCodeWaiting(used.code), false);
+        const thrown = yield* store.createPairingCode(["history:read"]);
+        yield* store.cancelPairingCode(thrown.code);
+        assert.equal(yield* store.pairingCodeWaiting(thrown.code), false);
+        assert.equal((yield* Effect.exit(store.pair({ code: thrown.code, label: "test" })))._tag, "Failure");
+        const brief = yield* store.createPairingCode(["history:read"], { ttlMs: 1 });
+        yield* Effect.sleep("20 millis");
+        assert.equal(yield* store.pairingCodeWaiting(brief.code), false);
+      }).pipe(Effect.provide(layer)),
+    );
+  } finally {
+    await rm(stateDir, { recursive: true, force: true });
+  }
+});

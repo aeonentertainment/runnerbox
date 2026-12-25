@@ -1,5 +1,6 @@
 import { ALL_SCOPES, DESCRIPTOR_PATH, pairingLink } from "@runnerbox/contracts";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -8,6 +9,8 @@ import * as AuthStore from "../auth/AuthStore.ts";
 import * as CloudLink from "../cloud/CloudLink.ts";
 import * as EnvironmentIdentity from "../environment/EnvironmentIdentity.ts";
 import { layerServer } from "../server.ts";
+import { explainGitHubError } from "runnerbox/src/github/explain-github-error.ts";
+import { createGitHubClient, findToken } from "runnerbox/src/github/github-client.ts";
 import { firstRead } from "./firstRead.ts";
 import { openBrowser } from "./openBrowser.ts";
 
@@ -28,6 +31,19 @@ async function whoAnswers(origin: string, environmentId: string) {
   return body.environmentId === environmentId ? ("ours" as const) : ("another" as const);
 }
 
+const CODE_MS = 2 * 60_000;
+
+// Throws the sentence a person can act on when this machine's GitHub login, or none, can't read the
+// repository's Actions: one request.
+async function canRead(repo: string) {
+  const token = findToken();
+  await createGitHubClient(token)
+    .workflowCount(repo)
+    .catch((error: unknown) => {
+      throw new Error(explainGitHubError(error, repo, token !== null));
+    });
+}
+
 const servesApp = (origin: string) =>
   fetch(`${origin}/config.json`, { signal: AbortSignal.timeout(1500) })
     .then((response) => response.json())
@@ -40,6 +56,10 @@ const servesApp = (origin: string) =>
 export const runOpen = ({ repo, port, stateDir, label }: OpenOptions) =>
   Effect.gen(function* () {
     const origin = `http://127.0.0.1:${port}`;
+    // Before anything opens: a repository this machine's GitHub login can't read would open the app
+    // on nothing, so it says what to fix instead.
+    if (repo !== null) yield* Effect.tryPromise({ try: () => canRead(repo), catch: (error) => (error instanceof Error ? error : new Error(String(error))) });
+    if (repo === null) console.log("This isn't a clone of a GitHub repository, so no history is read. Name one: runnerbox open owner/name");
     const { descriptor } = yield* EnvironmentIdentity.EnvironmentIdentity;
     const auth = yield* AuthStore.AuthStore;
     const answering = yield* Effect.promise(() => whoAnswers(origin, descriptor.environmentId));
@@ -65,12 +85,26 @@ export const runOpen = ({ repo, port, stateDir, label }: OpenOptions) =>
     }
     console.log(started ? `Started runnerbox at ${origin}, for as long as this runs.` : `Using the runnerbox server at ${origin}.`);
 
-    // The same scopes a person at the machine gets from `serve` or `pair`, for one use, within 15 minutes.
-    const { code } = yield* auth.createPairingCode(ALL_SCOPES);
+    // The same scopes a person at the machine gets from `serve` or `pair`, for one use, within
+    // CODE_MS: the browser opens it within seconds, and a page already paired throws it away.
+    const { code, expiresAt } = yield* auth.createPairingCode(ALL_SCOPES, { ttlMs: CODE_MS });
     const to = landing(repo);
     const link = pairingLink(origin, { address: origin, code, ...(to === undefined ? {} : { to }) });
     const opened = yield* Effect.promise(() => openBrowser(link));
-    console.log(opened ? "Opened it in your browser, paired." : `Open this link in a browser on this machine. It pairs once, within 15 minutes:\n${link}`);
+    if (opened) console.log("Opened it in your browser.");
+    else {
+      console.log(`Open this link in a browser on this machine. It works once, within 2 minutes:\n${link}`);
+      if (process.env.SSH_CONNECTION) console.log(`Over SSH, first run this on your own computer, then open the link there: ssh -N -L ${port}:127.0.0.1:${port} <this machine>`);
+    }
+    // "Paired" once the page has used the code, or thrown it away as one already paired does.
+    yield* Effect.forkScoped(
+      auth.pairingCodeWaiting(code).pipe(
+        Effect.orElseSucceed(() => false),
+        Effect.repeat({ schedule: Schedule.spaced("500 millis"), while: (waiting) => waiting }),
+        Effect.andThen(Clock.currentTimeMillis),
+        Effect.flatMap((now) => Effect.sync(() => console.log(now < Date.parse(expiresAt) ? "Paired in your browser." : "The link ran out before a browser used it. Run runnerbox open again."))),
+      ),
+    );
 
     if (repo !== null) {
       const controller = new AbortController();

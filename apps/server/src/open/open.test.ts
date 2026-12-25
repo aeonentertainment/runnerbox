@@ -76,6 +76,10 @@ test("open starts serve on loopback, opens a link that pairs once with a person'
     const paired = await Effect.runPromise(pairWithCode(`http://127.0.0.1:${port}`, link?.code ?? "", "test"));
     assert.deepEqual([...paired.scopes].toSorted(), [...ALL_SCOPES].toSorted());
     await assert.rejects(Effect.runPromise(pairWithCode(`http://127.0.0.1:${port}`, link?.code ?? "", "test")), "the code works once");
+    const pairedAt = Date.now();
+    while (!first.output().includes("Paired in your browser.") && Date.now() - pairedAt < 10_000) await sleep(100);
+    assert.match(first.output(), /Opened it in your browser\.$/m);
+    assert.match(first.output(), /Paired in your browser\./, "said once the code was used, not before");
 
     // A second open uses the server the first started, and leaves it running.
     const second = await open(port, "second");
