@@ -1,8 +1,8 @@
-import { type FileDiffMetadata, parsePatchFiles } from "@pierre/diffs";
+import type { FileDiffMetadata } from "@pierre/diffs";
 import { FileDiff } from "@pierre/diffs/react";
 import type { ReviewFinding } from "@runnerbox/contracts";
 import { ChevronRight } from "lucide-react";
-import { type ReactNode, useMemo } from "react";
+import type { ReactNode } from "react";
 import { useTheme } from "../../hooks/useTheme.ts";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible.tsx";
 
@@ -19,12 +19,11 @@ const OPTIONS = {
 
 export type LineFindings = { readonly line: number; readonly findings: ReadonlyArray<ReviewFinding> };
 
-// The change a review read, each finding drawn under its line by `render`, inside its file, so a
-// long diff mounts a finding only with the file it's in. `at` gives a file's findings by line.
-// Files with findings come first, each saying how many; the rest wait folded. `selected` marks its
-// lines.
-export default function ReviewedDiff({ diff, at, render, selected }: { diff: string; at: (path: string) => ReadonlyArray<LineFindings>; render: (finding: ReviewFinding) => ReactNode; selected: ReviewFinding | null }) {
-  const files = useMemo(() => parsePatchFiles(diff).flatMap((patch) => patch.files), [diff]);
+// The change a review read, as the `files` parsed from it, each finding drawn under its line by
+// `render`, inside its file, so a long diff mounts a finding only with the file it's in. `at` gives
+// a file's findings by line. Files with findings come first, each saying how many; the rest wait
+// folded. `selected` marks its lines.
+export default function ReviewedDiff({ files, at, render, selected }: { files: ReadonlyArray<FileDiffMetadata>; at: (path: string) => ReadonlyArray<LineFindings>; render: (finding: ReviewFinding) => ReactNode; selected: ReviewFinding | null }) {
   const options = { ...OPTIONS, themeType: useTheme() };
   const found = files.filter((file) => at(file.name).length > 0);
   const rest = files.filter((file) => !found.includes(file));
