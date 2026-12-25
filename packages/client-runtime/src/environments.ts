@@ -103,6 +103,12 @@ export interface ClientPlatform {
     readonly remove: (environmentId: string) => Promise<void>;
     // False when a token couldn't be kept safely (the desktop app with no keychain). Absent means yes.
     readonly canSaveTokens?: () => Promise<boolean>;
+    // Why the catalog can't be read and written now, in a sentence, or null when it can, as with
+    // the desktop app's file left unreadable. Absent means it always can.
+    readonly problem?: () => Promise<string | null>;
+    // Moves the catalog that can't be read aside, never deleting it, so the list starts empty.
+    // Gives where it went. Only where `problem` can say one is wrong.
+    readonly setAside?: () => Promise<string>;
     // Where the catalog is shared with other copies of the app (the hosted app's other tabs): calls
     // `listener` with each environment another copy forgot, which this one should stop using too.
     readonly onForgotten?: (listener: (environmentId: string) => void) => void;

@@ -25,6 +25,8 @@ const bridge: ClientPlatform = {
     save: (environment) => invoke(CHANNELS.catalogSave, environment),
     remove: (environmentId) => invoke(CHANNELS.catalogRemove, environmentId),
     canSaveTokens: () => invoke(CHANNELS.catalogCanSaveTokens),
+    problem: () => invoke(CHANNELS.catalogProblem),
+    setAside: () => invoke(CHANNELS.catalogSetAside),
   },
   connect: {
     status: () => invoke(CHANNELS.connectStatus),

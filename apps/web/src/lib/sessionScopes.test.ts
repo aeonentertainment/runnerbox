@@ -20,6 +20,7 @@ const connected = (route: SavedEnvironment["routes"][number], scopes: SavedEnvir
   loaded: true,
   environments: [environment],
   connections: { env: { status: "connected", client: {} as RunnerboxClient, since: 0, route, baseUrl: "http://127.0.0.1:9", scopes } },
+  catalogProblem: null,
 });
 const READ: SavedEnvironment["scopes"] = ["history:read", "runners:read"];
 
@@ -34,7 +35,7 @@ test("over Connect the session's own scopes count, not the ones the machine was 
 
 test("before any session answers, an older pairing with access:write reads as the server widens it", () => {
   const older: SavedEnvironment = { ...environment, scopes: ["history:read", "runners:read", "access:write"] };
-  assert.deepEqual([...sessionScopesOf({ loaded: true, environments: [older], connections: {} }, "env")].sort(), [...ALL_SCOPES].sort());
+  assert.deepEqual([...sessionScopesOf({ loaded: true, environments: [older], connections: {}, catalogProblem: null }, "env")].sort(), [...ALL_SCOPES].sort());
 });
 
 let server: Awaited<ReturnType<typeof startTestServer>>;

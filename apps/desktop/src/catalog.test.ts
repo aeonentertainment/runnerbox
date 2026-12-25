@@ -148,3 +148,26 @@ test("a catalog file that can't be read or parsed is never overwritten: changes 
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("an unreadable catalog says why, and setting it aside keeps the file under a dated name and starts an empty list", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "runnerbox-catalog-"));
+  const path = join(directory, "environments.json");
+  try {
+    const catalog = createCatalog(directory, { available: () => true, encrypt: (text) => `sealed:${text}`, decrypt: (text) => text.replace(/^sealed:/, "") });
+    assert.equal(await catalog.problem(), null, "no file yet is no problem");
+    await catalog.save(environment(null));
+    assert.equal(await catalog.problem(), null);
+    await assert.rejects(catalog.setAside(), /can be read/, "a readable file is never moved");
+
+    await writeFile(path, "[{");
+    assert.match((await catalog.problem()) ?? "", /isn't valid JSON/);
+    const movedTo = await catalog.setAside();
+    assert.match(movedTo, /environments\.unreadable-\d{4}-\d{2}-\d{2}T[\d-]+\.json$/);
+    assert.equal(await readFile(movedTo, "utf8"), "[{");
+    assert.equal(await catalog.problem(), null);
+    await catalog.save(environment(null));
+    assert.deepEqual((await catalog.list()).map((saved) => saved.environmentId), ["env-connect"]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

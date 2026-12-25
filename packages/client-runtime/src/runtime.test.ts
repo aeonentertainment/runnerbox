@@ -722,3 +722,57 @@ test("an SSH pairing that saves nothing, cancelled or failed, closes its forward
   server.closeAllConnections();
   server.close();
 });
+
+test("pairing while the catalog can't be used is refused before the code is spent, and says why", async () => {
+  const pairs: string[] = [];
+  const identity = stubIdentity("env-a");
+  const server = createServer((request, response) => {
+    const descriptor = identity.describe(request);
+    if (descriptor) return void response.end(descriptor);
+    pairs.push(request.url ?? "");
+    response.end(JSON.stringify({ environmentId: "env-a", token: "rbx_x", scopes: ["history:read"] }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  let problem: string | null = null;
+  const runtime = createClientRuntime({ catalog: { list: async () => [], save: async () => {}, remove: async () => {}, problem: async () => problem } });
+  await runtime.load();
+  assert.equal(runtime.store.getState().catalogProblem, null);
+  problem = "The file can't be read.";
+  const reason = await runtime.pairDirect(url, "AAAAA-BBBBB-CCCCC-DDDDD", "test").then(() => "paired", (error: { reason?: string }) => error.reason);
+  server.close();
+  assert.equal(reason, "catalog_unusable");
+  assert.equal(runtime.store.getState().catalogProblem, "The file can't be read.");
+  assert.deepEqual(pairs, []);
+});
+
+test("a forget the catalog refuses leaves the environment listed and still connecting, and the failure is the caller's", async () => {
+  let asked = 0;
+  const server = createServer((_request, response) => {
+    asked++;
+    response.writeHead(503).end();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const saved: SavedEnvironment = { environmentId: "env-a", label: "example", routes: [{ kind: "direct", url: `http://127.0.0.1:${(server.address() as AddressInfo).port}` }], token: "rbx_x", scopes: ["history:read"], pairedAt: new Date(0).toISOString() };
+  let refusing = true;
+  const runtime = createClientRuntime({
+    catalog: {
+      list: async () => [saved],
+      save: async () => {},
+      remove: async () => {
+        if (refusing) throw new Error("The file can't be read.");
+      },
+      problem: async () => (refusing ? "The file can't be read." : null),
+    },
+  });
+  await runtime.load();
+  await assert.rejects(runtime.remove("env-a"), /can't be read/);
+  const before = asked;
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  server.close();
+  assert.deepEqual(runtime.store.getState().environments.map((environment) => environment.environmentId), ["env-a"]);
+  assert.equal(runtime.store.getState().catalogProblem, "The file can't be read.");
+  assert.ok(asked > before, "it's reached again, not left listed with its connection stopped");
+  refusing = false;
+  await runtime.remove("env-a");
+});

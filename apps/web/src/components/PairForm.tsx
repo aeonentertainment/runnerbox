@@ -12,6 +12,7 @@ import { FailureText } from "./FailureText.tsx";
 import { LocalNetworkBlocked } from "./LocalNetworkBlocked.tsx";
 import { Button } from "./ui/button.tsx";
 import { Input } from "./ui/input.tsx";
+import { CatalogProblem } from "./CatalogProblem.tsx";
 
 // The hosted app's page is served over HTTPS, so it reaches a server at an HTTPS address. A server
 // on this machine's loopback may work too, as the browser allows.
@@ -120,6 +121,7 @@ export function PairForm({ onPaired }: { onPaired: (environmentId: string) => vo
           {failure !== null && "error" in failure ? <span className="text-destructive">{failure.error}</span> : null}
         </div>
       </div>
+      <CatalogProblem className="max-w-xl pt-3" />
       {sshFailure?.localNetwork ? (
         <LocalNetworkBlocked failure={sshFailure} wait={localNetwork} className="max-w-xl pt-3" />
       ) : sshFailure ? (

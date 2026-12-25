@@ -154,6 +154,14 @@ function registerIpc() {
     fromApp(event);
     return cipher.available();
   });
+  ipcMain.handle(CHANNELS.catalogProblem, (event) => {
+    fromApp(event);
+    return catalog.problem();
+  });
+  ipcMain.handle(CHANNELS.catalogSetAside, (event) => {
+    fromApp(event);
+    return catalog.setAside();
+  });
   ipcMain.handle(CHANNELS.connectStatus, (event) => {
     fromApp(event);
     return connect.status();

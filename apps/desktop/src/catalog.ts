@@ -1,4 +1,4 @@
-import { readFile, rename, writeFile } from "node:fs/promises";
+import { access, constants, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { readSavedEnvironment, type SavedEnvironment, storedExcept } from "@runnerbox/client-runtime";
 import { sealSecret } from "./sealSecret.ts";
@@ -92,5 +92,38 @@ export function createCatalog(directory: string, cipher: TokenCipher) {
     async remove(environmentId: string) {
       await change((stored) => storedExcept(stored, environmentId));
     },
+    // Why the file can't be read and written, or null when it can, which pairing asks before it
+    // spends a code.
+    problem: () =>
+      inTurn(async (): Promise<string | null> => {
+        try {
+          await readStored();
+        } catch (error) {
+          if (error instanceof CatalogUnreadable) return error.message;
+          throw error;
+        }
+        return access(directory, constants.W_OK).then(
+          () => null,
+          () => `Runnerbox can't write its saved machines in ${directory}, so it won't save a change there. Let your account write to that folder, then try again.`,
+        );
+      }),
+    // Renames an unreadable file aside with the time in its name, never over another file, so the
+    // list starts empty and the old one can still be looked at. Gives where it went.
+    setAside: () =>
+      inTurn(async () => {
+        const unreadable = await readStored().then(
+          () => false,
+          (error: unknown) => error instanceof CatalogUnreadable,
+        );
+        if (!unreadable) throw new Error("The saved machines file can be read, so it stays where it is.");
+        const target = join(directory, `environments.unreadable-${new Date().toISOString().replace(/:/g, "-").replace(/\.\d+Z$/, "")}.json`);
+        const taken = await access(target).then(
+          () => true,
+          () => false,
+        );
+        if (taken) throw new Error(`${target} already exists, so the file stays where it is. Try again in a second.`);
+        await rename(path, target);
+        return target;
+      }),
   };
 }
