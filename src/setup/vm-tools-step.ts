@@ -60,7 +60,8 @@ async function groups(probe: Probe, fix: SetupFix): Promise<SetupCheck> {
 async function pool(probe: Probe): Promise<SetupCheck> {
   const title = "libvirt's default storage pool runs at boot";
   const { code, stdout, stderr } = await probe.run("virsh", ["-c", "qemu:///system", "pool-info", "default"]);
-  if (code === 127) return { id: "pool", title, verdict: "skipped", detail: "Waiting on the packages." };
+  // Without libvirt there's no pool either, and the fix runs after the packages' in one script.
+  if (code === 127) return { id: "pool", title, verdict: "fixable", detail: "libvirt isn't installed yet, so neither is its default pool.", fix: fixFor("storage-pool") };
   // Group membership reaches a process only from a new login, so this can lag the groups check.
   if (/permission denied|authentication (failed|unavailable)/i.test(stderr)) {
     return { id: "pool", title, verdict: "skipped", detail: `libvirt refuses ${probe.user} until a new login picks up the libvirt group.` };
