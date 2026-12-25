@@ -197,7 +197,7 @@ export function SpeedPage() {
               )}
             </Section>
           ) : null}
-          <Section title="Where the time goes" note={shownRepo && trends && trends.length > 0 ? `${hours(trends.reduce((total, trend) => total + trend.runnerMs, 0))} on ${trends.length} jobs` : undefined}>
+          <Section title="Where the time goes" note={shownRepo && trends && trends.length > 0 ? `${hours(trends.reduce((total, trend) => total + trend.runnerMs, 0))} across ${trends.length} kind${trends.length === 1 ? "" : "s"} of job` : undefined}>
             {shownRepo ? (
               <div className="grid gap-x-10 gap-y-6 min-[900px]:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
                 <TimeByJob trends={trends ?? []} picked={pickedTrend ? trendKey(pickedTrend) : null} onPick={setPicked} />

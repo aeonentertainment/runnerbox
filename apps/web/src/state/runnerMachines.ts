@@ -68,7 +68,7 @@ export const runnerMachinesAtom = Atom.readable((get) => {
     if (!data && AsyncResult.isFailure(explained)) return [{ ...alone, note: "It didn't answer. Its server may be older than this page." }];
     if (!data) return [{ ...alone, note: base.connection === "connected" ? null : "Not connected." }];
     const now = Date.parse(data.at);
-    if (data.installs.length === 0) return [{ ...alone, now, note: "Runnerbox doesn't report any runners here." }];
+    if (data.installs.length === 0) return [{ ...alone, now, note: "No runners on this machine yet." }];
     const samples = valueOf(get(runnerSamplesAtom(environmentId))) ?? [];
     const events = valueOf(get(launcherEventsAtom(environmentId))) ?? [];
     return data.installs.map((install) => ({
