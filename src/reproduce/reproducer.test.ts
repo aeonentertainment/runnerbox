@@ -113,7 +113,7 @@ test("commands are capped, setup mode cuts the network after the first, and the 
   assert.match(vmCalls[0]!.command, /label=runnerbox\.reproduce=example/);
   const { id } = await reproducer.start({ ...start, kind, network: "setup" });
   await reproducer.exec({ op: "exec", id, command: "pnpm install", timeoutSec: 600 });
-  assert.equal(vmCalls.at(-1)!.command, "exec docker network disconnect bridge 'example-repro-0a1b2c3d'");
+  assert.equal(vmCalls.at(-1)!.command, "exec docker network disconnect 'example-repro' 'example-repro-0a1b2c3d'");
   await reproducer.exec({ op: "exec", id, command: "pnpm test", timeoutSec: 600 });
   assert.equal(vmCalls.filter((call) => call.command.includes("network disconnect")).length, 1);
   for (let count = 2; count < MAX_COMMANDS; count += 1) await reproducer.exec({ op: "exec", id, command: "true", timeoutSec: 1 });

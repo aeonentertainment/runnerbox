@@ -27,6 +27,7 @@ import { createSampler, VM_SAMPLE_COMMAND } from "../tracking/sampler.ts";
 import { stateDir } from "../tracking/state-dir.ts";
 import { readFromVm, runInVm, type Vm } from "../vm/run-in-vm.ts";
 import { containerName, dockerRunCommand, shellQuote } from "./docker-command.ts";
+import { pruneSlotNetworksCommand } from "./docker-network.ts";
 import { every } from "./every.ts";
 import { followRunnerOutput } from "./follow-runner.ts";
 import { loadLauncherConfig, type MemoryFloor, type RunnerType, type VmInstall } from "./launcher-config.ts";
@@ -262,6 +263,8 @@ export async function startRunners(configPath: string) {
     const jobVms = config.jobVms ? await startJobVms(config, config.jobVms) : null;
     const inBuilder: InTurn = jobVms?.inBuilder ?? ((task) => task());
     const sharedBuild = createSharedBuilds();
+    // A job VM's networks go with it. The shared VM keeps each slot's, so drop those no slot uses.
+    if (!jobVms) await readFromVm({ vm: config.vm, command: pruneSlotNetworksCommand(config.name) }).catch((error) => console.log(`could not remove unused slot networks: ${message(error)}`));
     await Promise.all(
       config.runners.map(async (runner, index) => {
         const recordForType: RecordEvent = (event) => record({ ...event, runnerType: runner.name });

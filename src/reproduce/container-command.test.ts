@@ -31,7 +31,7 @@ test("a reproduce container gets a job container's runtime, limits and env, with
     assert.ok(command.includes(flags), "and so does a reproduce");
     assert.equal(runner.docker === true, command.includes("--runtime=sysbox-runc"));
     assert.doesNotMatch(command, / -v | --volume| --mount| -i | --interactive| --privileged| -e ACTIONS_/);
-    assert.match(command, /docker run -d --rm --name 'example-repro-0a1b2c3d' --label 'runnerbox.reproduce=example' /);
+    assert.match(command, /docker run -d --rm --name 'example-repro-0a1b2c3d' --label 'runnerbox.reproduce=example' --network 'example-repro' /);
     assert.match(command, /--entrypoint sleep 'runnerbox-base' infinity$/);
   }
 });

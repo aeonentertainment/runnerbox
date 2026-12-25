@@ -1,4 +1,5 @@
 import { jobStartedHook } from "../host/job-started-hook.ts";
+import { slotNetworkCommand } from "./docker-network.ts";
 import type { RunnerType } from "./launcher-config.ts";
 
 export function shellQuote(value: string) {
@@ -31,20 +32,21 @@ export function containerFlags(runner: RunnerType) {
 }
 
 // The command the VM runs for one slot. It clears whatever the slot left behind, which also kills
-// a job still running there, then becomes the container's client. Ending SSH doesn't stop a running
+// a job still running there, then becomes the container's client, on the slot's own network. Ending SSH doesn't stop a running
 // container, so this removal is what ends it.
 // `image` is the tag to run. One built from a context is only ever local, so it's never pulled: a
 // missing tag fails at once instead of fetching whatever a registry has under that name.
 export function dockerRunCommand(installName: string, runner: RunnerType, slot: number, image: string) {
   const { name, image: source, allowedWorkflows } = runner;
-  const container = shellQuote(containerName(installName, name, slot));
+  const slotName = containerName(installName, name, slot);
+  const container = shellQuote(slotName);
   // Written in the VM user's home and mounted read-only. If it can't be written, no container starts.
   const hook = `.runnerbox/${containerName(installName, name, slot)}.job-started.sh`;
   const writeHook = allowedWorkflows
     ? `mkdir -p .runnerbox && printf %s ${shellQuote(jobStartedHook(allowedWorkflows))} > ${shellQuote(hook)} && `
     : "";
   return [
-    `docker rm -f ${container} >/dev/null 2>&1; ${writeHook}exec docker run --rm -i --name ${container}`,
+    `docker rm -f ${container} >/dev/null 2>&1; ${slotNetworkCommand(installName, slotName)} && ${writeHook}exec docker run --rm -i --name ${container} --network ${container}`,
     ...containerFlags(runner),
     // After `env`, so the kind's own variables can't point the runner at another hook.
     ...(allowedWorkflows
