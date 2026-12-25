@@ -1,6 +1,6 @@
 // Serves fixture logs with a scripted agent, for driving the app's threads by hand without a
 // Claude login:
-//   node apps/server/src/testing/serve-fake.ts <empty dir> [--port 4517] [--no-provider] [--older] [--codex] [--updates commit|rollback|unsigned] [--runners <case>] [--account-down] [--unsynced] [--local-models]
+//   node apps/server/src/testing/serve-fake.ts <empty dir> [--port 4517] [--no-provider] [--older] [--codex] [--updates commit|rollback|unsigned] [--runners <case>] [--account-down] [--unsynced] [--local-models] [--github-only]
 // `--older` answers as a server from before the composer's model menu, attachments, references,
 // queue and delete, to see the app hold back what such a server can't do. `--codex` runs the real
 // Codex adapter beside the scripted Claude one, with a Codex home under <dir>, signed in with
@@ -11,6 +11,8 @@
 // `--runners` puts the install in one of the Runners page's cases: busy, quiet, failing,
 // rebuilding or no-samples. Its busy runners' jobs are ones the stand-in GitHub names, so their
 // bays open the running job's dialog.
+// `--github-only` is someone with no machine of their own: every job ran on GitHub's runners, and
+// there's no install.
 // `--unsynced` starts with no job history on disk: the stand-in GitHub holds the fixtures' jobs
 // instead, and the server's history sync reads them in as it would from GitHub.
 // `--account-down` fails every review as Claude Code does when Claude refuses a lapsed plan, to see
@@ -49,7 +51,7 @@ import { makeReviewFixture, REVIEW_SCRIPT } from "./reviewFixture.ts";
 import { RUNNER_SCENARIOS, writeRunnerScenario } from "./runnerScenarios.ts";
 
 
-const { values, positionals } = parseArgs({ allowPositionals: true, options: { port: { type: "string", default: "4517" }, "no-provider": { type: "boolean", default: false }, older: { type: "boolean", default: false }, codex: { type: "boolean", default: false }, updates: { type: "string" }, runners: { type: "string" }, "account-down": { type: "boolean", default: false }, unsynced: { type: "boolean", default: false }, "local-models": { type: "boolean", default: false } } });
+const { values, positionals } = parseArgs({ allowPositionals: true, options: { port: { type: "string", default: "4517" }, "no-provider": { type: "boolean", default: false }, older: { type: "boolean", default: false }, codex: { type: "boolean", default: false }, updates: { type: "string" }, runners: { type: "string" }, "account-down": { type: "boolean", default: false }, unsynced: { type: "boolean", default: false }, "local-models": { type: "boolean", default: false }, "github-only": { type: "boolean", default: false } } });
 // What a server from before the composer work doesn't answer.
 const OLDER_SERVER_LACKS = [
   "server.methods",
@@ -71,6 +73,7 @@ const stateDir = join(resolve(target), "runnerbox");
 const fixtures = await writeFixtures(stateDir, Date.now());
 // The branch whose test fails in its own code is the signed-in user's open pull request.
 const ownHead = fixtures.jobs["owner/name"]?.findLast((job) => job.branch === "feat/gate" && job.conclusion === "failure")?.headSha;
+if (values["github-only"]) await onGitHubOnly(stateDir, ["owner/name", "owner/other"]);
 const unsynced = values.unsynced ? await takeJobLogs(stateDir, ["owner/name", "owner/other"]) : [];
 const scenario = RUNNER_SCENARIOS.find((name) => name === values.runners);
 if (values.runners !== undefined && !scenario) {
@@ -158,8 +161,8 @@ const ollama = values["local-models"]
   : null;
 const localPorts = { ollama: ollama?.port ?? 9, lmstudio: 9, llamacpp: 9, vllm: 9 };
 
-// `up`'s reproduce socket for the fixtures' install, over a pretend VM.
-await startFakeUp(join(stateDir, "example"), {
+// `up`'s reproduce socket for the fixtures' install, over a pretend VM. With no install, none.
+if (!values["github-only"]) await startFakeUp(join(stateDir, "example"), {
   currentImage: LINUX_IMAGE,
   run: (command) =>
     command.startsWith("pnpm install")
@@ -208,4 +211,14 @@ async function takeJobLogs(dir: string, repos: ReadonlyArray<string>) {
     }),
   );
   return taken.flat();
+}
+
+// The repos' jobs as if each ran on GitHub's runner of the same OS, and no install at all.
+async function onGitHubOnly(dir: string, repos: ReadonlyArray<string>) {
+  await rm(join(dir, "example"), { recursive: true, force: true });
+  for (const repo of repos) {
+    const log = createJobLog(join(dir, `${repo.replace("/", "__")}.ndjson`));
+    const records = (await log.read()).map((record) => (record.labels.includes("self-hosted") ? { ...record, labels: ["ubuntu-latest"], runner: record.runner === null ? null : `GitHub Actions ${record.jobId % 90}` } : record));
+    await writeFile(log.path, records.map((record) => `${JSON.stringify(record)}\n`).join(""), { mode: 0o600 });
+  }
 }

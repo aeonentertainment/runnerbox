@@ -10,7 +10,7 @@ const job = (createdAt: string, fields: { waitS: number; ranS: number; conclusio
   const started = Date.parse(createdAt) + fields.waitS * 1000;
   return {
     v: 1, repo: "owner/name", workflow: "ci", job: "build", jobId: id++, runId: id, attempt: 1, branch: "main", conclusion: fields.conclusion,
-    runner: fields.runner === undefined ? "example-linux-1" : fields.runner, labels: fields.hosted ? ["ubuntu-latest"] : ["self-hosted", "example-linux"],
+    runner: fields.runner === undefined ? (fields.hosted ? "GitHub Actions 3" : "example-linux-1") : fields.runner, labels: fields.hosted ? ["ubuntu-latest"] : ["self-hosted", "example-linux"],
     createdAt, startedAt: new Date(started).toISOString(), completedAt: new Date(started + fields.ranS * 1000).toISOString(), steps: [],
   };
 };

@@ -1,8 +1,14 @@
 import { Waiting } from "../components/Waiting.tsx";
 import { useAtomValue } from "@effect/atom-react";
+import { Link } from "@tanstack/react-router";
 import { useState } from "react";
+import type { RootSearch } from "../lib/search.ts";
 import { NoHistory } from "../components/NoHistory.tsx";
+import { FlakyJobs } from "../components/speed/FlakyJobs.tsx";
+import { YourCi } from "../components/speed/YourCi.tsx";
 import { useHistoryReading } from "../hooks/useHistoryReading.ts";
+import { useWaitOver } from "../hooks/useWaitOver.ts";
+import { speedLayout } from "../lib/speedLayout.ts";
 import { PageBar } from "../components/PageBar.tsx";
 import { PageBody } from "../components/PageBody.tsx";
 import { RangeMenu } from "../components/RangeMenu.tsx";
@@ -30,7 +36,7 @@ import { useServerCapabilityState } from "../hooks/useServerCapabilities.ts";
 import { addTotals, rangeDays } from "../lib/addTotals.ts";
 import { answerOf } from "../lib/answer.ts";
 import { dailyTotalsEverywhereAtom } from "../state/history.ts";
-import { healthEverywhereAtom, jobTrendsAtom, kindUsageEverywhereAtom, overviewAtom } from "../state/speed.ts";
+import { ciSummaryEverywhereAtom, healthEverywhereAtom, jobTrendsAtom, kindUsageEverywhereAtom, overviewAtom } from "../state/speed.ts";
 
 // Health always looks back a month, whatever the range: a laptop's week of nights and weekends
 // only reads as a pattern over several.
@@ -42,6 +48,9 @@ const HEALTH_DAYS = 30;
 // picked and added up. Job history is the same on every machine that syncs a repository, so it's
 // read from the active one alone, which picking a machine changes. A server too old for any of
 // this gets the tables alone.
+// How long the page waits for a slow machine's summary before deciding its layout without it.
+const SUMMARY_WAIT_MS = 8_000;
+
 export function SpeedPage() {
   const { days } = useRange();
   const { repo, loaded, failed } = useRepo();
@@ -51,6 +60,8 @@ export function SpeedPage() {
   const [picked, setPicked] = useState<string | null>(null);
   const environmentId = environment?.environmentId ?? "";
   const usage = useAtomValue(kindUsageEverywhereAtom(days));
+  const summaries = useAtomValue(ciSummaryEverywhereAtom({ repo, days }));
+  const summaryWaitOver = useWaitOver(SUMMARY_WAIT_MS, `${environmentId} ${repo} ${days}`);
   const health = useAtomValue(healthEverywhereAtom(HEALTH_DAYS));
   // Each machine runs its own reviews on its own Claude account, so their cost adds up across machines.
   const totals = useAtomValue(dailyTotalsEverywhereAtom({ days, repo: null }));
@@ -110,7 +121,14 @@ export function SpeedPage() {
   const active = usage.find((answer) => answer.environment.environmentId === environment?.environmentId);
   // The active machine's answers come once, then the page updates in place; other machines fill in
   // as they answer, and one that's offline never holds the page back.
-  const ready = (active === undefined || settled(active)) && (trends !== undefined || trendsQuery.isError) && settled(runs) && settled(overview) && settled(inbox);
+  // Every machine's summary has answered, or failed, or its server is too old for one, so the
+  // layout is decided once and can't flip as they come in.
+  const layout = speedLayout(
+    summaries.filter((answer) => shown(answer.environment.environmentId)).map((answer) => ({ environmentId: answer.environment.environmentId, canAnswer: answer.canAnswer, data: answer.data, isError: answer.isError })),
+    environmentId,
+    summaryWaitOver,
+  );
+  const ready = (active === undefined || settled(active)) && (trends !== undefined || trendsQuery.isError) && settled(runs) && settled(overview) && settled(inbox) && layout.decided;
   const reloading = trendsQuery.isPlaceholderData || overview.isPlaceholderData;
   const pickedTrend = trends?.find((trend) => trendKey(trend) === picked) ?? trends?.[0];
   const grid = waitGrid(runs.data ?? []);
@@ -132,32 +150,53 @@ export function SpeedPage() {
   const reviews = allSpend.reviews > 0 || allSpend.usd > 0 ? { ...allSpend, repo: repo && repoTotals.some((answer) => answer.data) && repoSpend.usd !== allSpend.usd ? { name: repo, ...repoSpend } : null } : null;
   // The repository the answers are for, once they're all in; until then, the page holds its shape.
   const shownRepo = ready ? repo : undefined;
+  // The active machine's summary of the repository, by `runnerbox report`'s rules, which the page's
+  // numbers come from. Job history is the same on every machine that syncs it.
+  const ci = summaries.find((answer) => answer.environment.environmentId === environmentId)?.data;
+  // The machine layout or the one that leads with their CI (lib/speedLayout.ts).
+  const { own } = layout;
+  const rangeStart = Date.now() - days * 86_400_000;
+  const readBackTo = ci?.readBackTo && Date.parse(ci.readBackTo) > rangeStart + 3_600_000 ? ci.readBackTo : null;
   return (
     <>
       {bar}
       <PageBody width="wide">
-        {/* While the repository is read, or what's stored falls short, the totals are so far, and the page says so. */}
-        {reading.line !== null && (reading.reading || reading.partial) ? <p className="-mb-6 text-muted-foreground">{reading.line}</p> : null}
+        {/* While the repository is read, or what's stored doesn't reach back the range, the numbers are so far, and the page says so. */}
+        {reading.reading && reading.line !== null ? <p className="-mb-6 text-muted-foreground">{reading.line}</p> : readBackTo ? <p className="-mb-6 text-muted-foreground">History here reaches back to {new Date(readBackTo).toLocaleDateString([], { month: "short", day: "numeric" })}, so these numbers start there.</p> : null}
         {/* The sections draw at once and their insides fill in together, so the page keeps its
             shape as answers arrive. While a new range loads, the last answer stays and dims after
             150 ms, so a fast reload never shows. */}
         <div className={`flex flex-col gap-10 transition-opacity ${reloading ? "opacity-40 delay-150" : ""}`}>
           <div className="flex flex-col gap-7">
-            {shownRepo ? <Savings usd={priced.length > 0 ? priced.reduce((total, usd) => total + usd, 0) : null} pricesReadOn={reports[0]?.pricesReadOn ?? null} days={days} reviewUsd={reviews?.usd ?? null} /> : <SavingsGhost />}
-            {shownRepo ? <Facts ownMs={facts?.ownMachinesMs ?? null} githubMs={facts?.githubMachinesMs ?? null} typicalJobMs={overview.data?.p50Ms ?? null} typicalWaitMs={facts?.typicalWaitMs ?? null} /> : <FactsGhost />}
-          </div>
-          <Section title="Health, machine by machine" note={`last ${HEALTH_DAYS} days`}>
-            {shownRepo ? (
-              <HealthRows
-                length={HEALTH_DAYS}
-                machines={health.flatMap((answer) =>
-                  shown(answer.environment.environmentId) ? [{ environmentId: answer.environment.environmentId, label: answer.environment.label, health: answer.data, isError: answer.isError }] : [],
-                )}
-              />
+            {!shownRepo ? (
+              <SavingsGhost />
+            ) : own ? (
+              <Savings usd={priced.length > 0 ? priced.reduce((total, usd) => total + usd, 0) : null} pricesReadOn={reports[0]?.pricesReadOn ?? null} days={days} reviewUsd={reviews?.usd ?? null} />
             ) : (
-              <HealthGhost />
+              ci ? <YourCi summary={ci} days={days} /> : <SavingsGhost />
             )}
-          </Section>
+            {!shownRepo ? (
+              <FactsGhost />
+            ) : ci ? (
+              <Facts own={own} jobs={ci.jobs} failed={ci.failed} ownMs={ci.totalMs - ci.githubMs} githubMs={ci.githubMs} typicalJobMs={ci.typicalJobMs} typicalWaitMs={ci.typicalWaitMs} />
+            ) : (
+              <Facts own={own} jobs={facts?.jobs ?? null} failed={null} ownMs={facts?.ownMachinesMs ?? null} githubMs={facts?.githubMachinesMs ?? null} typicalJobMs={overview.data?.p50Ms ?? null} typicalWaitMs={facts?.typicalWaitMs ?? null} />
+            )}
+          </div>
+          {own ? (
+            <Section title="Health, machine by machine" note={`last ${HEALTH_DAYS} days`}>
+              {shownRepo ? (
+                <HealthRows
+                  length={HEALTH_DAYS}
+                  machines={health.flatMap((answer) =>
+                    shown(answer.environment.environmentId) ? [{ environmentId: answer.environment.environmentId, label: answer.environment.label, health: answer.data, isError: answer.isError }] : [],
+                  )}
+                />
+              ) : (
+                <HealthGhost />
+              )}
+            </Section>
+          ) : null}
           <Section title="Where the time goes" note={shownRepo && trends && trends.length > 0 ? `${hours(trends.reduce((total, trend) => total + trend.runnerMs, 0))} on ${trends.length} jobs` : undefined}>
             {shownRepo ? (
               <div className="grid gap-x-10 gap-y-6 min-[900px]:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
@@ -168,6 +207,11 @@ export function SpeedPage() {
               <TimeGhost />
             )}
           </Section>
+          {shownRepo && !own && ci ? (
+            <Section title="What looks flaky" note="failed, then passed on a retry">
+              <FlakyJobs jobs={ci?.passedOnRetry ?? []} />
+            </Section>
+          ) : null}
           <Section title="When jobs wait for a runner" note="typical wait, by weekday and hour">
             {!shownRepo ? (
               <WaitGhost />
@@ -188,6 +232,11 @@ export function SpeedPage() {
             <Section title="What it costs" note={rangeWords(days)}>
               <Costs machines={answered.map(({ report, ...machine }) => ({ ...machine, kinds: report.kinds }))} pricesReadOn={reports[0].pricesReadOn} reviews={reviews} />
             </Section>
+          ) : null}
+          {shownRepo && !own ? (
+            <Link to="/runners/setup" search={(previous: RootSearch) => previous} className="self-start text-muted-foreground underline decoration-muted-foreground/40 underline-offset-4 hover:text-foreground hover:decoration-foreground">
+              Run these on a machine you own
+            </Link>
           ) : null}
           {repo ? (
             <details>

@@ -236,8 +236,8 @@ export async function writeFixtures(dir: string, now: number) {
 
   await mkdir(join(dir, INSTALL), { recursive: true, mode: 0o700 });
   const ndjson = (lines: readonly object[]) => lines.map((line) => `${JSON.stringify(line)}\n`).join("");
-  // Each log as `report` leaves it just after reading the last 8 days in full.
-  const mark = { v: 1, since: new Date(now - 8 * 24 * HOUR).toISOString(), through: new Date(now).toISOString(), by: "cli" };
+  // Each log as a read leaves it just after reading the last 8 days in full, of a private repository.
+  const mark = { v: 1, since: new Date(now - 8 * 24 * HOUR).toISOString(), through: new Date(now).toISOString(), by: "cli", private: true };
   for (const [repo, records] of Object.entries(jobs)) {
     const log = join(dir, `${repo.replace("/", "__")}.ndjson`);
     await writeFile(log, ndjson(records), { mode: 0o600 });

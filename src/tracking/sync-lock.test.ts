@@ -119,6 +119,9 @@ test("a mark grows when a read meets the last one, and starts again past a gap",
   const previous = { v: 1, since: "2026-12-10T00:00:00.000Z", through: "2026-12-20T00:00:00.000Z", by: "app" } as const;
   assert.deepEqual(markAfter(previous, { since: "2026-12-19T00:00:00.000Z", through: "2026-12-25T00:00:00.000Z" }, "app"), { v: 1, since: previous.since, through: "2026-12-25T00:00:00.000Z", by: "app" });
   assert.deepEqual(markAfter(previous, { since: "2026-12-22T00:00:00.000Z", through: "2026-12-25T00:00:00.000Z" }, "app"), { v: 1, since: "2026-12-22T00:00:00.000Z", through: "2026-12-25T00:00:00.000Z", by: "app" });
+  // Whether it's private stays from the last read that saw, until another says.
+  assert.equal(markAfter({ ...previous, private: true }, { since: "2026-12-19T00:00:00.000Z", through: "2026-12-25T00:00:00.000Z" }, "app").private, true);
+  assert.equal(markAfter({ ...previous, private: true }, { since: "2026-12-19T00:00:00.000Z", through: "2026-12-25T00:00:00.000Z", private: false }, "app").private, false);
   // Chosen by a person once, it stays theirs.
   assert.equal(markAfter({ ...previous, by: "cli" }, covered, "app").by, "cli");
 });

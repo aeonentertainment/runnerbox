@@ -89,3 +89,26 @@ export const samplesAtom = Atom.family(({ environmentId, days, maxPoints }: Days
     return connection === null ? Stream.never : polledOrFailed(connection.client["runners.samples"]({ days, maxPoints }), EVERY);
   }).pipe(latest, Atom.setIdleTTL(KEPT)),
 );
+
+type Summary = { readonly environmentId: string; readonly repo: string | undefined; readonly days: number };
+
+// One repository's CI over the range, by `runnerbox report`'s rules, on a server that has it.
+// Nothing is asked until the repository is known.
+export const ciSummaryAtom = Atom.family(({ environmentId, repo, days }: Summary) =>
+  Atom.make((get) => {
+    get(historyReadAtom(environmentId));
+    const connection = get(connectedAtom(environmentId));
+    if (connection === null || repo === undefined || !get(capabilitiesAtom(environmentId)).ciSummary) return Stream.never;
+    return polledOrFailed(connection.client["history.ciSummary"]({ repo, days }), EVERY);
+  }).pipe(latest, Atom.setIdleTTL(KEPT)),
+);
+// Every machine's, each with whether it can answer at all: connected, on a server that has the
+// summary. One that's offline or older is never waited for.
+export const ciSummaryEverywhereAtom = Atom.family(({ repo, days }: { readonly repo: string | undefined; readonly days: number }) =>
+  Atom.readable((get) =>
+    get(everywhere((environmentId) => ciSummaryAtom({ environmentId, repo, days }))).map((answer) => ({
+      ...answer,
+      canAnswer: get(connectedAtom(answer.environment.environmentId)) !== null && get(capabilitiesAtom(answer.environment.environmentId)).ciSummary,
+    })),
+  ),
+);

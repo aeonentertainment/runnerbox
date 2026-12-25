@@ -168,3 +168,28 @@ export const HistorySyncView = Schema.Struct({
   repos: Schema.Array(RepoSync),
 });
 export type HistorySyncView = typeof HistorySyncView.Type;
+
+// One repository's CI over a rolling window, by `runnerbox report`'s rules, for Speed and cost.
+// Time is the jobs' own, from start to end, on GitHub's runners (named "GitHub Actions <n>"), on
+// runnerbox's, or on other runners, the rest of `totalMs`. GitHub's is priced where its price table
+// has the runner; `githubPricedUsd` is null when none of it could be. `ownMachine` says a runnerbox
+// runner took one of these jobs, and `upRunning` that `up` runs on this machine now. `readBackTo`
+// is how far back the log was read in full, or its oldest job when no read marked it, and
+// `isPrivate` whether the repository is, as a read saw.
+export const CiSummary = Schema.Struct({
+  jobs: Schema.Number,
+  failed: Schema.Number,
+  totalMs: Schema.Number,
+  githubMs: Schema.Number,
+  runnerboxMs: Schema.Number,
+  githubPricedUsd: NullableNumber,
+  githubUnpricedMs: Schema.Number,
+  typicalJobMs: NullableNumber,
+  typicalWaitMs: NullableNumber,
+  passedOnRetry: Schema.Array(Schema.Struct({ workflow: NullableString, job: Schema.String, runnerType: Schema.String, passedOnRetry: Schema.Number, ran: Schema.Number })),
+  ownMachine: Schema.Boolean,
+  upRunning: Schema.Boolean,
+  readBackTo: NullableString,
+  isPrivate: Schema.NullOr(Schema.Boolean),
+});
+export type CiSummary = typeof CiSummary.Type;

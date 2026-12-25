@@ -32,3 +32,14 @@ export function estimateCost(jobMs: readonly number[], { runsIn, cpus }: Priced)
   const size = LINUX_X64.find((each) => each.cores >= cpus);
   return size ? priced(size.usdPerMinute, `${size.cores}-core Linux`) : null;
 }
+
+// GitHub's own runners this table prices, by the label a job asked for: the standard Linux x64
+// runner (`ubuntu-*`, not ARM) and the standard macOS one (`macos-*`, not large or xlarge). Windows,
+// ARM and larger runners aren't in the table above, so they get none, never a guess.
+export function hostedRate(labels: readonly string[]): number | null {
+  if (labels.length !== 1) return null;
+  const [label = ""] = labels;
+  if (/^ubuntu-(latest|\d+\.\d+)$/.test(label)) return LINUX_X64[0].usdPerMinute;
+  if (/^macos-(latest|\d+)$/.test(label)) return MACOS.usdPerMinute;
+  return null;
+}

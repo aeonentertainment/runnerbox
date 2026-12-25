@@ -23,7 +23,8 @@ const REQUEST_GAP_MS = 125;
 // How long GitHub asks a client to wait after a secondary limit that names no time.
 const SECONDARY_WAIT_MS = 60_000;
 
-const WorkflowRun = type({ id: "number", run_attempt: "number", "run_number?": "number", created_at: "string", updated_at: "string", conclusion: "string | null" });
+// `repository.private` says whether the repository is private, which every listed run carries.
+const WorkflowRun = type({ id: "number", run_attempt: "number", "run_number?": "number", created_at: "string", updated_at: "string", conclusion: "string | null", "repository?": { private: "boolean" } });
 const RunPage = type({ total_count: "number", workflow_runs: WorkflowRun.array() });
 const WorkflowList = type({ total_count: "number" });
 const ErrorBody = type({ message: "string" });

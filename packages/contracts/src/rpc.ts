@@ -9,7 +9,7 @@ import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcMiddleware from "effect/rpc/RpcMiddleware";
 import { AuthorizationError, type AuthScope, AuthScope as AuthScopeSchema, PairingCode, SessionSummary } from "./auth.ts";
-import { DayTotals, Days, GroupBy, HistorySyncView, JobRun, JobSummary, Overview, RepoName, RepoRuns, StepComparison, WeeklySummary } from "./history.ts";
+import { CiSummary, DayTotals, Days, GroupBy, HistorySyncView, JobRun, JobSummary, Overview, RepoName, RepoRuns, StepComparison, WeeklySummary } from "./history.ts";
 import { GitHubError, GitHubStatus } from "./github.ts";
 import { RelayGitHubAccess, RelayGitHubAccessError } from "./relayGitHub.ts";
 import { ConnectPolicy, ConnectPolicyError, ConnectPolicyView } from "./connectPolicy.ts";
@@ -94,6 +94,7 @@ export const RPC_METHODS = {
   historyDailyTotals: "history.dailyTotals",
   historyWhereRan: "history.whereRan",
   historySubscribeSync: "history.subscribeSync",
+  historyCiSummary: "history.ciSummary",
   inboxList: "inbox.list",
   inboxSettle: "inbox.settle",
   inboxUnsettle: "inbox.unsettle",
@@ -234,6 +235,8 @@ export const RunnerboxRpcGroup = RpcGroup.make(
   // Where each repo with a job log ran its jobs over the window, for the runs bar in Where CI runs.
   Rpc.make(RPC_METHODS.historyWhereRan, { payload: { days: Days }, success: Schema.Array(RepoRuns), error: ReadError }),
   // What the server's sync of job history from GitHub is doing, now and on every change.
+  // One repository's CI over the last `days`, by `runnerbox report`'s rules.
+  Rpc.make(RPC_METHODS.historyCiSummary, { payload: Window, success: CiSummary, error: ReadError }),
   Rpc.make(RPC_METHODS.historySubscribeSync, { success: HistorySyncView, stream: true }),
   Rpc.make(RPC_METHODS.historyRuns, {
     payload: { ...Window, limit: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 5000 })) },
@@ -484,6 +487,7 @@ const REVIEWS_CONFIGURE = ["history:read", "reviews:configure"] as const;
 export const RPC_SCOPES = {
   [RPC_METHODS.historyRepos]: HISTORY,
   [RPC_METHODS.historySubscribeSync]: HISTORY,
+  [RPC_METHODS.historyCiSummary]: HISTORY,
   [RPC_METHODS.historyOverview]: HISTORY,
   [RPC_METHODS.historyJobSummaries]: HISTORY,
   [RPC_METHODS.historyStepComparison]: HISTORY,

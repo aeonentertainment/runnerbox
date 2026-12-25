@@ -6,6 +6,7 @@ import { createJobLog } from "runnerbox/src/tracking/job-log.ts";
 import { clockTime, count, coverage, createProgressDisplay, plural } from "runnerbox/src/tracking/sync-progress.ts";
 import { DAY_MS, type SyncProgress, syncJobs } from "runnerbox/src/tracking/sync-jobs.ts";
 import { whileSyncLocked } from "runnerbox/src/tracking/sync-lock.ts";
+import { noteVisibility, withVisibility } from "../history/repoVisibility.ts";
 
 const DAYS = 7;
 
@@ -24,13 +25,14 @@ export async function firstRead(repo: string, stateDir: string, signal: AbortSig
   const read = await whileSyncLocked(path, onWait, async (guard) => {
     const display = createProgressDisplay(process.stderr, window);
     let progress: SyncProgress | null = null;
-    const partly = () => (progress !== null && progress.newestRead > 0 && progress.readSince !== null ? { since: progress.readSince, through: until.toISOString() } : null);
+    const noted = noteVisibility(createGitHubClient(token, signal));
+    const partly = () => (progress !== null && progress.newestRead > 0 && progress.readSince !== null ? withVisibility({ since: progress.readSince, through: until.toISOString() }, noted.private()) : null);
     try {
       const done = await syncJobs({
         repo,
         since,
         until,
-        source: createGitHubClient(token, signal),
+        source: noted.source,
         store: guard(createJobLog(path)),
         onProgress: (latest) => {
           progress = latest;
@@ -39,7 +41,7 @@ export async function firstRead(repo: string, stateDir: string, signal: AbortSig
       });
       display.clear();
       const seconds = Math.round((Date.now() - started) / 1000);
-      return { result: `Read ${window}: ${plural(done.jobsRead, "job")}, ${count(done.added)} new, in ${seconds}s.`, covered: { since: since.toISOString(), through: until.toISOString() } };
+      return { result: `Read ${window}: ${plural(done.jobsRead, "job")}, ${count(done.added)} new, in ${seconds}s.`, covered: withVisibility({ since: since.toISOString(), through: until.toISOString() }, noted.private()) };
     } catch (error) {
       display.clear();
       const sofar = progress ?? { runs: 0, runsRead: 0, jobsRead: 0, added: 0, newestRead: 0, readSince: null };

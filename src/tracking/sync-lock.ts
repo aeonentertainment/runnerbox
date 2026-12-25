@@ -16,7 +16,8 @@ import type { JobRecord } from "./job-record.ts";
 // which a person ran for it, or `app` for `serve` reading one its GitHub App is installed on.
 //
 // The mark's format, which other readers rely on and this is the one place it's written down:
-//   {"v":1,"since":"<ISO time>","through":"<ISO time>","by":"cli"|"app"}
+//   {"v":1,"since":"<ISO time>","through":"<ISO time>","by":"cli"|"app","private":true|false}
+// `private` is optional: whether the repository is private, as the last read that listed a run saw.
 // `v` goes up if the shape changes in a way a reader of 1 can't take; a mark that doesn't read, or
 // whose log is gone, counts as none.
 
@@ -24,9 +25,10 @@ const MAX_HOLD_MS = 12 * 3_600_000;
 const POLL_MS = 1_000;
 const TAKEOVER_MS = 10_000;
 
-export const ReadMark = type({ v: "1", since: "string", through: "string", by: "'cli' | 'app'" });
+export const ReadMark = type({ v: "1", since: "string", through: "string", by: "'cli' | 'app'", "private?": "boolean" });
 export type ReadMark = typeof ReadMark.infer;
-export type Covered = { since: string; through: string };
+// `private` is whether the repository is, when the read saw a run that said.
+export type Covered = { since: string; through: string; private?: boolean };
 // `guard` wraps the log's store so an append never brings back a log someone deleted while it was
 // read; that append throws LogDeleted instead.
 export type SyncLock = {
@@ -74,10 +76,12 @@ export async function readMark(logPath: string) {
 // repository, it stays theirs.
 export function markAfter(previous: ReadMark | null, covered: Covered, by: ReadMark["by"]): ReadMark {
   const chosenBy = previous?.by === "cli" ? "cli" : by;
-  if (previous === null || Date.parse(covered.since) > Date.parse(previous.through)) return { v: 1, ...covered, by: chosenBy };
+  const visibility = covered.private ?? previous?.private;
+  const seen = visibility === undefined ? {} : { private: visibility };
+  if (previous === null || Date.parse(covered.since) > Date.parse(previous.through)) return { v: 1, since: covered.since, through: covered.through, by: chosenBy, ...seen };
   const since = Date.parse(previous.since) < Date.parse(covered.since) ? previous.since : covered.since;
   const through = Date.parse(previous.through) > Date.parse(covered.through) ? previous.through : covered.through;
-  return { v: 1, since, through, by: chosenBy };
+  return { v: 1, since, through, by: chosenBy, ...seen };
 }
 
 // Takes the lock, or returns null when another process holds it.
