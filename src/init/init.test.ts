@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { loadLauncherConfig } from "../launcher/launcher-config.ts";
@@ -9,6 +9,7 @@ import { InitStop } from "./init-stop.ts";
 import { initSteps } from "./init-steps.ts";
 import { runInit } from "./run-init.ts";
 import { standIn } from "./testing/stand-in.ts";
+import { undoInit } from "./undo.ts";
 
 const steps = initSteps({});
 // Yes to the fixes; every suggestion: the clone's repository, the label, the size, the count; a
@@ -173,4 +174,62 @@ test("a state.json from before init started the service doesn't count as listeni
   // Its service still reads as running, so only the state's age says it's stale.
   await assert.rejects(runInit(initSteps({}).filter((step) => step.id === "listening"), context, { print: false }), /No runner was listening after 10 minutes/);
   assert.ok(await fileExists(paths.made));
+});
+
+test("a VM made by hand stops init, twice, without anything of it removed, and undo leaves it too", async (t) => {
+  const answers = [...EVERYTHING];
+  const { context, events } = await standIn(t, answers, { handMade: true });
+  for (let run = 0; run < 2; run++) {
+    if (run > 0) answers.push("");
+    await assert.rejects(runInit(steps, context, { print: false }), /init didn't make it, so init changes and removes none of it/);
+  }
+  assert.ok(!events.some((event) => event.includes("virsh undefine")));
+  answers.push("y");
+  await undoInit(context);
+  assert.ok(!events.some((event) => event.includes("virsh undefine")));
+});
+
+test("a new label reaches the running service: the service restarts, draining, onto the new config", async (t) => {
+  const answers = [...EVERYTHING];
+  const { context, events } = await standIn(t, answers);
+  await runInit(steps, context, { print: false });
+  events.length = 0;
+  answers.push("");
+  await runInit(initSteps({ label: "gpu-box" }), context, { print: false });
+  assert.ok(events.includes("systemctl --user restart runnerbox@runnerbox.service"));
+});
+
+test("a new size rebuilds the VM only on a yes, and stops on a no rather than run at the old size", async (t) => {
+  const answers = [...EVERYTHING];
+  const { context, events } = await standIn(t, answers);
+  await runInit(steps, context, { print: false });
+
+  events.length = 0;
+  answers.push("");
+  await assert.rejects(runInit(initSteps({ slots: "1" }), context, { print: false }), /The VM keeps its size/);
+  assert.ok(!events.some((event) => event.includes("virsh undefine")));
+
+  events.length = 0;
+  answers.push("y", "", "");
+  await runInit(initSteps({ slots: "1" }), context, { print: false });
+  const streams = events.filter((event) => event.startsWith("stream"));
+  assert.match(streams[0] ?? "", /virsh undefine 'runnerbox'/);
+  assert.match(streams[1] ?? "", /create\.sh$/);
+  assert.ok(streams.some((event) => event.includes("runnerbox-base")), "its images are built again");
+});
+
+test("a file init didn't write is kept on a plain Enter, and a yes keeps a .bak of it first", async (t) => {
+  const answers = ["", "", "", "", "", "good-token", "", "", ""];
+  const { context, paths } = await standIn(t, answers);
+  await mkdir(dirname(paths.runnerConfig), { recursive: true });
+  const handMade = `${JSON.stringify({ name: "runnerbox", note: "mine" })}\n`;
+  await writeFile(paths.runnerConfig, handMade);
+  await runInit(steps, context, { print: false }).catch(() => {});
+  assert.equal(await readFile(paths.runnerConfig, "utf8"), handMade, "Enter keeps it");
+
+  answers.push("y");
+  await runInit(initSteps({}).filter((step) => step.id === "runner-config"), context, { print: false });
+  const backups = (await readdir(dirname(paths.runnerConfig))).filter((name) => name.startsWith("runnerbox.json.") && name.endsWith(".bak"));
+  assert.equal(backups.length, 1);
+  assert.equal(await readFile(join(dirname(paths.runnerConfig), backups[0] ?? ""), "utf8"), handMade);
 });

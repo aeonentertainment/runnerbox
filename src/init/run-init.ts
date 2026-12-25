@@ -11,8 +11,9 @@ export async function runInit(steps: ReadonlyArray<InitStep>, context: InitConte
   const { prompter } = context;
   const later: LongStep[] = [];
   const commands: string[] = [];
+  const queued = new Set<string>();
   for (const step of steps) {
-    if (await step.done(context)) {
+    if (await step.done(context, queued)) {
       prompter.say(`done  ${step.title}`);
       continue;
     }
@@ -27,6 +28,7 @@ export async function runInit(steps: ReadonlyArray<InitStep>, context: InitConte
     }
     if (!(await step.prepare(context))) throw new InitStop(`Stopped before "${step.title}", and none of it ran. Run init again when you're ready.`);
     later.push(step);
+    queued.add(step.id);
   }
   if (print || later.length === 0) return commands;
 

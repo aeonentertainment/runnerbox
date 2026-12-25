@@ -9,8 +9,10 @@ export const Made = type({
   v: "1",
   // Files and folders, by path.
   files: "string[]",
-  // `creating` until create.sh finished, so one cut short is removed and made again.
-  "vm?": { "+": "reject", name: "string", state: "'creating' | 'made'" },
+  // The VM as init launched create.sh for it. `launched` until create.sh says it found nothing in
+  // the way, so a VM that was already here is never init's; then `creating` until create.sh
+  // finished, so one cut short is removed and made again, by these values, whatever vm.json says now.
+  "vm?": { "+": "reject", name: "string", pool: "string", network: "string", address: "string", state: "'launched' | 'creating' | 'made'" },
   // The drop-in init wrote, whether the template was init's too, and when init last started the service.
   "service?": { "+": "reject", wroteTemplate: "boolean", startedAt: "string" },
 });

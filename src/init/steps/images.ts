@@ -28,7 +28,8 @@ export const baseImage: InitStep = {
   id: "base-image",
   title: "Build the runner image in the VM",
   minutes: [2, 8],
-  done: (context) => built(context, "runnerbox-base"),
+  // Not while the VM is about to be made, which comes without images.
+  done: async (context, queued) => !queued.has("create-vm") && (await built(context, "runnerbox-base")),
   prepare: async () => true,
   run: (context) => build(context, "runnerbox-base", context.images.base),
   print: async (context) => [`# Build the runner image in the VM.\n${await buildLine(context, "runnerbox-base", context.images.base)}`],
@@ -39,7 +40,7 @@ export const devImage: InitStep = {
   id: "dev-image",
   title: "Build runnerbox-dev in the VM, if chosen",
   minutes: [5, 20],
-  done: async (context) => !(await context.answers()).devImage || (await built(context, "runnerbox-dev")),
+  done: async (context, queued) => !(await context.answers()).devImage || (!queued.has("create-vm") && (await built(context, "runnerbox-dev"))),
   prepare: async () => true,
   run: (context) => build(context, "runnerbox-dev", context.images.dev),
   print: async (context) => [`# Build runnerbox-dev on it, if you want it.\n${await buildLine(context, "runnerbox-dev", context.images.dev)}`],

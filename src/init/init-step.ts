@@ -53,7 +53,9 @@ export type InitContext = {
 export type InitStep = {
   id: string;
   title: string;
-  done: (context: InitContext) => Promise<boolean>;
+  // `queued` holds the long steps before this one that will run, so a step can tell its work is
+  // about to be undone, as images are by a VM made again.
+  done: (context: InitContext, queued: ReadonlySet<string>) => Promise<boolean>;
   run: (context: InitContext) => Promise<void>;
 } & (
   | { minutes?: never }

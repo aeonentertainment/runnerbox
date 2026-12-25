@@ -22,6 +22,8 @@ type Options = {
   sessionGroups?: boolean;
   sg?: boolean;
   createExit?: number;
+  // A VM someone made by hand is already here, so create.sh refuses before changing anything.
+  handMade?: boolean;
 };
 
 const ok = (id: string) => ({ id, title: id, verdict: "ok" as const });
@@ -31,13 +33,13 @@ const ok = (id: string) => ({ id, title: id, verdict: "ok" as const });
 // question and everything that would change the machine. `answers` is read as questions come, so a
 // test can add to it between runs.
 export async function standIn(t: { after: (fn: () => Promise<void>) => void }, answers: string[], options: Options = {}) {
-  const { anonymous = 404, groupAllowsPublic = false, goodTokens = ["good-token"], readOnlyTokens = [], githubDown, app = false, sessionGroups = true, sg = true, createExit = 0 } = options;
+  const { anonymous = 404, groupAllowsPublic = false, goodTokens = ["good-token"], readOnlyTokens = [], githubDown, app = false, sessionGroups = true, sg = true, createExit = 0, handMade = false } = options;
   const home = await mkdtemp(join(tmpdir(), "init-"));
   t.after(() => rm(home, { recursive: true, force: true }));
   const paths = initPaths(home, {});
   const stateDir = join(home, "state");
   const events: string[] = [];
-  const machine = { fixed: false, vm: false, images: new Set<string>(), active: false, createExit };
+  const machine = { fixed: false, vm: handMade, images: new Set<string>(), active: false, createExit, handMade };
 
   const next = (question: string) => {
     events.push(`ask ${question}`);
@@ -124,11 +126,15 @@ export async function standIn(t: { after: (fn: () => Promise<void>) => void }, a
         const line = [command, ...args].join(" ");
         events.push(`stream ${line}`);
         if (line.includes("virsh undefine")) {
+          if (machine.handMade) throw new Error("init removed a VM it didn't make");
           machine.vm = false;
           machine.images.clear();
         }
         if (line.includes("create.sh")) {
-          // The VM boots and its host key is pinned before its first boot is waited out.
+          if (machine.handMade) return { code: 1, tail: ["Already exists: VM runnerbox. See Rebuilding in docs/linux-runners.md."] };
+          // Past its check for leftovers, create.sh marks the VM as its own, then boots it and pins
+          // its host key before waiting out the first boot.
+          await writeFile(join(paths.vmDir, "started"), "runnerbox\n");
           machine.vm = true;
           await writeFile(paths.knownHosts, "192.168.122.10 ssh-ed25519 AAAA\n");
           if (machine.createExit !== 0) return { code: machine.createExit, tail: ["cloud-init failed on the first boot."] };

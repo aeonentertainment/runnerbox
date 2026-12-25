@@ -6,7 +6,6 @@ import { INIT_INSTALL } from "../init-paths.ts";
 import { readMade } from "../made.ts";
 import type { InitContext, InitStep } from "../init-step.ts";
 import { SERVICE } from "../service-unit.ts";
-import { service } from "./service.ts";
 
 const WAIT_MS = 10 * 60_000;
 const POLL_MS = 5_000;
@@ -44,7 +43,7 @@ export const runnerListening: InitStep = {
   title: "Wait for a runner to listen for jobs",
   minutes: [1, 3],
   // Not while the service is about to be started again, or it'd count the old run's runner.
-  done: async (context) => (await service.done(context)) && (await listening(context)),
+  done: async (context, queued) => !queued.has("service") && (await listening(context)),
   prepare: async () => true,
   run: async (context) => {
     for (let waited = 0; waited < WAIT_MS; waited += POLL_MS) {

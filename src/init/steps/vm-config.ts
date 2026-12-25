@@ -2,6 +2,9 @@ import { type } from "arktype";
 import example from "../../../runnerbox.vm.example.json" with { type: "json" };
 import { VmConfig } from "../../vm/vm-config.ts";
 import { answeredFile } from "../answered-file.ts";
+import { InitStop } from "../init-stop.ts";
+import { updateMade } from "../made.ts";
+import { ownedVm } from "../owned-vm.ts";
 import { INIT_INSTALL } from "../init-paths.ts";
 import type { InitContext } from "../init-step.ts";
 import { readMachine } from "../read-machine.ts";
@@ -18,4 +21,16 @@ export async function expectedVmConfig({ paths, answers, probe }: InitContext) {
   return config;
 }
 
-export const vmConfig = answeredFile({ id: "vm-config", title: "Write the VM's config", path: ({ paths }) => paths.vmConfig, expected: expectedVmConfig, mode: 0o644 });
+// A VM that's already made keeps its size unless it's made again, which takes its images with it.
+async function rebuildForSize(context: InitContext) {
+  const vm = await ownedVm(context.paths);
+  if (vm?.state !== "made") return null;
+  context.prompter.say(`The VM ${vm.name} was made at the old size, and a VM's size is set when it's made.`);
+  const rebuild = await context.prompter.confirm("Remove the VM and make it again at the new size? Its images are built again too, usually 10 to 40 minutes.", false);
+  if (!rebuild) throw new InitStop(`The VM keeps its size, so init stops rather than run it at one the answers don't say. To keep it, give the old size and count again with --size and --slots; to change it, run init again and say yes to making it again.`);
+  // Marked as begun, so the VM step removes it by what init recorded, then makes it again.
+  await updateMade(context.paths.made, (made) => (made.vm ? { ...made, vm: { ...made.vm, state: "creating" } } : made));
+  return true;
+}
+
+export const vmConfig = answeredFile({ id: "vm-config", title: "Write the VM's config", path: ({ paths }) => paths.vmConfig, expected: expectedVmConfig, mode: 0o644, beforeRewrite: rebuildForSize });

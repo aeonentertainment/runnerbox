@@ -1,26 +1,34 @@
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { shellQuote } from "../../launcher/docker-command.ts";
 import { loadVmConfig } from "../../vm/vm-config.ts";
+import { fileExists } from "../file-exists.ts";
+import { InitStop } from "../init-stop.ts";
 import type { InitContext, InitStep } from "../init-step.ts";
-import { runWithLibvirt } from "../libvirt-group.ts";
-import { readMade, updateMade } from "../made.ts";
+import { runWithLibvirt, withLibvirt } from "../libvirt-group.ts";
+import { type Made, updateMade } from "../made.ts";
+import { ownedVm } from "../owned-vm.ts";
 import { removeVmScript } from "../remove-vm-script.ts";
 import { inVm, vmLogin } from "../vm-login.ts";
 
-const setVm = (context: InitContext, name: string, state: "creating" | "made") => updateMade(context.paths.made, (made) => ({ ...made, vm: { name, state } }));
+type Vm = NonNullable<Made["vm"]>;
+const setVm = (context: InitContext, vm: Vm | null) => updateMade(context.paths.made, ({ vm: _, ...made }) => (vm ? { ...made, vm } : made));
+
+const HAND_MADE = (name: string) =>
+  `A VM, filter, volume or address reservation called ${name} was already here, and init didn't make it, so init changes and removes none of it. Init only sets up a machine from the start: keep running this one as you set it up, or remove those by Rebuilding in docs/linux-runners.md and run init again.`;
 
 // Runs create.sh, which `vm render` wrote. Done once create.sh finished, waiting out the first
-// boot, and the VM still lets init's key in. A VM init started and didn't finish, cut short or
-// failed on its first boot, is removed first and made again; leftovers init didn't make are
-// create.sh's to refuse.
+// boot, and the VM still lets init's key in. A VM init began making and didn't finish, cut short
+// or failed on its first boot, is removed by the values init recorded and made again. One that was
+// here already is create.sh's to refuse, and init stops there.
 export const createVm: InitStep = {
   id: "create-vm",
   title: "Create the VM",
   minutes: [3, 15],
-  done: async (context) => (await readMade(context.paths.made)).vm?.state === "made" && (await context.system.run("ssh", inVm(await vmLogin(context), "true"))).code === 0,
+  done: async (context) => (await ownedVm(context.paths))?.state === "made" && (await context.system.run("ssh", inVm(await vmLogin(context), "true"))).code === 0,
   prepare: async (context) => {
     const { paths, prompter } = context;
-    const half = (await readMade(paths.made)).vm;
+    const half = await ownedVm(paths);
     if (half?.state === "creating") prompter.say(`An earlier run didn't finish making the VM ${half.name}. Init removes what that run made, then makes it again.`);
     prompter.say(`The VM is made by ${join(paths.vmDir, "create.sh")}, as you, with the libvirt group. Read it if you like. It:`);
     for (const line of [
@@ -32,15 +40,32 @@ export const createVm: InitStep = {
     return prompter.confirm("Run create.sh when the questions are done?", true);
   },
   run: async (context) => {
-    const { paths } = context;
-    const config = await loadVmConfig(paths.vmConfig);
-    const earlier = (await readMade(paths.made)).vm?.state;
+    const { paths, system } = context;
+    const owned = await ownedVm(paths);
     // Finished once, so it's there to be started rather than made again over the top.
-    if (earlier === "made") throw new Error(`The VM ${config.name} init made doesn't answer SSH. Start it with virsh -c qemu:///system start ${config.name}, or run init --undo and then init again.`);
-    if (earlier === "creating") await runWithLibvirt(context, "Removing the VM an earlier run left", ["bash", "-c", removeVmScript(config)]);
-    await setVm(context, config.name, "creating");
-    await runWithLibvirt(context, "create.sh", ["bash", join(paths.vmDir, "create.sh")]);
-    await setVm(context, config.name, "made");
+    if (owned?.state === "made") throw new Error(`The VM ${owned.name} init made doesn't answer SSH. Start it with virsh -c qemu:///system start ${owned.name}, or run init --undo and then init again.`);
+    if (owned) await runWithLibvirt(context, "Removing the VM an earlier run left", ["bash", "-c", removeVmScript(owned)]);
+    const marker = join(paths.vmDir, "started");
+    await rm(marker, { force: true });
+    const config = await loadVmConfig(paths.vmConfig);
+    const vm: Vm = { name: config.name, pool: config.pool, network: config.network.name, address: config.network.address, state: "launched" };
+    await setVm(context, vm);
+
+    const how = await withLibvirt(context, ["bash", join(paths.vmDir, "create.sh")]);
+    if ("problem" in how) throw new Error(how.problem);
+    const { code, tail } = await system.stream(...how.run);
+    if (code === 0) {
+      await setVm(context, { ...vm, state: "made" });
+      return rm(marker, { force: true });
+    }
+    if (await fileExists(marker)) {
+      await setVm(context, { ...vm, state: "creating" });
+      throw new Error(`create.sh exited with ${code}. Its last lines:\n${tail.join("\n")}`);
+    }
+    // It stopped before changing anything, so nothing here is init's.
+    await setVm(context, null);
+    if (tail.some((line) => line.startsWith("Already exists:"))) throw new InitStop(`${tail.join("\n")}\n${HAND_MADE(config.name)}`);
+    throw new Error(`create.sh stopped with ${code} before changing anything. Its last lines:\n${tail.join("\n")}`);
   },
   print: async ({ paths }) => [`# Create the VM. Read it first.\n${shellQuote(join(paths.vmDir, "create.sh"))}`],
 };

@@ -1,15 +1,23 @@
-import { rm, rmdir } from "node:fs/promises";
-import { dirname } from "node:path";
-import { loadVmConfig } from "../vm/vm-config.ts";
+import { readdir, rm, rmdir } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { fileExists } from "./file-exists.ts";
 import type { InitContext } from "./init-step.ts";
 import { InitStop } from "./init-stop.ts";
 import { runWithLibvirt } from "./libvirt-group.ts";
 import { readMade, updateMade } from "./made.ts";
+import { ownedVm } from "./owned-vm.ts";
 import { removeVmScript } from "./remove-vm-script.ts";
 import { SERVICE, servicePaths } from "./service-unit.ts";
 
 type Removal = { what: string; remove: () => Promise<void> };
+
+const INSTANCE = /^runnerbox@.+\.service(\.d)?$/;
+
+// Whether another install runs from the template: an instance enabled at boot, or one with drop-ins.
+async function otherInstances(units: string) {
+  const names = [...(await readdir(units).catch(() => [])), ...(await readdir(join(units, "default.target.wants")).catch(() => []))];
+  return names.some((name) => INSTANCE.test(name) && name !== SERVICE && name !== `${SERVICE}.d`);
+}
 
 // `runnerbox init --undo`: lists what init's record says it made and is still here, asks, then
 // removes it, the service first so its runners drain. Files a person made at the same paths
@@ -30,14 +38,15 @@ export async function undoInit(context: InitContext) {
         // Only init's drop-in: another beside it, such as one a person added, stays.
         await rm(dropIn, { force: true });
         await rmdir(dirname(dropIn)).catch(() => {});
-        if (wroteTemplate) await rm(template, { force: true });
+        // The template is shared: another install's instance, enabled or with a drop-in, keeps it.
+        if (wroteTemplate && !(await otherInstances(paths.units))) await rm(template, { force: true });
         await system.run("systemctl", ["--user", "daemon-reload"]);
         await updateMade(paths.made, ({ service: _, ...rest }) => rest);
       },
     });
   }
-  if (made.vm) {
-    const vm = await loadVmConfig(paths.vmConfig);
+  const vm = await ownedVm(paths);
+  if (vm) {
     const script = removeVmScript(vm);
     removals.push({
       what: `the VM ${vm.name}, its disk and seed volumes in the ${vm.pool} pool, its firewall filter and its address's reservation, where they exist, with this script:\n\n${script}`,

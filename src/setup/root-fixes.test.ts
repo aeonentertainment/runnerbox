@@ -32,11 +32,13 @@ const STEPS: SetupStep[] = [
 
 test("the root script is the header and each needed root fix, named then its fixed lines, once each, in FIXES' order", () => {
   const ids = neededRootFixes(STEPS);
-  assert.deepEqual(ids, ["mask-sleep", "vm-tools", "linger"]);
+  // The pool's fix comes with the VM tools', though the pool check passed: one that can't read
+  // libvirt yet can't tell, and the fix checks first.
+  assert.deepEqual(ids, ["mask-sleep", "vm-tools", "storage-pool", "linger"]);
   assert.deepEqual(neededRootFixes(STEPS.toReversed()), ids);
   const script = rootFixesScript(ids, "owner");
   const body = (id: keyof typeof FIXES) => `echo ${shellQuote(`${id}: ${FIXES[id].title}`)}\n${FIXES[id].script("owner")}\n`;
-  assert.equal(script, `#!/bin/bash\nset -euo pipefail\n${body("mask-sleep")}${body("vm-tools")}${body("linger")}`);
+  assert.equal(script, `#!/bin/bash\nset -euo pipefail\n${body("mask-sleep")}${body("vm-tools")}${body("storage-pool")}${body("linger")}`);
   execFileSync("bash", ["-n"], { input: script });
   for (const outside of ["$(reboot)", "touch /pwned", "Missing", "serve-from-release"]) assert.ok(!script.includes(outside), outside);
 });

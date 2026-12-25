@@ -1,9 +1,9 @@
-import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileExists } from "../file-exists.ts";
 import type { InitContext, InitStep } from "../init-step.ts";
-import { madeFiles, updateMade } from "../made.ts";
+import { madeFiles, readMade, updateMade } from "../made.ts";
 import { dropIn, SERVICE, servicePaths, UNIT_TEMPLATE } from "../service-unit.ts";
 
 // Folders that get cleaned, or that a person tidies: a service mustn't run from one.
@@ -19,6 +19,14 @@ const serviceSelf = (context: InitContext) => {
 
 const drops = (context: InitContext) => dropIn(serviceSelf(context), context.paths.runnerConfig);
 
+// A lasting copy is the runnerbox.js running init now, so a newer download replaces it.
+const copyIsCurrent = async (context: InitContext) => {
+  const { file, copiedFrom } = serviceSelf(context);
+  if (!copiedFrom) return true;
+  const [copy, running] = await Promise.all([readFile(file).catch(() => null), readFile(copiedFrom)]);
+  return copy !== null && copy.equals(running);
+};
+
 const systemctl = async ({ system }: InitContext, ...args: string[]) => {
   const { code, stdout, stderr } = await system.run("systemctl", ["--user", ...args]);
   if (code !== 0 && args[0] !== "is-active") throw new Error(`systemctl --user ${args.join(" ")} exited with ${code}: ${stderr.trim()}`);
@@ -31,10 +39,15 @@ export const service: InitStep = {
   id: "service",
   title: "Start the runners as a service",
   minutes: [1, 1],
+  // Started since its config and runnerbox.js last changed, so a new answer reaches what runs.
   done: async (context) => {
-    const { dropIn: path } = servicePaths(context.paths.units);
+    const { paths } = context;
+    const { dropIn: path } = servicePaths(paths.units);
+    const started = (await readMade(paths.made)).service?.startedAt;
     const current = await readFile(path, "utf8").catch(() => null);
-    return current === drops(context) && (await systemctl(context, "is-active", SERVICE)) === "active";
+    if (started === undefined || current !== drops(context) || (await systemctl(context, "is-active", SERVICE)) !== "active") return false;
+    const changed = await stat(paths.runnerConfig).then(({ mtimeMs }) => mtimeMs, () => Infinity);
+    return changed <= Date.parse(started) && (await copyIsCurrent(context));
   },
   prepare: async (context) => {
     const { self, home, prompter } = context;
@@ -64,7 +77,8 @@ export const service: InitStep = {
     await writeFile(path, drops(context));
     await systemctl(context, "daemon-reload");
     await systemctl(context, "enable", SERVICE);
-    // A restart, not a start, so a service already running picks up the drop-in.
+    // A restart, not a start, so a service already running picks up the drop-in and a new config.
+    // Stopping drains it first: busy jobs finish.
     await systemctl(context, "restart", SERVICE);
   },
   print: async (context) => {

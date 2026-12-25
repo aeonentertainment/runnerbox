@@ -11,7 +11,8 @@ const tokenWorks = async ({ paths, system }: InitContext, scope: Awaited<ReturnT
   (await fileExists(paths.token)) && (await checkToken(scope, await readTokenFile(paths.token), system.fetch, { write: false })).ok;
 
 const why = (error: unknown) => (error instanceof Error ? error.message : String(error));
-const CHECK_RUNNER = "runnerbox-init-check";
+// Its own name each time, so it can't be mistaken for, or collide with, any other runner.
+const checkRunner = () => `runnerbox-init-check-${Date.now().toString(36)}`;
 
 // `serve`'s App sign-in reaches this org's runners if it can read them, as `up` would ask.
 const appWorks = async ({ system }: InitContext, org: string) =>
@@ -20,12 +21,13 @@ const appWorks = async ({ system }: InitContext, org: string) =>
 // And can make one: it registers a runner through serve, as `up` will, then removes it. Null when
 // both worked; a runner that couldn't be removed is said, since it stays listed as offline.
 async function appMints({ system }: InitContext, org: string) {
-  const minted = await system.askServe({ op: "mint", org, runnerName: CHECK_RUNNER, label: CHECK_RUNNER, allowPublicRepos: false }).catch((error: unknown) => why(error));
+  const name = checkRunner();
+  const minted = await system.askServe({ op: "mint", org, runnerName: name, label: name, allowPublicRepos: false }).catch((error: unknown) => why(error));
   if (typeof minted === "string") return minted;
   if (!("runnerId" in minted)) return "runnerbox serve answered a registration without one.";
   return system.askServe({ op: "remove", org, runnerId: minted.runnerId }).then(
     () => null,
-    (error: unknown) => `The App made a runner but couldn't remove it, so ${CHECK_RUNNER} stays listed as offline in ${org}'s runner settings until you remove it there: ${why(error)}`,
+    (error: unknown) => `The App made a runner but couldn't remove it, so ${name} stays listed as offline in ${org}'s runner settings until you remove it there: ${why(error)}`,
   );
 }
 
@@ -47,7 +49,7 @@ export const github: InitStep = {
       if (await prompter.confirm(`runnerbox serve here is signed in to GitHub and reaches ${scope.org}'s runners. Register through its App, with no token to keep?`, true)) {
         const problem = await appMints(context, scope.org);
         if (problem === null) {
-          prompter.say(`  The App registered and removed a runner called ${CHECK_RUNNER} in ${scope.org}, as up will register them.`);
+          prompter.say(`  The App registered a runner in ${scope.org}, as up will, and removed it again.`);
           return updateAnswers(paths.answers, { registration: "app" });
         }
         prompter.say(`  ${problem}`);
