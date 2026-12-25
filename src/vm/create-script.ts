@@ -102,6 +102,15 @@ done
 [ -n "$reachable" ] || fail "The VM didn't answer SSH at $ADDRESS within 5 minutes. Check virsh console $NAME."
 # Exit code 2 means it finished with warnings only.
 "\${SSH[@]}" -o StrictHostKeyChecking=yes "ci@$ADDRESS" 'cloud-init status --wait --long || [ $? -eq 2 ]'
+# The first boot ends when cloud-init does, which can be a moment before what it set going answers.
+# A docker kind's job runs under sysbox, and every runner reaches GitHub, so both are waited for,
+# within bounds, and one that doesn't come stops here, named.
+"\${SSH[@]}" -o StrictHostKeyChecking=yes "ci@$ADDRESS" \
+  'for _ in $(seq 60); do systemctl is-active --quiet sysbox-mgr sysbox-fs && [ -S /run/sysbox/sysfs.sock ] && exit 0; sleep 2; done; systemctl --no-pager status sysbox-mgr sysbox-fs; exit 1' \
+  || fail "sysbox's services didn't answer in the VM within 2 minutes, so jobs of a docker kind couldn't start. Their status is above."
+"\${SSH[@]}" -o StrictHostKeyChecking=yes "ci@$ADDRESS" \
+  'for _ in $(seq 24); do curl -s -o /dev/null --max-time 5 https://api.github.com && exit 0; sleep 5; done; exit 1' \
+  || fail "The VM can't reach https://api.github.com after 2 minutes, so its runners couldn't either. Check this machine's internet and libvirt's default network."
 echo "VM $NAME is ready at ci@$ADDRESS. Its host key is in $(pwd)/known_hosts."
 `;
 }
