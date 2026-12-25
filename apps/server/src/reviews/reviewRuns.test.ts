@@ -1711,11 +1711,32 @@ test("a review account that's gone pauses reviews and says why, and nothing else
   }
 });
 
-// A stand-in local model that finds the fixture's bug: `label` calls toUpperCase on a runner that
-// may be null. One suspect it raises quotes a line that isn't there, so its trace doesn't hold.
-// `hang` makes every answer hang until the review goes.
+// A stand-in local model, scripted by what it's asked. Its default finds the fixture's bug: `label`
+// calls toUpperCase on a runner that may be null. Another suspect it raises quotes a line that isn't
+// there, so its trace doesn't hold. `hang` makes every answer hang until the review goes.
+type Scripted = { readonly title: string; readonly path: string; readonly startLine: number; readonly endLine: number; readonly body: string };
+type Quoted = { readonly path: string; readonly line: number; readonly quote: string; readonly says: string };
+type ModelScript = {
+  // The suspects each lens names: the first lens, then the second.
+  readonly suspects?: readonly [ReadonlyArray<Scripted>, ReadonlyArray<Scripted>];
+  // A trace's steps for the suspect titled so, or null to answer something that isn't JSON.
+  readonly traces?: Readonly<Record<string, ReadonlyArray<Quoted> | null>>;
+  // The verdicts for the suspects listed, by their numbers.
+  readonly verdicts?: (listed: ReadonlyArray<string>) => ReadonlyArray<{ readonly suspect: number; readonly real: boolean }>;
+};
+const LABEL: Scripted = { title: "label throws on a job with no runner", path: "src/queue.ts:9", startLine: 9, endLine: 9, body: "label of a waiting job reads toUpperCase of null." };
+const MADE_UP: Scripted = { title: "waiting drops jobs twice", path: "b/src/queue.ts", startLine: 1, endLine: 1, body: "Made up." };
+const LABEL_STEPS: ReadonlyArray<Quoted> = [
+  { path: "src/queue.ts", line: 8, quote: "export function label(job: Job) {", says: "label takes any job" },
+  { path: "src/queue.ts", line: 9, quote: "return job.runner.toUpperCase();", says: "runner is null for a waiting job" },
+];
+const DEFAULT_SCRIPT: ModelScript = {
+  suspects: [[MADE_UP], [LABEL]],
+  traces: { [LABEL.title]: LABEL_STEPS, [MADE_UP.title]: [{ path: "src/queue.ts", line: 1, quote: "jobs.filter(dropTwice).map(again)", says: "made up" }] },
+  verdicts: (listed) => listed.map((_, suspect) => ({ suspect, real: true })),
+};
 const ModelAsked = Schema.Struct({ messages: Schema.Array(Schema.Struct({ role: Schema.String, content: Schema.String })), format: Schema.optional(Schema.Unknown) });
-const localModel = (state: { hang: boolean } = { hang: false }) =>
+const localModel = (script: ModelScript = DEFAULT_SCRIPT, state: { hang: boolean } = { hang: false }) =>
   startFakeModelServer({
     dialect: "ollama",
     answerFor: (body) => {
@@ -1727,39 +1748,51 @@ const localModel = (state: { hang: boolean } = { hang: false }) =>
       const json = (value: unknown) => [{ text: JSON.stringify(value) }];
       if (system.startsWith("You find real bugs")) {
         if (!asked) return request.messages.some((message) => message.role === "tool") ? [{ text: "Read it." }] : [{ tool: "read_file", arguments: '{"path":"src/queue.ts","startLine":1,"endLine":10}' }];
-        return system.includes("empty, missing, malformed")
-          ? json({ findings: [{ title: "label throws on a job with no runner", path: "src/queue.ts:9", startLine: 9, endLine: 9, body: "label of a waiting job reads toUpperCase of null." }] })
-          : json({ findings: [{ title: "waiting drops jobs twice", path: "b/src/queue.ts", startLine: 1, endLine: 1, body: "Made up." }] });
+        const [first, second] = script.suspects ?? [[], []];
+        return json({ findings: system.includes("empty, missing, malformed") ? second : first });
       }
       if (system.startsWith("You check whether one suspected bug is real")) {
         if (!asked) return [{ text: "Traced." }];
-        return user.includes("label throws")
-          ? json({ trigger: "A waiting job is labelled.", steps: [{ path: "src/queue.ts", line: 8, quote: "export function label(job: Job) {", says: "label takes any job" }, { path: "src/queue.ts", line: 9, quote: "return job.runner.toUpperCase();", says: "runner is null for a waiting job" }], whatGuardsIt: "nothing", wrongResult: "It throws a TypeError.", real: true })
-          : json({ trigger: "Twice.", steps: [{ path: "src/queue.ts", line: 1, quote: "jobs.filter(dropTwice)", says: "made up" }], whatGuardsIt: "nothing", wrongResult: "Lost jobs.", real: true });
+        const title = Object.keys(script.traces ?? {}).find((each) => user.includes(each));
+        const steps = title === undefined ? null : script.traces?.[title];
+        return steps == null ? [{ text: "I could not tell." }] : json({ trigger: "A waiting job is labelled.", steps, whatGuardsIt: "nothing", wrongResult: "It throws a TypeError." });
       }
-      if (system.startsWith("You check suspected bugs")) return json({ verdicts: [{ suspect: 0, follow: "label runs toUpperCase on null.", real: true }] });
+      if (system.startsWith("You check suspected bugs")) {
+        const listed = [...user.matchAll(/^\[(\d+)\] /gm)].map((match) => match[0]);
+        return json({ verdicts: (script.verdicts?.(listed) ?? []).map((each) => ({ ...each, follow: "Followed it." })) });
+      }
       return [{ text: "Nothing more." }];
     },
   });
 const BIG = Array.from({ length: 500 }, (_, index) => `export const line${index} = ${index};`).join("\n");
+const saveLocal = (session: Awaited<ReturnType<typeof start>>["session"], model: Awaited<ReturnType<typeof localModel>>) =>
+  session(ALL_SCOPES, (client) =>
+    Effect.gen(function* () {
+      const local = yield* client["providers.save"]({ driver: "local", label: "Workstation", model: null, local: { url: model.url, kind: "ollama", model: "example-model", contextSize: 32_768, lan: false } });
+      yield* client["reviews.setAccount"]({ accountId: local.id });
+      return local;
+    }),
+  );
 
 test("a review on a local model reads the change in parts, keeps only what its trace and judgement hold, and posts nothing", async () => {
   const model = await localModel();
   const { github, provider, session, ended, close } = await start(REVIEW_SCRIPT, { head: { "src/big.ts": `${BIG}\n` } });
   try {
     await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
-    const local = await session(ALL_SCOPES, (client) => client["providers.save"]({ driver: "local", label: "Workstation", model: null, local: { url: model.url, kind: "ollama", model: "example-model", contextSize: 32_768, lan: false } }));
-    assert.ok(Exit.isSuccess(local));
-    assert.ok(Exit.isSuccess(await session(ALL_SCOPES, (client) => client["reviews.setAccount"]({ accountId: local.value.id }))));
+    assert.ok(Exit.isSuccess(await saveLocal(session, model)));
     assert.ok(Exit.isSuccess(await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }))));
     const review = await ended();
-    assert.equal(review.state, "done", review.problem ?? "")
+    assert.equal(review.state, "done", review.problem ?? "");
     assert.deepEqual(review.findings.map((finding) => [finding.priority, finding.path, finding.startLine, finding.title]), [["P1", "src/queue.ts", 9, "label throws on a job with no runner"]]);
     assert.deepEqual(review.local, { model: "example-model" });
     assert.deepEqual([review.score, review.verdict, review.costUsd], [null, null, 0]);
     // The new file's one hunk is too big to hold in view, so the review says it didn't read it.
-    assert.deepEqual(review.coverage, { parts: 2, read: 1, skipped: [{ path: "src/big.ts", from: 1, to: 541, why: "too_big" }] });
+    assert.deepEqual(review.coverage, { parts: 2, read: 1, skipped: [{ path: "src/big.ts", from: 1, to: 541, why: "too_big" }], files: [], suspects: 2, unsettled: 0 });
     assert.deepEqual(settledStatus({ ...review, findings: [] }), { state: "error", description: "Read 1 of 2 changes, nothing to fix in them" });
+    // The list carries it too, so the app never calls the pull request safe.
+    const listed = await session(["history:read"], (client) => client["reviews.status"]());
+    assert.ok(Exit.isSuccess(listed));
+    assert.deepEqual(listed.value.pulls[0]?.review?.coverage, review.coverage);
     // Asked through the server's schema for each answer.
     assert.ok(model.chats().some((body) => typeof body === "object" && body !== null && "format" in body));
     assert.deepEqual([provider.inputs.length, github.statuses.length, github.comments.length], [0, 0, 0]);
@@ -1769,14 +1802,90 @@ test("a review on a local model reads the change in parts, keeps only what its t
   }
 });
 
-test("a push replaces a local model's review of the earlier head", async () => {
+test("a local review settles every suspect or says it didn't: a trace that doesn't answer and one the judgement leaves out are unsettled, and a place that isn't in the change is ruled out", async () => {
+  const waiting: Scripted = { title: "waiting keeps jobs of other kinds", path: "src/queue.ts", startLine: 1, endLine: 1, body: "Steps." };
+  const elsewhere: Scripted = { title: "big file breaks", path: "src/big.ts", startLine: 300, endLine: 300, body: "Steps." };
+  const nowhere: Scripted = { title: "a file that isn't here", path: "src/made-up.ts:9999", startLine: 9999, endLine: 9999, body: "Steps." };
+  const past: Scripted = { title: "past the end", path: "src/queue.ts", startLine: 900, endLine: 900, body: "Steps." };
+  const model = await localModel({
+    suspects: [[LABEL, waiting, nowhere], [elsewhere, past]],
+    traces: {
+      [LABEL.title]: LABEL_STEPS,
+      [waiting.title]: [
+        { path: "src/queue.ts", line: 1, quote: "export type Job = { readonly id: number; readonly runner: string | null };", says: "a job" },
+        { path: "src/queue.ts", line: 4, quote: "export function waiting(jobs: ReadonlyArray<Job>, gone: ReadonlyArray<string>) {", says: "waiting" },
+      ],
+      [elsewhere.title]: null,
+      [nowhere.title]: [{ path: "src/made-up.ts", line: 9999, quote: "nothing is here at all, anywhere", says: "made up" }],
+    },
+    // The second traced suspect is left out.
+    verdicts: () => [{ suspect: 0, real: true }],
+  });
+  const { session, ended, close } = await start(REVIEW_SCRIPT, { head: { "src/big.ts": `${BIG}\n` } });
+  try {
+    assert.ok(Exit.isSuccess(await saveLocal(session, model)));
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    const review = await ended();
+    assert.deepEqual(review.findings.map((finding) => finding.title), [LABEL.title]);
+    assert.deepEqual([review.coverage?.suspects, review.coverage?.unsettled], [5, 2]);
+    assert.deepEqual(settledStatus({ ...review, findings: [] }), { state: "error", description: "Read 1 of 2 changes, 2 suspected bugs not settled" });
+  } finally {
+    await close();
+    await model.close();
+  }
+});
+
+test("a local review closes an earlier finding whose code is gone from the head, and carries the rest apart, not checked again", async () => {
+  const model = await localModel({ suspects: [[], []] });
+  const { code, server, session, ended, close } = await start(REVIEW_SCRIPT);
+  const earlier = (title: string, text: string) => ({ priority: "P1" as const, title, path: "src/queue.ts", startLine: 9, endLine: 9, body: "What goes wrong.", rule: null, code: [{ line: 9, text }] });
+  try {
+    const before: Review = {
+      id: "earlier", repo: "owner/name", number: 7, title: "A change", author: "someone", branch: "fix/queue-gone-runner", base: "main", headSha: code.baseSha, additions: 1, deletions: 1, changedFiles: 1,
+      state: "done", startedAt: new Date(Date.now() - 60_000).toISOString(), finishedAt: new Date(Date.now() - 30_000).toISOString(), model: "opus", costUsd: null, filesRead: 1, score: 3, impact: null, reach: null, verdict: null, problem: null,
+      findings: [earlier("label lowercases the runner", "  return job.runner.toLowerCase();"), earlier("label upper-cases a null runner", "  return job.runner.toUpperCase();")],
+    };
+    const dir = join(server.stateDir, ".server", "reviews", "owner", "name");
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "7.json"), JSON.stringify({ v: 1, reviews: [before] }));
+    assert.ok(Exit.isSuccess(await saveLocal(session, model)));
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    const review = await ended();
+    assert.deepEqual(review.fixed?.map((finding) => finding.title), ["label lowercases the runner"]);
+    assert.deepEqual([review.findings.length, review.carried?.map((finding) => finding.title)], [0, ["label upper-cases a null runner"]]);
+    assert.deepEqual(review.coverage?.unsettled, 0);
+    // Outside its count: the review read all of the change and found nothing to fix.
+    assert.deepEqual(settledStatus(review), { state: "success", description: "Nothing to fix before merging" });
+  } finally {
+    await close();
+    await model.close();
+  }
+});
+
+test("a review the Claude account can't run never gives the head a local review's word", async () => {
+  const model = await localModel({ suspects: [[], []] });
+  const { github, session, ended, close } = await start(() => [REFUSED]);
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    assert.ok(Exit.isSuccess(await saveLocal(session, model)));
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    assert.equal((await ended()).local?.model, "example-model");
+    await session(ALL_SCOPES, (client) => client["reviews.setAccount"]({ accountId: "claude-subscription" }));
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    await until(() => github.statuses.length >= 2);
+    assert.deepEqual(latest(github.statuses)["RunnerBox review / main"], ACCOUNT_WORDS);
+  } finally {
+    await close();
+    await model.close();
+  }
+});
+
+test("a push replaces a local model's review of the earlier head, which says so", async () => {
   const state = { hang: true };
-  const model = await localModel(state);
+  const model = await localModel(DEFAULT_SCRIPT, state);
   const { code, github, session, server, close } = await start(REVIEW_SCRIPT);
   try {
-    const local = await session(ALL_SCOPES, (client) => client["providers.save"]({ driver: "local", label: "Workstation", model: null, local: { url: model.url, kind: "ollama", model: "example-model", contextSize: 32_768, lan: false } }));
-    assert.ok(Exit.isSuccess(local));
-    await session(ALL_SCOPES, (client) => client["reviews.setAccount"]({ accountId: local.value.id }));
+    assert.ok(Exit.isSuccess(await saveLocal(session, model)));
     await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
     await until(() => model.chats().length > 0);
     github.script.head = code.baseSha;
@@ -1785,7 +1894,7 @@ test("a push replaces a local model's review of the earlier head", async () => {
     await idle(server, 7);
     const read = await session(["history:read"], (client) => client["reviews.read"]({ repo: "owner/name", number: 7 }));
     assert.ok(Exit.isSuccess(read));
-    assert.deepEqual(read.value.reviews.map((review) => [review.headSha, review.state === "stopped"]), [[code.baseSha, false], [code.headSha, true]]);
+    assert.deepEqual(read.value.reviews.map((review) => [review.headSha, review.state === "stopped" ? review.problem : null]), [[code.baseSha, null], [code.headSha, "Replaced by a newer push."]]);
   } finally {
     await close();
     await model.close();

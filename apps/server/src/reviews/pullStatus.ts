@@ -1,5 +1,5 @@
 import type { Review, ReviewError } from "@runnerbox/contracts";
-import { coverageSaid, readWhole } from "./coverage.ts";
+import { coverageSaid, complete } from "./coverage.ts";
 import type { NotReviewed } from "./autoReview.ts";
 
 // What the `RunnerBox review / <base>` commit status says on a pull request's head, for each way a
@@ -112,7 +112,7 @@ export function settledStatus(review: Review, merged = review.merged === true): 
     case "done": {
       const p1 = review.findings.filter((finding) => finding.priority === "P1").length;
       // Part of the change unread: never a pass, and never "nothing to fix".
-      if (p1 === 0 && review.coverage !== undefined && !readWhole(review)) return { state: "error", description: `${coverageSaid(review.coverage)}, nothing to fix in them`, ...(review.comment === undefined ? {} : { url: review.comment.url }) };
+      if (p1 === 0 && review.coverage !== undefined && !complete(review)) return { state: "error", description: review.coverage.unsettled === 0 ? `${coverageSaid(review.coverage)}, nothing to fix in them` : coverageSaid(review.coverage), ...(review.comment === undefined ? {} : { url: review.comment.url }) };
       const confidence = review.score === null ? "" : `, confidence ${review.score} of 5`;
       const url = review.comment === undefined ? {} : { url: review.comment.url };
       const said = merged ? `Reviewed after merging: ${p1 > 0 ? `fix ${p1}` : "nothing to fix"}` : p1 > 0 ? `Fix ${p1} before merging` : "Nothing to fix before merging";

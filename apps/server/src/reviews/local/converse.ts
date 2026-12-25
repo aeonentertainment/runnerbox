@@ -62,24 +62,29 @@ export async function gather(model: Model, code: CodeReader, system: string, use
   return messages;
 }
 
-// The answer to `ask` after `messages`, as `schema` decodes it, or null when the model doesn't give one.
-export async function answer<S extends Schema.Top & { readonly DecodingServices: never }>(model: Model, messages: ReadonlyArray<ChatMessage>, ask: string, schema: S, think: boolean): Promise<S["Type"] | null> {
+// The answer to `ask` after `messages`, as `schema` decodes it: given, the model's context too
+// full to ask it, or none that could be read.
+export type Answer<A> = { readonly _tag: "Given"; readonly value: A } | { readonly _tag: "Full" } | { readonly _tag: "None" };
+const FULL = { _tag: "Full" } as const;
+const NONE = { _tag: "None" } as const;
+
+export async function answer<S extends Schema.Top & { readonly DecodingServices: never }>(model: Model, messages: ReadonlyArray<ChatMessage>, ask: string, schema: S, think: boolean): Promise<Answer<S["Type"]>> {
   const json = Schema.toJsonSchemaDocument(schema).schema;
   const decode = Schema.decodeUnknownOption(schema);
   const budget = makeBudget(model.contextSize, ANSWER_TOKENS);
   const asked: ReadonlyArray<ChatMessage> = [...messages, { role: "user", content: ask, images: [] }];
   const fitted = budget.fit(asked, []);
-  if ("overflow" in fitted) return null;
+  if ("overflow" in fitted) return FULL;
   for (let tries = 0; tries < ANSWER_TRIES; tries += 1) {
     const reply = await complete(model, fitted.messages, { tools: false, maxTokens: ANSWER_TOKENS, think, schema: json }).catch((error: unknown) => {
       if (error instanceof ContextOverflow) return null;
       throw error;
     });
-    if (reply === null) return null;
+    if (reply === null) return FULL;
     const decoded = decode(parseJson(reply.content));
-    if (decoded._tag === "Some") return decoded.value;
+    if (decoded._tag === "Some") return { _tag: "Given", value: decoded.value };
   }
-  return null;
+  return NONE;
 }
 
 // The JSON in an answer, which a server without schemas may wrap in a fence or words.

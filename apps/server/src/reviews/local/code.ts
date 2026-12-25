@@ -8,15 +8,19 @@ import { MIN_QUOTE_CHARS, QUOTE_NEAR_LINES, READ_LINES, SEARCH_MATCHES, TOOL_RES
 
 export type Code = { readonly dir: string; readonly commit: string; readonly changed: ReadonlyArray<string> };
 
-// Models write paths as `a/src/file.ts`, `src/file.ts:194` or a file's tail; each is taken as the
-// changed file it names when there is one.
+// Models write paths as `a/src/file.ts`, `src/file.ts:194`, `src/file.ts#L194` or a file's tail;
+// each is taken as the changed file it names when there is one. Only a line number at the end is
+// taken off, so a name such as `copy(2).ts` stays whole.
+const LINE_SUFFIX = /(?::L?\d+(?:-L?\d+)?|#L\d+(?:-L?\d+)?)$/;
 export const pathIn = (changed: ReadonlyArray<string>, written: string) => {
-  const path = written.trim().replace(/^[ab]\//, "").replace(/[:#(]\s*L?\d.*$/, "").replace(/^\/+/, "");
+  const trimmed = written.trim();
+  if (changed.includes(trimmed)) return trimmed;
+  const path = trimmed.replace(/^[ab]\//, "").replace(LINE_SUFFIX, "").replace(/^\/+/, "");
   return changed.find((each) => each === path) ?? changed.find((each) => each.endsWith(`/${path}`)) ?? path;
 };
 
 const cut = (text: string) => (text.length > TOOL_RESULT_CHARS ? `${text.slice(0, TOOL_RESULT_CHARS)}\n[cut at ${TOOL_RESULT_CHARS} characters]` : text);
-const squash = (text: string) => text.replace(/\s+/g, " ").trim();
+export const squash = (text: string) => text.replace(/\s+/g, " ").trim();
 // A plain string, searched for as written.
 const literal = (text: string) => text.replace(/[.[\]()*+?{}|^$\\]/g, "\\$&");
 
@@ -36,13 +40,26 @@ export const TOOLS: ReadonlyArray<ToolSpec> = [
 const numberOf = (value: unknown) => (typeof value === "number" && Number.isInteger(value) ? value : undefined);
 
 export function codeOf(code: Code) {
+  // `path` exactly as git has it: the server's own reads never guess.
   const read = async (path: string, from: number, to: number, signal: AbortSignal) => {
-    const found = await readLines(code.dir, code.commit, pathIn(code.changed, path), from, Math.min(to, from + MAX_READ_LINES - 1), signal);
+    const found = await readLines(code.dir, code.commit, path, from, Math.min(to, from + MAX_READ_LINES - 1), signal);
     return found.ok ? found.value : null;
   };
-  // Lines `from` to `to`, each after its number and a tab, or empty where there are none.
-  const numbered = async (path: string, from: number, to: number, signal: AbortSignal) =>
-    ((await read(path, Math.max(1, from), to, signal))?.lines ?? []).map((each) => `${each.line}\t${each.text}`).join("\n");
+  // Lines `from` to `to`, each after its number and a tab, or null when the file can't be read as text.
+  const numbered = async (path: string, from: number, to: number, signal: AbortSignal) => {
+    const found = await read(path, Math.max(1, from), to, signal);
+    return found === null ? null : found.lines.map((each) => `${each.line}\t${each.text}`).join("\n");
+  };
+  // The whole file, or null when it isn't there or isn't text.
+  const whole = async (path: string, signal: AbortSignal) => {
+    const lines: Array<string> = [];
+    for (let from = 1; ; from += MAX_READ_LINES) {
+      const found = await read(path, from, from + MAX_READ_LINES - 1, signal);
+      if (found === null) return from === 1 ? null : lines.join("\n");
+      lines.push(...found.lines.map((each) => each.text));
+      if (found.to >= found.total) return lines.join("\n");
+    }
+  };
   // Whether `quote`, spaces squashed, is in the file within QUOTE_NEAR_LINES of `line`.
   const quoted = async (path: string, line: number, quote: string, signal: AbortSignal) => {
     const wanted = squash(quote);
@@ -66,7 +83,7 @@ export function codeOf(code: Code) {
     }
     return `No such tool, or its arguments are missing: ${TOOLS.map((tool) => tool.name).join(" and ")} are the tools.`;
   };
-  return { read, numbered, quoted, call };
+  return { read, numbered, whole, quoted, call };
 }
 
 export type CodeReader = ReturnType<typeof codeOf>;

@@ -1,8 +1,8 @@
-import type { PullRequest } from "@runnerbox/contracts";
+import { coverageComplete, type PullRequest } from "@runnerbox/contracts";
 import { going } from "./reviewWords.ts";
 
 // Where an open pull request stands: safe to merge only when a finished review of the newest commit
-// found nothing and no check failed or is still going. A failed check or a finding is something to
+// read all of it, found nothing, and no check failed or is still going. A failed check or a finding is something to
 // fix. A review or check still going is in progress, and a review that's missing, failed or older
 // than the newest commit leaves it unreviewed. A server older than checks reports none, so only its
 // review counts.
@@ -24,5 +24,7 @@ export function standingOf(pull: PullRequest): Standing {
   if (checks.some((check) => check.state === "failed") || hasFindings(pull)) return "fix";
   if (going(review)) return "going";
   if (review?.state !== "done" || (pull.headSha !== "" && review.headSha !== pull.headSha)) return "unreviewed";
+  // A review that didn't read or settle all of the change can't call it safe.
+  if (review.coverage !== undefined && !coverageComplete(review.coverage)) return "unreviewed";
   return checks.some((check) => check.state === "running" || check.state === "waiting") ? "going" : "safe";
 }

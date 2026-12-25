@@ -48,6 +48,9 @@ import { matchesAny } from "./pathPatterns.ts";
 import { ACCOUNT_PAUSED, type CommitStatus, didntFinish, QUEUED, reviewing, settledStatus, tooLarge } from "./pullStatus.ts";
 import { claudeStrategy, type Reading as ClaudeReading } from "./claudeStrategy.ts";
 import { localStrategy } from "./localStrategy.ts";
+import { codeOf } from "./local/code.ts";
+import { stillThere } from "./local/stillThere.ts";
+import { earlierId } from "./reviewPrompt.ts";
 import { ReviewFailed } from "./ReviewFailed.ts";
 import * as Reviews from "./Reviews.ts";
 import * as ReviewMemory from "./ReviewMemory.ts";
@@ -83,6 +86,7 @@ const REVIEW_LIMIT = "20 minutes";
 // proved; the review is cut off only if it runs this much past that.
 const LOCAL_LIMIT_MS = 45 * 60_000;
 const LOCAL_OVERRUN_MINUTES = 5;
+const REPLACED = "Replaced by a newer push.";
 // The turn's MCP token is revoked when the review ends. This only bounds one a crash left behind.
 const TOKEN_TTL_MS = 30 * 60_000;
 const EXCERPT_LINES = 40;
@@ -114,7 +118,8 @@ type Reading = ClaudeReading & { readonly dir: string; readonly commit: string }
 // account, a try, which sets no status: the pass gives the head its word once it ends. `asked` once
 // a turn of it has ended, which only then says whether the account works.
 // `local` for one on a local model, which posts nothing and sets no status.
-type Run = { review: Review; stopped: boolean; fiber?: Fiber.Fiber<void, unknown>; checked: string | null; auto: boolean; account: string; quiet: boolean; asked: boolean; local: boolean };
+// `replaced` once a push replaced it.
+type Run = { review: Review; stopped: boolean; replaced?: boolean; fiber?: Fiber.Fiber<void, unknown>; checked: string | null; auto: boolean; account: string; quiet: boolean; asked: boolean; local: boolean };
 
 type StartOptions = {
   readonly merged?: boolean;
@@ -549,16 +554,22 @@ const make = Effect.gen(function* () {
         const quoted = finding.rule === null || ruleFile === undefined || ruleFile === null ? null : quotedRule(ruleFiles?.files ?? [], ruleFile, finding.rule);
         return quoted === null ? { ...finding, earlier: was, rule: null } : { ...finding, earlier: was, rule: quoted.rule, ruleFile: quoted.path };
       });
-      const { findings, fixed, dismissed, unchecked: unshown, dropped } = openFindings(earlier, yield* Effect.forEach(grounded, (finding) => excerpt(code, finding)), submitted.fixed ?? []);
-      // A local model isn't asked about earlier findings, so every one it carries is unchecked.
-      const carried = new Set<ReviewFinding>(earlier.open);
-      const unchecked = run.local ? findings.filter((finding) => carried.has(finding)).length : unshown;
+      // A local model isn't asked about earlier findings: those whose file or quoted code is gone
+      // from the head are closed, and the rest are carried apart, not checked again, outside its count.
+      const reader = codeOf({ ...code, changed: [] });
+      const still = run.local ? yield* Effect.promise((signal) => Promise.all(earlier.open.map((finding) => stillThere(reader, finding, signal)))) : [];
+      const named = run.local ? earlier.open.flatMap((_, index) => (still[index] === false ? [earlierId(index)] : [])) : (submitted.fixed ?? []);
+      const { findings: open, fixed, dismissed, unchecked: unshown, dropped } = openFindings(run.local ? { ...earlier, shown: earlier.open } : earlier, yield* Effect.forEach(grounded, (finding) => excerpt(code, finding)), named);
+      const before = new Set<ReviewFinding>(earlier.open);
+      const carried = run.local ? open.filter((finding) => before.has(finding)) : [];
+      const findings = run.local ? open.filter((finding) => !before.has(finding)) : open;
+      const unchecked = run.local ? carried.length : unshown;
       // A score held below the reviewer's means its verdict didn't count the findings it carried,
       // so the verdict, which could read "safe to merge" beside "Fix 1 before merging", is left out.
       // A strategy that can't judge the change as a whole gives no score, and so no verdict.
       const score = submitted.score === undefined ? null : scoreWith(submitted.score, findings);
       const verdict = score === null || score < (submitted.score ?? 0) ? null : (submitted.verdict ?? null);
-      yield* keep(run, { state: "done", finishedAt: yield* nowIso, costUsd: submitted.costUsd, filesRead: submitted.filesRead, score, impact: submitted.impact ?? null, reach: submitted.reach ?? null, verdict, findings, ...(fixed.length > 0 ? { fixed } : {}), ...(dismissed.length > 0 ? { dismissed } : {}), ...(unchecked > 0 ? { unchecked } : {}), ...(dropped > 0 ? { dropped } : {}), ...(submitted.summary ? { summary: submitted.summary } : {}), ...(submitted.flow && submitted.flow.length > 0 ? { flow: submitted.flow } : {}), ...(submitted.coverage === undefined ? {} : { coverage: submitted.coverage }) });
+      yield* keep(run, { state: "done", finishedAt: yield* nowIso, costUsd: submitted.costUsd, filesRead: submitted.filesRead, score, impact: submitted.impact ?? null, reach: submitted.reach ?? null, verdict, findings, ...(fixed.length > 0 ? { fixed } : {}), ...(dismissed.length > 0 ? { dismissed } : {}), ...(unchecked > 0 ? { unchecked } : {}), ...(dropped > 0 ? { dropped } : {}), ...(submitted.summary ? { summary: submitted.summary } : {}), ...(submitted.flow && submitted.flow.length > 0 ? { flow: submitted.flow } : {}), ...(submitted.coverage === undefined ? {} : { coverage: submitted.coverage }), ...(carried.length > 0 ? { carried } : {}) });
       // After the review is kept as done, so a comment that can't be posted doesn't cost the review.
       // Uninterruptible, so a stop or the time limit can't land between GitHub taking the comment
       // and its ID being kept, which would leave a second comment for the next review to make.
@@ -595,13 +606,14 @@ const make = Effect.gen(function* () {
         const finishedAt = yield* nowIso;
         const problem = error instanceof ReviewFailed ? error.why : error instanceof Error ? error.message : "The review failed.";
         if (failed) yield* keep(run, { state: "failed", finishedAt, problem }).pipe(Effect.ignore);
-        else if (run.stopped) yield* keep(run, { state: "stopped", finishedAt }).pipe(Effect.ignore);
+        else if (run.stopped) yield* keep(run, { state: "stopped", finishedAt, ...(run.replaced ? { problem: REPLACED } : {}) }).pipe(Effect.ignore);
       }
       // A check set pending is never left that way, which a required check would turn into a merge
       // nobody can make. One that wasn't a review gives back the word of the head's earlier review, or
       // leaves the head pending as the pass's word, which the pass settles once its pull request goes.
       if (run.checked !== null && unreviewed) {
-        const earlier = (yield* store.list(run.review.repo, run.review.number).pipe(Effect.orElseSucceed((): ReadonlyArray<Review> => []))).find((each) => each.headSha === run.review.headSha && each.base === run.review.base);
+        // A local model's review never speaks for a head on GitHub.
+        const earlier = (yield* store.list(run.review.repo, run.review.number).pipe(Effect.orElseSucceed((): ReadonlyArray<Review> => []))).find((each) => each.headSha === run.review.headSha && each.base === run.review.base && each.local === undefined);
         const word = earlier === undefined ? null : settledStatus(earlier);
         yield* (word === null ? statuses.set(headOf(run), run.checked, ACCOUNT_PAUSED, false) : statuses.set(headOf(run), run.checked, word)).pipe(Effect.ignore);
       } else if (run.checked !== null) yield* setStatus(run, run.checked, settledStatus(run.review) ?? didntFinish(run.review)).pipe(Effect.ignore);
@@ -730,6 +742,7 @@ const make = Effect.gen(function* () {
         // waiting for it would review what's no longer there.
         if (running !== undefined && local && running.local && running.review.headSha !== pull.headSha && running.fiber !== undefined) {
           running.stopped = true;
+          running.replaced = true;
           yield* Fiber.interrupt(running.fiber);
         } else if (running !== undefined) return yield* new ReviewError({ reason: "review_running" });
         const review: Review = {

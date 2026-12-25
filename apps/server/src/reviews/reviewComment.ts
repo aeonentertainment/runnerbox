@@ -1,5 +1,5 @@
 import type { Review, ReviewFinding, ReviewFlowStep } from "@runnerbox/contracts";
-import { coverageSaid, localSaid, readWhole, skippedSaid } from "./coverage.ts";
+import { coverageSaid, localSaid, complete, skippedSaid } from "./coverage.ts";
 import { MAX_EARLIER } from "../mcp/reviewTool.ts";
 import { MAX_OPEN } from "./openFindings.ts";
 
@@ -121,7 +121,7 @@ const headline = (review: Review) => {
   const p2 = review.findings.length - p1;
   if (p1 > 0) return review.merged ? `Fix ${p1}` : `Fix ${p1} before merging`;
   if (p2 > 0) return p2 === 1 ? "1 thing to consider" : `${p2} things to consider`;
-  if (review.coverage !== undefined && !readWhole(review)) return `${coverageSaid(review.coverage)}: no problems found in them`;
+  if (review.coverage !== undefined && !complete(review)) return `${coverageSaid(review.coverage)}: nothing proven to fix`;
   return (review.fixed?.length ?? 0) + (review.dismissed?.length ?? 0) > 0 ? "No problems left" : "No problems found";
 };
 
@@ -150,12 +150,15 @@ const closedList = (heading: string, findings: ReadonlyArray<ReviewFinding> = []
   findings.length === 0 ? [] : [`#### ${heading}`, "", ...findings.map((finding) => `- **${finding.priority}** ${asText(finding.title)}`), ""];
 // Open findings past the most a reviewer is given are carried and counted, but nobody checked them this time.
 const uncheckedLine = (review: Review) =>
-  review.unchecked === undefined
+  review.unchecked === undefined || review.carried !== undefined
     ? []
     : [`${review.unchecked} of the open ${review.unchecked === 1 ? "finding" : "findings"} from earlier reviews ${review.unchecked === 1 ? "wasn't" : "weren't"} checked again: ${review.local === undefined ? `a review is given at most ${MAX_EARLIER}, the highest priority and newest first` : "a review on a local model doesn't check earlier findings"}.`, ""];
 // How much of the change a review that reads it in parts read, and why it didn't read the rest.
-const coverageLines = (review: Review) =>
-  review.coverage === undefined || readWhole(review) ? [] : [asText(`${coverageSaid(review.coverage)}. ${skippedSaid(review.coverage)}`), ""];
+const coverageLines = (review: Review) => {
+  if (review.coverage === undefined) return [];
+  const said = `${complete(review) ? "" : `${coverageSaid(review.coverage)}. `}${skippedSaid(review.coverage)}`.trim();
+  return said === "" ? [] : [asText(said), ""];
+};
 
 // Open findings past the most a review keeps are dropped from it, so they're in neither the headline nor the status.
 const droppedLine = (review: Review) =>
@@ -203,6 +206,8 @@ export function reviewComment(review: Review, site = "https://github.com") {
     ...(review.verdict === null ? [] : [asText(review.verdict), ""]),
     ...closedList("No longer holding", review.fixed),
     ...closedList("Dismissed by the owner", review.dismissed),
+    // A review on a local model leaves earlier findings unchecked, apart from its own and its count.
+    ...closedList("From earlier reviews, not checked again", review.carried),
     ...uncheckedLine(review),
     ...droppedLine(review),
     ...rulesNote(review),
