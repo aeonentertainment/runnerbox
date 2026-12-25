@@ -13,11 +13,14 @@ import { createCatalog, type TokenCipher } from "./catalog.ts";
 import { createConnect } from "./connect.ts";
 import { isHttpsPage } from "./httpsPage.ts";
 import { CHANNELS } from "./ipc/channels.ts";
+import { handOff, relaunchArgs } from "./localNetwork/handOff.ts";
+import { probeTarget, waitUntilReachable } from "./localNetwork/reachProbe.ts";
 import { browse } from "./network/browser.ts";
 import { configHosts } from "./ssh/configHosts.ts";
 import { createTunnels } from "./ssh/tunnels.ts";
 import { DesktopUpdates, layer as desktopUpdatesLayer } from "./updates/DesktopUpdates.ts";
 import { layer as electronUpdaterLayer } from "./updates/electronUpdaterLive.ts";
+import { pageTasks } from "./window/pageTasks.ts";
 import { isRecoverable, reloadSchedule } from "./window/rendererRecovery.ts";
 
 // The desktop app is only a client: it serves the bundled web UI from disk and keeps saved
@@ -71,13 +74,15 @@ const tunnels = createTunnels();
 const sshConfigPath = () => (!app.isPackaged && process.env.RUNNERBOX_DESKTOP_SSH_CONFIG) || join(userInfo().homedir, ".ssh", "config");
 // Each window's browse for machines on the network, while its first-run page is open. A run from a
 // checkout may see only this machine's own registrations, so a hand test never browses a real network.
-const browsing = new Map<number, () => void>();
-const watched = new Set<number>();
+const browsing = pageTasks();
 const browseLocalOnly = () => !app.isPackaged && process.env.RUNNERBOX_DESKTOP_BROWSE_LOCAL_ONLY === "1";
-const stopBrowsing = (id: number) => {
-  browsing.get(id)?.();
-  browsing.delete(id);
-};
+// Each window's wait for a machine macOS kept its ssh from, once the page has opened Local Network settings.
+const probing = pageTasks();
+// System Settings at Privacy & Security, Local Network: the one pane the app opens.
+const LOCAL_NETWORK_SETTINGS = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_LocalNetwork";
+const handedOff = handOff(process.argv);
+const decodeWaitId = Schema.decodeUnknownSync(Schema.Int);
+const decodeProbe = Schema.decodeUnknownSync(Schema.Tuple([Schema.String, Schema.NullOr(Schema.Number)]));
 
 // Why this build never updates itself, or null when it has a feed to check. A release build
 // carries `app-update.yml`, naming its feed; one from a checkout, or an unsigned macOS build, has none.
@@ -224,32 +229,62 @@ function registerIpc() {
       .catch(() => "");
     return configHosts(config);
   });
-  // Starts browsing for the window that asked, replacing its last browse; it ends on stop, when a
-  // new page loads, the page crashes, or the window goes. What's sent is host names that passed `hostFor`.
+  // Starts browsing for the window that asked, replacing its last browse, until `pageTasks` stops
+  // it. What's sent is host names that passed `hostFor`.
   ipcMain.handle(CHANNELS.networkBrowseStart, (event) => {
     fromApp(event);
     const contents = event.sender;
-    stopBrowsing(contents.id);
-    browsing.set(contents.id, browse((hosts) => void (contents.isDestroyed() || contents.send(CHANNELS.networkHosts, hosts)), { platform: process.platform, localOnly: browseLocalOnly() }));
-    if (watched.has(contents.id)) return;
-    watched.add(contents.id);
-    const id = contents.id;
-    // A new document, not an in-page URL change such as the app's own routes, which leave the page running.
-    contents.on("did-navigate", () => stopBrowsing(id));
-    contents.on("render-process-gone", () => stopBrowsing(id));
-    contents.once("destroyed", () => {
-      stopBrowsing(id);
-      watched.delete(id);
-    });
+    browsing.start(contents, () => browse((hosts) => void (contents.isDestroyed() || contents.send(CHANNELS.networkHosts, hosts)), { platform: process.platform, localOnly: browseLocalOnly() }));
   });
   ipcMain.handle(CHANNELS.networkBrowseStop, (event) => {
     fromApp(event);
-    stopBrowsing(event.sender.id);
+    browsing.stop(event.sender.id);
   });
   // Write only: no channel reads the clipboard, so the page can't see what else was copied.
   ipcMain.handle(CHANNELS.clipboardWrite, (event, text: unknown) => {
     fromApp(event);
     clipboard.writeText(decodeClipboardText(text));
+  });
+  if (process.platform === "darwin") registerLocalNetworkIpc();
+}
+
+// What the page may ask of macOS's Local Network privacy: that one pane opened, a wait for the
+// machine its ssh couldn't reach, and a relaunch that hands the typed host to the next launch.
+function registerLocalNetworkIpc() {
+  ipcMain.handle(CHANNELS.localNetworkOpenSettings, (event) => {
+    fromApp(event);
+    return shell.openExternal(LOCAL_NETWORK_SETTINGS);
+  });
+  // Replaces the window's last wait, which `pageTasks` also stops. Once the machine answers, the
+  // window comes to the front before the page hears, so its one retry is seen.
+  ipcMain.handle(CHANNELS.localNetworkWaitStart, (event, id: unknown, host: unknown, port: unknown) => {
+    fromApp(event);
+    const waitId = decodeWaitId(id);
+    const target = probeTarget(...decodeProbe([host, port]));
+    if (target === null) throw new Error(`Not an SSH host: ${String(host)}`);
+    const contents = event.sender;
+    probing.start(contents, () =>
+      waitUntilReachable(target, (reached) => {
+        if (contents.isDestroyed()) return;
+        if (reached) bringToFront(BrowserWindow.fromWebContents(contents));
+        contents.send(CHANNELS.localNetworkWaitEnded, waitId, reached);
+      }),
+    );
+  });
+  ipcMain.handle(CHANNELS.localNetworkWaitStop, (event) => {
+    fromApp(event);
+    probing.stop(event.sender.id);
+  });
+  ipcMain.handle(CHANNELS.localNetworkRelaunch, (event, host: unknown) => {
+    fromApp(event);
+    const args = relaunchArgs(process.argv.slice(1), decodeId(host));
+    if (args === null) throw new Error(`Not an SSH host: ${String(host)}`);
+    app.relaunch({ args });
+    app.quit();
+  });
+  ipcMain.handle(CHANNELS.localNetworkTakeHandOff, (event) => {
+    fromApp(event);
+    return handedOff.take();
   });
 }
 
@@ -301,14 +336,20 @@ function createWindow() {
   void window.loadURL(url);
 }
 
+function bringToFront(window: BrowserWindow | null) {
+  if (window === null || window.isDestroyed()) return;
+  if (window.isMinimized()) window.restore();
+  window.show();
+  if (process.platform === "darwin") app.focus({ steal: true });
+  window.focus();
+}
+
 // A second launch focuses this app's window instead of starting another copy, which would open
 // its own tunnels and run its own update checks.
 function focusWindow() {
   const [window] = BrowserWindow.getAllWindows();
   if (!window) return createWindow();
-  if (window.isMinimized()) window.restore();
-  window.show();
-  window.focus();
+  bringToFront(window);
 }
 
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -331,7 +372,8 @@ app.whenReady().then(() => {
 // Forwards die with the app; the servers they reach keep running.
 app.on("will-quit", () => {
   tunnels.closeAll();
-  for (const id of [...browsing.keys()]) stopBrowsing(id);
+  browsing.stopAll();
+  probing.stopAll();
 });
 
 app.on("window-all-closed", () => {

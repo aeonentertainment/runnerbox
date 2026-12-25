@@ -10,6 +10,9 @@ const invoke = <T>(channel: string, ...args: unknown[]): Promise<T> =>
     throw new Error(message.replace(/^Error invoking remote method '[^']+': (\w*Error: )?/, ""));
   });
 
+// Each Local Network wait's number, so an end that crosses a stop in flight is never taken for the next wait's.
+let waits = 0;
+
 // The relay the build named in RUNNERBOX_RELAY_URL as an https origin, or null; scripts/build.ts
 // checks it and defines it.
 declare const RUNNERBOX_DEFAULT_RELAY: string | null;
@@ -68,6 +71,30 @@ const bridge: ClientPlatform = {
     install: () => invoke(CHANNELS.updatesInstall),
   },
   writeClipboard: (text) => invoke(CHANNELS.clipboardWrite, text),
+  // macOS alone has Local Network privacy, so elsewhere the page never offers any of it.
+  ...(process.platform === "darwin"
+    ? {
+        localNetwork: {
+          openSettings: () => invoke(CHANNELS.localNetworkOpenSettings),
+          waitForHost: (host, port, onEnd) => {
+            const id = ++waits;
+            const handler = (_event: unknown, ended: number, reached: boolean) => {
+              if (ended !== id) return;
+              ipcRenderer.removeListener(CHANNELS.localNetworkWaitEnded, handler);
+              onEnd(reached);
+            };
+            ipcRenderer.on(CHANNELS.localNetworkWaitEnded, handler);
+            void invoke(CHANNELS.localNetworkWaitStart, id, host, port).catch(() => undefined);
+            return () => {
+              ipcRenderer.removeListener(CHANNELS.localNetworkWaitEnded, handler);
+              void invoke(CHANNELS.localNetworkWaitStop).catch(() => undefined);
+            };
+          },
+          relaunch: (host) => invoke(CHANNELS.localNetworkRelaunch, host),
+          takeHandOff: () => invoke(CHANNELS.localNetworkTakeHandOff),
+        },
+      }
+    : {}),
 };
 
 contextBridge.exposeInMainWorld("runnerbox", bridge);

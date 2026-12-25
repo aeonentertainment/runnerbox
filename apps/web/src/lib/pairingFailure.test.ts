@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ConnectionError } from "@runnerbox/client-runtime";
+import { ConnectionError, sshRefusalMessage } from "@runnerbox/client-runtime";
 import { pairingFailure } from "./pairingFailure.ts";
 import type { PairTarget } from "./pairTarget.ts";
 
@@ -25,4 +25,16 @@ test("over SSH, a failure before a code came back says so, with the app's own li
     mono: true,
   });
   assert.deepEqual(pairingFailure(overSsh, [{ step: "code" }], new ConnectionError({ reason: "tunnel_failed" })), { message: "The SSH forward couldn't be opened.", detail: null });
+});
+
+test("ssh kept off the network names the machine's ssh host and port, for the screen to wait on", () => {
+  const refused = new Error(sshRefusalMessage({ kind: "local_network", line: "" }));
+  const route = { kind: "ssh", host: "user@example.local", sshPort: 2222, remotePort: 4517, serverCommand: "runnerbox" } as const;
+  assert.deepEqual(pairingFailure({ kind: "ssh", route, name: "example.local", code: null }, [], refused), {
+    message: "Couldn't reach example.local. It may be off, or macOS is keeping runnerbox off your network.",
+    detail: "Turn on runnerbox in Local Network settings, and this connects by itself.",
+    localNetwork: { host: "user@example.local", port: 2222 },
+  });
+  // Out of reach for another reason offers no settings.
+  assert.equal(pairingFailure(overSsh, [], new Error(sshRefusalMessage({ kind: "unreachable", line: "" }))).localNetwork, undefined);
 });

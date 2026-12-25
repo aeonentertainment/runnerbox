@@ -1,5 +1,5 @@
 import type { PairProgress } from "@runnerbox/client-runtime";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { type ChosenHost, readField } from "../lib/fieldReading.ts";
 import { type FirstRunInput, type InputRules, readCode } from "../lib/firstRunInput.ts";
 import { type Failure, pairingFailure } from "../lib/pairingFailure.ts";
@@ -9,6 +9,7 @@ import { THIS_MACHINE } from "../lib/thisMachine.ts";
 import { clearPendingPairing, pendingPairing } from "../pairingLink.ts";
 import { runtime } from "../runtime.ts";
 import { type PairedBy, useFirstRunPaired } from "../state/firstRunPaired.ts";
+import { useLocalNetworkWait } from "./useLocalNetworkWait.ts";
 
 // Where the field is: reading what's typed, asking for the code an address printed (a pairing
 // link fills it in), or connecting, cancellable until the server has proved its key.
@@ -39,6 +40,8 @@ export function usePairingField(rules: InputRules, knownHosts: ReadonlyArray<str
   // The pairing under way, and whether it can still stop, read when Escape lands, which can be
   // before the screen has redrawn from the last step.
   const running = useRef<{ readonly controller: AbortController; cancellable: boolean } | null>(null);
+  // The last pairing started, which a Local Network wait tries once more when the machine answers.
+  const tried = useRef<PairTarget | null>(null);
   // The SSH reading the person chose for the text, which holds until the text changes.
   const [chosen, setChosen] = useState<ChosenHost | null>(null);
   const input = readField(text, rules, knownHosts, chosen);
@@ -48,6 +51,7 @@ export function usePairingField(rules: InputRules, knownHosts: ReadonlyArray<str
   const start = (target: PairTarget, returnTo: FieldPhase) => {
     const run = { controller: new AbortController(), cancellable: true };
     running.current = run;
+    tried.current = target;
     setFailure(null);
     // Saving the machine would take the app past this page before it says the pairing worked.
     hold(true);
@@ -77,11 +81,27 @@ export function usePairingField(rules: InputRules, knownHosts: ReadonlyArray<str
         // Only a cancel that stopped it is quiet; past the server's proof nothing stops it, so any
         // failure there shows, whenever Escape was pressed.
         if (run.controller.signal.aborted && !found(seen)) return;
-        setFailure(pairingFailure(target, seen, error));
-        if (target.kind === "ssh") setOptions((open) => open ?? optionsAfterFailure(target.route));
+        const failed = pairingFailure(target, seen, error);
+        setFailure(failed);
+        // ssh kept off the network has nothing to do with its options, so they stay closed.
+        if (target.kind === "ssh" && failed.localNetwork === undefined) setOptions((open) => open ?? optionsAfterFailure(target.route));
       },
     );
   };
+
+  const localNetwork = useLocalNetworkWait(failure, () => {
+    if (tried.current?.kind === "ssh") start(tried.current, { kind: "typing" });
+  });
+
+  // A relaunch for Local Network access leaves the host that was typed, which waits, filled in,
+  // for Enter. It's given out once, so a second run of this effect (React's StrictMode) gets
+  // nothing, and the first run's answer still lands.
+  useEffect(() => {
+    void runtime.localNetwork?.takeHandOff().then(
+      (host) => host !== null && setText((typed) => (typed === "" ? host : typed)),
+      () => undefined,
+    );
+  }, []);
 
   // Over SSH with what `planSsh` says: today's defaults, or this host's options once they show.
   const startSsh = (host: { readonly host: string; readonly name: string; readonly sshPort: number | null }, using: SshOptions | null) => {
@@ -141,9 +161,13 @@ export function usePairingField(rules: InputRules, knownHosts: ReadonlyArray<str
       setFailure(null);
     },
     commit,
-    // Escape or the field's X: stops a pairing that can still stop, or steps back from the code to
-    // the address it was for.
+    localNetwork,
+    // Quits and opens the app again with the typed host, where the desktop app on macOS can.
+    reopen: runtime.localNetwork === undefined ? undefined : () => void runtime.localNetwork?.relaunch(text.trim()).catch(() => undefined),
+    // Escape or the field's X: stops a pairing that can still stop, steps back from the code to the
+    // address it was for, or stops waiting for Local Network access.
     cancel: () => {
+      localNetwork.cancel();
       if (phase.kind === "connecting") {
         if (running.current?.cancellable) running.current.controller.abort();
         return;

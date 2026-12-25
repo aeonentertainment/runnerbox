@@ -328,6 +328,7 @@ export function createClientRuntime(platform: ClientPlatform) {
     canUseSsh: platform.ssh !== undefined,
     sshConfigHosts: platform.ssh?.configHosts,
     browseNetwork: platform.ssh?.browseNetwork,
+    localNetwork: platform.localNetwork,
     connect: platform.connect,
 
     // Adds a Connect route through `linked`'s owner to an environment, after any routes it already

@@ -1,6 +1,7 @@
 import { ConnectionError, type SshRoute } from "@runnerbox/client-runtime";
 import { pairableAddress } from "@runnerbox/contracts";
 import { useState } from "react";
+import { useLocalNetworkWait } from "../hooks/useLocalNetworkWait.ts";
 import { type Failure, sshPairingFailure } from "../lib/pairingFailure.ts";
 import { parseUrl } from "../lib/parseUrl.ts";
 import { type FailedTry, standingFailure } from "../lib/standingFailure.ts";
@@ -8,6 +9,7 @@ import { clearPendingPairing, pendingPairing } from "../pairingLink.ts";
 import { platformKind } from "../platform.ts";
 import { runtime } from "../runtime.ts";
 import { FailureText } from "./FailureText.tsx";
+import { LocalNetworkBlocked } from "./LocalNetworkBlocked.tsx";
 import { Button } from "./ui/button.tsx";
 import { Input } from "./ui/input.tsx";
 
@@ -36,8 +38,16 @@ export function PairForm({ onPaired }: { onPaired: (environmentId: string) => vo
   const fromLink = pendingPairing() !== null;
   const linkedHost = parseUrl(url.trim())?.host ?? url;
 
-  async function submit(event: React.FormEvent) {
+  const sshFailure = failure !== null && "ssh" in failure ? failure.ssh : null;
+  // Pairs again, once, with what the form still holds, when the machine macOS kept ssh from answers.
+  const localNetwork = useLocalNetworkWait(sshFailure, () => void pair());
+
+  function submit(event: React.FormEvent) {
     event.preventDefault();
+    void pair();
+  }
+
+  async function pair() {
     setFailed(null);
     // The hosted page can reach only what its CSP lets it, so say so rather than fail to connect.
     if (HOSTED && mode === "direct" && pairableAddress(url) === null) {
@@ -110,7 +120,11 @@ export function PairForm({ onPaired }: { onPaired: (environmentId: string) => vo
           {failure !== null && "error" in failure ? <span className="text-destructive">{failure.error}</span> : null}
         </div>
       </div>
-      {failure !== null && "ssh" in failure ? <FailureText failure={failure.ssh} className="max-w-xl pt-3" /> : null}
+      {sshFailure?.localNetwork ? (
+        <LocalNetworkBlocked failure={sshFailure} wait={localNetwork} className="max-w-xl pt-3" />
+      ) : sshFailure ? (
+        <FailureText failure={sshFailure} className="max-w-xl pt-3" />
+      ) : null}
     </form>
   );
 }

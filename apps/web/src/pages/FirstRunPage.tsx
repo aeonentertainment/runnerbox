@@ -82,8 +82,8 @@ function ConnectMachine() {
               )}
             </header>
             <ConnectField field={field} rules={PAGE.input} />
-            {/* While asking for a code or showing the SSH options, the field is the one job. */}
-            {field.phase.kind === "typing" && field.options === null && anything ? (
+            {/* While asking for a code, showing the SSH options or offering Local Network settings, the field is the one job. */}
+            {field.phase.kind === "typing" && field.options === null && field.failure?.localNetwork === undefined && anything ? (
               <div className="pt-4">
                 <FoundList found={found} field={field} connect={PAGE.connect === "sign-in"} />
               </div>
@@ -95,6 +95,10 @@ function ConnectMachine() {
                     Cancel
                   </Button>
                 ) : null
+              ) : field.localNetwork.state.kind === "waiting" ? (
+                <Button variant="link" size="sm" className="text-muted-foreground" onClick={field.cancel}>
+                  Cancel
+                </Button>
               ) : PAGE.setup === "commands" ? (
                 <>
                   <Button variant="link" size="sm" className="text-muted-foreground" aria-expanded={settingUp} onClick={() => setSettingUp(!settingUp)}>
