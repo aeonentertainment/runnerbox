@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { JobLogSection } from "@runnerbox/contracts";
+import type { JobLog as JobLogData, JobLogSection } from "@runnerbox/contracts";
 import { ChevronRight } from "lucide-react";
 import { useState } from "react";
 import { answerOf } from "../../lib/answer.ts";
@@ -42,14 +42,12 @@ function Section({ numbered, words, last }: { numbered: Numbered; words: string;
   );
 }
 
-function Log({ environmentId, repo, jobId }: { environmentId: string; repo: string; jobId: number }) {
-  const log = answerOf(useAtomValue(jobLogAtom({ environmentId, repo, jobId })));
+// A whole log, searchable, its sections each open or closed.
+export function JobLog({ log }: { log: JobLogData }) {
   const [query, setQuery] = useState("");
-  if (log.error) return <p className="text-muted-foreground">{log.error instanceof Error ? log.error.message : "The log couldn't be read."}</p>;
-  if (log.data === undefined) return <p className="text-muted-foreground">Reading the log from GitHub.</p>;
   const words = query.trim().toLowerCase();
   let next = 1;
-  const numbered = log.data.sections.map((section) => {
+  const numbered = log.sections.map((section) => {
     const first = next;
     next += section.lines.length;
     return { section, first };
@@ -57,7 +55,7 @@ function Log({ environmentId, repo, jobId }: { environmentId: string; repo: stri
   return (
     <div className="flex flex-col gap-2">
       <Input type="search" size="sm" className="w-64" placeholder="Search the log" aria-label="Search the log" value={query} onChange={(event) => setQuery(event.target.value)} />
-      {log.data.cut ? <p className="text-muted-foreground text-xs">The log is long, so only its end is here.</p> : null}
+      {log.cut ? <p className="text-muted-foreground text-xs">The log is long, so only its end is here.</p> : null}
       <div className="flex flex-col">
         {numbered.map((each, index) => (
           <Section key={each.first} numbered={each} words={words} last={index === numbered.length - 1} />
@@ -65,6 +63,13 @@ function Log({ environmentId, repo, jobId }: { environmentId: string; repo: stri
       </div>
     </div>
   );
+}
+
+function Log({ environmentId, repo, jobId }: { environmentId: string; repo: string; jobId: number }) {
+  const log = answerOf(useAtomValue(jobLogAtom({ environmentId, repo, jobId })));
+  if (log.error) return <p className="text-muted-foreground">{log.error instanceof Error ? log.error.message : "The log couldn't be read."}</p>;
+  if (log.data === undefined) return <p className="text-muted-foreground">Reading the log from GitHub.</p>;
+  return <JobLog log={log.data} />;
 }
 
 // The job's log, read from GitHub only once asked for, since it can be long.

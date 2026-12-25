@@ -1,5 +1,7 @@
 import { Waiting } from "../components/Waiting.tsx";
 import { useParams } from "@tanstack/react-router";
+import { CopyFixPrompt } from "../components/job/CopyFixPrompt.tsx";
+import { FailingLines } from "../components/job/FailingLines.tsx";
 import { FailureValues } from "../components/job/FailureValues.tsx";
 import { JobLogView } from "../components/job/JobLogView.tsx";
 import { RerunButton } from "../components/job/RerunButton.tsx";
@@ -16,10 +18,15 @@ import { useRange } from "../hooks/useRange.ts";
 import { useRepo } from "../hooks/useRepo.ts";
 import { useRuns } from "../hooks/useRuns.ts";
 import { useServerCapabilities } from "../hooks/useServerCapabilities.ts";
+import type { useThread } from "../hooks/useThread.ts";
 import { formatAge, jobName } from "../lib/format.ts";
 import { runHappened, VERDICT_ACTION, VERDICT_WHY } from "../lib/vocabulary.ts";
 
-// One job attempt in the same reading column as an inbox item.
+// The agent is offered until the thread has started, where it may run.
+const canAsk = (thread: ReturnType<typeof useThread>) => thread.view.items.length === 0 && thread.permitted && thread.provider?.available === true;
+
+// One job attempt in the same reading column as an inbox item. A failure opens on its evidence:
+// the failing test's values and the end of the failing step, then why and what to do.
 export function RunPage() {
   const { jobId } = useParams({ strict: false });
   const { days } = useRange();
@@ -34,10 +41,14 @@ export function RunPage() {
   const settled = !jobResources || resources.isSuccess || resources.isError;
   // A specific finding from the readings is the Why, with its own advice, in place of the verdict's.
   const finding = resources.data?.sentence?.advice ? { why: resources.data.sentence.text, action: resources.data.sentence.advice } : null;
+  const runFailed = run?.conclusion === "failure" || run?.conclusion === "timed_out";
+  // A failure the change may have caused is the change's author's to fix, with the prompt to do it.
+  const inTheCode = runFailed && (run.verdict === "code" || run.verdict === "unconfirmed");
+  // The range only finds the run, so it's offered only while the run isn't in it.
   const bar = (
     <PageBar title={run ? `${jobName(run)} #${run.runId}` : "Run"} width="readable" parent={{ to: "/runs", label: "Runs" }}>
-      {run && rerun ? <RerunButton key={run.jobId} environmentId={environmentId} repo={run.repo} jobId={run.jobId} /> : null}
-      <RangeMenu />
+      {run && rerun ? <RerunButton key={run.jobId} environmentId={environmentId} repo={run.repo} jobId={run.jobId} primary={runFailed} /> : null}
+      {run ? null : <RangeMenu />}
     </PageBar>
   );
   if (!run) {
@@ -70,12 +81,9 @@ export function RunPage() {
               <Reading.Meta>{[run.repo, run.headSha?.slice(0, 7), `${formatAge(run.createdAt)} ago`].filter(Boolean).join(", ")}</Reading.Meta>
             </Reading.Header>
             <Reading.Section heading="What happened">{runHappened(run)}</Reading.Section>
-            {run.conclusion === "failure" && run.verdict !== "infra" ? <FailureValues repo={run.repo} jobId={run.jobId} /> : null}
-            {resources.data ? (
-              <Reading.Section heading="Steps and what they used">
-                <JobResourcesView resources={resources.data} sentenceShown={finding === null} />
-              </Reading.Section>
-            ) : null}
+            {runFailed && run.verdict !== "infra" ? <FailureValues repo={run.repo} jobId={run.jobId} fromLog={jobLog} /> : null}
+            {/* A failure opens on its evidence, so the log is read as the page opens. */}
+            {jobLog && runFailed ? <FailingLines key={run.jobId} environmentId={environmentId} repo={run.repo} jobId={run.jobId} /> : null}
             {!settled ? null : finding ? (
               <>
                 <Reading.Section heading="Why">{finding.why}</Reading.Section>
@@ -87,15 +95,25 @@ export function RunPage() {
                 <Reading.Section heading="What you can do">{VERDICT_ACTION[run.verdict]}</Reading.Section>
               </>
             ) : null}
-            {jobLog ? (
+            {settled && (inTheCode || canAsk(thread)) ? (
+              <Reading.Actions>
+                {inTheCode ? <CopyFixPrompt environmentId={environmentId} run={run} /> : null}
+                {canAsk(thread) ? (
+                  <Button size="sm" variant="outline" onClick={() => void thread.send(inTheCode ? "What in the change broke this, and how do I fix it?" : run.verdict ? "Is the verdict right, and what should I do?" : "Anything unusual about this run?")}>
+                    Ask the agent
+                  </Button>
+                ) : null}
+              </Reading.Actions>
+            ) : null}
+            {resources.data ? (
+              <Reading.Section heading="Steps and what they used">
+                <JobResourcesView resources={resources.data} sentenceShown={finding === null} />
+              </Reading.Section>
+            ) : null}
+            {jobLog && !runFailed ? (
               <Reading.Section heading="Log">
                 <JobLogView key={run.jobId} environmentId={environmentId} repo={run.repo} jobId={run.jobId} />
               </Reading.Section>
-            ) : null}
-            {settled && thread.view.items.length === 0 && thread.permitted && thread.provider?.available ? (
-              <Reading.Actions>
-                <Button onClick={() => void thread.send(run.verdict ? "Is the verdict right, and what should I do?" : "Anything unusual about this run?")}>Ask the agent about this run</Button>
-              </Reading.Actions>
             ) : null}
           </Reading.Root>
         )}

@@ -28,13 +28,20 @@ const SAMPLE_LOG = [
   "2026-11-20T10:00:31.0500000Z   AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:",
   "2026-11-20T10:00:31.1000000Z     actual: 1.12,",
   "2026-11-20T10:00:31.1500000Z     expected: 1.13,",
+  "2026-11-20T10:00:31.1700000Z       at TestContext.<anonymous> (file:///home/runner/work/name/name/src/queue.test.ts:42:9)",
   "2026-11-20T10:00:31.2000000Z ##[error]Process completed with exit code 1.",
   "2026-11-20T10:00:31.3000000Z ##[endgroup]",
   "2026-11-20T10:00:32.0000000Z Cleaning up orphan processes",
   "",
 ].join("\n");
 
-export async function startFakeGitHub(now: number, code?: { readonly baseSha: string; readonly headSha: string; readonly diff: string }, running: ReadonlyArray<{ readonly runner: string; readonly job: string; readonly startedAt: string }> = []) {
+// `own` is a branch whose open pull request is the signed-in user's, at the commit its check fails on.
+export async function startFakeGitHub(
+  now: number,
+  code?: { readonly baseSha: string; readonly headSha: string; readonly diff: string },
+  running: ReadonlyArray<{ readonly runner: string; readonly job: string; readonly startedAt: string }> = [],
+  own?: { readonly branch: string; readonly headSha: string },
+) {
   const ago = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
   // A job on one of `running`, started when its runner took it: set up and checked out, and now
   // installing or, past 45 seconds, testing.
@@ -81,6 +88,7 @@ export async function startFakeGitHub(now: number, code?: { readonly baseSha: st
     "/user/installations/1/repositories?per_page=100&page=1": { total_count: 2, repositories: [{ full_name: "owner/name" }, { full_name: "owner/other" }] },
     "/repos/owner/name/pulls?state=open&sort=updated&direction=desc&per_page=100&page=1": [
       first,
+      ...(own ? [{ ...pull(42, "Gate merges on the queue check", own.branch, 2900, 300), user: { login: "octocat" }, head: { ref: own.branch, sha: own.headSha, repo: { full_name: "owner/name" } } }] : []),
       pull(40, "Restart runners from About", "feat/restart-from-about", 1500, 95),
       pull(38, "Try a smaller image for lint", "experiment/lint-image", 4300, 2900, true),
     ],

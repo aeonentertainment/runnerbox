@@ -78,7 +78,8 @@ export class InboxStateError extends Schema.TaggedError<InboxStateError>()("Inbo
 export const InboxItemId = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512));
 
 // What an item that needs the owner costs them, most costly first: open pull requests a failing
-// check blocks, jobs that wait longer, or nothing yet. `text` is the phrase the item leads with.
+// check blocks or jobs no runner takes, jobs that wait longer, or nothing yet. `text` is the
+// phrase the item leads with.
 export const InboxCostLevel = Schema.Literals(["blocking", "slower", "nothing_yet"]);
 export type InboxCostLevel = typeof InboxCostLevel.Type;
 export const InboxCost = Schema.Struct({ level: InboxCostLevel, text: Schema.String });

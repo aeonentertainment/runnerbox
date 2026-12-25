@@ -100,11 +100,11 @@ export class Reviews extends Context.Service<
       { readonly pulls: ReadonlyArray<ListedPull>; readonly whole: ReadonlyArray<string>; readonly merged: ReadonlyArray<MergedPull>; readonly mergedWhole: ReadonlyArray<string>; readonly since: Readonly<Record<string, string>>; readonly rules: ReviewRules },
       ReviewError
     >;
-    // The head commit of each open pull request, by repository with reviews on, from the same look
-    // the view uses, without reviews or checks. Null without the sign-in or when the look missed a
-    // repository, and a repository whose list may be cut short is left out. For the inbox, which
-    // counts the pull requests a failing check blocks.
-    readonly heads: Effect.Effect<ReadonlyMap<string, ReadonlyArray<string>> | null, ReviewError>;
+    // Each open pull request's number, author and head commit, by repository with reviews on, from
+    // the same look the view uses, without reviews or checks. Null without the sign-in; a repository
+    // whose list couldn't be read or may be cut short is left out. For the
+    // inbox, which counts the pull requests a failing check blocks and tells the owner's own.
+    readonly heads: Effect.Effect<ReadonlyMap<string, ReadonlyArray<Pick<ListedPull, "number" | "author" | "headSha">>> | null, ReviewError>;
     // Each repository's pull requests opened in the last 30 days, while none the App can see has
     // reviews on (empty otherwise), for picking which to turn on; through Connect, only approved accounts.
     // Null when no answer came within the ask's limit.
@@ -381,11 +381,10 @@ const make = Effect.gen(function* () {
     if (reached === null || reached.problem !== null) return null;
     const on = new Set((yield* read).repos);
     const reviewed = reached.repos.filter((repo) => on.has(repo));
-    const { pulls, problem } = yield* look(reviewed, reached.token);
-    if (problem !== null) return null;
-    // A repository with every page full may have more open than were listed, so it isn't counted.
-    const listedOn = reviewed.map((repo) => [repo, pulls.filter((pull) => pull.repo === repo).map((pull) => pull.headSha)] as const);
-    return new Map(listedOn.filter(([, heads]) => heads.length < PULLS_PAGE * PULL_PAGES));
+    const { pulls, partial } = yield* look(reviewed, reached.token);
+    // A repository whose list couldn't be read, or may have more open than were listed, isn't
+    // counted, and leaves the others counted.
+    return new Map(reviewed.filter((repo) => !partial.includes(repo)).map((repo) => [repo, pulls.filter((pull) => pull.repo === repo).map(({ number, author, headSha }) => ({ number, author, headSha }))] as const));
   });
 
   const recentPulls = Effect.fn("Reviews.recentPulls")(function* (caller: Caller) {

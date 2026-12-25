@@ -8,8 +8,9 @@ import { slowItems } from "./slow.ts";
 import { summarize } from "./summary.ts";
 import { waitItems } from "./waits.ts";
 
-// Only items that need the owner carry a cost.
-const costOrder = (item: InboxItem) => (item.cost ? COST_ORDER[item.cost.level] : 0);
+// Only items that need the owner carry a cost. A failure in the code needs them only when it blocks
+// their own pull request, which comes before anything else.
+const costOrder = (item: InboxItem) => (item.group === "needs_you" && item.verdict === "code" ? -1 : item.cost ? COST_ORDER[item.cost.level] : 0);
 
 // Those that need the owner first, the most costly first among those, then newest first.
 export const inboxOrder = (a: InboxItem, b: InboxItem) => (a.group !== b.group ? (a.group === "needs_you" ? -1 : 1) : costOrder(a) - costOrder(b) || Date.parse(b.at) - Date.parse(a.at));

@@ -60,7 +60,9 @@ if (!target) {
   process.exit(2);
 }
 const stateDir = join(resolve(target), "runnerbox");
-await writeFixtures(stateDir, Date.now());
+const fixtures = await writeFixtures(stateDir, Date.now());
+// The branch whose test fails in its own code is the signed-in user's open pull request.
+const ownHead = fixtures.jobs["owner/name"]?.findLast((job) => job.branch === "feat/gate" && job.conclusion === "failure")?.headSha;
 const scenario = RUNNER_SCENARIOS.find((name) => name === values.runners);
 if (values.runners !== undefined && !scenario) {
   console.error(`--runners is one of ${RUNNER_SCENARIOS.join(", ")}.`);
@@ -74,7 +76,7 @@ if (runners) setInterval(runners.heartbeat, 10_000);
 // Its first pull request is a real branch of a small repository made beside the fixtures, so a
 // review really fetches and reads it.
 const reviewed = makeReviewFixture(join(resolve(target), "git"));
-const fakeGitHub = await startFakeGitHub(Date.now(), reviewed, runners?.running);
+const fakeGitHub = await startFakeGitHub(Date.now(), reviewed, runners?.running, ownHead ? { branch: "feat/gate", headSha: ownHead } : undefined);
 const fakeReportEnv = join(resolve(target), "report.env");
 await writeFile(fakeReportEnv, "GITHUB_TOKEN=not-a-real-token\n", { mode: 0o600 });
 // It starts signed in to the stand-in as octocat, with reviews on for owner/name since two hours ago,

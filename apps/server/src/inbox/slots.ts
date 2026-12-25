@@ -1,6 +1,5 @@
-import type { InboxItem, LauncherEvent } from "@runnerbox/contracts";
+import type { InboxCost, InboxItem, InstallState, LauncherEvent } from "@runnerbox/contracts";
 import { fixFor } from "./advice.ts";
-import { SLOWER } from "./cost.ts";
 import { listed, plural } from "./jobs.ts";
 import { exitText, type InboxInput, OUT_OF_MEMORY_EXIT } from "./rules.ts";
 
@@ -10,6 +9,7 @@ export const FAILING_STREAK = 3;
 const DOCKER_COULD_NOT_START = 125;
 
 type RunnerEvent = Extract<LauncherEvent, { event: "runner" }>;
+type SlotState = InstallState["kinds"][number]["slots"][number];
 const slotKey = (install: string, kind: string, slot: number) => `${install}\0${kind}\0${slot}`;
 export const failedRunner = (event: RunnerEvent) => !event.released && event.exitCode !== 0;
 
@@ -60,9 +60,21 @@ export function slotItems(input: InboxInput): InboxItem[] {
       ?.slots.some((slot) => slots.includes(slot.slot) && slot.phase === "backoff");
     const runnersFailed = streaks.reduce((sum, streak) => sum + streak.length, 0);
     const machine = last.install;
-    // Every runner the machine has is failing, so no job of any kind can reach it.
+    // A slot is down while its last runners failed and it has no runner up now: one that registered
+    // or took a job since has started, whatever its history says.
     const live = input.installs.find((install) => install.install === machine)?.kinds ?? [];
-    const stopped = live.length > 0 && live.every((each) => each.slots.every((slot) => failingSlots.has(slotKey(machine, each.name, slot.slot))));
+    const down = (kindName: string, slot: SlotState) => failingSlots.has(slotKey(machine, kindName, slot.slot)) && slot.phase !== "busy" && slot.phase !== "registered";
+    // Every runner the machine has is down, so no job of any kind can reach it.
+    const stopped = live.length > 0 && live.every((each) => each.slots.every((slot) => down(each.name, slot)));
+    const kindSlots = live.find((each) => each.name === last.runnerType)?.slots ?? [];
+    const kindDown = kindSlots.length > 0 && kindSlots.every((slot) => down(kind, slot));
+    // No runner of the kind takes a job, so its jobs wait for it to be fixed; with some still
+    // working they wait only longer.
+    const cost: InboxCost = stopped
+      ? { level: "blocking", text: `No job runs on ${machine}` }
+      : kindDown
+        ? { level: "blocking", text: `No ${kind} runner takes jobs` }
+        : { level: "slower", text: "Fewer runners take jobs" };
     const neverStarted = codes.every((code) => code === DOCKER_COULD_NOT_START);
     // The launcher's own account, for the evidence: "The docker kind's runner 1 has failed to start
     // 4 times in a row (exit 125)." Only exit 125 means the container never started; any other stop
@@ -83,7 +95,7 @@ export function slotItems(input: InboxInput): InboxItem[] {
       happened: `${runnersHere} ${neverStarted ? "failed to start" : "stopped before taking a job"} ${plural(runnersFailed, "time")} in a row, so no job reached ${slots.length === 1 ? "it" : "them"}.${backingOff ? " Runnerbox waits a little before each new try." : ""}`,
       why: `${plainWhy(codes[0] ?? null, machine)} No one's code is involved, so only a change on ${machine} fixes it.`,
       action: fix(codes[0] ?? null, machine),
-      cost: SLOWER,
+      cost,
       at: new Date(Date.parse(last.startedAt) + last.durationMs).toISOString(),
       evidence: {
         steps: [],

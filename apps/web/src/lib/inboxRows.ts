@@ -23,8 +23,10 @@ export type ItemRow = { readonly id: string; readonly item: InboxItem; readonly 
 type ReviewedPull = PullRequest & { readonly review: ReviewSummary };
 export type ReviewRow = { readonly id: string; readonly pull: ReviewedPull; readonly environmentIds: ReadonlyArray<string>; readonly status: "review_done" | "reviewing" };
 
+// The server's order (apps/server/src/inbox/derive.ts): a failure in the code is listed only when
+// it blocks the owner's own pull request, and comes first.
 const COST_ORDER: Record<InboxCostLevel, number> = { blocking: 0, slower: 1, nothing_yet: 2 };
-const costRank = (item: InboxItem) => (item.cost ? COST_ORDER[item.cost.level] : 3);
+const costRank = (item: InboxItem) => (item.verdict === "code" ? -1 : item.cost ? COST_ORDER[item.cost.level] : 3);
 
 // Two machines that sync the same repository report the same failure under the same id. It's one
 // row, told by the machine that saw it last, holding every machine's copy. A machine's own kind,
