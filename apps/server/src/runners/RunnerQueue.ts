@@ -78,17 +78,20 @@ const make = Effect.gen(function* () {
 
   // One look at GitHub. Returns how long to wait before the next.
   const poll = Effect.gen(function* () {
+    const installs = yield* runnerState.current.pipe(Effect.orElseSucceed(() => []));
+    const live = installs.filter((install) => !install.stale);
+    const labels = new Set(live.flatMap((install) => install.kinds.map((kind) => kind.label)));
     const read = yield* readingToken(config.reportEnvPath, signedIn);
     if ("refused" in read) {
-      if ((yield* Ref.get(lastRefusal)) !== read.refused) yield* Effect.logWarning(`queue: not checking GitHub: ${read.refused}`);
-      yield* Ref.set(lastRefusal, read.refused);
+      // A machine with no runners has no queue to check, so the missing token isn't worth a warning.
+      if (labels.size > 0 && (yield* Ref.get(lastRefusal)) !== read.refused) {
+        yield* Effect.logWarning(`queue: not checking GitHub: ${read.refused}`);
+        yield* Ref.set(lastRefusal, read.refused);
+      }
       yield* SubscriptionRef.set(view, OFF);
       return timing.pollMs;
     }
     yield* Ref.set(lastRefusal, null);
-    const installs = yield* runnerState.current.pipe(Effect.orElseSucceed(() => []));
-    const live = installs.filter((install) => !install.stale);
-    const labels = new Set(live.flatMap((install) => install.kinds.map((kind) => kind.label)));
     const runners = new Set(live.flatMap((install) => install.kinds.flatMap((kind) => kind.slots.flatMap((slot) => (slot.runner ? [slot.runner] : [])))));
     const known = yield* activity;
     const { repos, leftOut } = reposToPoll(known.repos);

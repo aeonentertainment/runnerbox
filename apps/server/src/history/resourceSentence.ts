@@ -27,12 +27,14 @@ export type SentenceInput = {
   limits: ContainerLimits | null;
   stoppedForMemory: { offsetMs: number; step: string | null } | null;
   durationMs: number | null;
+  // Whether a job runnerbox didn't run was on GitHub's runners, by their name, so the page can say whose.
+  onGitHub?: boolean;
 };
 
 const NOT_SAMPLED: Partial<Record<ResourceCoverage, string>> = {
   job_vm: "This job ran in a VM of its own, which isn't sampled yet.",
   host: "Jobs on this machine's own OS aren't sampled.",
-  not_ours: "This job ran on GitHub's machines or another machine's runners, so there are no readings of it.",
+  not_ours: "This job ran on another machine's runners, so there are no readings of it.",
   no_samples: "No readings were taken while this job ran.",
 };
 
@@ -57,7 +59,7 @@ export function resourceSentence(input: SentenceInput): ResourceSentence | null 
     const limit = limits ? `, at its ${memory(limits.memoryMiB)} limit` : "";
     return say("stopped_for_memory", `The container was stopped for using too much memory${step ? ` during ${step}` : " while this job ran"}${limit}.`, step, lessMemory(step));
   }
-  const unsampled = NOT_SAMPLED[input.coverage];
+  const unsampled = input.coverage === "not_ours" && input.onGitHub ? "This job ran on GitHub's runners, so there are no readings of it." : NOT_SAMPLED[input.coverage];
   if (unsampled) return say("not_sampled", unsampled);
   const peak = Math.max(...points.map((point) => point.memMiB));
   if (limits) {

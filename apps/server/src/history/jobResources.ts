@@ -6,6 +6,7 @@ import { OUT_OF_MEMORY_EXIT } from "../inbox/rules.ts";
 import { toJobRun } from "./jobRun.ts";
 import { placeSteps, stepAt } from "./placedSteps.ts";
 import { resourceSentence } from "./resourceSentence.ts";
+import { ranOnGitHub } from "./whoRan.ts";
 
 type RunnerEvent = Extract<LauncherEvent, { event: "runner" }>;
 
@@ -56,7 +57,7 @@ export function jobResources(input: ResourceInput): JobResources {
   const { job } = input;
   const steps = placeSteps(job);
   const empty = { job: toJobRun(job, input.verdict), steps, points: [], vm: [], limits: null, stoppedForMemory: null };
-  const without = (coverage: ResourceCoverage): JobResources => ({ ...empty, coverage, sentence: resourceSentence({ ...empty, coverage, durationMs: null }) });
+  const without = (coverage: ResourceCoverage): JobResources => ({ ...empty, coverage, sentence: resourceSentence({ ...empty, coverage, durationMs: null, onGitHub: ranOnGitHub(job) }) });
   if (job.runner === null || job.startedAt === null) return without("no_runner");
   const container = containerOf(job, input);
   if (!container) return without(named(job.runner, input) ? "no_samples" : "not_ours");

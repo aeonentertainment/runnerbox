@@ -108,7 +108,10 @@ test("a job still running is found through its slot in the live state", () => {
 test("jobs in their own VM, on the host's OS, on other machines or with no runner say why they have no readings", () => {
   assert.equal(jobResources(input({ installs: [install("job_vm")] })).sentence?.text, "This job ran in a VM of its own, which isn't sampled yet.");
   assert.equal(jobResources(input({ installs: [install("host")] })).coverage, "host");
-  assert.equal(jobResources(input({ job: job({ runner: "GitHub Actions 12" }) })).coverage, "not_ours");
+  const github = jobResources(input({ job: job({ runner: "GitHub Actions 12" }) }));
+  assert.equal(github.coverage, "not_ours");
+  assert.equal(github.sentence?.text, "This job ran on GitHub's runners, so there are no readings of it.");
+  assert.equal(jobResources(input({ job: job({ runner: "build-box-3" }) })).sentence?.text, "This job ran on another machine's runners, so there are no readings of it.");
   const never = jobResources(input({ job: job({ runner: null, startedAt: null, completedAt: null }) }));
   assert.equal(never.coverage, "no_runner");
   assert.equal(never.sentence, null);
