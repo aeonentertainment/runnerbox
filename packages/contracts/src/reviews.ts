@@ -131,6 +131,8 @@ export const Review = Schema.Struct({
   startedAt: Schema.String,
   finishedAt: Schema.NullOr(Schema.String),
   model: Schema.String,
+  // The account it ran on, as it was when its turn came. Left out by reviews from before this was kept.
+  account: Schema.optionalKey(Schema.Struct({ id: Schema.String, label: Schema.String })),
   costUsd: Schema.NullOr(Schema.Number),
   // How many different files the reviewer opened beyond the diff.
   filesRead: Schema.Int,
@@ -274,6 +276,10 @@ export const MergedPullRequest = Schema.Struct({
 });
 export type MergedPullRequest = typeof MergedPullRequest.Type;
 
+// An account reviews may run on, as the owner picks it.
+export const ReviewAccount = Schema.Struct({ id: Schema.String, label: Schema.String, driver: Schema.String });
+export type ReviewAccount = typeof ReviewAccount.Type;
+
 export const ReviewsView = Schema.Struct({
   // The App reviews read through, or null until the server is signed in to GitHub.
   app: Schema.NullOr(GitHubAppName),
@@ -289,6 +295,10 @@ export const ReviewsView = Schema.Struct({
   canReview: Schema.optionalKey(Schema.Boolean),
   // The model reviews run on, and the ones to pick from.
   model: Schema.optionalKey(Schema.String),
+  // The account reviews run on, null once it's gone, and every account that can review. A server
+  // older than the choice leaves them out.
+  account: Schema.optionalKey(Schema.NullOr(ReviewAccount)),
+  accounts: Schema.optionalKey(Schema.Array(ReviewAccount)),
   models: Schema.optionalKey(Schema.Array(ReviewModel)),
   // True once as many reviews as a day allows have started unasked. Pressing Review still works.
   autoPaused: Schema.optionalKey(Schema.Boolean),
@@ -358,6 +368,8 @@ const REVIEW_ERROR_SAYS = {
   provider_unavailable: "Claude Code isn't ready on the server's machine. Check Settings, Providers.",
   account_unusable: "The Claude account on the server can't be used right now. Reviews start again once it works.",
   model_not_offered: "Reviews can't run on that model.",
+  account_not_found: "That account isn't on the server any more.",
+  account_cant_review: "That account's provider can't run reviews.",
   memory_full: "That repository already has as many rules as it can keep. Remove one first.",
   account_not_approved: "The machine's owner hasn't approved that repository's account for Connect.",
   rules_reach_unapproved: "Rules apply to every repository with reviews on, and one of them is in an account the machine's owner hasn't approved for Connect. Only the machine's owner can approve it or turn its reviews off.",

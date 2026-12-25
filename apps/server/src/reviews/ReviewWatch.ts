@@ -57,6 +57,10 @@ export class ReviewWatch extends Context.Service<
     // as a review is queued, starts or ends, a setting is saved, or a look reads GitHub, so every
     // client watching sees each as it lands. A change that leaves the view as it was pushes nothing.
     readonly changes: (may: Reviews.May) => Stream.Stream<ReviewsView, ReviewError>;
+    // Makes `accountId` the account reviews run on, and returns the view.
+    readonly setAccount: (accountId: string, may: Reviews.May) => Effect.Effect<ReviewsView, ReviewError>;
+    // Picks the model reviews run on, under the same lock as the account, and returns the whole view.
+    readonly setModel: (model: string, may: Reviews.May) => Effect.Effect<ReviewsView, ReviewError>;
   }
 >()("runnerbox/server/reviews/ReviewWatch") {}
 
@@ -245,19 +249,21 @@ const make = Effect.gen(function* () {
   // something else already is, such as GitHub not answering.
   const refusedOn = (repos: ReadonlyArray<string>) => (repos.length === 0 ? null : `GitHub refuses the RunnerBox review statuses on ${repos.join(", ")}, so they aren't set there until the server restarts, its GitHub sign-in changes, or the status is turned off and on. The GitHub App needs Commit statuses: Read and write.`);
   const status = (may: Reviews.May) =>
-    Effect.all([reviews.status(may), budget, statuses.forbidden, runs.paused]).pipe(
-      Effect.map(([view, { room }, forbidden, pause]) => {
+    Effect.all([reviews.status(may), budget, statuses.forbidden, runs.paused, runs.account]).pipe(
+      Effect.map(([view, { room }, forbidden, pause, { chosen, choices }]) => {
         const paused = pause === null ? null : pausedSaid(pause.problem);
-        return { ...view, autoPaused: !room, problem: view.problem ?? paused ?? refusedOn(forbidden), ...(paused === null ? {} : { paused }) };
+        return { ...view, autoPaused: !room, problem: view.problem ?? paused ?? refusedOn(forbidden), ...(paused === null ? {} : { paused }), account: chosen, accounts: choices };
       }),
     );
+  const setAccount = (accountId: string, may: Reviews.May) => runs.chooseAccount(accountId).pipe(Effect.andThen(status(may)));
+  const setModel = (model: string, may: Reviews.May) => runs.choosing(reviews.setModel(model, may)).pipe(Effect.andThen(status(may)));
 
   // Each watcher also asks on its own, as often as the view's pull requests stay fresh, so its ask
   // reads GitHub once the last look has gone stale.
   const changes = (may: Reviews.May) =>
     // The store's count starts the watcher; the other's starting count would only start it again,
     // cutting short the first ask.
-    Stream.merge(store.changed, reviews.changed.pipe(Stream.drop(1))).pipe(
+    Stream.mergeAll([store.changed, reviews.changed.pipe(Stream.drop(1)), runs.accountChanged.pipe(Stream.drop(1))], { concurrency: "unbounded" }).pipe(
       Stream.switchMap(() => Stream.fromEffectSchedule(status(may), Schedule.spaced(Reviews.PULLS_FRESH_MS))),
       Stream.changesWith((a, b) => JSON.stringify(a) === JSON.stringify(b)),
     );
@@ -274,7 +280,7 @@ const make = Effect.gen(function* () {
         );
   yield* Effect.forkScoped(runEventPasses(events.events.pipe(Stream.filterEffect(reviewing)), passing));
   yield* Effect.forkScoped(check.pipe(Effect.repeat(Schedule.spaced(CHECK_EVERY))));
-  return ReviewWatch.of({ check, status, changes });
+  return ReviewWatch.of({ check, status, changes, setAccount, setModel });
 });
 
 export const layer = Layer.effect(ReviewWatch, make);

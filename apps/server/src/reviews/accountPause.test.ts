@@ -1,3 +1,4 @@
+import type { AccountProblem } from "../threads/provider/ProviderAdapter.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type AccountPause, pausedAfter, pausedSaid } from "./accountPause.ts";
@@ -30,8 +31,8 @@ test("a usage limit waits for its reset or an hour, whichever is sooner, and a r
 });
 
 test("the owner is told why reviews are paused and what to do, by cause", () => {
-  const said = (kind: Parameters<typeof pausedSaid>[0]["kind"], resetsAt: number | null = null) => pausedSaid({ kind, resetsAt });
-  for (const kind of ["refused", "billing", "sign_in", "verify", "key_refused", "no_credit", "limit"] as const) assert.match(said(kind), /^Reviews are paused: .+\. Or pick another account under Settings, Providers\.$/);
+  const said = (kind: AccountProblem["kind"], resetsAt: number | null = null) => pausedSaid({ kind, resetsAt });
+  for (const kind of ["refused", "billing", "sign_in", "verify", "key_refused", "no_credit", "limit"] as const) assert.match(said(kind), /^Reviews are paused: .+\. Or pick another account under Settings, Reviews\.$/);
   assert.match(said("refused"), /Claude refused the server's account\. Usually its plan has ended or a payment is past due\. Check the plan at claude\.ai, or ask the organization's owner\./);
   assert.match(said("sign_in"), /Sign in again on the server\./);
   assert.match(said("key_refused"), /API key was refused\. Replace it in Settings, Providers\./);
