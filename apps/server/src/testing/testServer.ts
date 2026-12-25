@@ -15,6 +15,7 @@ import * as ListeningPorts from "../config/ListeningPorts.ts";
 import * as GitHubEvents from "../github/GitHubEvents.ts";
 import * as GitHubEventSubscriptions from "../github/GitHubEventSubscriptions.ts";
 import * as Monitors from "../monitors/Monitors.ts";
+import * as Alerts from "../alerts/Alerts.ts";
 import * as ReviewRuns from "../reviews/ReviewRuns.ts";
 import * as ReviewWatch from "../reviews/ReviewWatch.ts";
 import * as QueueConfig from "../runners/QueueConfig.ts";
@@ -66,6 +67,7 @@ export async function startTestServer(
   const monitors = Context.get(context, Monitors.Monitors);
   const reviewWatch = Context.get(context, ReviewWatch.ReviewWatch);
   const reviewRuns = Context.get(context, ReviewRuns.ReviewRuns);
+  const alerts = Context.get(context, Alerts.Alerts);
   return {
     baseUrl: `http://127.0.0.1:${port}`,
     port,
@@ -78,6 +80,8 @@ export async function startTestServer(
     checkGitHubSubscriptions: () => Effect.runPromise(githubSubscriptions.check),
     // Runs a monitor pass now, instead of waiting for the next 15 minutes.
     checkMonitors: () => Effect.runPromise(monitors.check),
+    // Checks the alert rules now, instead of waiting for the next minute.
+    checkAlerts: () => Effect.runPromise(alerts.check),
     // Runs the pass that reviews unasked now, instead of waiting for the next minute.
     checkReviews: () => Effect.runPromise(reviewWatch.check),
     // The same pass, with its clock `ms` ahead, for what waits on time, such as a status settled only
