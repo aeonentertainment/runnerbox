@@ -26,6 +26,10 @@ export function coverage({ runs, runsRead, newestRead, readSince }: SyncProgress
   return `The report covers every run back to ${clockTime(readSince)}: the newest ${count(newestRead)} ${of}${besides}.`;
 }
 
+// What a report speaks for when it can't say it holds all of its window: a read that stopped early,
+// or a log read offline, which doesn't say how much it holds.
+export const readSoFar = (back: string | null) => (back === null ? "the jobs read so far" : `the jobs read so far, back to ${clockTime(back)}`);
+
 export const clockTime = (time: string | Date) =>
   new Date(time).toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 

@@ -18,20 +18,23 @@ import { createLocalProbe, type Probe } from "./setup/probe.ts";
 import { loadLauncherConfig } from "./launcher/launcher-config.ts";
 import { startRunners } from "./launcher/start-runners.ts";
 import { formatStepComparison, formatSummary } from "./tracking/format-report.ts";
+import { formatOverview } from "./tracking/format-overview.ts";
+import { formatOverviewMarkdown } from "./tracking/format-report-markdown.ts";
 import { readInstallLogs } from "./tracking/install-logs.ts";
 import { machineDuringJobs } from "./tracking/job-machine.ts";
 import { LauncherEventRecord } from "./tracking/launcher-event.ts";
 import { summarizeLauncher } from "./tracking/launcher-summary.ts";
 import { summarizeMachines } from "./tracking/machine-summary.ts";
 import { createRedactor, loadRedactionKey } from "./tracking/redactor.ts";
-import { formatWeeklySummary, redactSummary } from "./tracking/weekly-summary.ts";
+import { formatWeeklySummary, redactJobs, redactSummary } from "./tracking/weekly-summary.ts";
 import { createJobLog, defaultLogPath } from "./tracking/job-log.ts";
 import { readSamples } from "./tracking/sample-log.ts";
 import { stateDir } from "./tracking/state-dir.ts";
-import { compareSteps, summarizeJobs } from "./tracking/report.ts";
+import { compareSteps, groupWorkflow, summarizeJobs } from "./tracking/report.ts";
+import { overviewOf } from "./tracking/report-overview.ts";
 import { syncForReport } from "./tracking/sync-for-report.ts";
 import { DAY_MS } from "./tracking/sync-jobs.ts";
-import { plural } from "./tracking/sync-progress.ts";
+import { plural, readSoFar } from "./tracking/sync-progress.ts";
 import { renderVm } from "./vm/render-vm.ts";
 import { loadVmConfig } from "./vm/vm-config.ts";
 
@@ -69,8 +72,15 @@ Report options:
   --job <name>         Compare one job's steps across runner types
   --by labels|runner   Group by the labels jobs asked for (default), or by runner name
                        without its trailing numbers, which tells launchers apart
+  --all                List every job, not only the ten that used the most runner time
+  --wide               Every column, the median and P90 of each, per runner type
+  --markdown           The same report as Markdown, to paste into an issue
+  --redact             Hash every name, as summary does
+  --full               On a terminal, read everything before reporting, not only the first 30s
   --offline            Report from the local log without calling GitHub
   --help               Show this message`;
+
+const FIRST_ANSWER_MS = 30_000;
 
 // The checkout this runs from: two levels above src/cli.ts.
 const checkoutDir = () => fileURLToPath(new URL("..", import.meta.url));
@@ -94,6 +104,10 @@ async function main() {
       offline: { type: "boolean", default: false },
       by: { type: "string", default: "labels" },
       redact: { type: "boolean", default: false },
+      all: { type: "boolean", default: false },
+      wide: { type: "boolean", default: false },
+      markdown: { type: "boolean", default: false },
+      full: { type: "boolean", default: false },
       json: { type: "boolean", default: false },
       print: { type: "boolean", default: false },
       needed: { type: "boolean", default: false },
@@ -175,6 +189,12 @@ async function main() {
     process.exitCode = 2;
     return;
   }
+  // Step names aren't hashed, so a redacted step comparison would still show them.
+  if (values.redact && command === "report" && job !== undefined) {
+    console.error("--redact can't be used with --job, whose step names it doesn't hash.");
+    process.exitCode = 2;
+    return;
+  }
   const repo = values.repo ?? named ?? localRepo(process.cwd());
   if (repo === null || !REPO_NAME.test(repo)) {
     // What was typed isn't repeated: a pasted URL can carry a token.
@@ -189,14 +209,23 @@ async function main() {
   const lastDays = `the last ${plural(Number(days), "day")}`;
 
   // A summary reads only what's already recorded, so it can run from a timer without a token.
-  const sync = !offline && command === "report" ? await syncForReport({ repo, days: Number(days), since, until, store }) : null;
+  // Every name the report prints goes through this, so --redact hides it, the empty case's included.
+  const redact = values.redact ? createRedactor(await loadRedactionKey(stateDir())) : undefined;
+  const shownName = (field: "repo" | "workflow" | "job", name: string) => (redact ? redact(field, name) : name);
+
+  // On a terminal the first answer comes within 30 seconds, from the newest jobs; a timer, script or
+  // CI, with no terminal, reads everything.
+  const budgetMs = process.stdout.isTTY === true && !values.full ? FIRST_ANSWER_MS : null;
+  const sync = !offline && command === "report" ? await syncForReport({ repo, label: shownName("repo", repo), days: Number(days), since, until, store, budgetMs }) : null;
   // The note on what a sync that stopped early read goes last, under the report it qualifies, and on
   // stdout with it, so a report saved to a file still says it's partial.
   const printNote = () => sync?.note && console.log(`\n${sync.note}`);
 
-  // Oldest first, whatever order syncs appended them in, so steps are listed in the order jobs had them.
+  // Oldest first, whatever order syncs appended them in, so steps are listed in the order jobs had
+  // them. Workflows named after each pull request are grouped as one, which --workflow can name too.
   const records = (await store.read())
-    .filter((record) => Date.parse(record.createdAt) >= since.getTime() && (workflow === undefined || record.workflow === workflow))
+    .filter((record) => Date.parse(record.createdAt) >= since.getTime() && (workflow === undefined || record.workflow === workflow || groupWorkflow(record.workflow) === workflow))
+    .map((record) => ({ ...record, workflow: groupWorkflow(record.workflow) }))
     .toSorted((a, b) => a.createdAt.localeCompare(b.createdAt));
 
   if (command === "summary") {
@@ -221,14 +250,27 @@ async function main() {
   const ran = records.filter((record) => record.conclusion !== "skipped" && (job === undefined || record.job === job));
   if (ran.length === 0) {
     // A sync that stopped early may simply not have reached them, which its note says.
-    if (sync?.complete !== false) console.log(nothingRan({ repo, lastDays, workflow, job, offline, noWorkflows: sync?.noWorkflows ?? false }));
+    const nothing = { repo: shownName("repo", repo), lastDays, workflow: workflow && shownName("workflow", workflow), job: job && shownName("job", job), offline, noWorkflows: sync?.noWorkflows ?? false };
+    if (sync?.complete !== false) console.log(nothingRan(nothing));
     return printNote();
   }
 
   if (!job) {
     // Samples exist only where `up` runs, so elsewhere the report has no machine columns.
     const machine = machineDuringJobs(await readSamples(stateDir()));
-    console.log(formatSummary(summarizeJobs(records, { by, machine })));
+    const summaries = summarizeJobs(records, { by, machine });
+    const shown = redact ? redactJobs(summaries, redact) : summaries;
+    if (values.wide) {
+      console.log(formatSummary(shown));
+      return printNote();
+    }
+    // The verdict speaks for the whole window only after a read of all of it. A read that stopped
+    // early covers what it read without a gap, and an offline log the jobs it holds.
+    const window = sync?.complete === true ? lastDays : readSoFar(sync ? sync.readSince : (records[0]?.createdAt ?? null));
+    const overview = overviewOf(shown, { window, all: values.all });
+    // Colour only on a terminal, and never when NO_COLOR is set to anything.
+    const color = process.stdout.isTTY === true && !process.env.NO_COLOR;
+    console.log(values.markdown ? formatOverviewMarkdown(overview, { repo: shownName("repo", repo), window }) : formatOverview(overview, { color }));
     return printNote();
   }
 

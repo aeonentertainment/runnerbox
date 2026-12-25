@@ -1,6 +1,7 @@
-import { formatDuration, stripControlCharacters } from "./format-report.ts";
+import { formatDuration } from "./format-report.ts";
 import type { LauncherRow } from "./launcher-summary.ts";
 import type { MachineRow } from "./machine-summary.ts";
+import { markdownCell as cell, markdownTable as table } from "./markdown-table.ts";
 import type { NameField } from "./redactor.ts";
 import type { JobSummary } from "./report.ts";
 
@@ -15,18 +16,24 @@ export type WeeklySummary = {
 
 const JOB_ROWS = 25;
 
+type Redact = (field: NameField, name: string) => string;
+
+// Replaces the workflow, job and runner names of each row. Numbers and durations stay as they are.
+export const redactJobs = (jobs: readonly JobSummary[], redact: Redact): JobSummary[] =>
+  jobs.map((row) => ({
+    ...row,
+    workflow: row.workflow === null ? null : redact("workflow", row.workflow),
+    job: redact("job", row.job),
+    runnerType: redact("runner", row.runnerType),
+  }));
+
 // Replaces every name that can identify a project: repos, workflows, jobs, runners, installs and
 // runner kinds. Numbers and durations stay as they are.
-export function redactSummary(summary: WeeklySummary, redact: (field: NameField, name: string) => string): WeeklySummary {
+export function redactSummary(summary: WeeklySummary, redact: Redact): WeeklySummary {
   return {
     ...summary,
     repo: redact("repo", summary.repo),
-    jobs: summary.jobs.map((row) => ({
-      ...row,
-      workflow: row.workflow === null ? null : redact("workflow", row.workflow),
-      job: redact("job", row.job),
-      runnerType: redact("runner", row.runnerType),
-    })),
+    jobs: redactJobs(summary.jobs, redact),
     launcher: summary.launcher.map((row) => ({
       ...row,
       install: redact("install", row.install),
@@ -36,15 +43,8 @@ export function redactSummary(summary: WeeklySummary, redact: (field: NameField,
   };
 }
 
-// Pipes and newlines in a name would break the table.
-const cell = (text: string) => stripControlCharacters(text).replaceAll("|", "\\|");
 const mib = (value: number | null) => (value === null ? "-" : `${value} MiB`);
 const count = String;
-
-function table(header: readonly string[], rows: readonly (readonly string[])[]) {
-  if (rows.length === 0) return "None recorded.";
-  return [header, header.map(() => "---"), ...rows].map((row) => `| ${row.map(cell).join(" | ")} |`).join("\n");
-}
 
 // Markdown for reading the week at a glance: the slowest jobs, what `up` did, and how close the
 // machines came to running out.
