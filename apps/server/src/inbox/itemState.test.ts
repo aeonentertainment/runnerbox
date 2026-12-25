@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { type InboxItem, type InstallState, isInboxItemHidden } from "@runnerbox/contracts";
 import type { JobRecord } from "runnerbox/src/tracking/job-record.ts";
 import { deriveInbox } from "./derive.ts";
-import { blankState, itemState, snooze, type StoredItemState, unsettle } from "./itemState.ts";
+import { blankState, itemState, settle, snooze, type StoredItemState, undoSettle, unsettle } from "./itemState.ts";
 
 const NOW = Date.parse("2026-06-10T12:00:00Z");
 const minutes = (n: number) => n * 60_000;
@@ -99,4 +99,21 @@ test("a failure a later run fixed settles on its own", () => {
 test("unsettling keeps a fixed failure in the list", () => {
   const item = failureItem(fixed);
   assert.equal(itemState(unsettle(blankState(iso(NOW)), iso(NOW - minutes(10))), item, NOW).status, "active");
+});
+
+test("undoing a settle puts back what each choice was before it, and only while it's still the one in place", () => {
+  const now = iso(NOW);
+  const snoozed = snooze(blankState(now), iso(NOW + minutes(60)), now);
+  const settledAt = iso(NOW + minutes(1));
+  const settled = settle(snoozed, settledAt);
+  // A snoozed item comes back snoozed, not active.
+  const undone = undoSettle(settled, settledAt);
+  assert.deepEqual([undone.settledOverride, undone.snoozedUntil], [null, iso(NOW + minutes(60))]);
+  // An item with no choice before goes back to having none, so a passing run decides again.
+  assert.equal(undoSettle(settle(blankState(now), settledAt), settledAt).settledOverride, null);
+  // A newer settle, or an unsettle since, isn't this settle's to undo.
+  const again = settle(settled, iso(NOW + minutes(2)));
+  assert.deepEqual(undoSettle(again, settledAt), again);
+  const reopened = unsettle(settled, iso(NOW + minutes(2)));
+  assert.deepEqual(undoSettle(reopened, settledAt), reopened);
 });

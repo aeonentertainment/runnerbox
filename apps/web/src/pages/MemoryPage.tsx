@@ -77,9 +77,12 @@ export function MemoryPage() {
       </>
     );
   }
-  const act = (work: Promise<void>) => {
+  const act = (work: Promise<unknown>) => {
     setError(null);
-    return work.catch((cause: unknown) => setError(words(cause)));
+    return work.then(
+      () => undefined,
+      (cause: unknown) => setError(words(cause)),
+    );
   };
   const repos = [...new Set([...view.repos.filter((repo) => repo.review).map((repo) => repo.repo), ...memory.map((each) => each.repo)])].toSorted();
   return (

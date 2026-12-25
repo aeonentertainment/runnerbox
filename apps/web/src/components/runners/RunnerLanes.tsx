@@ -16,12 +16,13 @@ const QUARTERS = ["an hour ago", "45 min", "30 min", "15 min", "now"];
 // Each runner on one machine as a lane of its last hour, ending in what it's doing now. The hour is
 // measured back from the moment the machine's server wrote it. `running` is what GitHub says its
 // runners run. `children` are more rows on the same hour, such as its free memory. A machine seen
-// only as it last reported has no now column: its title and headline say when that was.
+// only as it last reported has no now column and isn't dimmed, which would take its words below
+// AA contrast: its title and the page's headline say when that was.
 export function RunnerLanes({ machine, install, running, children }: { machine: RunnerMachine; install: InstallExplained; running: ReadonlyArray<RunningJob>; children?: ReactNode }) {
   const { now } = machine;
   const seen = lastSeen(machine);
   return (
-    <div className={cn("@container/lanes flex flex-col gap-1 text-xs @max-lg/lanes:gap-2", seen && "opacity-60")}>
+    <div className="@container/lanes flex flex-col gap-1 text-xs @max-lg/lanes:gap-2">
       {install.runners.map((tile) => {
         const lane = install.lanes.find((each) => each.kind === tile.kind && each.slot === tile.slot);
         const job = !seen && tile.runner ? running.find((each) => each.runner === tile.runner) : undefined;

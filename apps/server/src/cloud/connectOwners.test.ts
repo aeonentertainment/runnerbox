@@ -169,6 +169,7 @@ test("through Connect, every review write that names a repository needs its acco
     (client) => client["reviews.setPost"]({ repo, post: true }),
     (client) => client["reviews.remember"]({ repo, text: "Generated files are fine." }),
     (client) => client["reviews.forget"]({ repo, id: "none" }),
+    (client) => client["reviews.reword"]({ repo, id: "none", text: "Generated files are fine." }),
     (client) => client["reviews.setPost"]({ repo, post: false }),
     (client) => client["reviews.setRepo"]({ repo, review: false }),
   ];
@@ -184,7 +185,7 @@ test("through Connect, every review write that names a repository needs its acco
   // Approving an account grants more, so the admin's session goes on.
   await org.setPolicy({ membersOnly: false, githubAccounts: ["Owner"] });
   try {
-    assert.deepEqual(await outcomes("owner/name"), ["ok", "ok", "ok", "ok", "ok", "ok"]);
+    assert.deepEqual(await outcomes("owner/name"), ["ok", "ok", "ok", "ok", "ok", "ok", "ok"]);
     for (const outcome of await outcomes("someone/else")) assert.match(outcome, notApproved);
     assert.equal(await org.over(admin, setRules), "ok");
 

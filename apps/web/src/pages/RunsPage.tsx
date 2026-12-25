@@ -10,6 +10,7 @@ import { RangeMenu } from "../components/RangeMenu.tsx";
 import { RepoPicker } from "../components/RepoPicker.tsx";
 import { Input } from "../components/ui/input.tsx";
 import { Toggle, ToggleGroup } from "../components/ui/toggle-group.tsx";
+import { useDrawnRows } from "../hooks/useDrawnRows.ts";
 import { useRange } from "../hooks/useRange.ts";
 import { useHistoryReading } from "../hooks/useHistoryReading.ts";
 import { useRepo } from "../hooks/useRepo.ts";
@@ -59,6 +60,10 @@ export function RunsPage() {
   const navigate = useNavigate();
   const runs = useRuns(repo, days);
   const { reading, line } = useHistoryReading(repo);
+  const needle = filter.trim().toLowerCase();
+  const rows = (runs.data ?? []).filter((run) => (shown === "all" || stateOf(run) === shown) && (!needle || `${jobName(run)} ${run.branch ?? ""} ${run.runnerType}`.toLowerCase().includes(needle)));
+  // Past a few hundred rows a week's table is thousands of nodes, so it draws as it scrolls.
+  const { drawn, hidden, marker, showAll } = useDrawnRows(rows, `${repo}\0${days}\0${shown}\0${needle}`);
   const bar = (
     <PageBar title="Runs">
       {repo ? (
@@ -93,8 +98,6 @@ export function RunsPage() {
       </>
     );
   }
-  const needle = filter.trim().toLowerCase();
-  const rows = runs.data.filter((run) => (shown === "all" || stateOf(run) === shown) && (!needle || `${jobName(run)} ${run.branch ?? ""} ${run.runnerType}`.toLowerCase().includes(needle)));
   const open = (jobId: number) => void navigate({ to: "/runs/$jobId", params: { jobId: String(jobId) }, search: (previous: RootSearch) => previous });
   return (
     <>
@@ -120,7 +123,7 @@ export function RunsPage() {
             </tr>
           </thead>
           <tbody>
-            {rows.map((run) => (
+            {drawn.map((run) => (
               // The job's name is the link, for a keyboard; a press anywhere else on the row opens it too.
               <tr key={run.jobId} onClick={(event) => event.defaultPrevented || open(run.jobId)} className="cursor-pointer hover:bg-surface has-focus-visible:bg-surface">
                 <td className="py-1"><Status run={run} /></td>
@@ -141,6 +144,16 @@ export function RunsPage() {
             ))}
           </tbody>
         </table>
+        {/* The browser's find sees only drawn rows, so it says how many aren't yet, with the way to draw them. */}
+        <div ref={marker} aria-hidden />
+        {hidden > 0 ? (
+          <p className="text-muted-foreground text-xs">
+            {hidden.toLocaleString()} older runs draw as you scroll, so the browser's find doesn't see them yet.{" "}
+            <button type="button" className="text-foreground underline-offset-4 hover:underline" onClick={showAll}>
+              Show all
+            </button>
+          </p>
+        ) : null}
         {rows.length === 0 && runs.data.length > 0 ? <p className="text-muted-foreground">No run matches.</p> : null}
         {runs.data.length === 0 && !reading ? <p className="text-muted-foreground">No jobs ran in this repository in this time.{line ? ` ${line}` : ""}</p> : null}
       </PageBody>

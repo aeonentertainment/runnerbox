@@ -184,6 +184,7 @@ export const RPC_METHODS = {
   reviewsMemory: "reviews.memory",
   reviewsRemember: "reviews.remember",
   reviewsForget: "reviews.forget",
+  reviewsReword: "reviews.reword",
   reviewsInsights: "reviews.insights",
   reviewsRecentPulls: "reviews.recentPulls",
   reviewsStart: "reviews.start",
@@ -250,9 +251,11 @@ export const RunnerboxRpcGroup = RpcGroup.make(
   Rpc.make(RPC_METHODS.inboxList, { payload: { days: Days, reviews: Schema.optionalKey(Schema.Boolean), paused: Schema.optionalKey(Schema.Boolean) }, success: Inbox, error: ReadError }),
   // Snooze and settle change only what the app shows for an item, never what runs. The next
   // inbox.list carries the item's new state.
-  Rpc.make(RPC_METHODS.inboxSettle, { payload: { id: InboxItemId }, error: InboxStateFailure }),
+  // Older servers answer with nothing.
+  Rpc.make(RPC_METHODS.inboxSettle, { payload: { id: InboxItemId }, success: Schema.UndefinedOr(Schema.Struct({ settledAt: Instant })), error: InboxStateFailure }),
   // Keeps an item in the list even after a later run fixed it, until it fails again.
-  Rpc.make(RPC_METHODS.inboxUnsettle, { payload: { id: InboxItemId }, error: InboxStateFailure }),
+  // With `settledAt`, only that settle is undone; an older server undoes whatever settled it.
+  Rpc.make(RPC_METHODS.inboxUnsettle, { payload: { id: InboxItemId, settledAt: Schema.optionalKey(Instant) }, error: InboxStateFailure }),
   // Hides an item until `until`, or until it fails again. A time already past is refused.
   Rpc.make(RPC_METHODS.inboxSnooze, { payload: { id: InboxItemId, until: Instant }, error: InboxStateFailure }),
   // Ends a snooze now, and clears the "back" an ended snooze leaves.
@@ -428,6 +431,7 @@ export const RunnerboxRpcGroup = RpcGroup.make(
   Rpc.make(RPC_METHODS.reviewsMemory, { success: Schema.Array(RepoMemory), error: ReviewFailure }),
   Rpc.make(RPC_METHODS.reviewsRemember, { payload: { repo: RepoName, text: MemoryRuleText, from: Schema.optionalKey(MemoryRuleFrom) }, success: Schema.Array(RepoMemory), error: ReviewFailure }),
   Rpc.make(RPC_METHODS.reviewsForget, { payload: { repo: RepoName, id: Schema.String.check(Schema.isMaxLength(40)) }, success: Schema.Array(RepoMemory), error: ReviewFailure }),
+  Rpc.make(RPC_METHODS.reviewsReword, { payload: { repo: RepoName, id: Schema.String.check(Schema.isMaxLength(40)), text: MemoryRuleText }, success: Schema.Array(RepoMemory), error: ReviewFailure }),
   Rpc.make(RPC_METHODS.reviewsRead, { payload: { repo: RepoName, number: PullNumber }, success: PullReviews, error: ReviewFailure }),
   // The diff one of the pull request's reviews read, asked of GitHub again through the server's sign-in.
   Rpc.make(RPC_METHODS.reviewsDiff, { payload: { repo: RepoName, number: PullNumber, headSha: ReviewedCommit }, success: ReviewDiff, error: ReviewFailure }),
@@ -622,6 +626,7 @@ export const RPC_SCOPES = {
   [RPC_METHODS.reviewsMemory]: HISTORY,
   [RPC_METHODS.reviewsRemember]: REVIEWS_CONFIGURE,
   [RPC_METHODS.reviewsForget]: REVIEWS_CONFIGURE,
+  [RPC_METHODS.reviewsReword]: REVIEWS_CONFIGURE,
   [RPC_METHODS.reviewsInsights]: HISTORY,
   // Read only to pick which repositories to turn on, so it takes what turning one on takes.
   [RPC_METHODS.reviewsRecentPulls]: REVIEWS_CONFIGURE,

@@ -10,7 +10,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { writeFileAtomic } from "../config/atomicWrite.ts";
 import * as ServerPaths from "../config/ServerPaths.ts";
-import { blankState, isBlank, itemState, settle, snooze, StoredItemState, unsettle, wake } from "./itemState.ts";
+import { blankState, isBlank, itemState, settle, snooze, StoredItemState, undoSettle, unsettle, wake } from "./itemState.ts";
 
 // Which inbox items the owner snoozed or settled, kept in `.server/inbox.json` by the machine that
 // reports them, so a snooze holds on every device. It changes only what the app shows.
@@ -32,8 +32,11 @@ export class InboxState extends Context.Service<
     // The items with their state. It also notes that the inbox showed them and drops state for
     // items gone a while. It never fails: an unreadable file leaves the items without state.
     readonly attach: (items: ReadonlyArray<InboxItem>) => Effect.Effect<InboxItem[]>;
-    readonly settle: (id: string) => Effect.Effect<void, InboxStateError>;
-    readonly unsettle: (id: string) => Effect.Effect<void, InboxStateError>;
+    // Answers with when it was settled, which undoing that settle names.
+    readonly settle: (id: string) => Effect.Effect<{ readonly settledAt: string }, InboxStateError>;
+    // With `settledAt`, it undoes only that settle, putting back what was there before it; after a
+    // newer choice it changes nothing.
+    readonly unsettle: (id: string, settledAt?: string) => Effect.Effect<void, InboxStateError>;
     // Fails when `until` isn't in the future.
     readonly snooze: (id: string, until: string) => Effect.Effect<void, InboxStateError>;
     readonly wake: (id: string) => Effect.Effect<void, InboxStateError>;
@@ -73,7 +76,7 @@ const make = Effect.gen(function* () {
       const { [id]: before, ...rest } = items;
       const after = apply(before ?? blankState(new Date(now).toISOString()), new Date(now).toISOString());
       return isBlank(after) ? rest : { ...rest, [id]: after };
-    }).pipe(Effect.asVoid);
+    });
 
   const attach = Effect.fn("InboxState.attach")(function* (shown: ReadonlyArray<InboxItem>) {
     const ids = new Set(shown.map((item) => item.id));
@@ -96,12 +99,16 @@ const make = Effect.gen(function* () {
     yield* changeOne(id, (stored, now) => snooze(stored, until, now));
   });
 
+  const settleItem = (id: string) => changeOne(id, settle).pipe(Effect.map(({ now }) => ({ settledAt: new Date(now).toISOString() })));
+  const unsettleItem = (id: string, settledAt?: string) =>
+    changeOne(id, (stored, now) => (settledAt === undefined ? unsettle(stored, now) : undoSettle(stored, settledAt))).pipe(Effect.asVoid);
+
   return InboxState.of({
     attach,
-    settle: (id) => changeOne(id, settle),
-    unsettle: (id) => changeOne(id, unsettle),
+    settle: settleItem,
+    unsettle: unsettleItem,
     snooze: snoozeItem,
-    wake: (id) => changeOne(id, wake),
+    wake: (id) => changeOne(id, wake).pipe(Effect.asVoid),
   });
 });
 

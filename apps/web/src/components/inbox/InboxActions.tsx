@@ -7,6 +7,7 @@ import { useKeys } from "../../hooks/useKeys.ts";
 import { KeyHint } from "../KeyHint.tsx";
 import { Button } from "../ui/button.tsx";
 import { toastManager } from "../ui/toast.tsx";
+import { settleWithUndo } from "./settleWithUndo.ts";
 import { SnoozeMenu } from "./SnoozeMenu.tsx";
 
 const FIRST_QUESTION = "Is this right, and what should I do about it?";
@@ -39,7 +40,8 @@ export function InboxActions({ row, writes, thread, onAway }: { row: ItemRow; wr
   const approvable = writes.canApprove(row);
   const open = row.status !== "handled" && row.status !== "settled" && row.status !== "snoozed";
   const approve = () => void act(() => writes.approve(row));
-  const settle = () => void act(() => writes.settle(row).then(onAway));
+  // A settle is one key away, so it says what it did and can be taken back.
+  const settle = () => void act(() => settleWithUndo(writes, row).then(onAway));
   useKeys({ f: pending || row.status === "settled" || row.status === "snoozed" ? null : open && approvable ? approve : askable ? ask : null, e: !pending && open && triage ? settle : null });
   if (row.status === "handled") return <div className="flex">{findOutWhy}</div>;
   if (row.status === "settled") {

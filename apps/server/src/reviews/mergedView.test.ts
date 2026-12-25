@@ -177,9 +177,14 @@ test("the inbox names each repository's merges owed a review past 2 hours and ea
     await app((client) => client["reviews.setRepo"]({ repo: "owner/name", review: false }));
     assert.deepEqual(reviewKinds(await app((client) => client["inbox.list"]({ days: 7, reviews: true }))), [["unreviewed_merges:owner/other", [11]]]);
     // Settling one hides it until another merge there goes overdue.
-    await app((client) => client["inbox.settle"]({ id: "unreviewed_merges:owner/other" }));
-    const settled = await app((client) => client["inbox.list"]({ days: 7, reviews: true }));
-    assert.equal(settled.items.find((item) => item.id === "unreviewed_merges:owner/other")?.state?.status, "settled");
+    const own = await app((client) => client["inbox.settle"]({ id: "unreviewed_merges:owner/other" }));
+    const status = async () => (await app((client) => client["inbox.list"]({ days: 7, reviews: true }))).items.find((item) => item.id === "unreviewed_merges:owner/other")?.state?.status;
+    assert.equal(await status(), "settled");
+    // Undo names its own settle: one that names another changes nothing, its own undoes it.
+    await app((client) => client["inbox.unsettle"]({ id: "unreviewed_merges:owner/other", settledAt: "2000-01-01T00:00:00.000Z" }));
+    assert.equal(await status(), "settled");
+    await app((client) => client["inbox.unsettle"]({ id: "unreviewed_merges:owner/other", settledAt: own!.settledAt }));
+    assert.notEqual(await status(), "settled");
   } finally {
     await close();
   }

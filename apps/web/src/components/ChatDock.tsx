@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { useEffect, useRef } from "react";
 import type { ThreadSubject } from "@runnerbox/contracts";
 import { useActiveEnvironment } from "../hooks/useEnvironment.ts";
 import { useRange } from "../hooks/useRange.ts";
@@ -7,6 +8,9 @@ import { useThread } from "../hooks/useThread.ts";
 import { appAtomRegistry } from "../rpc/atomRegistry.ts";
 import { chatDockNodeAtom, chatDockOpenAtom, pageThreadsAtom } from "../state/chatDock.ts";
 import { ThreadPanel } from "./ThreadPanel.tsx";
+
+const EDITOR = "[contenteditable='true']";
+const TYPING = "input, textarea, select, [contenteditable='true']";
 
 const CHAT: ThreadSubject = { _tag: "general" };
 
@@ -34,13 +38,41 @@ export function ChatDock() {
   const pageThreads = useAtomValue(pageThreadsAtom);
   const { environment } = useActiveEnvironment();
   const available = useChatDockAvailable();
-  if (!open || !available || !environment) return null;
+  const shown = open && available && environment !== undefined;
+  const aside = useRef<HTMLElement | null>(null);
+  // Opening the chat is for asking, so its composer takes the keys once it's drawn, which may be
+  // after the thread loads. Someone already typing elsewhere keeps their place.
+  useEffect(() => {
+    const node = aside.current;
+    if (!shown || !node) return;
+    const focus = () => {
+      const editor = node.querySelector<HTMLElement>(EDITOR);
+      if (!editor) return false;
+      if (!document.activeElement?.closest(TYPING)) editor.focus();
+      return true;
+    };
+    if (focus()) return;
+    const watch = new MutationObserver(() => {
+      if (focus()) watch.disconnect();
+    });
+    watch.observe(node, { childList: true, subtree: true });
+    const stop = setTimeout(() => watch.disconnect(), 5_000);
+    return () => {
+      watch.disconnect();
+      clearTimeout(stop);
+    };
+  }, [shown]);
+  if (!shown) return null;
   return (
     <>
       <div aria-hidden className="fixed inset-0 z-40 bg-black/50 md:hidden" onClick={() => appAtomRegistry.set(chatDockOpenAtom, false)} />
       <aside
         aria-label="Chat"
-        ref={(node) => appAtomRegistry.set(chatDockNodeAtom, node)}
+        ref={(node) => {
+          appAtomRegistry.set(chatDockNodeAtom, node);
+          aside.current = node;
+        }}
+        data-chat-dock
         className="flex min-h-0 w-full shrink-0 flex-col border-l bg-background max-md:fixed max-md:inset-x-0 max-md:bottom-0 max-md:z-50 max-md:h-[85svh] max-md:rounded-t-2xl max-md:border-t max-md:border-l-0 md:w-[26rem]"
       >
         {pageThreads === 0 ? <Chat key={environment.environmentId} /> : null}

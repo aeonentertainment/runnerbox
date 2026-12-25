@@ -33,6 +33,9 @@ export class ReviewMemory extends Context.Service<
     // `from` is the pull request a rule was kept from by "Not a problem", which it may dismiss on.
     readonly remember: (repo: string, text: string, caller: Caller, from?: MemoryRuleFrom) => Effect.Effect<ReadonlyArray<RepoMemory>, ReviewError>;
     readonly forget: (repo: string, id: string, caller: Caller) => Effect.Effect<ReadonlyArray<RepoMemory>, ReviewError>;
+    // A rule's words changed in place, keeping its ID, when it was added and where from. A rule
+    // that's gone changes nothing.
+    readonly reword: (repo: string, id: string, text: string, caller: Caller) => Effect.Effect<ReadonlyArray<RepoMemory>, ReviewError>;
   }
 >()("runnerbox/server/reviews/ReviewMemory") {}
 
@@ -78,11 +81,17 @@ const make = Effect.gen(function* () {
     return yield* change((file) => Effect.succeed({ ...file, repos: { ...file.repos, [repo]: (file.repos[repo] ?? []).filter((rule) => rule.id !== id) } }));
   });
 
+  const reword = Effect.fn("ReviewMemory.reword")(function* (repo: string, id: string, text: string, caller: Caller) {
+    yield* reviews.approved(repo, caller);
+    return yield* change((file) => Effect.succeed({ ...file, repos: { ...file.repos, [repo]: (file.repos[repo] ?? []).map((rule) => (rule.id === id ? { ...rule, text: text.trim() } : rule)) } }));
+  });
+
   return ReviewMemory.of({
     all: read.pipe(Effect.map(listed)),
     rulesOf: (repo) => read.pipe(Effect.map((file) => file.repos[repo] ?? [])),
     remember,
     forget,
+    reword,
   });
 });
 
