@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { loadLauncherConfig } from "../launcher/launcher-config.ts";
 import { installPaths } from "./install-paths.ts";
 import { jobScript } from "./job-script.ts";
 import { jobStartedHook } from "./job-started-hook.ts";
+import { otherInstallsFunction } from "./other-installs.ts";
 import { pfRules } from "./pf-rules.ts";
 import { setupScript } from "./setup-script.ts";
 
@@ -51,4 +55,22 @@ test("every filter rule binds only the job user, and IPv6 loopback stays open to
   assert.equal(rules.length, 2);
   assert.ok(rules.every((rule) => rule.endsWith(" user runnerbox")));
   assert.match(rules[1] ?? "", /on ! lo0 inet6/);
+});
+
+test("an install sees every other install whose jobs run as its job user, and no others", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "installs-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const installs = [
+    { ...config, name: config.name },
+    { ...config, name: "shares" },
+    { ...config, name: "apart", host: { user: "other" } },
+  ];
+  for (const install of installs) {
+    await mkdir(join(dir, install.name));
+    await writeFile(join(dir, install.name, "run-job"), jobScript(install));
+  }
+
+  const check = otherInstallsFunction(config).replaceAll(installPaths(config).installs, dir);
+  const found = execFileSync("bash", ["-c", `set -euo pipefail\n${check}\nother_installs`], { encoding: "utf8" });
+  assert.equal(found, "shares\n");
 });
