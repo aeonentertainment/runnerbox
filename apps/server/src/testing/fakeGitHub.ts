@@ -116,7 +116,8 @@ export async function startFakeGitHub(
     "/repos/owner/name/actions/runs/8/jobs?filter=latest&per_page=100": { jobs: [job("integration", "example-docker", 2, 8)] },
     // Pull request 40's checks: one passed on a hosted runner, one still running.
     [`/repos/owner/name/actions/runs?head_sha=${"0".repeat(40)}&per_page=100`]: { workflow_runs: [{ id: 9, run_attempt: 1, status: "in_progress" }] },
-    "/repos/owner/name/actions/runs/9/jobs?filter=latest&per_page=100": {
+    "/repos/owner/name/actions/runs/9/attempts/1/jobs?per_page=100&page=1": {
+      total_count: 2,
       jobs: [
         { run_id: 9, run_attempt: 1, workflow_name: "ci", name: "lint", status: "completed", conclusion: "success", started_at: ago(94), completed_at: ago(93) },
         { run_id: 9, run_attempt: 1, workflow_name: "ci", name: "e2e", status: "in_progress", conclusion: null, started_at: ago(4), completed_at: null },

@@ -46,6 +46,8 @@ async function fakeGitHub() {
       script.pullsAsked += 1;
       return json(200, [pull]);
     }
+    // No runs on the head yet, so it has no checks.
+    if (path.startsWith("/repos/owner/name/actions/runs?")) return json(200, { total_count: 0, workflow_runs: [] });
     return json(404, {});
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

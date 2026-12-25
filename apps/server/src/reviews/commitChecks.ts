@@ -63,12 +63,13 @@ export function runsOf(body: unknown) {
   });
 }
 
-// One page of a run's jobs and how many the run has in all, or null when the reply isn't a list of them.
-export function jobsOf(body: unknown): { readonly total: number; readonly jobs: ReadonlyArray<CommitJob> } | null {
+// One page of a run attempt's jobs and how many it has in all, which a reply may not say, or null
+// when the reply isn't a list of them.
+export function jobsOf(body: unknown): { readonly total: number | null; readonly jobs: ReadonlyArray<CommitJob> } | null {
   return Option.match(Schema.decodeUnknownOption(Jobs)(body), {
     onNone: () => null,
     onSome: ({ total_count, jobs }) => ({
-      total: total_count ?? jobs.length,
+      total: total_count ?? null,
       jobs: jobs.map((job) => ({
         runId: job.run_id,
         attempt: job.run_attempt ?? 1,

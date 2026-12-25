@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -55,7 +55,7 @@ test("a run that ended has its jobs fetched once, and a re-run of it still shows
   const stateDir = await mkdtemp(join(tmpdir(), "runnerbox-checks-"));
   const layer = PullChecks.layer.pipe(Layer.provide(StateLogs.layer), Layer.provide(ServerPaths.layer(stateDir)), Layer.provide(QueueConfig.layerTest({ apiBase, reportEnvPath: "/nonexistent/report.env", timing: TIMING })));
   const commit = { repo: "owner/name", headSha: sha };
-  const jobsAsked = () => asked.filter((path) => path.includes("/runs/5/jobs")).length;
+  const jobsAsked = () => asked.filter((path) => path.includes("/runs/5/attempts/")).length;
   try {
     await Effect.runPromise(
       Effect.gen(function* () {
@@ -76,7 +76,11 @@ test("a run that ended has its jobs fetched once, and a re-run of it still shows
 });
 
 // A stand-in for GitHub answering with `reply`, and PullChecks pointed at it.
-const withGitHub = async (reply: (path: string) => { status?: number; headers?: Record<string, string>; body: unknown }, use: (checks: typeof PullChecks.PullChecks.Service, asked: ReadonlyArray<string>) => Effect.Effect<void>) => {
+type Reply = (path: string) => { status?: number; headers?: Record<string, string>; body: unknown };
+type Use = (checks: typeof PullChecks.PullChecks.Service, asked: ReadonlyArray<string>) => Effect.Effect<void>;
+const withGitHub = async (reply: Reply, use: Use) => withGitHubIn(await mkdtemp(join(tmpdir(), "runnerbox-checks-")), reply, use);
+// The same over the state directory `stateDir`, whose job history PullChecks reads.
+const withGitHubIn = async (stateDir: string, reply: Reply, use: Use) => {
   const asked: string[] = [];
   const server = createServer((request, response) => {
     const path = request.url ?? "";
@@ -87,7 +91,6 @@ const withGitHub = async (reply: (path: string) => { status?: number; headers?: 
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   const apiBase = `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`;
-  const stateDir = await mkdtemp(join(tmpdir(), "runnerbox-checks-"));
   const layer = PullChecks.layer.pipe(Layer.provide(StateLogs.layer), Layer.provide(ServerPaths.layer(stateDir)), Layer.provide(QueueConfig.layerTest({ apiBase, reportEnvPath: "/nonexistent/report.env", timing: TIMING })));
   try {
     await Effect.runPromise(Effect.gen(function* () { yield* use(yield* PullChecks.PullChecks, asked); }).pipe(Effect.provide(layer)));
@@ -120,7 +123,7 @@ test("a run with more than a page of jobs shows the failure on a later page", as
   );
 });
 
-test("a run with more jobs than are read says the rest are unread, and is asked again rather than kept as ended", async () => {
+test("an ended run with more jobs than are read says the rest are unread, and isn't read again", async () => {
   const commit = { repo: "owner/name", headSha: "f".repeat(40) };
   await withGitHub(
     (path) => ({ body: path.includes("head_sha=") ? { workflow_runs: [{ id: 5, run_attempt: 1, status: "completed" }] } : pagedJobs(path, 5_000, -1) }),
@@ -132,7 +135,7 @@ test("a run with more jobs than are read says the rest are unread, and is asked 
         assert.match(unread[0]?.name ?? "", /\d+ more jobs/);
         const before = asked.filter((path) => path.includes("/jobs")).length;
         yield* checks.of([commit], TOKEN, 2);
-        assert.ok(asked.filter((path) => path.includes("/jobs")).length > before);
+        assert.equal(asked.filter((path) => path.includes("/jobs")).length, before);
       }),
   );
 });
@@ -146,7 +149,7 @@ test("a repository GitHub refuses leaves the others' checks shown, and a spent b
     (checks) =>
       Effect.gen(function* () {
         const checksOf = yield* checks.of([refused, fine], TOKEN, 1);
-        assert.deepEqual(checksOf(refused), []);
+        assert.deepEqual(checksOf(refused).map((check) => check.state), ["waiting"], "what GitHub didn't give is still waiting");
         assert.deepEqual(checksOf(fine).map((check) => check.state), ["failed"]);
       }),
   );
@@ -158,4 +161,87 @@ test("a repository GitHub refuses leaves the others' checks shown, and a spent b
         assert.ok(!asked.some((path) => path.includes("owner/name")));
       }),
   );
+});
+
+const states = (checks: ReadonlyArray<{ readonly state: string }>) => checks.map((check) => check.state).toSorted();
+const ended = { workflow_runs: [{ id: 5, run_attempt: 1, status: "completed" }] };
+
+test("a page GitHub fails keeps the failure read before it, and the rest waits", async () => {
+  const commit = { repo: "owner/name", headSha: "f".repeat(40) };
+  await withGitHub(
+    (path) => (path.includes("head_sha=") ? { body: ended } : path.includes("page=2") ? { status: 500, body: {} } : { body: pagedJobs(path, 150, 3) }),
+    (checks) =>
+      Effect.gen(function* () {
+        const shown = states((yield* checks.of([commit], TOKEN, 1))(commit));
+        assert.ok(shown.includes("failed"));
+        assert.ok(shown.includes("waiting"));
+      }),
+  );
+});
+
+test("a re-run whose jobs GitHub doesn't give never shows the first attempt's green as the answer", async () => {
+  const commit = { repo: "owner/name", headSha: "f".repeat(40) };
+  let attempt = 1;
+  await withGitHub(
+    (path) =>
+      path.includes("head_sha=")
+        ? { body: { workflow_runs: [{ id: 5, run_attempt: attempt, status: "completed" }] } }
+        : path.includes("/attempts/2/")
+          ? { status: 500, body: {} }
+          : { body: { total_count: 1, jobs: [job("test", 1, "completed", "success")] } },
+    (checks) =>
+      Effect.gen(function* () {
+        assert.deepEqual(states((yield* checks.of([commit], TOKEN, 1))(commit)), ["passed"]);
+        attempt = 2;
+        assert.ok(states((yield* checks.of([commit], TOKEN, 2))(commit)).includes("waiting"));
+      }),
+  );
+});
+
+test("a full page with no count goes on to the next one", async () => {
+  const commit = { repo: "owner/name", headSha: "f".repeat(40) };
+  await withGitHub(
+    (path) => ({ body: path.includes("head_sha=") ? ended : { jobs: pagedJobs(path, 120, 110).jobs } }),
+    (checks) =>
+      Effect.gen(function* () {
+        const shown = states((yield* checks.of([commit], TOKEN, 1))(commit));
+        assert.equal(shown.length, 120);
+        assert.ok(shown.includes("failed"));
+      }),
+  );
+});
+
+test("a wait GitHub asks for holds every look until it's over, and those looks never read as done", async () => {
+  const commit = { repo: "owner/name", headSha: "f".repeat(40) };
+  await withGitHub(
+    (path) => (path.includes("head_sha=") ? { status: 429, headers: { "retry-after": "120" }, body: {} } : { body: { total_count: 0, jobs: [] } }),
+    (checks, asked) =>
+      Effect.gen(function* () {
+        yield* checks.of([commit], TOKEN, 1);
+        const before = asked.length;
+        assert.deepEqual(states((yield* checks.of([commit], TOKEN, 2))(commit)), ["waiting"]);
+        assert.equal(asked.length, before);
+      }),
+  );
+});
+
+test("a run history holds only part of is asked of GitHub, and history without a count proves nothing", async () => {
+  const sha = "c".repeat(40);
+  const commit = { repo: "owner/name", headSha: sha };
+  for (const runJobs of [150, undefined, 1]) {
+    const stateDir = await mkdtemp(join(tmpdir(), "runnerbox-checks-history-"));
+    const record = { v: 1, repo: "owner/name", workflow: "ci", job: "lint", jobId: 1, runId: 5, attempt: 1, branch: "main", headSha: sha, ...(runJobs === undefined ? {} : { runJobs }), conclusion: "success", runner: "example-1", labels: ["example-linux"], createdAt: new Date().toISOString(), startedAt: new Date().toISOString(), completedAt: new Date().toISOString(), steps: [] };
+    await writeFile(join(stateDir, "owner__name.ndjson"), `${JSON.stringify(record)}\n`);
+    await withGitHubIn(
+      stateDir,
+      (path) => ({ body: path.includes("head_sha=") ? ended : { total_count: 2, jobs: [job("lint", 1, "completed", "success"), job("test", 1, "completed", "failure")] } }),
+      (checks, asked) =>
+        Effect.gen(function* () {
+          const shown = states((yield* checks.of([commit], TOKEN, 1))(commit));
+          // History that holds the whole run answers it, and GitHub isn't asked for its jobs.
+          if (runJobs === 1) assert.deepEqual([shown, asked.filter((path) => path.includes("/jobs")).length], [["passed"], 0]);
+          else assert.ok(shown.includes("failed"), `runJobs ${runJobs}`);
+        }),
+    );
+  }
 });
