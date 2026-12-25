@@ -79,16 +79,27 @@ export function typicalBuildMs(events: ReadonlyArray<LauncherEvent>, install: st
 const OLD_AFTER_MS = 182 * DAY_MS;
 const monthYear = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: "short", year: "numeric" });
 
+// Whether dotted version `a` is newer than `b`, part by part as numbers. The newest is cached for
+// a day, so it can be older than a version installed since.
+const isNewer = (a: string, b: string) => {
+  const [left, right] = [a.split(".").map(Number), b.split(".").map(Number)];
+  for (let index = 0; index < Math.max(left.length, right.length); index++) {
+    const difference = (left[index] ?? 0) - (right[index] ?? 0);
+    if (difference !== 0) return difference > 0;
+  }
+  return false;
+};
+
 // Why a tool is old, in a sentence, or null when it isn't or its dates aren't known yet.
 export function oldToolNote(tool: ImageTool) {
   const { version, releasedAt, newest } = tool;
-  if (!version || !releasedAt || !newest || newest.version === version) return null;
+  if (!version || !newest || !isNewer(newest.version, version)) return null;
   // GitHub stops queuing jobs to a runner that hasn't taken a release 30 days after it's published,
   // so the runner can't wait half a year. Its deadline counts from the first newer release, which
   // may be older than the newest, so no date is given.
   if (tool.name === "runner") {
     return `runner ${version} is behind ${newest.version}. GitHub stops sending jobs to a runner 30 days after a newer one comes out, so rebuild runnerbox-base from a runnerbox release that has it, then the images built on it, or bump RUNNER_VERSION wherever your Dockerfile pins it.`;
   }
-  if (Date.parse(newest.releasedAt) - Date.parse(releasedAt) <= OLD_AFTER_MS) return null;
+  if (!releasedAt || Date.parse(newest.releasedAt) - Date.parse(releasedAt) <= OLD_AFTER_MS) return null;
   return `${tool.name} ${version} is from ${monthYear(releasedAt)}, and the newest is ${newest.version}, from ${monthYear(newest.releasedAt)}. If your Dockerfile pins it, bump it there.`;
 }

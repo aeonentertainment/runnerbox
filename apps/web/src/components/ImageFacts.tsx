@@ -13,7 +13,9 @@ const TONE: Record<ImageStatus["tone"], string> = {
 // Shows nothing when Runnerbox on the machine reports nothing about the image yet.
 export function ImageFacts({ kind, now, typicalBuildMs, named = false }: { kind: typeof KindState.Type; now: number; typicalBuildMs: number | null; named?: boolean }) {
   const status = imageStatus(kind, now, typicalBuildMs);
-  const tools = (kind.tools ?? []).filter((tool) => tool.version !== null);
+  // A tool the image lacks isn't listed, except the runner, which every kind has: one whose version
+  // couldn't be read shows as unknown rather than leaving no word of it.
+  const tools = (kind.tools ?? []).filter((tool) => tool.version !== null || tool.name === "runner");
   if (!status && tools.length === 0) return null;
   return (
     <div className="grid grid-cols-[3.25rem_minmax(0,1fr)] gap-x-3 gap-y-0.5 pt-1 pb-1.5">
@@ -46,7 +48,7 @@ export function ImageFacts({ kind, now, typicalBuildMs, named = false }: { kind:
                 </span>
               ) : (
                 <span key={tool.name} className="whitespace-nowrap text-muted-foreground">
-                  {tool.name} <span className="text-foreground tabular-nums">{tool.version}</span>
+                  {tool.name} <span className="text-foreground tabular-nums">{tool.version ?? "unknown"}</span>
                 </span>
               ),
             )}

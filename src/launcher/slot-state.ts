@@ -161,6 +161,13 @@ export function createSlotState(path: string, install: string, kinds: readonly K
       Object.assign(kind, facts);
       void flush();
     },
+    // A host install has no image: its tools are what setup installed for it.
+    installed(kindName: string, tools: Tool[]) {
+      const kind = kindNamed(kindName);
+      if (!kind) return;
+      kind.tools = tools;
+      void flush();
+    },
     stopping() {
       state.stopping = true;
       return flush();

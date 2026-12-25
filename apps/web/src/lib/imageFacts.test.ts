@@ -64,4 +64,7 @@ test("a runner is old as soon as a newer one is out, since GitHub stops sending 
   assert.match(oldToolNote(runner) ?? "", /^runner 2\.338\.2 is behind 2\.339\.1\. GitHub stops sending jobs to a runner 30 days after a newer one comes out/);
   assert.equal(oldToolNote({ ...runner, newest: { ...runner.newest, version: "2.338.2" } }), null, "the newest itself isn't old");
   assert.equal(oldToolNote({ name: "runner", version: "2.338.2" }), null, "no dates yet, nothing said");
+  assert.equal(oldToolNote({ ...runner, version: "2.339.1", newest: { version: "2.339.0", releasedAt: "2026-12-10T00:00:00Z" } }), null, "a day-old newest from before an upgrade isn't newer");
+  assert.equal(oldToolNote({ ...runner, version: "2.339.10", newest: { version: "2.339.9", releasedAt: "2026-12-10T00:00:00Z" } }), null, "versions compare by number, not text");
+  assert.match(oldToolNote({ name: "runner", version: "2.338.2", newest: runner.newest }) ?? "", /is behind 2\.339\.1/, "the installed release's own date isn't needed");
 });
