@@ -171,3 +171,19 @@ test("an unreadable catalog says why, and setting it aside keeps the file under 
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("setting a file aside never writes over one already at its name", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "runnerbox-catalog-"));
+  try {
+    const catalog = createCatalog(directory, { available: () => true, encrypt: (text) => text, decrypt: (text) => text });
+    await writeFile(join(directory, "environments.json"), "[{");
+    const movedTo = await catalog.setAside();
+    await writeFile(join(directory, "environments.json"), "{");
+    // Within the same second the name is taken, so the second file stays where it is.
+    const second = await catalog.setAside().then((target) => target, (error: Error) => error.message);
+    if (second === movedTo) assert.fail("the first file was written over");
+    assert.equal(await readFile(movedTo, "utf8"), "[{");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

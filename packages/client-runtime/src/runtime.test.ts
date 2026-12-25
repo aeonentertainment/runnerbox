@@ -776,3 +776,25 @@ test("a forget the catalog refuses leaves the environment listed and still conne
   refusing = false;
   await runtime.remove("env-a");
 });
+
+test("setting an unreadable catalog aside lists it again, so no machine stays connected that the list doesn't have", async () => {
+  const saved: SavedEnvironment = { environmentId: "env-a", label: "example", routes: [{ kind: "direct", url: "http://127.0.0.1:9" }], token: "rbx_x", scopes: ["history:read"], pairedAt: new Date(0).toISOString() };
+  let stored: SavedEnvironment[] = [saved];
+  const runtime = createClientRuntime({
+    catalog: {
+      list: async () => stored,
+      save: async () => {},
+      remove: async () => {},
+      problem: async () => (stored.length > 0 ? "The file can't be read." : null),
+      setAside: async () => {
+        stored = [];
+        return "/tmp/environments.unreadable-2026-12-25T10-00-00.json";
+      },
+    },
+  });
+  await runtime.load();
+  assert.equal(await runtime.setAsideCatalog(), "/tmp/environments.unreadable-2026-12-25T10-00-00.json");
+  assert.deepEqual(runtime.store.getState().environments, []);
+  assert.deepEqual(runtime.store.getState().connections, {});
+  assert.equal(runtime.store.getState().catalogProblem, null);
+});

@@ -1,5 +1,6 @@
 import packageJson from "../../package.json" with { type: "json" };
 import { type KeyboardEvent, useState } from "react";
+import { CatalogProblem } from "../components/CatalogProblem.tsx";
 import { ConnectField } from "../components/firstRun/ConnectField.tsx";
 import { FoundList } from "../components/firstRun/FoundList.tsx";
 import { PairedDone } from "../components/firstRun/PairedDone.tsx";
@@ -81,6 +82,8 @@ function ConnectMachine() {
                 <p className="text-muted-foreground">{SUBTITLE}</p>
               )}
             </header>
+            {/* An unreadable saved machines file looks like a first run: say so, with the way out. */}
+            <CatalogProblem className="pb-4" />
             <ConnectField field={field} rules={PAGE.input} />
             {/* While asking for a code, showing the SSH options or offering Local Network settings, the field is the one job. */}
             {field.phase.kind === "typing" && field.options === null && field.failure?.localNetwork === undefined && anything ? (

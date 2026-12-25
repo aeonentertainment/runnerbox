@@ -1,4 +1,4 @@
-import { access, constants, readFile, rename, writeFile } from "node:fs/promises";
+import { access, constants, link, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { readSavedEnvironment, type SavedEnvironment, storedExcept } from "@runnerbox/client-runtime";
 import { sealSecret } from "./sealSecret.ts";
@@ -107,7 +107,7 @@ export function createCatalog(directory: string, cipher: TokenCipher) {
           () => `Runnerbox can't write its saved machines in ${directory}, so it won't save a change there. Let your account write to that folder, then try again.`,
         );
       }),
-    // Renames an unreadable file aside with the time in its name, never over another file, so the
+    // Moves an unreadable file aside with the time in its name, never over another file, so the
     // list starts empty and the old one can still be looked at. Gives where it went.
     setAside: () =>
       inTurn(async () => {
@@ -117,12 +117,12 @@ export function createCatalog(directory: string, cipher: TokenCipher) {
         );
         if (!unreadable) throw new Error("The saved machines file can be read, so it stays where it is.");
         const target = join(directory, `environments.unreadable-${new Date().toISOString().replace(/:/g, "-").replace(/\.\d+Z$/, "")}.json`);
-        const taken = await access(target).then(
-          () => true,
-          () => false,
-        );
-        if (taken) throw new Error(`${target} already exists, so the file stays where it is. Try again in a second.`);
-        await rename(path, target);
+        // A hard link can't replace a file already at the target, so nothing is ever written over.
+        await link(path, target).catch((error: unknown) => {
+          const exists = error instanceof Error && "code" in error && error.code === "EEXIST";
+          throw new Error(exists ? `${target} already exists, so the file stays where it is. Try again in a second.` : `The file couldn't be set aside: ${error instanceof Error ? error.message : String(error)}`);
+        });
+        await unlink(path);
         return target;
       }),
   };

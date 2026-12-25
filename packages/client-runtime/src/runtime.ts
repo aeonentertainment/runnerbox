@@ -249,26 +249,28 @@ export function createClientRuntime(platform: ClientPlatform) {
     return problem;
   };
 
-  // The connection stops first, so nothing it does saves the environment back while it's removed.
-  // A remove the catalog refuses leaves it saved, so it connects again and the caller says why.
+  // The catalog's change comes first: one it refuses leaves the environment listed and connected,
+  // and the caller says why.
   const remove = async (environmentId: string) => {
     const environment = store.getState().environments.find((saved) => saved.environmentId === environmentId);
-    stop(environmentId);
     try {
       await platform.catalog.remove(environmentId);
     } catch (error) {
-      if (environment !== undefined) start(environment);
       await lookAtCatalog();
       throw error;
     }
+    stop(environmentId);
     for (const route of environment?.routes ?? []) if (route.kind === "ssh") await platform.ssh?.closeTunnel(route);
     drop(environmentId);
   };
 
-  // Moves an unreadable catalog aside, so the list starts empty. Gives where the file went.
+  // Moves an unreadable catalog aside, so the list starts empty, and lists it again, so nothing
+  // stays connected that the catalog doesn't have. Gives where the file went.
   const setAsideCatalog = async () => {
     if (platform.catalog.setAside === undefined) throw new Error("This app keeps no catalog file to set aside.");
     const movedTo = await platform.catalog.setAside();
+    const kept = new Set((await platform.catalog.list()).map((saved) => saved.environmentId));
+    for (const saved of store.getState().environments) if (!kept.has(saved.environmentId)) drop(saved.environmentId);
     await lookAtCatalog();
     return movedTo;
   };
