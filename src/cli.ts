@@ -38,88 +38,79 @@ import { readMark, type SyncLock, whileSyncLocked } from "./tracking/sync-lock.t
 import { DAY_MS } from "./tracking/sync-jobs.ts";
 import { clockTime, plural, readSoFar } from "./tracking/sync-progress.ts";
 import { renderVm } from "./vm/render-vm.ts";
+import { COMMANDS, commandHelp, overview } from "./cli-help.ts";
+import { closest } from "./did-you-mean.ts";
 import { loadVmConfig } from "./vm/vm-config.ts";
-
-const USAGE = `Usage:
-  runnerbox up --config <file>
-  runnerbox setup check [--json]
-  runnerbox setup fix <fix> [--print] [--release <version>]
-  runnerbox setup fix --needed [--print]
-  runnerbox vm render --config <file> --out <dir>
-  runnerbox host render --config <file> --out <dir>
-  runnerbox report [owner/name] [options]
-  runnerbox summary [owner/name] [--since <days>d] [--by labels|runner] [--redact]
-  runnerbox serve | pair | mcp-token | link | unlink | link-status | codex-login   (see runnerbox serve --help)
-  runnerbox --version
-
-up: keeps runners waiting for jobs in the VM until stopped.
-setup check: reads whether this machine is ready to host runnerbox's VM, and why not. Changes nothing.
-setup fix: runs one fix that setup check names, as root through sudo. --print shows its script instead.
-  --needed checks first and runs every root fix the check names, under one sudo.
-  Without a terminal, the first line of stdin is the sudo password, or empty when sudo needs none.
-  serve-from-release needs no sudo: it moves serve from a checkout onto a signed release.
-vm render: writes the VM's cloud-init seed, firewall and a create.sh to run on the host.
-host render: for an install whose jobs run on this Mac's own OS, writes a setup.sh to run with sudo.
-summary: markdown from the local logs alone: the slowest jobs, what \`up\` did, and how close
-  the machines came to running out. --redact hashes every name with a key kept on this host.
-report: copies job history from GitHub to a local log, newest first, then summarizes it.
-  Without a name it reports on the GitHub repository this clone came from. Ctrl-C stops
-  reading and reports on what was read.
-serve: answers the desktop app and agents with this host's history and runner state, read-only.
-
-Report options:
-  --repo <owner/name>  Repository to report on, the same as naming it after report
-  --since <days>d      How far back to report (default: 7d)
-  --workflow <name>    Only include this workflow
-  --job <name>         Where one job's time goes, step by step, and on each runner type
-  --by labels|runner   Group by the labels jobs asked for (default), or by runner name
-                       without its trailing numbers, which tells launchers apart
-  --all                List every job, not only the ten that used the most runner time
-  --wide               Every column, the median and P90 of each, per runner type
-  --markdown           The same report as Markdown, to paste into an issue
-  --redact             Hash every name, as summary does
-  --full               On a terminal, read everything before reporting, not only the first 30s
-  --offline            Report from the local log without calling GitHub
-  --help               Show this message`;
 
 const FIRST_ANSWER_MS = 30_000;
 
 // The checkout this runs from: two levels above src/cli.ts.
 const checkoutDir = () => fileURLToPath(new URL("..", import.meta.url));
 
+// A mistake on the command line: one sentence on what's wrong, then where to read more. Exit 2.
+function usageError(sentence: string, help = "runnerbox --help lists the commands.") {
+  console.error(`${sentence}\n${help}`);
+  process.exitCode = 2;
+}
+
+const OPTIONS = {
+  config: { type: "string" },
+  out: { type: "string" },
+  repo: { type: "string" },
+  since: { type: "string", default: "7d" },
+  workflow: { type: "string" },
+  job: { type: "string" },
+  offline: { type: "boolean", default: false },
+  by: { type: "string", default: "labels" },
+  redact: { type: "boolean", default: false },
+  all: { type: "boolean", default: false },
+  wide: { type: "boolean", default: false },
+  markdown: { type: "boolean", default: false },
+  full: { type: "boolean", default: false },
+  json: { type: "boolean", default: false },
+  print: { type: "boolean", default: false },
+  needed: { type: "boolean", default: false },
+  release: { type: "string" },
+  help: { type: "boolean", short: "h", default: false },
+  version: { type: "boolean", default: false },
+} as const;
+
+// parseArgs, with its errors put as a person would: which option, and the one most likely meant.
+function parseCommandLine(args: string[]) {
+  try {
+    return parseArgs({ args, allowPositionals: true, options: OPTIONS });
+  } catch (error) {
+    const code = error instanceof Error && "code" in error ? error.code : undefined;
+    const option = error instanceof Error ? /'(--?[\w-]+)/.exec(error.message)?.[1] : undefined;
+    const help = `runnerbox ${args.find((arg) => !arg.startsWith("-")) ?? ""} --help lists its options.`.replace("  ", " ");
+    if (code === "ERR_PARSE_ARGS_UNKNOWN_OPTION" && option) {
+      const meant = closest(option.replace(/^-+/, ""), Object.keys(OPTIONS));
+      usageError(`There's no option ${option}.${meant ? ` Did you mean --${meant}?` : ""}`, help);
+    } else if (code === "ERR_PARSE_ARGS_INVALID_OPTION_VALUE" && option) {
+      usageError(`${option} needs a value after it.`, help);
+    } else {
+      throw error;
+    }
+    return null;
+  }
+}
+
 async function main() {
   // The server's commands take their own options, so they're handed over before parsing ours.
   const args = process.argv.slice(2);
+  if (args.length === 0 || args[0] === "help" || args[0] === "--help" || args[0] === "-h") return console.log(overview());
   if (SERVER_COMMANDS.includes(args[0] ?? "")) {
     const { runServerCommand } = await import("../apps/server/src/commands.ts");
     return runServerCommand(args);
   }
-  const { values, positionals } = parseArgs({
-    allowPositionals: true,
-    options: {
-      config: { type: "string" },
-      out: { type: "string" },
-      repo: { type: "string" },
-      since: { type: "string", default: "7d" },
-      workflow: { type: "string" },
-      job: { type: "string" },
-      offline: { type: "boolean", default: false },
-      by: { type: "string", default: "labels" },
-      redact: { type: "boolean", default: false },
-      all: { type: "boolean", default: false },
-      wide: { type: "boolean", default: false },
-      markdown: { type: "boolean", default: false },
-      full: { type: "boolean", default: false },
-      json: { type: "boolean", default: false },
-      print: { type: "boolean", default: false },
-      needed: { type: "boolean", default: false },
-      release: { type: "string" },
-      help: { type: "boolean", default: false },
-      version: { type: "boolean", default: false },
-    },
-  });
+  const parsed = parseCommandLine(args);
+  if (!parsed) return;
+  const { values, positionals } = parsed;
 
-  if (values.help) return console.log(USAGE);
+  if (values.help) {
+    const twoWords = positionals.slice(0, 2).join(" ");
+    return console.log(commandHelp(twoWords) ?? commandHelp(positionals[0] ?? "") ?? overview());
+  }
   // The version is the first word, since an update reads it to check that a download runs here.
   if (values.version) return console.log(releaseRepository === null ? serverPackage.version : `${serverPackage.version} (releases from ${releaseRepository})`);
 
@@ -180,17 +171,12 @@ async function main() {
   const { since: sinceArg, workflow, job, offline, by } = values;
   const [command, named, ...extra] = positionals;
   const days = /^(\d+)d$/.exec(sinceArg)?.[1];
-  if (
-    (command !== "report" && command !== "summary") ||
-    extra.length > 0 ||
-    (values.repo !== undefined && named !== undefined && values.repo !== named) ||
-    !days ||
-    (by !== "labels" && by !== "runner")
-  ) {
-    console.error(USAGE);
-    process.exitCode = 2;
-    return;
-  }
+  if (command !== "report" && command !== "summary") return notACommand(positionals);
+  const commandHelpLine = `runnerbox ${command} --help says more.`;
+  if (extra.length > 0) return usageError(`${command} takes one repository, as owner/name, and options.`, commandHelpLine);
+  if (values.repo !== undefined && named !== undefined && values.repo !== named) return usageError("Name the repository once: after the command, or with --repo.", commandHelpLine);
+  if (!days) return usageError("--since takes a number of days, as 7d or 30d.", commandHelpLine);
+  if (by !== "labels" && by !== "runner") return usageError("--by takes labels or runner.", commandHelpLine);
   // Step names aren't hashed, so a redacted step comparison would still show them.
   if (values.redact && command === "report" && job !== undefined) {
     console.error("--redact can't be used with --job, whose step names it doesn't hash.");
@@ -330,6 +316,21 @@ async function storedOnly(logPath: string, label: string) {
   const mark = await readMark(logPath);
   const back = mark === null ? "" : ` It holds every run back to ${clockTime(mark.since)}.`;
   return { complete: false, noWorkflows: false, readSince: null, note: `Another process is reading ${label} from GitHub, so this is what's stored.${back} Run it again once that's done.` };
+}
+
+// What's said for a command line no branch above took: a command that doesn't exist, with the one
+// most likely meant, or one that exists but wasn't given what it needs. The typed command isn't
+// repeated, since what was pasted in its place can be a URL with a token.
+function notACommand(positionals: readonly string[]) {
+  const [first = ""] = positionals;
+  const matching = COMMANDS.filter((command) => command.name === first || command.name.startsWith(`${first} `));
+  const [nearest] = matching;
+  if (!nearest) {
+    const meant = closest(first, [...new Set([...COMMANDS.map((command) => command.name.split(" ")[0]!), ...SERVER_COMMANDS])]);
+    return usageError(`That isn't a runnerbox command.${meant ? ` Did you mean ${meant}?` : ""}`);
+  }
+  const usages = matching.map((command) => `  runnerbox ${command.name} ${command.args}`.trimEnd()).join("\n");
+  return usageError(`runnerbox ${first} needs more. It takes:\n${usages}\nFor example:\n  ${nearest.example}`, `runnerbox ${nearest.name} --help says more.`);
 }
 
 // After a fix ran as root: why it stopped, or the check as it now reads.
