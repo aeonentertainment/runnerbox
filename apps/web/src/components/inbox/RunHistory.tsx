@@ -26,8 +26,8 @@ export function RunHistory({ item }: { item: InboxItem }) {
   const broke = brokeAt === null ? undefined : bars[brokeAt]?.run.headSha?.slice(0, 7);
   const failed = bars.filter((bar) => bar.failed).length;
   const byMachine = bars.filter((bar) => bar.machine).length;
-  // One sentence for the whole strip, so the item's own count of its kind of failure never reads as a rival total.
-  const told = [`${bars.length} runs on any branch`, failed > 0 ? `${failed} failed` : null, byMachine > 0 ? `${byMachine} because of the machine` : null].filter(Boolean).join(", ");
+  // Says which runs it counts, so it never reads as a rival to the item's own count of its kind of failure.
+  const told = `The last ${bars.length} runs on any branch${failed === 0 ? ", all passed" : `: ${failed} failed${byMachine > 0 ? `, ${byMachine} of them because of the machine` : ""}`}`;
   return (
     <figure>
       <ChartContainer config={CONFIG} className="aspect-auto h-16 w-full [&_.recharts-bar-rectangle]:cursor-pointer" role="img" aria-label={told}>
@@ -53,7 +53,7 @@ export function RunHistory({ item }: { item: InboxItem }) {
           </Bar>
         </BarChart>
       </ChartContainer>
-      <figcaption className="relative h-5 pt-1 text-muted-foreground text-xs">
+      <figcaption className="relative min-h-5 pt-1 text-muted-foreground text-xs">
         {brokeAt !== null && broke ? (
           <span className="absolute max-w-full whitespace-nowrap" style={brokeAt / bars.length > 0.7 ? { right: 0 } : { left: `${(brokeAt / bars.length) * 100}%` }}>
             failing since <code className="font-mono text-foreground">{broke}</code>

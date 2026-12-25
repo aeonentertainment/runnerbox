@@ -380,6 +380,8 @@ test("a failure in the code of the signed-in user's own pull request needs them,
     ["infra", "Blocking 1 pull request"],
   ]);
   assert.equal(yours[0]!.action, "The change broke this.");
+  // Its count is of its own code's failures, apart from every failure the run history beside it shows.
+  assert.equal(yours[0]!.happened, "The ci / test check failed in its own code once in 1 run.");
   // Another branch's later failure, and then its fix, don't take the owner's commit or evidence away.
   const theirs = "e".repeat(40);
   const later = [

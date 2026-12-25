@@ -122,10 +122,12 @@ export function failureItems(input: InboxInput): InboxItem[] {
           machines >= 2
             ? `It failed on ${machines} different machines, and they looked fine, so the code is at fault.`
             : `It failed ${failed.length === 2 ? "both" : `all ${failed.length}`} tries, and the machine looked fine, so the code is at fault.`;
-        if (isFixed) return item("resolved", { title: `${capitalize(check)} failed in its own code, and a later run passed`, happened: `${howOften}${later}`, why, action: RESOLVED_ACTION });
+        // Said as the code's failures, so it never reads as the check's total beside its run history.
+        const happened = `${capitalize(check)} failed in its own code ${times} in ${plural(runs, "run")}.`;
+        if (isFixed) return item("resolved", { title: `${capitalize(check)} failed in its own code, and a later run passed`, happened: `${happened}${later}`, why, action: RESOLVED_ACTION });
         // Someone else's code is theirs to fix and stays counted; the owner's own pull request is theirs.
         const yours = own.length > 0 ? ownBlocked(job.repo, headsOf(own), input) : null;
-        const words = { title: `${capitalize(check)} fails in its own code`, happened: howOften, why, action: CODE_ACTION };
+        const words = { title: `${capitalize(check)} fails in its own code`, happened, why, action: CODE_ACTION };
         return yours === null ? item("own_code", words) : item(null, words, yours);
       }
       case "unconfirmed":
