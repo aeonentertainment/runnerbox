@@ -11,9 +11,10 @@ import { checksOf, type CommitJob, type CommitRun, jobOfRecord, jobsOf, runEnded
 
 // Each open pull request's checks. Where a pull request stands comes from its head's workflow runs,
 // by their own status and conclusion: it's safe only when GitHub listed every run on the head and
-// each one passed or was skipped. Anything short of that leaves a check failed or waiting. Jobs
-// only name what passed and failed: when they're missing or partial the list says so, and where the
-// pull request stands doesn't change. The App reads Actions and not Checks, so checks from other
+// the newest run of each workflow for each of the pull request's own triggers (push, pull_request,
+// pull_request_target) passed or was skipped. Anything short of that leaves a check failed or
+// waiting. Jobs only name what passed and failed: when they're missing or partial the list says so,
+// and a job whose state differs from its run's shows without deciding anything. The App reads Actions and not Checks, so checks from other
 // apps aren't seen; GitHub's statusCheckRollup would need Checks.
 //
 // What bounds the calls to GitHub: only when a client asks for the reviews view, only for its open
@@ -49,15 +50,40 @@ const noAnswer = (reply: Reply): NoAnswer =>
 const STOP: NoAnswer = { kind: "stop", untilMs: null };
 
 const note = (run: CommitRun, name: string, state: CommitJob["state"]): CommitJob => ({ runId: run.id, attempt: run.attempt, workflow: run.workflow, name, state, startedAt: null, completedAt: null });
+const NO_HEAD: CommitJob = { runId: 0, attempt: 0, workflow: null, name: "No head commit to read checks for", state: "waiting", startedAt: null, completedAt: null };
 const NOT_LISTED: CommitJob = { runId: 0, attempt: 0, workflow: null, name: "Runs GitHub didn't list this time", state: "waiting", startedAt: null, completedAt: null };
+
+const going = (state: CommitJob["state"]) => state === "running" || state === "waiting";
+// Whether a job's state says what its run's does. One that doesn't, as a failure the workflow
+// allows under a run that passed, or a job still shown running under a run that ended, is shown
+// without deciding anything.
+const agrees = (job: CommitJob, run: CommitRun) => (going(run.state) ? going(job.state) : job.state === run.state || (run.state === "passed" && (job.state === "skipped" || job.state === "cancelled")));
 
 // A run's checks: its jobs, a line for jobs not listed, and the run itself whenever its jobs don't
 // already show what it says, as a run that failed with no failed job listed, or one still queued
-// with no jobs yet.
+// with no jobs yet. Only the run's own state decides where the pull request stands.
 function runChecks({ run, jobs, unlisted }: RunView): CommitJob[] {
-  const shown = jobs.some((job) => (run.state === "running" || run.state === "waiting" ? job.state === "running" || job.state === "waiting" : job.state === run.state));
-  const rest = unlisted === 0 ? [] : [note(run, unlisted === null ? "Jobs GitHub didn't list" : `${unlisted} more jobs GitHub didn't list`, run.state === "failed" ? "skipped" : run.state)];
-  return [...jobs, ...rest, ...(shown ? [] : [note(run, "Workflow run", run.state)])];
+  const shown = jobs.map((job) => (agrees(job, run) ? job : { ...job, decides: false as const }));
+  const rest = unlisted === 0 ? [] : [{ ...note(run, unlisted === null ? "Jobs GitHub didn't list" : `${unlisted} more jobs GitHub didn't list`, run.state), decides: false as const }];
+  const stands = shown.some((job) => job.decides !== false && (going(run.state) ? going(job.state) : job.state === run.state));
+  return [...shown, ...rest, ...(stands ? [] : [note(run, "Workflow run", run.state)])];
+}
+
+// The triggers a pull request's own runs come from. A scheduled run or one another workflow set off
+// can share the head, but isn't this pull request's.
+const PULL_EVENTS: ReadonlySet<string> = new Set(["push", "pull_request", "pull_request_target"]);
+
+// Of one workflow's runs for one trigger, the newest stands: an older one cancelled by a concurrency
+// group, or replaced by a re-push, no longer says anything.
+function standing(runs: ReadonlyArray<CommitRun>) {
+  const newest = new Map<string, CommitRun>();
+  for (const run of runs) {
+    if (run.event !== null && !PULL_EVENTS.has(run.event)) continue;
+    const key = `${run.workflowId ?? run.workflow ?? run.id}\0${run.event ?? ""}`;
+    const kept = newest.get(key);
+    if (kept === undefined || run.id > kept.id) newest.set(key, run);
+  }
+  return [...newest.values()];
 }
 
 export class PullChecks extends Context.Service<
@@ -104,21 +130,23 @@ const make = Effect.gen(function* () {
     return held;
   });
 
-  // Up to `PAGES` pages of a list, and how many it has past them: 0, a count, or null when GitHub
-  // didn't say. `failed` when a page gave no answer, with the pages before it.
+  // Up to `PAGES` pages of a list, the count each page gave, and how many it has past them: 0, a
+  // count, or null when GitHub didn't say. `failed` when a page gave no answer, with the pages before it.
   const pages = <A>(path: string, token: string, decode: (body: unknown) => { readonly total: number | null; readonly items: ReadonlyArray<A> } | null) =>
     Effect.gen(function* () {
       const items: A[] = [];
+      const totals: Array<number | null> = [];
       for (let page = 1; ; page++) {
         const reply = yield* Effect.promise(() => reader.get(`${path}${path.includes("?") ? "&" : "?"}per_page=${PER_PAGE}&page=${page}`, token));
-        if (reply.kind !== "ok") return { items, failed: noAnswer(reply) } as const;
+        if (reply.kind !== "ok") return { items, totals, failed: noAnswer(reply) } as const;
         const listed = decode(reply.body);
-        if (listed === null) return { items, failed: STOP } as const;
+        if (listed === null) return { items, totals, failed: STOP } as const;
         items.push(...listed.items);
+        totals.push(listed.total);
         const short = listed.items.length < PER_PAGE;
         if (short || (listed.total !== null && items.length >= listed.total) || page === PAGES) {
           const more = listed.total === null ? (short ? 0 : null) : Math.max(0, listed.total - items.length);
-          return { items, more, failed: null } as const;
+          return { items, totals, more, failed: null } as const;
         }
       }
     });
@@ -131,12 +159,16 @@ const make = Effect.gen(function* () {
       return runs === null ? null : { total: runs.total, items: runs.runs };
     });
     if (listed.failed !== null) return { complete: false, runs: known?.runs ?? [], failed: listed.failed };
-    // Every run listed must be this head's, and every run on it listed.
-    const complete = listed.more === 0 && listed.items.every((run) => run.headSha === headSha);
+    // Whole only when every page gave the same count, as many distinct runs came back, and each is
+    // this head's: a run listed twice as pages shift doesn't stand in for one never listed.
+    const [total = null] = listed.totals;
+    const ids = new Set(listed.items.map((run) => run.id));
+    const complete = total !== null && listed.totals.every((each) => each === total) && ids.size === total && listed.items.every((run) => run.headSha === headSha);
+    const runs = standing([...new Map(listed.items.filter((each) => each.headSha === headSha).map((run) => [run.id, run])).values()]);
     const before = new Map((known?.runs ?? []).map((view) => [attemptKey(repo, view.run.id, view.run.attempt), view]));
     const views: RunView[] = [];
     let failed: NoAnswer | null = null;
-    for (const run of listed.items.filter((each) => each.headSha === headSha)) {
+    for (const run of runs) {
       const key = attemptKey(repo, run.id, run.attempt);
       const kept = ended.get(key) ?? (held.has(key) && runEnded(run) ? { jobs: held.get(key)!, unlisted: 0 } : undefined);
       if (kept !== undefined || failed !== null) {
@@ -194,6 +226,8 @@ const make = Effect.gen(function* () {
         // Only after a look's asking, so each commit's list keeps its ETag until the next look.
         if (asked) reader.prune();
         return (commit: Commit) => {
+          // With no head commit there's nothing to ask about, so nothing reads as done.
+          if (commit.headSha === "") return checksOf([NO_HEAD]);
           const answer = answers.get(keyOf(commit));
           if (!keys.has(keyOf(commit)) || answer === undefined) return [];
           return checksOf([...answer.runs.flatMap(runChecks), ...(answer.complete ? [] : [NOT_LISTED])]);

@@ -16,6 +16,8 @@ export type CommitJob = {
   readonly state: CheckState;
   readonly startedAt: string | null;
   readonly completedAt: string | null;
+  // False when its run concluded otherwise, so it shows without deciding where the pull request stands.
+  readonly decides?: false;
 };
 
 // GitHub's replies are outside input: only these fields are read.
@@ -26,6 +28,8 @@ const Runs = Schema.Struct({
       id: Schema.Int,
       run_attempt: Schema.optionalKey(Schema.Int),
       name: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      workflow_id: Schema.optionalKey(Schema.Int),
+      event: Schema.optionalKey(Schema.String),
       head_sha: Schema.String,
       status: Schema.NullOr(Schema.String),
       conclusion: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -77,7 +81,8 @@ function runStateOf(status: string | null, conclusion: string | null): CheckStat
   return "failed";
 }
 
-export type CommitRun = { readonly id: number; readonly attempt: number; readonly headSha: string; readonly workflow: string | null; readonly state: CheckState };
+// `workflowId` and `event` say which runs are one workflow's for one trigger, of which the newest stands.
+export type CommitRun = { readonly id: number; readonly attempt: number; readonly headSha: string; readonly workflow: string | null; readonly workflowId: number | null; readonly event: string | null; readonly state: CheckState };
 
 // One page of the runs on a commit and how many it has in all, which a reply may not say, or null
 // when the reply isn't a list of them.
@@ -86,7 +91,7 @@ export function runsOf(body: unknown): { readonly total: number | null; readonly
     onNone: () => null,
     onSome: ({ total_count, workflow_runs }) => ({
       total: total_count ?? null,
-      runs: workflow_runs.map((run) => ({ id: run.id, attempt: run.run_attempt ?? 1, headSha: run.head_sha, workflow: run.name ?? null, state: runStateOf(run.status, run.conclusion ?? null) })),
+      runs: workflow_runs.map((run) => ({ id: run.id, attempt: run.run_attempt ?? 1, headSha: run.head_sha, workflow: run.name ?? null, workflowId: run.workflow_id ?? null, event: run.event ?? null, state: runStateOf(run.status, run.conclusion ?? null) })),
     }),
   });
 }
@@ -121,7 +126,14 @@ export function checksOf(jobs: ReadonlyArray<CommitJob>): ReadonlyArray<Check> {
   const checks = jobs
     .map((job) => {
       const startedAt = job.state === "waiting" ? null : job.startedAt;
-      return { name: oneLine(job.name, NAME_CHARS), workflow: job.workflow === null ? null : oneLine(job.workflow, NAME_CHARS), state: job.state, startedAt, durationMs: elapsedMs(startedAt, job.completedAt) };
+      return {
+        name: oneLine(job.name, NAME_CHARS),
+        workflow: job.workflow === null ? null : oneLine(job.workflow, NAME_CHARS),
+        state: job.state,
+        startedAt,
+        durationMs: elapsedMs(startedAt, job.completedAt),
+        ...(job.decides === false ? { decides: false as const } : {}),
+      };
     })
     .toSorted((a, b) => (a.workflow ?? "").localeCompare(b.workflow ?? "") || a.name.localeCompare(b.name));
   const seen = new Map<string, number>();

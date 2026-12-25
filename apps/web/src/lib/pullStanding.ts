@@ -18,7 +18,8 @@ export const hasFindings = (pull: PullRequest) => {
 };
 
 export function standingOf(pull: PullRequest): Standing {
-  const checks = pull.checks ?? [];
+  // Only the checks that decide: a job whose run concluded otherwise is shown and not counted.
+  const checks = (pull.checks ?? []).filter((check) => check.decides !== false);
   const review = pull.review;
   if (checks.some((check) => check.state === "failed") || hasFindings(pull)) return "fix";
   if (going(review)) return "going";

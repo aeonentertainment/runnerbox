@@ -26,7 +26,8 @@ const job = (name: string, conclusion: string | null, { run = 5, attempt = 1, wo
   started_at: "2026-11-15T10:00:00Z",
   completed_at: conclusion === null ? null : "2026-11-15T10:02:00Z",
 });
-const run = (id: number, status: string, conclusion: string | null, { attempt = 1, name = "ci", headSha = SHA } = {}) => ({ id, run_attempt: attempt, name, head_sha: headSha, status, conclusion });
+// One run, each of its own workflow unless `workflowId` says otherwise, set off by the pull request.
+const run = (id: number, status: string, conclusion: string | null, { attempt = 1, name = "ci", headSha = SHA, workflowId = id, event = "pull_request" } = {}) => ({ id, run_attempt: attempt, name, workflow_id: workflowId, event, head_sha: headSha, status, conclusion });
 const runs = (...listed: ReadonlyArray<ReturnType<typeof run>>) => ({ total_count: listed.length, workflow_runs: listed });
 const pageOf = (path: string) => Number(new URL(path, "http://x").searchParams.get("page") ?? "1");
 
@@ -56,9 +57,11 @@ const withGitHubIn = async (stateDir: string, reply: Reply, use: Use) => {
 };
 const withGitHub = async (reply: Reply, use: Use) => withGitHubIn(await mkdtemp(join(tmpdir(), "runnerbox-checks-")), reply, use);
 
-// Where the pull request would stand, as the web reads it: failing, still going, or safe.
-const standing = (checks: ReadonlyArray<{ readonly state: string }>) =>
-  checks.some((check) => check.state === "failed") ? "fix" : checks.some((check) => check.state === "running" || check.state === "waiting") ? "going" : "safe";
+// Where the pull request would stand, as the web reads it, from the checks that decide.
+const standing = (all: ReadonlyArray<{ readonly state: string; readonly decides?: false }>) => {
+  const checks = all.filter((check) => check.decides !== false);
+  return checks.some((check) => check.state === "failed") ? "fix" : checks.some((check) => check.state === "running" || check.state === "waiting") ? "going" : "safe";
+};
 // The standing of `commit` after one look at GitHub answering `reply`.
 const standingOf = (reply: Reply) => {
   let seen = "";
@@ -192,4 +195,45 @@ test("history that holds a whole ended run names its jobs without asking; one wi
         }),
     );
   }
+});
+
+test("a run's conclusion alone decides: a job still shown running, or a failure the workflow allows, is shown without counting", async () => {
+  for (const shownJob of [job("test", null), job("lint", "failure")]) {
+    await withGitHub(
+      (path) => ({ body: jobsReply(path) ? { total_count: 1, jobs: [shownJob] } : runs(run(5, "completed", "success")) }),
+      (checks) =>
+        Effect.gen(function* () {
+          const shown = (yield* checks.of([commit], TOKEN, 1))(commit);
+          assert.equal(standing(shown), "safe");
+          assert.ok(shown.some((check) => check.name === shownJob.name && check.decides === false), "the job still shows, without counting");
+        }),
+    );
+  }
+});
+
+test("of one workflow's runs for one trigger the newest stands, and runs the pull request didn't set off don't count", async () => {
+  // A run a concurrency group cancelled, beside the one that replaced it and passed.
+  assert.equal(await standingOf((path) => ({ body: jobsReply(path) ? { total_count: 0, jobs: [] } : runs(run(5, "completed", "cancelled", { workflowId: 1 }), run(6, "completed", "success", { workflowId: 1 })) })), "safe");
+  assert.equal(await standingOf((path) => ({ body: jobsReply(path) ? { total_count: 0, jobs: [] } : runs(run(5, "completed", "success"), run(6, "completed", "failure", { event: "schedule" })) })), "safe");
+});
+
+test("a list whose pages disagree, or that repeats a run in place of one it never listed, is never safe", async () => {
+  const pageOne = Array.from({ length: 100 }, (_, index) => run(index + 1, "completed", "success"));
+  assert.equal(
+    await standingOf((path) => ({ body: jobsReply(path) ? { total_count: 0, jobs: [] } : pageOf(path) === 1 ? { total_count: 101, workflow_runs: pageOne } : { total_count: 101, workflow_runs: [pageOne[0]] } })),
+    "going",
+    "101 promised, one repeated",
+  );
+  assert.equal(await standingOf((path) => ({ body: jobsReply(path) ? { total_count: 0, jobs: [] } : { workflow_runs: [run(5, "completed", "success")] } })), "going", "no count");
+});
+
+test("a pull request with no head commit waits rather than reading as done", async () => {
+  await withGitHub(
+    () => ({ body: runs() }),
+    (checks) =>
+      Effect.gen(function* () {
+        const none = { repo: "owner/name", headSha: "" };
+        assert.equal(standing((yield* checks.of([none], TOKEN, 1))(none)), "going");
+      }),
+  );
 });

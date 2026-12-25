@@ -26,3 +26,8 @@ test("a clean review isn't safe to merge while a check failed or is still going"
   assert.equal(standingOf(pull({}, [check("passed"), check("running")])), "going");
   assert.equal(standingOf(pull({}, [check("passed"), check("skipped")])), "safe");
 });
+
+test("a check that shows what happened without deciding never makes a pull request fix or going", () => {
+  const shown = (state: Check["state"]): Check => ({ ...check(state), decides: false });
+  assert.equal(standingOf(pull({}, [check("passed"), shown("failed"), shown("running")])), "safe");
+});

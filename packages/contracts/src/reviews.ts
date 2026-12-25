@@ -227,6 +227,9 @@ export const Check = Schema.Struct({
   state: CheckState,
   startedAt: Schema.NullOr(Schema.String),
   durationMs: Schema.NullOr(Schema.Number),
+  // False when it shows what happened but doesn't decide where the pull request stands, as a job
+  // whose run concluded otherwise. An older server leaves it out, and every check decides.
+  decides: Schema.optionalKey(Schema.Literal(false)),
 });
 export type Check = typeof Check.Type;
 
