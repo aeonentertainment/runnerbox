@@ -31,10 +31,12 @@ virsh nwfilter-undefine "$FILTER-known" >/dev/null 2>&1 || true
 virsh nwfilter-define known.xml >/dev/null || fail "Couldn't define known.xml for a moment."
 known="$(virsh nwfilter-dumpxml "$FILTER-known")" || fail "Couldn't read back $FILTER-known."
 virsh nwfilter-undefine "$FILTER-known" >/dev/null || true
-extra="$(comm -23 <(rules 1 <<<"$current") <(rules 0 <<<"$known"))"
+# The filters each refers to, by name: an owner may add their own.
+refs() { { grep -o "<filterref filter='[^']*'" || true; } | sed 's/$/>/' | sort -u; }
+extra="$(comm -23 <(refs <<<"$current") <(refs < filter.xml); comm -23 <(rules 1 <<<"$current") <(rules 0 <<<"$known"))"
 [ -z "$extra" ] || fail "$FILTER holds rules runnerbox didn't write, which this would delete:
 $extra
-Put any address they drop in blockedRanges in the VM's config, or remove them, then render again and run this again. $FILTER was left as it is."
+List any address they drop in blockedRanges in the VM's config and render again, then remove them with virsh nwfilter-edit $FILTER, and run this again. $FILTER was left as it is."
 uuid="$(sed -n 's|.*<uuid>\\(.*\\)</uuid>.*|\\1|p' <<<"$current")"
 [ -n "$uuid" ] || fail "Couldn't read $FILTER's UUID."
 updated="$(mktemp)"

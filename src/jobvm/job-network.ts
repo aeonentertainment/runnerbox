@@ -35,7 +35,7 @@ export async function ensureJobNetwork({ install, network, gateway, addresses, b
   if (unknown.length > 0) {
     throw new Error(
       `The job VMs' filter ${filter} holds rules runnerbox didn't write, which redefining it would delete: ${unknown.join(" ")} ` +
-        "Put any address it drops in jobVms.blockedRanges, or remove the rules, then start up again. The filter was left as it is.",
+        `List any address they drop in jobVms.blockedRanges, then remove them with \`virsh nwfilter-edit ${filter}\`, and start up again. The filter was left as it is.`,
     );
   }
   await virsh(["nwfilter-define"], wanted);

@@ -80,10 +80,14 @@ test("a rule an owner added to the job filter keeps it as it is, and is named", 
   const { virsh, changes, filters } = libvirt("", earlier(reject));
   await assert.rejects(
     ensureJobNetwork(network, virsh),
-    /box-job holds rules runnerbox didn't write, which redefining it would delete: <rule action='reject' direction='out' priority='150'><tcp dstportstart='5432'\/><\/rule> Put any address/,
+    /box-job holds rules runnerbox didn't write, which redefining it would delete: <rule action='reject' direction='out' priority='150'><tcp dstportstart='5432'\/><\/rule> List any address they drop in jobVms\.blockedRanges, then remove them with `virsh nwfilter-edit box-job`/,
   );
   assert.deepEqual(changes, []);
   assert.equal(filters.get("box-job"), printed(earlier(reject)));
+
+  // A filter an owner refers to is theirs too.
+  const ref = libvirt("", earlier("  <filterref filter='owner-extra'/>"));
+  await assert.rejects(ensureJobNetwork(network, ref.virsh), /holds rules runnerbox didn't write, which redefining it would delete: <filterref filter='owner-extra'> List/);
 
   // An address an owner added by hand is kept once blockedRanges lists it.
   const drop = "  <rule action='drop' direction='out' priority='200'><all dstipaddr='203.0.113.7' dstipmask='32'/></rule>";
