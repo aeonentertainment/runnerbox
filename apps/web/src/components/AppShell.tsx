@@ -37,10 +37,12 @@ export function AppShell() {
   // outside React.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
-      const toggled = event.key === "k" ? commandPaletteOpenAtom : event.key === "j" ? chatDockOpenAtom : null;
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.isComposing) return;
+      // By the key's place, so it works on any layout; a held key toggles once.
+      const toggled = event.code === "KeyK" ? commandPaletteOpenAtom : event.code === "KeyJ" ? chatDockOpenAtom : null;
       if (toggled === null) return;
       event.preventDefault();
+      if (event.repeat) return;
       appAtomRegistry.update(toggled, (open) => !open);
     };
     window.addEventListener("keydown", onKey);

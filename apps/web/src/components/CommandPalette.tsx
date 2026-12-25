@@ -1,7 +1,4 @@
-import { inboxItems, RPC_METHODS } from "@runnerbox/contracts";
-import { useStore } from "zustand";
-import { sessionMay } from "../lib/sessionMay.ts";
-import { sessionScopesOf } from "../lib/sessionScopes.ts";
+import { inboxItems } from "@runnerbox/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { useAtomSet } from "@effect/atom-react";
 import { CircleCheck, CircleDot, FileText, type LucideIcon, MessageSquareText, Moon, RotateCw, ScanSearch } from "lucide-react";
@@ -9,11 +6,13 @@ import { useActiveEnvironment } from "../hooks/useEnvironment.ts";
 import { usePullRequestsEverywhere } from "../hooks/usePullRequestsEverywhere.ts";
 import { useServerCapabilities } from "../hooks/useServerCapabilities.ts";
 import { runsByJob } from "../lib/runsByJob.ts";
-import { appAtomRegistry } from "../rpc/atomRegistry.ts";
 import { runtime } from "../runtime.ts";
 import { chatDockOpenAtom } from "../state/chatDock.ts";
-import { inboxWrittenAtom } from "../state/inbox.ts";
+import { useChatDockAvailable } from "./ChatDock.tsx";
+import { settleWithUndo } from "./inbox/settleWithUndo.ts";
 import { toastManager } from "./ui/toast.tsx";
+import { useInboxEverywhere } from "../hooks/useInboxEverywhere.ts";
+import { useInboxWrites } from "../hooks/useInboxWrites.ts";
 import { useInbox } from "../hooks/useInbox.ts";
 import { setTheme, THEMES } from "../hooks/useTheme.ts";
 import { useRange } from "../hooks/useRange.ts";
@@ -41,17 +40,18 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
   const keep = (previous: RootSearch) => previous;
   const environmentId = useActiveEnvironment().environment?.environmentId ?? "";
   const { rerun } = useServerCapabilities();
-  const canTriage = useStore(runtime.store, (state) => sessionMay(sessionScopesOf(state, environmentId), RPC_METHODS.inboxSettle));
   const reviews = usePullRequestsEverywhere();
   const openChat = useAtomSet(chatDockOpenAtom);
+  const chat = useChatDockAvailable();
+  // Settle goes through the inbox's own rows and writes, so it reaches every machine reporting the
+  // item, is offered only where each may triage, and takes the same Undo.
+  const everywhere = useInboxEverywhere();
+  const writes = useInboxWrites(everywhere.machines);
   // An action's outcome shows as a toast, since the palette closes as it starts.
-  const doing = (title: string, work: () => Promise<unknown>) => () =>
-    void work().then(
-      () => toastManager.add({ title }),
-      (cause: unknown) => toastManager.add({ type: "error", title: "That didn't work", description: cause instanceof Error ? cause.message : "" }),
-    );
+  const failed = (cause: unknown) => toastManager.add({ type: "error", title: "That didn't work", description: cause instanceof Error ? cause.message : "" });
+  const doing = (title: string, work: () => Promise<unknown>) => () => void work().then(() => toastManager.add({ title }), failed);
   const jobs = runsByJob(runs.data ?? []);
-  const needsYou = inbox?.items ?? [];
+
   const groups = [
     {
       value: "Pages",
@@ -78,9 +78,10 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
     {
       value: "Do",
       items: [
-        { id: "ask", label: "Ask the agent", detail: "", icon: MessageSquareText, go: () => openChat(true) },
+        ...(chat ? [{ id: "ask", label: "Ask the agent", detail: "", icon: MessageSquareText, go: () => openChat(true) }] : []),
+        // A pull request already being reviewed has nothing to start.
         ...reviews.pulls.flatMap(({ pull, environmentId: on, view }): Entry[] =>
-          view.canReview === true ? [{ id: `review:${on}:${pull.repo}#${pull.number}`, label: `Review #${pull.number} ${pull.title}`, detail: pull.repo, icon: ScanSearch, go: doing(`Reviewing #${pull.number}`, () => reviews.start(on, pull.repo, pull.number)) }] : [],
+          view.canReview === true && pull.review?.state !== "queued" && pull.review?.state !== "running" ? [{ id: `review:${on}:${pull.repo}#${pull.number}`, label: `Review #${pull.number} ${pull.title}`, detail: pull.repo, icon: ScanSearch, go: doing(`Reviewing #${pull.number}`, () => reviews.start(on, pull.repo, pull.number)) }] : [],
         ),
         ...(rerun
           ? jobs.flatMap(({ newest }): Entry[] =>
@@ -89,15 +90,9 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
                 : [],
             )
           : []),
-        ...(canTriage
-          ? needsYou.map((item): Entry => ({
-              id: `settle:${item.id}`,
-              label: `Settle ${item.title}`,
-              detail: "",
-              icon: CircleCheck,
-              go: doing("Settled", () => runtime.run(environmentId, (client) => client["inbox.settle"]({ id: item.id })).then(() => appAtomRegistry.update(inboxWrittenAtom(environmentId), (count) => count + 1))),
-            }))
-          : []),
+        ...everywhere.rows.needsYou.flatMap((row): Entry[] =>
+          writes.canTriage(row) ? [{ id: `settle:${row.id}`, label: `Settle ${row.item.title}`, detail: "", icon: CircleCheck, go: () => void settleWithUndo(writes, row).catch(failed) }] : [],
+        ),
       ],
     },
     {

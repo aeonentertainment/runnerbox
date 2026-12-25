@@ -24,5 +24,5 @@ export function useDrawnRows<T>(rows: ReadonlyArray<T>, reset: string) {
     watch.observe(node);
     return () => watch.disconnect();
   }, [more, limit]);
-  return { drawn: more ? rows.slice(0, limit) : rows, hidden: Math.max(0, rows.length - limit), marker, showAll: () => setLimit(rows.length) };
+  return { drawn: more ? rows.slice(0, limit) : rows, hidden: Math.max(0, rows.length - limit), marker, showAll: () => setLimit(Number.POSITIVE_INFINITY) };
 }
