@@ -14,7 +14,7 @@ import { writeFileAtomic } from "../config/atomicWrite.ts";
 import * as ServerPaths from "../config/ServerPaths.ts";
 import * as GitHub from "../github/GitHub.ts";
 import * as GitHubEvents from "../github/GitHubEvents.ts";
-import { autoBudget, type ListedPull, QUIET_MS, reviewOf, whyNotReviewed } from "./autoReview.ts";
+import { autoBudget, type ListedPull, QUIET_MS, rerunOf, reviewOf, whyNotReviewed } from "./autoReview.ts";
 import { type MergedPull, owedOf, owedRoom } from "./owedReviews.ts";
 import { pausedSaid } from "./accountPause.ts";
 import { ACCOUNT_PAUSED, type CommitStatus, dayLimit, OWED, OWED_ENDED, QUEUED, REVIEWING, refusedStatus, settledStatus, skippedStatus } from "./pullStatus.ts";
@@ -127,7 +127,8 @@ const make = Effect.gen(function* () {
         // one that a restart cut short, or that GitHub refused, is still settled. A reviewed head is
         // never reviewed again for another pull request, and its review outranks why it was skipped.
         // An open pull request says it in the open words, whatever pull request it ran on.
-        const review = reviewOf(pull, [...kept, ...reviewsOf(pull)].toSorted((a, b) => b.startedAt.localeCompare(a.startedAt)));
+        const known = [...kept, ...reviewsOf(pull)].toSorted((a, b) => b.startedAt.localeCompare(a.startedAt));
+        const review = reviewOf(pull, known);
         if (review !== undefined) {
           if (yield* runs.running(pull.repo, pull.number)) return;
           // Another pull request's review still going sets its own words, unless they're after
@@ -146,8 +147,10 @@ const make = Effect.gen(function* () {
         // Another pull request of this head into this base started a review this pass, which speaks for both.
         if (startedNow.has(JSON.stringify([pull.repo, pull.headSha, pull.base]))) return;
         if (waiting()) return yield* mark(pull, ACCOUNT_PAUSED);
+        // A run again of one a restart cut short was counted when it first started.
+        const rerun = rerunOf(pull, known) !== undefined;
         const { recent, room, perDay } = yield* budget;
-        if (!room) return yield* mark(pull, dayLimit(perDay));
+        if (!room && !rerun) return yield* mark(pull, dayLimit(perDay));
         // Counted only once it has started. One that couldn't, such as while an earlier commit's review
         // still runs, or with Claude signed out, is tried again next pass, and doesn't hold up the
         // rest. One that merged after it was listed isn't started as open: it's owed, and waits its
@@ -161,7 +164,7 @@ const make = Effect.gen(function* () {
         }
         tried = true;
         startedNow.add(JSON.stringify([pull.repo, pull.headSha, pull.base]));
-        yield* count(recent, started);
+        if (!rerun) yield* count(recent, started);
       });
     // Merged ones are weighed before open ones start, so this never sits between a start and the
     // settle. One whose reviews can't be read is held as it is, neither started nor settled as gone.
@@ -200,12 +203,13 @@ const make = Effect.gen(function* () {
     const next = owed.find((pull) => !setAside.has(`${pull.repo}#${pull.number}`) && !startedNow.has(JSON.stringify([pull.repo, pull.headSha, pull.base])));
     if (next !== undefined && soonest === null && !waiting() && !(yield* runs.busy)) {
       yield* Effect.gen(function* () {
+        const rerun = rerunOf(next, reviewsOf(next)) !== undefined;
         const { recent, perDay } = yield* budget;
-        if (!owedRoom(recent.length, perDay)) return;
+        if (!owedRoom(recent.length, perDay) && !rerun) return;
         const started = yield* runs.start(next.repo, next.number, { merged: true, auto: true }).pipe(Effect.catch((error) => Effect.succeed(error.reason)));
         if (typeof started !== "string") {
           tried = true;
-          return yield* count(recent, started);
+          return rerun ? undefined : yield* count(recent, started);
         }
         refused = true;
         if (SET_ASIDE_FOR.includes(started)) setAside.set(`${next.repo}#${next.number}`, now + SET_ASIDE_MS);

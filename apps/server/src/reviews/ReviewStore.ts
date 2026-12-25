@@ -27,6 +27,10 @@ const pruned = (reviews: ReadonlyArray<Review>) => {
   return finished === undefined || newest.includes(finished) ? newest : [...newest.slice(0, KEPT_PER_PULL - 1), finished];
 };
 
+const CUT_SHORT = "The server stopped while this review was running.";
+// A review a restart cut short, as a read settles it.
+export const cutShort = (review: Review) => review.state === "failed" && review.problem === CUT_SHORT;
+
 export class ReviewStore extends Context.Service<
   ReviewStore,
   {
@@ -62,7 +66,7 @@ const make = Effect.gen(function* () {
   // never a review the server lost.
   const settled = (review: Review, worked: ReadonlySet<string>): Review =>
     (review.state === "queued" || review.state === "running") && !worked.has(review.id)
-      ? { ...review, state: "failed", finishedAt: review.finishedAt ?? review.startedAt, problem: "The server stopped while this review was running. Run it again." }
+      ? { ...review, state: "failed", finishedAt: review.finishedAt ?? review.startedAt, problem: CUT_SHORT }
       : review;
 
   const read = (repo: string, number: number) =>

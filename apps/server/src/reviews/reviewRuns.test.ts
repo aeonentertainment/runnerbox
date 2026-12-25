@@ -1250,8 +1250,8 @@ test("a pull request that merges during its own review keeps the review's words 
   }
 });
 
-test("a review that started while its pull request was open, which merged before the server was killed in the middle of it, is settled once the server is back", async () => {
-  const { code, github, provider, server, session, close } = await start([{ hang: true }]);
+test("a review that started while its pull request was open, which merged before the server was killed in the middle of it, runs again after merging once the server is back", async () => {
+  const { code, github, provider, server, session, close } = await start((turn) => (turn === 0 ? [{ hang: true }] : REVIEW_SCRIPT));
   let back: Awaited<ReturnType<typeof startTestServer>> | null = null;
   try {
     await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
@@ -1266,7 +1266,10 @@ test("a review that started while its pull request was open, which merged before
     github.script.statusRefused = false;
     back = await startTestServer({ stateDir: server.stateDir, provider, queue: { apiBase: github.apiBase, gitBase: code.gitBase, app: TEST_APP, reportEnvPath: "/nonexistent/report.env", timing: TIMING } });
     await back.checkReviews();
-    assert.deepEqual(latest(github.statuses), { "RunnerBox review / main": ["error", "The review didn't finish"] });
+    await until(() => provider.inputs.length === 2);
+    await idle(back, 7);
+    await until(() => latest(github.statuses)["RunnerBox review / main"]?.[0] === "failure");
+    assert.deepEqual(latest(github.statuses), { "RunnerBox review / main": ["failure", "Reviewed after merging: fix 1, confidence 3 of 5"] });
   } finally {
     await back?.close(false);
     await close();
@@ -1383,24 +1386,38 @@ test("passes set at most 30 statuses a minute, however many pull request events 
   }
 });
 
-test("a review the server went down in the middle of has its pending status settled once it's back, though its last word never reached GitHub", async () => {
+// A restart, as for an update, cuts short what's queued or running. Each crash here is outright:
+// what the server says on the way down doesn't land.
+test("a review a restart cut short runs again once the server is back, without costing another of the day's reviews, and only once", async () => {
   const { code, github, provider, server, session, close } = await start([{ hang: true }]);
-  const states = () => github.statuses.map(({ sha, state, description }) => [sha === code.headSha ? "head" : sha, state, description]);
-  let back: Awaited<ReturnType<typeof startTestServer>> | null = null;
+  const backs: Array<Awaited<ReturnType<typeof startTestServer>>> = [];
+  const crash = async (running: Awaited<ReturnType<typeof startTestServer>>) => {
+    github.script.statusRefused = true;
+    await running.close(false);
+    github.script.statusRefused = false;
+    const back = await startTestServer({ stateDir: server.stateDir, provider, queue: { apiBase: github.apiBase, gitBase: code.gitBase, app: TEST_APP, reportEnvPath: "/nonexistent/report.env", timing: TIMING } });
+    backs.push(back);
+    return back;
+  };
   try {
     await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
-    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
-    await until(() => provider.inputs.length > 0);
-    assert.deepEqual(states(), [["head", "pending", "Reviewing"]]);
-    // As in a crash, what it says on the way down doesn't land.
-    github.script.statusRefused = true;
-    await server.close(false);
-    github.script.statusRefused = false;
-    back = await startTestServer({ stateDir: server.stateDir, provider, queue: { apiBase: github.apiBase, gitBase: code.gitBase, app: TEST_APP, reportEnvPath: "/nonexistent/report.env", timing: TIMING } });
+    await session(ALL_SCOPES, (client) => client["reviews.setLimits"]({ limits: { ...DEFAULT_REVIEW_LIMITS, autoPerDay: 1 } }));
+    github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
+    await server.checkReviews();
+    await until(() => provider.inputs.length === 1);
+    const back = await crash(server);
+    // The day's one review is the one cut short, so it runs again.
     await back.checkReviews();
-    assert.deepEqual(states(), [["head", "pending", "Reviewing"], ["head", "error", "The review didn't finish"]]);
+    await until(() => provider.inputs.length === 2);
+    assert.equal(await startedToday(server.stateDir), 1);
+    // Cut short again, it isn't run a third time, and its pending status is settled.
+    const last = await crash(back);
+    await last.checkReviews();
+    await last.checkReviews();
+    assert.equal(provider.inputs.length, 2);
+    assert.deepEqual(latest(github.statuses), { "RunnerBox review / main": ["error", "The review didn't finish"] });
   } finally {
-    await back?.close(false);
+    for (const each of backs) await each.close(false);
     await close();
   }
 });
