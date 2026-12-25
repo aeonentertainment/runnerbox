@@ -66,7 +66,7 @@ test("env values reach docker literally, whatever they contain", async () => {
   const command = dockerRunCommand(config.name, { ...runner(config), env: { VALUE: value } }, 1, "runnerbox-base");
 
   // A stand-in docker prints its arguments, so this runs the real quoting through a real shell.
-  const docker = `docker() { [ "$1" = rm ] && return; printf '%s\\n' "$@"; }`;
+  const docker = `docker() { case "$1" in rm | network) return ;; esac; printf '%s\\n' "$@"; }`;
   const output = execFileSync("bash", ["-c", `${docker}; ${command.replace("exec docker", "docker")}`], {
     encoding: "utf8",
   });
@@ -83,7 +83,7 @@ test("an image built from a context is never pulled", async () => {
 test("a docker kind runs under sysbox, never privileged, and other kinds are unchanged", async () => {
   const config = await example();
   const command = dockerRunCommand(config.name, { ...runner(config), docker: true }, 1, "runnerbox-base-docker");
-  assert.match(command, / --runtime=sysbox-runc /);
+  assert.match(command, / --runtime=sysbox-runc -v \/run\/systemd\/resolve\/resolv\.conf:\/etc\/resolv\.conf:ro /);
   assert.doesNotMatch(command, /privileged|docker\.sock/);
   assert.doesNotMatch(dockerRunCommand(config.name, runner(config), 1, "runnerbox-base"), /sysbox/);
 });
@@ -98,7 +98,7 @@ test("a kind with allowedWorkflows mounts the hook, and the kind's env can't poi
   // A stand-in docker runs the mounted hook for a listed workflow, then shows the file. A refused
   // job's hook kills the runner's worker, so that path is tested under a stand-in in src/host.
   const home = execFileSync("mktemp", ["-d"], { encoding: "utf8" }).trim();
-  const docker = `docker() { [ "$1" = rm ] && return; for arg; do case "$arg" in "$HOME"/*:ro) hook="\${arg%%:*}";; ACTIONS_RUNNER_HOOK_JOB_STARTED=*) where="$arg";; esac; done
+  const docker = `docker() { case "$1" in rm | network) return ;; esac; for arg; do case "$arg" in "$HOME"/*:ro) hook="\${arg%%:*}";; ACTIONS_RUNNER_HOOK_JOB_STARTED=*) where="$arg";; esac; done
     echo "$where"
     GITHUB_WORKFLOW_REF=owner/name/.github/workflows/ci.yml@refs/heads/main bash "$hook" && echo push-runs
     cat "$hook"; }`;

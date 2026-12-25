@@ -30,7 +30,10 @@ test("a reproduce container gets a job container's runtime, limits and env, with
     assert.ok(dockerRunCommand("example", runner, 1, "runnerbox-base").includes(flags), "jobs use the same flags");
     assert.ok(command.includes(flags), "and so does a reproduce");
     assert.equal(runner.docker === true, command.includes("--runtime=sysbox-runc"));
-    assert.doesNotMatch(command, / -v | --volume| --mount| -i | --interactive| --privileged| -e ACTIONS_/);
+    // A kind with Docker gets the VM's resolver, read-only, and nothing else.
+    const resolver = " -v /run/systemd/resolve/resolv.conf:/etc/resolv.conf:ro ";
+    assert.equal(command.includes(resolver), runner.docker === true);
+    assert.doesNotMatch(command.replace(resolver, " "), / -v | --volume| --mount| -i | --interactive| --privileged| -e ACTIONS_/);
     assert.match(command, /docker run -d --rm --name 'example-repro-0a1b2c3d' --label 'runnerbox.reproduce=example' --network 'example-repro' /);
     assert.match(command, /--entrypoint sleep 'runnerbox-base' infinity$/);
   }

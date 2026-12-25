@@ -8,6 +8,7 @@ import { startJobVms } from "../src/jobvm/start-job-vms.ts";
 import { dockerRunCommand, shellQuote } from "../src/launcher/docker-command.ts";
 import { pruneSlotNetworksCommand } from "../src/launcher/docker-network.ts";
 import { VmInstall } from "../src/launcher/launcher-config.ts";
+import { execCommand, networkOffCommand, removeCommand, reproduceRunCommand } from "../src/reproduce/container-command.ts";
 import { readFromVm, runInVm, type Vm } from "../src/vm/run-in-vm.ts";
 
 const [keyFile, knownHostsFile] = process.argv.slice(2);
@@ -43,6 +44,38 @@ if (!config.jobVms || !runner) throw new Error("the check's own config is wrong"
 const slotScript = (rest: string) => `
 if wget -S -T 10 -O /dev/null https://api.github.com 2>&1 | grep -q "HTTP/"; then echo "ok: the slot reaches the internet"; else echo "FAILED: the slot reaches the internet"; exit 1; fi
 ${rest}`;
+// A job's own Docker, under sysbox, in a slot started the way `up` starts one. The containers it
+// starts must use the VM's resolver, the gateway, and not a public one Docker falls back to. The
+// image's entrypoint waits for a registration, so this one runs the script on stdin instead.
+const innerResolver = () => {
+  const dind = { ...runner, docker: true, limits: { ...runner.limits, memory: "1536m", memorySwap: "2g", pids: 2048 } } as const;
+  const command = dockerRunCommand(config.name, dind, 3, "runnerbox-base-docker").replace(/ 'runnerbox-base-docker'$/, " --entrypoint bash 'runnerbox-base-docker'");
+  return runInVm({
+    vm: config.vm,
+    command,
+    secret: `set -e
+sudo /usr/local/bin/start-docker.sh
+inner="$(docker run --rm busybox grep -m 1 ^nameserver /etc/resolv.conf)"
+echo "a container the job starts gets: $inner"
+if [ "$inner" = "nameserver ${GATEWAY}" ]; then echo "ok: the job's containers use the VM's resolver"; else echo "FAILED: the job's containers use $inner"; exit 1; fi
+docker run --rm busybox nslookup github.com >/dev/null && echo "ok: the job's containers resolve names"`,
+  });
+};
+
+// A reproduce on its own network resolves names until its network is cut, and not after.
+const reproduceLookups = async () => {
+  const id = "0a1b2c3d";
+  const lookup = () => runInVm({ vm: config.vm, command: execCommand(config.name, id, 20), secret: "nslookup github.com >/dev/null" });
+  await readFromVm({ vm: config.vm, command: reproduceRunCommand(config.name, runner, id, "busybox") });
+  const before = await lookup();
+  await readFromVm({ vm: config.vm, command: networkOffCommand(config.name, id) });
+  const after = await lookup();
+  await readFromVm({ vm: config.vm, command: removeCommand(config.name, id) });
+  console.log(before === 0 ? "ok: a reproduce resolves names on its own network" : "FAILED: a reproduce can't resolve names");
+  console.log(after !== 0 ? "ok: a reproduce can't once its network is cut" : "FAILED: a reproduce resolves names after its network is cut");
+  return before === 0 && after !== 0 ? 0 : 1;
+};
+
 const neighbours = async () => {
   const first = runInVm({ vm: config.vm, command: dockerRunCommand(config.name, runner, 1, "busybox"), secret: slotScript("httpd -p 8080 -h /etc && sleep 300") });
   const answering = `ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' check-vm-slot1 2>/dev/null) && curl -fsS --max-time 3 -o /dev/null "http://$ip:8080/hostname" && echo "$ip"; true`;
@@ -63,10 +96,11 @@ const neighbours = async () => {
   });
   await readFromVm({ vm: config.vm, command: "docker rm -f check-vm-slot1 >/dev/null" });
   await first;
+  const resolved = [await innerResolver(), await reproduceLookups()];
   await readFromVm({ vm: config.vm, command: pruneSlotNetworksCommand(config.name) });
   const left = (await readFromVm({ vm: config.vm, command: "docker network ls -q --filter label=runnerbox.slots=check" })).trim();
   console.log(left ? "FAILED: slot networks are left after the prune" : "ok: the prune removes the slots' networks");
-  return second === 0 && !left ? 0 : 1;
+  return second === 0 && !left && resolved.every((code) => code === 0) ? 0 : 1;
 };
 const sharedVm = await neighbours();
 

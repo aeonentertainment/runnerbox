@@ -19,8 +19,10 @@ export function containerFlags(runner: RunnerType) {
   const { limits, env, docker = false } = runner;
   return [
     // Sysbox maps the container's root to an unprivileged user on the VM, so an inner Docker
-    // daemon needs no --privileged.
-    ...(docker ? ["--runtime=sysbox-runc"] : []),
+    // daemon needs no --privileged. On the slot's own network the container's resolver is
+    // Docker's 127.0.0.11, which the inner daemon's containers can't reach, so it would send them
+    // to 8.8.8.8 (nestybox/sysbox#1063). The VM's own resolver keeps them on the gateway's DNS.
+    ...(docker ? ["--runtime=sysbox-runc", "-v /run/systemd/resolve/resolv.conf:/etc/resolv.conf:ro"] : []),
     `--memory ${shellQuote(limits.memory)}`,
     `--memory-reservation ${shellQuote(limits.memoryReservation)}`,
     `--memory-swap ${shellQuote(limits.memorySwap)}`,
