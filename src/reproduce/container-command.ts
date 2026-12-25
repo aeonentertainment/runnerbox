@@ -1,4 +1,5 @@
-import { containerFlags, shellQuote } from "../launcher/docker-command.ts";
+import { containerFlags, resolverCopy, shellQuote } from "../launcher/docker-command.ts";
+import { networkCommand, reproduceNetwork } from "../launcher/docker-network.ts";
 import type { RunnerType } from "../launcher/launcher-config.ts";
 
 // The VM commands for one reproduce container. Each is fixed text with only names `up` made or
@@ -14,13 +15,16 @@ export const reproduceName = (install: string, id: string) => {
 };
 
 // A job's container without the job: the same runtime, limits and env, no mounts, nothing on
-// stdin and no registration. It sleeps until `up` runs commands in it or removes it. A build
+// stdin and no registration, on a network apart from the jobs'. It sleeps until `up` runs commands in it or removes it. A build
 // context's tag is only ever local, so it's never pulled.
 export function reproduceRunCommand(install: string, runner: RunnerType, id: string, image: string) {
   const name = shellQuote(reproduceName(install, id));
+  const resolver = runner.docker ? resolverCopy(reproduceName(install, id)) : null;
   return [
-    `docker rm -f ${name} >/dev/null 2>&1; exec docker run -d --rm --name ${name} --label ${shellQuote(label(install))}`,
+    `docker rm -f ${name} >/dev/null 2>&1; ${networkCommand(reproduceNetwork(install))} && ${resolver?.make ?? ""}exec docker run -d --rm --name ${name} --label ${shellQuote(label(install))}`,
+    `--network ${shellQuote(reproduceNetwork(install))}`,
     ...containerFlags(runner),
+    ...(resolver ? [resolver.mount] : []),
     "-w /work",
     ...(typeof runner.image === "string" ? [] : ["--pull never"]),
     "--entrypoint sleep",
@@ -49,12 +53,14 @@ export function execCommand(install: string, id: string, timeoutSec: number) {
 }
 
 // Cuts the container off the network, for a reproduce started with network only for setup.
-export const networkOffCommand = (install: string, id: string) => `exec docker network disconnect bridge ${shellQuote(reproduceName(install, id))}`;
+export const networkOffCommand = (install: string, id: string) =>
+  `exec docker network disconnect ${shellQuote(reproduceNetwork(install))} ${shellQuote(reproduceName(install, id))}`;
 
-export const removeCommand = (install: string, id: string) => `docker rm -f ${shellQuote(reproduceName(install, id))} >/dev/null 2>&1; true`;
+export const removeCommand = (install: string, id: string) =>
+  `docker rm -f ${shellQuote(reproduceName(install, id))} >/dev/null 2>&1; rm -f ${shellQuote(`.runnerbox/${reproduceName(install, id)}.resolv.conf`)}; true`;
 
 // Removes every reproduce container this install left, as when `up` stopped without cleaning up.
 export const sweepCommand = (install: string) =>
-  `docker ps -aq --filter ${shellQuote(`label=${label(install)}`)} | xargs -r docker rm -f >/dev/null; true`;
+  `docker ps -aq --filter ${shellQuote(`label=${label(install)}`)} | xargs -r docker rm -f >/dev/null; rm -f .runnerbox/${shellQuote(`${install}-repro-`)}*.resolv.conf; true`;
 
 export const imageExistsCommand = (image: string) => `docker image inspect ${shellQuote(image)} >/dev/null 2>&1`;

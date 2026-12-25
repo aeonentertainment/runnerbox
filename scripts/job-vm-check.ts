@@ -1,12 +1,15 @@
 // Boots real job VMs from a builder that `vm render` made, and checks from inside them what the
 // threat model claims: each has its own address, can't reach the host, the builder or another job
-// VM, and starts without what an earlier job left behind. Then it starts a job's container the way
-// `up` does and checks the workflow hook Docker mounts in it. CI runs it as root, which libvirt needs:
+// VM, and starts without what an earlier job left behind. Before that, it starts two slots in the
+// builder as a shared VM runs them, and checks they can't reach each other. Then it starts a job's
+// container the way `up` does and checks the workflow hook Docker mounts in it. CI runs it as root, which libvirt needs:
 //   node scripts/job-vm-check.ts <ssh key file> <known_hosts file>
 import { startJobVms } from "../src/jobvm/start-job-vms.ts";
 import { dockerRunCommand, shellQuote } from "../src/launcher/docker-command.ts";
+import { pruneSlotNetworksCommand } from "../src/launcher/docker-network.ts";
 import { VmInstall } from "../src/launcher/launcher-config.ts";
-import { runInVm, type Vm } from "../src/vm/run-in-vm.ts";
+import { execCommand, networkOffCommand, removeCommand, reproduceRunCommand } from "../src/reproduce/container-command.ts";
+import { readFromVm, runInVm, type Vm } from "../src/vm/run-in-vm.ts";
 
 const [keyFile, knownHostsFile] = process.argv.slice(2);
 const GATEWAY = "192.168.122.1";
@@ -35,6 +38,74 @@ const config = VmInstall.assert({
 });
 const [runner] = config.runners;
 if (!config.jobVms || !runner) throw new Error("the check's own config is wrong");
+// Two slots in the builder, started the way `up` starts a shared VM's slots. Each reaches the
+// internet, and the second can't reach a port the first listens on, though the VM itself can.
+// Busybox's shell reads the script from stdin, where the registration would go.
+const slotScript = (rest: string) => `
+if wget -S -T 10 -O /dev/null https://api.github.com 2>&1 | grep -q "HTTP/"; then echo "ok: the slot reaches the internet"; else echo "FAILED: the slot reaches the internet"; exit 1; fi
+${rest}`;
+// A job's own Docker, under sysbox, in a slot started the way `up` starts one. The containers it
+// starts must use the VM's resolver, the gateway, and not a public one Docker falls back to. The
+// image's entrypoint waits for a registration, so this one runs the script on stdin instead.
+const innerResolver = () => {
+  const dind = { ...runner, docker: true, limits: { ...runner.limits, memory: "1536m", memorySwap: "2g", pids: 2048 } } as const;
+  const command = dockerRunCommand(config.name, dind, 3, "runnerbox-base-docker").replace(/ 'runnerbox-base-docker'$/, " --entrypoint bash 'runnerbox-base-docker'");
+  return runInVm({
+    vm: config.vm,
+    command,
+    secret: `set -e
+sudo /usr/local/bin/start-docker.sh
+inner="$(docker run --rm busybox grep -m 1 ^nameserver /etc/resolv.conf)"
+echo "a container the job starts gets: $inner"
+if [ "$inner" = "nameserver ${GATEWAY}" ]; then echo "ok: the job's containers use the VM's resolver"; else echo "FAILED: the job's containers use $inner"; exit 1; fi
+docker run --rm busybox nslookup github.com >/dev/null && echo "ok: the job's containers resolve names"`,
+  });
+};
+
+// A reproduce on its own network resolves names until its network is cut, and not after.
+const reproduceLookups = async () => {
+  const id = "0a1b2c3d";
+  const lookup = () => runInVm({ vm: config.vm, command: execCommand(config.name, id, 20), secret: "nslookup github.com >/dev/null" });
+  await readFromVm({ vm: config.vm, command: reproduceRunCommand(config.name, runner, id, "busybox") });
+  const before = await lookup();
+  await readFromVm({ vm: config.vm, command: networkOffCommand(config.name, id) });
+  const after = await lookup();
+  // A lookup that fails because the container died would pass for a cut network.
+  const alive = await runInVm({ vm: config.vm, command: execCommand(config.name, id, 20), secret: "true" });
+  await readFromVm({ vm: config.vm, command: removeCommand(config.name, id) });
+  console.log(before === 0 ? "ok: a reproduce resolves names on its own network" : "FAILED: a reproduce can't resolve names");
+  console.log(after !== 0 && alive === 0 ? "ok: a reproduce can't once its network is cut, and still runs" : `FAILED: after the cut, the lookup exited ${after} and \`true\` ${alive}`);
+  return before === 0 && after !== 0 && alive === 0 ? 0 : 1;
+};
+
+const neighbours = async () => {
+  const first = runInVm({ vm: config.vm, command: dockerRunCommand(config.name, runner, 1, "busybox"), secret: slotScript("httpd -p 8080 -h /etc && sleep 300") });
+  const answering = `ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' check-vm-slot1 2>/dev/null) && curl -fsS --max-time 3 -o /dev/null "http://$ip:8080/hostname" && echo "$ip"; true`;
+  let address = "";
+  for (let tries = 0; tries < 60 && !address; tries++) {
+    address = (await readFromVm({ vm: config.vm, command: answering })).trim();
+    if (!address) await new Promise((resolve) => setTimeout(resolve, 2000));
+  }
+  if (!address) {
+    console.log("FAILED: slot 1 never answered the VM");
+    return 1;
+  }
+  console.log(`ok: the VM reaches slot 1 at ${address}`);
+  const second = await runInVm({
+    vm: config.vm,
+    command: dockerRunCommand(config.name, runner, 2, "busybox"),
+    secret: slotScript(`if wget -q -T 5 -O /dev/null http://${address}:8080/hostname; then echo "FAILED: slot 2 reached slot 1"; exit 1; fi; echo "ok: slot 2 can't reach slot 1"`),
+  });
+  await readFromVm({ vm: config.vm, command: "docker rm -f check-vm-slot1 >/dev/null" });
+  await first;
+  const resolved = [await innerResolver(), await reproduceLookups()];
+  await readFromVm({ vm: config.vm, command: pruneSlotNetworksCommand(config.name) });
+  const left = (await readFromVm({ vm: config.vm, command: "docker network ls -q --filter label=runnerbox.slots=check" })).trim();
+  console.log(left ? "FAILED: slot networks are left after the prune" : "ok: the prune removes the slots' networks");
+  return second === 0 && !left && resolved.every((code) => code === 0) ? 0 : 1;
+};
+const sharedVm = await neighbours();
+
 const jobVms = await startJobVms(config, config.jobVms);
 
 // Fails unless it runs in a VM at `own` that an earlier job never wrote to. The marker is written
@@ -77,7 +148,7 @@ const results = await Promise.all([
   jobVms.run(runner, 2, "busybox", (vm) => together(vm, second, first)),
 ]);
 // The same slot again. The first job's marker went with its VM, or this fails.
-results.push(await jobVms.run(runner, 1, "busybox", (vm) => inVm(vm, first, second)));
+results.push(await jobVms.run(runner, 1, "busybox", (vm) => inVm(vm, first, second)), sharedVm);
 
 // The real command, with busybox in place of a runner. Its shell reads stdin, where the registration
 // would go, so this line runs inside the container and calls the hook as the runner would. No runner
