@@ -79,10 +79,38 @@ export function typicalBuildMs(events: ReadonlyArray<LauncherEvent>, install: st
 const OLD_AFTER_MS = 182 * DAY_MS;
 const monthYear = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: "short", year: "numeric" });
 
-// Why a tool is old, in a sentence, or null when it isn't or its dates aren't known yet.
+// Whether dotted version `a` is newer than `b`, part by part as numbers. The newest is cached for
+// a day, so it can be older than a version installed since.
+const isNewer = (a: string, b: string) => {
+  const [left, right] = [a.split(".").map(Number), b.split(".").map(Number)];
+  for (let index = 0; index < Math.max(left.length, right.length); index++) {
+    const difference = (left[index] ?? 0) - (right[index] ?? 0);
+    if (difference !== 0) return difference > 0;
+  }
+  return false;
+};
+
+// GitHub stops queuing jobs to a runner that hasn't taken a release 30 days after it's published,
+// so the runner can't wait half a year. Its deadline counts from the first newer release, which
+// may be older than the newest, so no date is given.
+const RUNNER_DEADLINE = "GitHub stops sending jobs to a runner 30 days after a newer one comes out.";
+const MAC_SETUP = "Run `runnerbox host render` and its setup.sh again.";
+
+// Why a tool is old, in a sentence, or null when it isn't or its dates aren't known yet. A Mac's
+// runner carries the version its runnerbox installs, so one behind that is old before GitHub is asked.
 export function oldToolNote(tool: ImageTool) {
-  const { version, releasedAt, newest } = tool;
-  if (!version || !releasedAt || !newest || newest.version === version) return null;
-  if (Date.parse(newest.releasedAt) - Date.parse(releasedAt) <= OLD_AFTER_MS) return null;
+  const { version, releasedAt, newest, pinned } = tool;
+  if (tool.name === "runner" && pinned !== undefined && (version === null || isNewer(pinned, version))) {
+    return `${version === null ? "The runner on this Mac" : `runner ${version}`} isn't ${pinned}, the one this runnerbox installs. ${RUNNER_DEADLINE} ${MAC_SETUP}`;
+  }
+  if (!version || !newest || !isNewer(newest.version, version)) return null;
+  if (tool.name === "runner") {
+    const steps =
+      pinned === undefined
+        ? "Rebuild runnerbox-base from a runnerbox release that has it, then the images built on it, or bump RUNNER_VERSION wherever your Dockerfile pins it."
+        : `Update runnerbox to a release that has it. ${MAC_SETUP}`;
+    return `runner ${version} is behind ${newest.version}. ${RUNNER_DEADLINE} ${steps}`;
+  }
+  if (!releasedAt || Date.parse(newest.releasedAt) - Date.parse(releasedAt) <= OLD_AFTER_MS) return null;
   return `${tool.name} ${version} is from ${monthYear(releasedAt)}, and the newest is ${newest.version}, from ${monthYear(newest.releasedAt)}. If your Dockerfile pins it, bump it there.`;
 }

@@ -58,3 +58,24 @@ test("a tool is old only when its newest release came more than half a year afte
   assert.equal(oldToolNote({ ...gh, newest: { ...gh.newest, version: "2.45.0" } }), null, "the newest itself isn't old");
   assert.equal(oldToolNote({ name: "gh", version: "2.45.0" }), null, "no dates yet, nothing said");
 });
+
+test("a runner is old as soon as a newer one is out, since GitHub stops sending it jobs 30 days later", () => {
+  const runner = { name: "runner", version: "2.338.2", releasedAt: "2026-10-20T00:00:00Z", newest: { version: "2.339.1", releasedAt: "2026-12-16T00:00:00Z" } };
+  assert.match(oldToolNote(runner) ?? "", /^runner 2\.338\.2 is behind 2\.339\.1\. GitHub stops sending jobs to a runner 30 days after a newer one comes out/);
+  assert.equal(oldToolNote({ ...runner, newest: { ...runner.newest, version: "2.338.2" } }), null, "the newest itself isn't old");
+  assert.equal(oldToolNote({ name: "runner", version: "2.338.2" }), null, "no dates yet, nothing said");
+  assert.equal(oldToolNote({ ...runner, version: "2.339.1", newest: { version: "2.339.0", releasedAt: "2026-12-10T00:00:00Z" } }), null, "a day-old newest from before an upgrade isn't newer");
+  assert.equal(oldToolNote({ ...runner, version: "2.339.10", newest: { version: "2.339.9", releasedAt: "2026-12-10T00:00:00Z" } }), null, "versions compare by number, not text");
+  assert.match(oldToolNote({ name: "runner", version: "2.338.2", newest: runner.newest }) ?? "", /is behind 2\.339\.1/, "the installed release's own date isn't needed");
+});
+
+test("a Mac's runner that isn't the one runnerbox installs is old, with the Mac's steps, even before GitHub is asked", () => {
+  const steps = /Run `runnerbox host render` and its setup\.sh again/;
+  assert.match(oldToolNote({ name: "runner", version: "2.338.2", pinned: "2.339.1" }) ?? "", /^runner 2\.338\.2 isn't 2\.339\.1, the one this runnerbox installs\./);
+  assert.match(oldToolNote({ name: "runner", version: "2.338.2", pinned: "2.339.1" }) ?? "", steps);
+  assert.match(oldToolNote({ name: "runner", version: null, pinned: "2.339.1" }) ?? "", /^The runner on this Mac isn't 2\.339\.1/);
+  assert.equal(oldToolNote({ name: "runner", version: "2.339.1", pinned: "2.339.1" }), null);
+  const behind = oldToolNote({ name: "runner", version: "2.339.1", pinned: "2.339.1", newest: { version: "2.340.0", releasedAt: "2027-01-20T00:00:00Z" } }) ?? "";
+  assert.match(behind, steps);
+  assert.doesNotMatch(behind, /runnerbox-base/);
+});

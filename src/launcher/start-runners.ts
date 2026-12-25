@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { promisify } from "node:util";
 import { installPaths } from "../host/install-paths.ts";
+import { installedRunner } from "../host/installed-runner.ts";
+import { RUNNER_RELEASE } from "../host/runner-release.ts";
 import { buildInVm } from "../image/build-in-vm.ts";
 import { hashContext } from "../image/context-hash.ts";
 import { createImageKeeper } from "../image/image-keeper.ts";
@@ -289,7 +291,9 @@ export async function startRunners(configPath: string) {
     );
   } else {
     // sudo -n fails instead of asking for a password, which setup.sh's rule makes unnecessary.
-    const { runJob } = installPaths(config);
+    const { runJob, runnerArchive } = installPaths(config);
+    const unpacked = await installedRunner(runnerArchive, { version: RUNNER_RELEASE.version, ...RUNNER_RELEASE.darwin });
+    for (const kind of config.runners) slotState.installed(kind.name, [unpacked]);
     await Promise.all(
       config.runners.map((runner, index) =>
         startSlots(runner, index, { image: () => "host", run: (_slot, secret, _tag, stderr) => runWithSecret("sudo", ["-n", runJob], secret, stderr) }),
@@ -308,7 +312,7 @@ type SharedBuild = ReturnType<typeof createSharedBuilds>;
 type ImageState = {
   image: (current: string | null, building: string | null) => void;
   built: (ok: boolean) => void;
-  probed: (tag: string, facts: { builtAt: string | null; tools: Tool[] }) => void;
+  probed: (tag: string, facts: { builtAt: string | null; tools: Tool[] | null }) => void;
 };
 
 // Returns the image a runner type's new containers should use, and a prune that removes old tags
@@ -329,8 +333,28 @@ async function keepImage(
   const { vm } = config;
   const { image } = runner;
   const onImage = state.image;
+  const report = (error: unknown) => console.log(`${runner.name} image: ${message(error)}`);
   if (typeof image === "string") {
     onImage(image, null);
+    // A prebuilt image is probed as a built one is, and again whenever its name points at another
+    // image, as when runnerbox-base is rebuilt in the VM. It's only looked at once it's there, and
+    // what was found in it is forgotten once it's gone.
+    let probedId = "";
+    const probePrebuilt = async () => {
+      const id = (await inBuilder(() => readFromVm({ vm, command: `docker image inspect -f '{{.Id}}' ${shellQuote(image)} 2>/dev/null || true` }))).trim();
+      if (id === probedId) return;
+      if (id === "") {
+        probedId = "";
+        state.probed(image, { builtAt: null, tools: null });
+        return;
+      }
+      const output = await inBuilder(() => readFromVm({ vm, command: probeCommand(config.name, runner.name, image) }));
+      probedId = id;
+      state.probed(image, parseProbe(output));
+    };
+    const refresh = () => probePrebuilt().catch(report);
+    void refresh();
+    every(IMAGE_CHECK_MS, refresh);
     return { current: () => image, prune: async () => {} };
   }
 
@@ -354,7 +378,6 @@ async function keepImage(
     record,
     now: Date.now,
   });
-  const report = (error: unknown) => console.log(`${runner.name} image: ${message(error)}`);
   // Each tag is probed once it's current, including one found already built at startup. A probe
   // that fails is tried again on the next refresh, and never holds the image back.
   let probed: string | null = null;
