@@ -117,6 +117,13 @@ type Reading = { readonly dir: string; readonly commit: string; readonly opened:
 // a turn of it has ended, which only then says whether the account works.
 type Run = { review: Review; stopped: boolean; fiber?: Fiber.Fiber<void, unknown>; checked: string | null; auto: boolean; account: string; quiet: boolean; asked: boolean };
 
+type StartOptions = {
+  readonly merged?: boolean;
+  readonly auto?: boolean;
+  readonly charge?: (review: Review) => Effect.Effect<void, ReviewError>;
+  readonly rerunOf?: { readonly headSha: string; readonly base: string };
+};
+
 export class ReviewRuns extends Context.Service<
   ReviewRuns,
   {
@@ -127,8 +134,10 @@ export class ReviewRuns extends Context.Service<
     // in the background and ends in the store. `merged` lets a pull request that merged be
     // reviewed too: pressing Review asks for it, and the pass for one it owes (owedReviews.ts). One
     // closed without merging never is. `auto` when the pass starts it, which then waits while the
-    // account is paused; pressing Review tries at once.
-    readonly start: (repo: string, number: number, options?: { readonly merged?: boolean; readonly auto?: boolean }) => Effect.Effect<Review, ReviewError>;
+    // account is paused; pressing Review tries at once. `charge` counts it toward the day's limit,
+    // before it's recorded, and a review it refuses doesn't start. `rerunOf` is the head and base a
+    // rerun was granted for, and a pull request GitHub gives on another isn't started.
+    readonly start: (repo: string, number: number, options?: StartOptions) => Effect.Effect<Review, ReviewError>;
     // Returns once the review has ended and that's kept.
     readonly stop: (repo: string, number: number) => Effect.Effect<Review, ReviewError>;
     // Whether a review of the pull request is queued or running here. Until it ends, its status is its own to set.
@@ -598,7 +607,7 @@ const make = Effect.gen(function* () {
   });
   const uncounted = Effect.sync((): ReadonlySet<string> => new Set(notReviews));
 
-  const start = Effect.fn("ReviewRuns.start")(function* (repo: string, number: number, options?: { readonly merged?: boolean; readonly auto?: boolean }) {
+  const start = Effect.fn("ReviewRuns.start")(function* (repo: string, number: number, options?: StartOptions) {
     const reached = yield* reach;
     if (reached === null) return yield* new ReviewError({ reason: "not_connected" });
     const settings = yield* reviews.settings;
@@ -616,6 +625,8 @@ const make = Effect.gen(function* () {
     if (pull === null) return yield* new ReviewError({ reason: "pull_not_found" });
     if (pull.state === "closed") return yield* new ReviewError({ reason: "pull_closed" });
     if (pull.state === "merged" && options?.merged !== true) return yield* new ReviewError({ reason: "pull_not_found", said: "That pull request isn't open." });
+    const granted = options?.rerunOf;
+    if (granted !== undefined && (granted.headSha !== pull.headSha || granted.base !== pull.base)) return yield* new ReviewError({ reason: "pull_not_found", said: "That pull request has moved on since it was listed." });
     return yield* lock.withPermits(1)(
       Effect.gen(function* () {
         const key = keyOf(repo, number);
@@ -646,6 +657,7 @@ const make = Effect.gen(function* () {
           problem: null,
           ...(pull.state === "merged" ? { merged: true as const } : {}),
         };
+        if (options?.charge !== undefined) yield* options.charge(review);
         const run: Run = { review, stopped: false, checked: null, auto, account: accountKey(account), quiet: held !== null, asked: false };
         // Marked as worked on before it's written, and held until its work has marked it too, so a
         // read in between never takes a queued review for one a restart cut short.

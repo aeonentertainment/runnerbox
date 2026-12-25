@@ -1,4 +1,5 @@
 import type { PullRequest, Review, ReviewRules, RuleSkip } from "@runnerbox/contracts";
+import { cutShort } from "./ReviewStore.ts";
 
 // Which pull requests are reviewed without anyone pressing Review: the fixed reasons here, then the
 // owner's rules.
@@ -34,15 +35,25 @@ export function ruleSkipOf(pull: ListedPull, rules: ReviewRules): RuleSkip | nul
 // settles the head's status its own way (pullStatus.ts).
 export type NotReviewed = NonNullable<ReturnType<typeof skipOf>> | RuleSkip | "no_commit" | "reviewed" | "push_off" | "opened_before" | "settling";
 
-// The newest of `reviews` that reviewed the pull request as it is now: its head, into its base
-// branch. A pull request moved to another base reads against other code and another brief.
-export const reviewOf = (pull: PullRequest, reviews: ReadonlyArray<Review>) => reviews.find((review) => review.headSha === pull.headSha && review.base === pull.base);
+// `reviews` of the pull request as it is now: its head, into its base branch, each once, in the
+// order given. A pull request moved to another base reads against other code and another brief.
+const ofHead = (pull: PullRequest, reviews: ReadonlyArray<Review>) => [...new Map(reviews.filter((review) => review.headSha === pull.headSha && review.base === pull.base).map((review) => [review.id, review])).values()];
+
+// The head's one review, when a restart cut it short: it's run again, once, and the day's limit
+// already counted it. A second one cut short is a review like any other.
+export const rerunOf = (pull: PullRequest, reviews: ReadonlyArray<Review>) => {
+  const [only, ...more] = ofHead(pull, reviews);
+  return only !== undefined && more.length === 0 && cutShort(only) ? only : undefined;
+};
+
+// The newest of `reviews` that reviewed the pull request as it is now, unless it's to be run again.
+export const reviewOf = (pull: PullRequest, reviews: ReadonlyArray<Review>) => (rerunOf(pull, reviews) === undefined ? ofHead(pull, reviews)[0] : undefined);
 
 // `since` is when the owner turned reviews on for the repository, and `reviews` the pull request's
 // own. A pull request opened after that is reviewed, and so is every later push or new base. One
 // opened before is left alone until the owner reviews it once, so turning a repository on never
 // starts a review of everything open. A head and base that have a review, however it ended, aren't
-// reviewed again, and with `onPush` off neither is a new head on a pull request that has one.
+// reviewed again, but for one a restart cut short (rerunOf), and with `onPush` off neither is a new head on a pull request that has one.
 export function whyNotReviewed(pull: ListedPull, known: { readonly since: string | undefined; readonly reviews: ReadonlyArray<Review>; readonly now: number; readonly rules: ReviewRules }): NotReviewed | null {
   const skipped = skipOf(pull, known.rules) ?? ruleSkipOf(pull, known.rules);
   if (skipped !== null) return skipped;
