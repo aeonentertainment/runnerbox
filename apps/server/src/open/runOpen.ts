@@ -1,5 +1,7 @@
 import { ALL_SCOPES, DESCRIPTOR_PATH, pairingLink } from "@runnerbox/contracts";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Schedule from "effect/Schedule";
 import * as AuthStore from "../auth/AuthStore.ts";
@@ -11,9 +13,10 @@ import { openBrowser } from "./openBrowser.ts";
 
 export type OpenOptions = { readonly repo: string | null; readonly port: number; readonly stateDir: string; readonly label?: string };
 
-// Where `open` lands once paired: Runs for the repository, which fills from the newest run as the
-// first read goes, or else Home.
-const landing = (repo: string | null) => (repo === null ? undefined : `/runs?repo=${encodeURIComponent(repo)}`);
+// Where `open` lands once paired: Speed and cost for the repository, which from job history alone
+// says where the time goes, the typical job and wait, and GitHub's minutes, and fills in as the
+// first read goes; Runs is only the list. With no repository, Home.
+const landing = (repo: string | null) => (repo === null ? undefined : `/speed?repo=${encodeURIComponent(repo)}`);
 
 // What answers at `origin`: this machine's server (the one for this state directory), another
 // runnerbox's, something else, or nothing.
@@ -44,11 +47,17 @@ export const runOpen = ({ repo, port, stateDir, label }: OpenOptions) =>
     if (answering === "other") return yield* Effect.fail(new Error(`Something that isn't runnerbox answers at ${origin}. Pass --port.`));
     const started = answering === "nothing";
     if (started) {
-      yield* Effect.forkScoped(Layer.launch(layerServer({ host: "127.0.0.1", port, stateDir, noAnnounce: true, ...(label ? { label } : {}) }, Effect.void)));
-      yield* Effect.promise(() => whoAnswers(origin, descriptor.environmentId)).pipe(
-        Effect.repeat({ schedule: Schedule.spaced("200 millis"), until: (now) => now === "ours" }),
-        Effect.timeoutOrElse({ duration: "60 seconds", orElse: () => Effect.fail(new Error(`runnerbox serve didn't start at ${origin}.`)) }),
+      const server = yield* Effect.forkScoped(Layer.launch(layerServer({ host: "127.0.0.1", port, stateDir, noAnnounce: true, ...(label ? { label } : {}) }, Effect.void)));
+      // Up once it answers as this machine's; a server that stops first says why.
+      const up = Effect.promise(() => whoAnswers(origin, descriptor.environmentId)).pipe(Effect.repeat({ schedule: Schedule.spaced("200 millis"), until: (now) => now === "ours" }));
+      const failed = Fiber.join(server).pipe(
+        Effect.catchCause((cause) => {
+          const why = Cause.squash(cause);
+          return Effect.succeed(why instanceof Error ? why.message : String(why));
+        }),
+        Effect.flatMap((why) => Effect.fail(new Error(`runnerbox serve didn't start at ${origin}: ${typeof why === "string" ? why : "it stopped."}`))),
       );
+      yield* Effect.raceFirst(up, failed).pipe(Effect.timeoutOrElse({ duration: "60 seconds", orElse: () => Effect.fail(new Error(`runnerbox serve didn't start at ${origin} within a minute.`)) }));
       const linked = yield* (yield* CloudLink.CloudLink).state.pipe(Effect.orElseSucceed(() => null));
       if (linked !== null) console.log(`This machine is linked to Runnerbox Connect, so the server reaches its relay too, as serve does.`);
     } else if (!(yield* Effect.promise(() => servesApp(origin)))) {

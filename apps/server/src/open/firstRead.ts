@@ -21,12 +21,12 @@ export async function firstRead(repo: string, stateDir: string, signal: AbortSig
   const window = `${plural(DAYS, "day")} of ${repo}`;
   const started = Date.now();
   const onWait = ({ pid }: { pid: number }) => console.error(`Waiting for another sync of ${repo} to finish (pid ${pid})...`);
-  return whileSyncLocked(path, onWait, async (guard) => {
+  const read = await whileSyncLocked(path, onWait, async (guard) => {
     const display = createProgressDisplay(process.stderr, window);
     let progress: SyncProgress | null = null;
     const partly = () => (progress !== null && progress.newestRead > 0 && progress.readSince !== null ? { since: progress.readSince, through: until.toISOString() } : null);
     try {
-      const read = await syncJobs({
+      const done = await syncJobs({
         repo,
         since,
         until,
@@ -39,13 +39,14 @@ export async function firstRead(repo: string, stateDir: string, signal: AbortSig
       });
       display.clear();
       const seconds = Math.round((Date.now() - started) / 1000);
-      return { result: `Read ${window}: ${plural(read.jobsRead, "job")}, ${count(read.added)} new, in ${seconds}s.`, covered: { since: since.toISOString(), through: until.toISOString() } };
+      return { result: `Read ${window}: ${plural(done.jobsRead, "job")}, ${count(done.added)} new, in ${seconds}s.`, covered: { since: since.toISOString(), through: until.toISOString() } };
     } catch (error) {
       display.clear();
-      const read = progress ?? { runs: 0, runsRead: 0, jobsRead: 0, added: 0, newestRead: 0, readSince: null };
-      if (signal.aborted) return { result: `Stopped. ${coverage(read)}`, covered: partly() };
-      if (error instanceof RateLimitStop) return { result: `${error.message} ${coverage(read)} Run it again after ${clockTime(error.until)} to read the rest.`, covered: partly() };
+      const sofar = progress ?? { runs: 0, runsRead: 0, jobsRead: 0, added: 0, newestRead: 0, readSince: null };
+      if (signal.aborted) return { result: `Stopped. ${coverage(sofar)}`, covered: partly() };
+      if (error instanceof RateLimitStop) return { result: `${error.message} ${coverage(sofar)} Run it again after ${clockTime(error.until)} to read the rest.`, covered: partly() };
       throw new Error(explainGitHubError(error, repo, token !== null));
     }
-  });
+  }, { signal });
+  return read === null ? "Stopped while another process was reading it." : read.result;
 }
