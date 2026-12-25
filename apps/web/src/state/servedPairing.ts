@@ -16,16 +16,17 @@ export const linksToItself = () => {
 
 export const useServedPairing = create<ServedPairing>(() => ({ state: linksToItself() ? "pairing" : "none", error: null }));
 
-// Run once the saved environments are loaded, so one already paired is seen.
-export async function pairWithItself() {
+// Run once the saved environments are loaded, so one already paired is seen. Gives the page the
+// link names to open once paired, if any.
+export async function pairWithItself(): Promise<string | null> {
   const link = pendingPairing();
-  if (link === null || !linksToItself()) return;
+  if (link === null || !linksToItself()) return null;
   clearPendingPairing();
-  await runtime.pairDirect(link.address, link.code, "web app").then(
-    () => useServedPairing.setState({ state: "paired", error: null }),
-    (cause: unknown) =>
-      useServedPairing.setState(
-        cause instanceof ConnectionError && cause.reason === "already_paired" ? { state: "paired", error: null } : { state: "failed", error: cause instanceof Error ? cause.message : "Pairing failed." },
-      ),
+  const error = await runtime.pairDirect(link.address, link.code, "web app").then(
+    () => null,
+    (cause: unknown) => (cause instanceof ConnectionError && cause.reason === "already_paired" ? null : cause instanceof Error ? cause.message : "Pairing failed."),
   );
+  const paired = error === null;
+  useServedPairing.setState(paired ? { state: "paired", error: null } : { state: "failed", error });
+  return paired ? (link.to ?? null) : null;
 }

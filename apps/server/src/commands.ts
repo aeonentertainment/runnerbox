@@ -18,6 +18,9 @@ import * as CloudLink from "./cloud/CloudLink.ts";
 import { organizationNamed } from "./cloud/organizationNamed.ts";
 import { refusalSaid } from "./cloud/refusalSaid.ts";
 import * as ServerPaths from "./config/ServerPaths.ts";
+import { runOpen } from "./open/runOpen.ts";
+import { localRepo } from "runnerbox/src/github/local-repo.ts";
+import { REPO_NAME } from "runnerbox/src/github/github-client.ts";
 import * as EnvironmentIdentity from "./environment/EnvironmentIdentity.ts";
 import { SERVER_COMMANDS } from "./commandNames.ts";
 import { layerServer } from "./server.ts";
@@ -26,6 +29,7 @@ import { codexEnv, codexHome } from "./threads/provider/codexCommand.ts";
 
 const USAGE = `Usage:
   runnerbox serve [--host <address>] [--port <n>] [--label <name>] [--no-announce]
+  runnerbox open [owner/name] [--port <n>]
   runnerbox pair [--scopes <list>] [--address <url> --app <url>] [--json]
   runnerbox mcp-token [--label <name>]
   runnerbox link --relay <url> [--org <id or name>] [--members-only] [--github-account <login>]...
@@ -45,6 +49,14 @@ serve: answers the desktop app over HTTP and WebSocket, and serves the web app i
   device backs with private addresses alone, never a VM or container bridge, VPN or tailnet, and on
   Linux only while Avahi runs. Connecting still goes over SSH. --no-announce turns it off for this
   run; an app paired with access:write turns it off for good.
+open: opens the app in this machine's browser, paired, on the repository's runs, and reads its last
+  7 days of job history from GitHub while you watch, with your gh login or GITHUB_TOKEN. Inside
+  a clone it reads that clone's repository. It uses the serve already running for this machine
+  on --port (default 4517), or starts one on 127.0.0.1 that doesn't announce itself, and Ctrl-C
+  stops it. The browser pairs through a one-time link, with the scopes pair gives, which works
+  once within 15 minutes. With $BROWSER set it opens that; with no browser it prints the link.
+  Nothing is sent anywhere but GitHub, unless this machine is linked to Runnerbox Connect, whose
+  relay the server it starts reaches as serve does.
 pair: prints a one-time code, valid for 15 minutes, that pairs one client. --scopes is a
   comma-separated subset of ${ALL_SCOPES.join(",")} (default: all). With --address, where a
   browser reaches this server, and --app, where the hosted web app is served, it also prints a
@@ -104,6 +116,7 @@ export function runServerCommand(args: string[]) {
     },
   });
   const [command, ...rest] = positionals;
+  if (command === "open" && !values.help && rest.length <= 1) return open(rest[0], values.port, values.label);
   if (values.help || rest.length > 0 || !SERVER_COMMANDS.includes(command ?? "")) {
     console.log(USAGE);
     process.exitCode = values.help ? 0 : 2;
@@ -218,6 +231,29 @@ export function runServerCommand(args: string[]) {
   // second landing then killed it by signal, so a clean stop exited 143. These keep it handled.
   for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => undefined);
   NodeRuntime.runMain(Layer.launch(layerServer({ host: values.host, port, stateDir: dir, noAnnounce: values["no-announce"], ...(values.label ? { label: values.label } : {}) }, announce)));
+}
+
+// `open`, for the repository named, or else the clone this runs in, or none.
+function open(named: string | undefined, portText: string, label: string | undefined) {
+  const repo = named ?? localRepo(process.cwd());
+  if (repo !== null && !REPO_NAME.test(repo)) {
+    console.error("That isn't a repository name like owner/name.");
+    process.exitCode = 2;
+    return;
+  }
+  const port = Number(portText);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`Invalid --port ${portText}`);
+  const dir = stateDir();
+  const layer = CloudLink.layer.pipe(Layer.provideMerge(Layer.mergeAll(AuthStore.layer, EnvironmentIdentity.layer(label))), Layer.provideMerge(ServerPaths.layer(dir)), Layer.provideMerge(NodeServices.layer));
+  const program = Effect.scoped(runOpen({ repo, port, stateDir: dir, ...(label ? { label } : {}) })).pipe(
+    Effect.catch((error) =>
+      Effect.sync(() => {
+        console.error(error.message);
+        process.exitCode = 1;
+      }),
+    ),
+  );
+  NodeRuntime.runMain(program.pipe(Effect.provide(layer)));
 }
 
 // Runs `codex login` or `codex logout` against runnerbox's own Codex home, with the same

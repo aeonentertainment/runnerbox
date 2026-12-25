@@ -25,7 +25,10 @@ const root = document.getElementById("root")!;
 if (platformKind === "refused") {
   root.textContent = "runnerbox can't start: this site's config.json is missing, unreachable or not valid.";
 } else {
-  void runtime.load().then(pairWithItself);
+  void runtime
+    .load()
+    .then(pairWithItself)
+    .then((to) => to !== null && router.history.replace(to));
   // Only a hosted deploy whose config.json names a relay loads Clerk, and only from here.
   const signInChanged = () => appAtomRegistry.refresh(connectStatusAtom);
   void startHostedSignIn(platformChoice, {

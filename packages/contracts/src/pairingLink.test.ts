@@ -10,6 +10,12 @@ test("a link made for a server and code reads back as the same, at the app's roo
   }
 });
 
+test("a page to open once paired comes back only when it's a path on the app's own origin", () => {
+  const read = (to: string) => readPairingLink(pairingLink("http://127.0.0.1:4517", { address: "http://127.0.0.1:4517", code: CODE, to }), "/")?.to;
+  assert.equal(read("/runs?repo=owner%2Fname"), "/runs?repo=owner%2Fname");
+  for (const to of ["//example.com/runs", "https://example.com", "/\\example.com", "/runs#x", "javascript:alert(1)", `/${"a".repeat(300)}`]) assert.equal(read(to), undefined, to);
+});
+
 test("anything else is no link: another path, an address the page can't pair with, or an odd code", () => {
   const link = (fragment: string, path = "/pair") => `https://app.example.com${path}#${fragment}`;
   const refused = [
