@@ -36,8 +36,10 @@ export const make = (fs: FileSystem.FileSystem, serverDir: string) => {
       Effect.mapError(unreadable),
     );
 
+  // A crash mid-append leaves half a line. Starting on a new line keeps it from swallowing this
+  // item, and the empty line that leaves otherwise is skipped on read.
   const append = (id: string, item: ThreadItem) =>
-    fs.writeFileString(pathOf(id), encodeLine(item), { flag: "a", mode: 0o600 }).pipe(Effect.mapError(unreadable));
+    fs.writeFileString(pathOf(id), `\n${encodeLine(item)}`, { flag: "a", mode: 0o600 }).pipe(Effect.mapError(unreadable));
 
   const read = Effect.fn("ThreadLog.read")(function* (id: string) {
     if (!ID.test(id)) return yield* new ThreadError({ reason: "thread_not_found" });
@@ -46,7 +48,7 @@ export const make = (fs: FileSystem.FileSystem, serverDir: string) => {
         Effect.fail(error.reason._tag === "NotFound" ? new ThreadError({ reason: "thread_not_found" }) : unreadable()),
       ),
     );
-    // A line cut short by a crash mid-write is the last one, and is dropped.
+    // A line cut short by a crash mid-write is dropped, wherever it is, and so are empty lines.
     const [first = "", ...rest] = text.split("\n").filter((line) => line.length > 0);
     const header = yield* decodeHeader(first).pipe(Effect.mapError(unreadable));
     const items = yield* Effect.forEach(rest, (line) => decodeItem(line).pipe(Effect.option));
