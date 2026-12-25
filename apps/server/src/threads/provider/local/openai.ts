@@ -1,7 +1,7 @@
 import { LocalModelError, type LocalModel, type LocalServerKind } from "@runnerbox/contracts";
 import * as Schema from "effect/Schema";
 import { type Chat, type ChatMessage, ContextOverflow, isOverflow, type ToolCall } from "./chat.ts";
-import { type Endpoint, GENERATION, getJson, LISTING, lines, send } from "./http.ts";
+import { type Endpoint, GENERATION, getJson, LISTING, type Limits, lines, send } from "./http.ts";
 import { contextRuns, unusable } from "./models.ts";
 
 // LM Studio, llama.cpp, vLLM and other servers, over the OpenAI-compatible `/v1/models` and
@@ -162,7 +162,7 @@ const toOpenai = (message: ChatMessage) => {
 };
 
 export const openaiChat =
-  (endpoint: Endpoint): Chat =>
+  (endpoint: Endpoint, limits: Limits = GENERATION): Chat =>
   async function* (request, signal) {
     const body = {
       model: request.model,
@@ -173,7 +173,7 @@ export const openaiChat =
       max_tokens: request.maxTokens,
       ...(request.schema === undefined ? {} : { response_format: { type: "json_schema", json_schema: { name: "answer", schema: request.schema } } }),
     };
-    const reply = await send(endpoint, "POST", "/v1/chat/completions", body, GENERATION, signal).catch((error: unknown) => {
+    const reply = await send(endpoint, "POST", "/v1/chat/completions", body, limits, signal).catch((error: unknown) => {
       throw error instanceof LocalModelError && isOverflow(error.detail) ? new ContextOverflow(error.detail) : error;
     });
     if (reply.status === 404) throw new LocalModelError({ reason: "not_a_model_server", detail: `${endpoint.target.url} has no chat API.` });

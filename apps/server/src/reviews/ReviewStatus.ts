@@ -72,11 +72,11 @@ export class ReviewStatus extends Context.Service<
     // Ends a pass. `open` and `merged` are every head of an open or merged pull request it saw on a
     // repository with reviews on; a word on any other is dropped. Each context whose word changed is
     // set once. A pending status this server set since it started is settled as turned off on a
-    // repository where `on` is now false. One a pass set is settled as without a pull request once no
+    // repository where `on` is now false, in `off`'s words. One a pass set is settled as without a pull request once no
     // open pull request has had that head and base in two passes MISSING_FOR_MS apart, each on a
     // repository in `whole`, whose open pull requests were all read: as not reviewed, unless a review
     // had a word on it. A review settles its own as it ends.
-    readonly settle: (token: string, open: ReadonlyArray<Head>, merged: ReadonlyArray<Head>, on: (repo: string) => boolean, whole: ReadonlyArray<string>) => Effect.Effect<void>;
+    readonly settle: (token: string, open: ReadonlyArray<Head>, merged: ReadonlyArray<Head>, on: (repo: string) => boolean, whole: ReadonlyArray<string>, off?: CommitStatus) => Effect.Effect<void>;
     // The repositories where GitHub refuses every status, which aren't asked any more.
     readonly forbidden: Effect.Effect<ReadonlyArray<string>>;
   }
@@ -194,7 +194,7 @@ const make = Effect.gen(function* () {
       if (reviewed) withReviewWord.add(targetOf(head));
     });
 
-  const settle = (token: string, opened: ReadonlyArray<Head>, merged: ReadonlyArray<Head>, on: (repo: string) => boolean, whole: ReadonlyArray<string>) =>
+  const settle = (token: string, opened: ReadonlyArray<Head>, merged: ReadonlyArray<Head>, on: (repo: string) => boolean, whole: ReadonlyArray<string>, off: CommitStatus = TURNED_OFF) =>
     Effect.gen(function* () {
       const at = yield* Clock.currentTimeMillis;
       const open = [...opened, ...merged];
@@ -211,7 +211,7 @@ const make = Effect.gen(function* () {
       const targeted = new Set(open.map(targetOf));
       for (const [key, last] of given) {
         if (last.state !== "pending") continue;
-        if (!on(last.target.repo)) due.set(key, { target: last.target, status: TURNED_OFF, over: last });
+        if (!on(last.target.repo)) due.set(key, { target: last.target, status: off, over: last });
         else if (!last.byReview && !targeted.has(key) && whole.includes(last.target.repo)) {
           const since = missing.get(key);
           if (since === undefined) missing.set(key, at);

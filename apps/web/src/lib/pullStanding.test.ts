@@ -31,3 +31,9 @@ test("a check that shows what happened without deciding never makes a pull reque
   const shown = (state: Check["state"]): Check => ({ ...check(state), decides: false });
   assert.equal(standingOf(pull({}, [check("passed"), shown("failed"), shown("running")])), "safe");
 });
+
+test("a local model's review never makes a pull request safe to merge, though what it found is still to fix", () => {
+  assert.equal(standingOf(pull({ local: true })), "unreviewed");
+  assert.equal(standingOf(pull({ local: true }, [check("passed")])), "unreviewed");
+  assert.equal(standingOf(pull({ local: true, p1: 1 })), "fix");
+});

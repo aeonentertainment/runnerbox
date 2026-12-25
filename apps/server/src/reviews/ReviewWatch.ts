@@ -17,7 +17,7 @@ import * as GitHubEvents from "../github/GitHubEvents.ts";
 import { autoBudget, type ListedPull, QUIET_MS, rerunOf, reviewOf, whyNotReviewed } from "./autoReview.ts";
 import { type MergedPull, owedOf, owedRoom } from "./owedReviews.ts";
 import { pausedSaid } from "./accountPause.ts";
-import { ACCOUNT_PAUSED, type CommitStatus, dayLimit, OWED, OWED_ENDED, QUEUED, REVIEWING, refusedStatus, settledStatus, skippedStatus } from "./pullStatus.ts";
+import { ACCOUNT_PAUSED, type CommitStatus, dayLimit, LOCAL_SETS_NONE, OWED, OWED_ENDED, QUEUED, REVIEWING, refusedStatus, settledStatus, skippedStatus } from "./pullStatus.ts";
 import { runEventPasses } from "../github/eventPasses.ts";
 import * as ReviewPause from "./ReviewPause.ts";
 import * as ReviewRuns from "./ReviewRuns.ts";
@@ -241,7 +241,7 @@ const make = Effect.gen(function* () {
     if (pause?.due === true && !tried && !refused && !queued && soonest === null && readWhole) yield* pauses.lift(pause.held);
     // A repository counts as read whole only when its merges and the kept reviews were too.
     const heads = (list: ReadonlyArray<ListedPull>) => list.filter((pull) => pull.headSha !== "").map((pull) => headOf(pull));
-    if (token !== null) yield* statuses.settle(token, heads(pulls), heads(held), on, Option.isSome(everyReview) ? whole.filter((repo) => mergedWhole.includes(repo)) : []);
+    if (token !== null) yield* statuses.settle(token, heads(pulls), heads(held), on, Option.isSome(everyReview) ? whole.filter((repo) => mergedWhole.includes(repo)) : [], local ? LOCAL_SETS_NONE : undefined);
     // A review after merging whose comment waits for a bot pass is posted here, found among the kept
     // reviews; after the settle, so this never sits between a start and it.
     const listed = new Set(pulls.map((pull) => `${pull.repo}#${pull.number}`));

@@ -109,26 +109,15 @@ export const notAProblemRule = (finding: Pick<ReviewFinding, "priority" | "path"
 export const ReviewFlowStep = Schema.Struct({ from: Schema.String, to: Schema.String, says: Schema.String });
 export type ReviewFlowStep = typeof ReviewFlowStep.Type;
 
-// How much of a change a review that reads it in parts read. `parts` are the pieces of changed
-// files it had to read and `read` those every question was answered for. `skipped` says why each
-// other wasn't: one hunk too big to hold in view, more parts than a review reads, its time up, no
-// answer that could be read, the model's context full, or the file not readable as text. `files`
-// are changed files it doesn't read on purpose: deleted, binary, only renamed or its mode changed,
-// a lockfile or generated file, or one the owner's patterns leave out. `suspects` are the bugs it
-// suspected, and `unsettled` those it couldn't prove or rule out: a trace or the judgement didn't
-// answer, too many to trace, or time ran out. Only a review that read every part and settled every
-// suspect may say there's nothing to fix.
-export const ReviewCoverage = Schema.Struct({
-  parts: Schema.Int,
-  read: Schema.Int,
-  skipped: Schema.Array(Schema.Struct({ path: Schema.String, from: Schema.Int, to: Schema.Int, why: Schema.Literals(["too_big", "too_many", "out_of_time", "no_answer", "context_full", "unreadable"]) })),
-  files: Schema.Array(Schema.Struct({ path: Schema.String, why: Schema.Literals(["deleted", "binary", "unchanged", "lockfile", "ignored"]) })),
-  suspects: Schema.Int,
-  unsettled: Schema.Int,
-});
+// How much of a change a review on a local model read: the parts of the changed files it had to
+// read, those every question was answered for, and the bugs it suspected but couldn't prove or rule
+// out. It never says the change is clean however much it read: a local model misses bugs.
+export const ReviewCoverage = Schema.Struct({ parts: Schema.Int, read: Schema.Int, unsettled: Schema.Int });
 export type ReviewCoverage = typeof ReviewCoverage.Type;
-// Whether a review that read the change in parts read and settled all of it.
-export const coverageComplete = (coverage: ReviewCoverage) => coverage.parts > 0 && coverage.read === coverage.parts && coverage.unsettled === 0;
+
+// Whether a review may say there's nothing to fix, set a passing status or call a pull request safe
+// to merge: only one on Claude. A local model's gives findings, never an all-clear.
+export const mayClear = (review: { readonly local?: unknown }) => review.local === undefined;
 
 // `queued` waits for the review ahead of it. `stopped` is the owner's stop; `failed` says why in `problem`.
 export const ReviewState = Schema.Literals(["queued", "running", "done", "failed", "stopped"]);
@@ -217,9 +206,7 @@ export const Review = Schema.Struct({
   carried: Schema.optionalKey(Schema.Array(ReviewFinding)),
   // A review on a model on the owner's own hardware, by its name. Left out by every other.
   local: Schema.optionalKey(Schema.Struct({ model: Schema.String })),
-  // How much of the change it read: its parts, those read, and each it didn't, with why. Left out
-  // by a review that reads the change whole, as a Claude review does. One that didn't read every
-  // part never says there's nothing to fix.
+  // How much of the change a local model's review read. Left out by a Claude review, which reads it whole.
   coverage: Schema.optionalKey(ReviewCoverage),
   // While it runs, the parts read so far, of how many.
   progress: Schema.optionalKey(Schema.Struct({ read: Schema.Int, of: Schema.Int })),
@@ -237,8 +224,8 @@ export const ReviewSummary = Schema.Struct({
   impact: Schema.NullOr(ReviewImpact),
   p1: Schema.Int,
   p2: Schema.Int,
-  // As the review has it, for one that read the change in parts.
-  coverage: Schema.optionalKey(ReviewCoverage),
+  // A local model's review, which never makes a pull request safe to merge.
+  local: Schema.optionalKey(Schema.Literal(true)),
 });
 export type ReviewSummary = typeof ReviewSummary.Type;
 

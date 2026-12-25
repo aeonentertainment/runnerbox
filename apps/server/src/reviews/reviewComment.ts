@@ -1,5 +1,4 @@
-import type { Review, ReviewFinding, ReviewFlowStep } from "@runnerbox/contracts";
-import { coverageSaid, localSaid, complete, skippedSaid } from "./coverage.ts";
+import { coverageLine, localResult, mayClear, type Review, type ReviewFinding, type ReviewFlowStep } from "@runnerbox/contracts";
 import { MAX_EARLIER } from "../mcp/reviewTool.ts";
 import { MAX_OPEN } from "./openFindings.ts";
 
@@ -117,11 +116,12 @@ export function flowDiagram(flow: ReadonlyArray<ReviewFlowStep>) {
 const AFTER_MERGE = "This review ran after the pull request merged, so anything it found is already on the base branch.";
 
 const headline = (review: Review) => {
+  // A local model's review gives what it found, never an all-clear.
+  if (!mayClear(review)) return localResult(review);
   const p1 = review.findings.filter((finding) => finding.priority === "P1").length;
   const p2 = review.findings.length - p1;
   if (p1 > 0) return review.merged ? `Fix ${p1}` : `Fix ${p1} before merging`;
   if (p2 > 0) return p2 === 1 ? "1 thing to consider" : `${p2} things to consider`;
-  if (review.coverage !== undefined && !complete(review)) return `${coverageSaid(review.coverage)}: nothing proven to fix`;
   return (review.fixed?.length ?? 0) + (review.dismissed?.length ?? 0) > 0 ? "No problems left" : "No problems found";
 };
 
@@ -153,11 +153,11 @@ const uncheckedLine = (review: Review) =>
   review.unchecked === undefined || review.carried !== undefined
     ? []
     : [`${review.unchecked} of the open ${review.unchecked === 1 ? "finding" : "findings"} from earlier reviews ${review.unchecked === 1 ? "wasn't" : "weren't"} checked again: ${review.local === undefined ? `a review is given at most ${MAX_EARLIER}, the highest priority and newest first` : "a review on a local model doesn't check earlier findings"}.`, ""];
-// How much of the change a review that reads it in parts read, and why it didn't read the rest.
+// What a local model's review didn't read or settle, in one line.
 const coverageLines = (review: Review) => {
-  if (review.coverage === undefined) return [];
-  const said = `${complete(review) ? "" : `${coverageSaid(review.coverage)}. `}${skippedSaid(review.coverage)}`.trim();
-  return said === "" ? [] : [asText(said), ""];
+  const said = review.coverage === undefined ? null : coverageLine(review.coverage);
+  // The server's own words and numbers, so not text to escape.
+  return said === null ? [] : [said, ""];
 };
 
 // Open findings past the most a review keeps are dropped from it, so they're in neither the headline nor the status.
@@ -212,8 +212,9 @@ export function reviewComment(review: Review, site = "https://github.com") {
     ...droppedLine(review),
     ...rulesNote(review),
   ];
-  const by = localSaid(review);
-  const foot = ["", `<sub>Reviewed commit <code>${review.headSha.slice(0, 7)}</code>.${by === null ? "" : ` ${asText(by)}`} ${FOOTER}.</sub>`];
+  // The model's name is the account's, so it's text; the rest is the server's own words.
+  const by = review.local === undefined ? "" : ` Reviewed by ${asText(review.local.model)} on the owner's machine.`;
+  const foot = ["", `<sub>Reviewed commit <code>${review.headSha.slice(0, 7)}</code>.${by} ${FOOTER}.</sub>`];
   const details: string[] = [];
   let used = [...head, ...foot].join("\n").length;
   let left = 0;

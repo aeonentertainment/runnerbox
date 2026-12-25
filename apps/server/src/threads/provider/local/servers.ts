@@ -1,6 +1,6 @@
 import type { LocalModel, LocalServerKind } from "@runnerbox/contracts";
 import type { Chat } from "./chat.ts";
-import type { Endpoint } from "./http.ts";
+import { type Endpoint, GENERATION, type Limits } from "./http.ts";
 import { isOllama, ollamaChat, ollamaModel, ollamaModels } from "./ollama.ts";
 import { isLmStudio, openaiChat, openaiKind, openaiModel, openaiModels } from "./openai.ts";
 
@@ -23,4 +23,5 @@ export type ModelFacts = { readonly tools: LocalModel["tools"]; readonly context
 export const modelFacts = (endpoint: Endpoint, kind: LocalServerKind, model: string, signal?: AbortSignal): Promise<ModelFacts | null> =>
   kind === "ollama" ? ollamaModel(endpoint, model, signal) : openaiModel(endpoint, kind, model, signal);
 
-export const chatFor = (endpoint: Endpoint, kind: LocalServerKind, thinks = false): Chat => (kind === "ollama" ? ollamaChat(endpoint, thinks) : openaiChat(endpoint));
+// `limits` bound each request; a review's own time limit is longer than a turn's.
+export const chatFor = (endpoint: Endpoint, kind: LocalServerKind, thinks = false, limits: Limits = GENERATION): Chat => (kind === "ollama" ? ollamaChat(endpoint, thinks, limits) : openaiChat(endpoint, limits));

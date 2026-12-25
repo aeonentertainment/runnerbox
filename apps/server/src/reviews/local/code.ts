@@ -21,6 +21,8 @@ export const pathIn = (changed: ReadonlyArray<string>, written: string) => {
 
 const cut = (text: string) => (text.length > TOOL_RESULT_CHARS ? `${text.slice(0, TOOL_RESULT_CHARS)}\n[cut at ${TOOL_RESULT_CHARS} characters]` : text);
 export const squash = (text: string) => text.replace(/\s+/g, " ").trim();
+// A quote as the model copied it from numbered lines, "194\tcode" or "194: code", less the numbers.
+export const withoutNumbers = (quote: string) => quote.replace(/^\s*\d+(?:\t|:\s|\|\s?)/gm, "");
 // A plain string, searched for as written.
 const literal = (text: string) => text.replace(/[.[\]()*+?{}|^$\\]/g, "\\$&");
 
@@ -60,9 +62,12 @@ export function codeOf(code: Code) {
       if (found.to >= found.total) return lines.join("\n");
     }
   };
-  // Whether `quote`, spaces squashed, is in the file within QUOTE_NEAR_LINES of `line`.
+  // How many lines the file has, or null when it isn't there or isn't text.
+  const lineCount = async (path: string, signal: AbortSignal) => (await read(path, 1, 1, signal))?.total ?? null;
+  // Whether `quote`, spaces squashed and any line numbers it copied from what it read taken off, is
+  // in the file within QUOTE_NEAR_LINES of `line`.
   const quoted = async (path: string, line: number, quote: string, signal: AbortSignal) => {
-    const wanted = squash(quote);
+    const wanted = squash(withoutNumbers(quote));
     if (wanted.length < MIN_QUOTE_CHARS) return false;
     const near = await read(path, Math.max(1, line - QUOTE_NEAR_LINES), line + QUOTE_NEAR_LINES, signal);
     return near !== null && squash(near.lines.map((each) => each.text).join(" ")).includes(wanted);
@@ -83,7 +88,7 @@ export function codeOf(code: Code) {
     }
     return `No such tool, or its arguments are missing: ${TOOLS.map((tool) => tool.name).join(" and ")} are the tools.`;
   };
-  return { read, numbered, whole, quoted, call };
+  return { read, numbered, whole, lineCount, quoted, call };
 }
 
 export type CodeReader = ReturnType<typeof codeOf>;

@@ -43,7 +43,6 @@ test("a local review whose time runs out stops politely: it returns what it has 
     assert.ok(result.coverage !== undefined);
     assert.equal(result.coverage.parts, 4);
     assert.ok(result.coverage.read < result.coverage.parts);
-    assert.ok(result.coverage.skipped.some((skip) => skip.why === "out_of_time"));
   } finally {
     await model.close();
     await rm(root, { recursive: true, force: true });

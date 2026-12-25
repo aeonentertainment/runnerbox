@@ -1,7 +1,7 @@
 import { LocalModelError, type LocalModel } from "@runnerbox/contracts";
 import * as Schema from "effect/Schema";
 import { type Chat, type ChatMessage, ContextOverflow, isOverflow, type ToolCall } from "./chat.ts";
-import { type Endpoint, GENERATION, getJson, LISTING, lines, send } from "./http.ts";
+import { type Endpoint, GENERATION, getJson, LISTING, type Limits, lines, send } from "./http.ts";
 import { type KvCache, kvCache } from "./kvCache.ts";
 import { contextRuns, unusable } from "./models.ts";
 
@@ -162,7 +162,7 @@ const toOllama = (message: ChatMessage) => {
 
 // `thinks` asks a reasoning model to send its reasoning apart, so only its answer reaches the thread.
 export const ollamaChat =
-  (endpoint: Endpoint, thinks: boolean): Chat =>
+  (endpoint: Endpoint, thinks: boolean, limits: Limits = GENERATION): Chat =>
   async function* (request, signal) {
     const body = {
       model: request.model,
@@ -178,7 +178,7 @@ export const ollamaChat =
       ...(request.schema === undefined ? {} : { format: request.schema }),
       options: { num_ctx: request.contextSize, num_predict: request.maxTokens },
     };
-    const reply = await send(endpoint, "POST", "/api/chat", body, GENERATION, signal).catch((error: unknown) => {
+    const reply = await send(endpoint, "POST", "/api/chat", body, limits, signal).catch((error: unknown) => {
       throw error instanceof LocalModelError && isOverflow(error.detail) ? new ContextOverflow(error.detail) : error;
     });
     if (reply.status === 404) throw new LocalModelError({ reason: "model_missing", detail: `Ollama at ${endpoint.target.url} doesn't have ${request.model}. Run \`ollama pull ${request.model}\`.` });

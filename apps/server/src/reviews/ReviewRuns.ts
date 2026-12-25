@@ -50,6 +50,7 @@ import { claudeStrategy, type Reading as ClaudeReading } from "./claudeStrategy.
 import { localStrategy } from "./localStrategy.ts";
 import { codeOf } from "./local/code.ts";
 import { stillThere } from "./local/stillThere.ts";
+import { renamesOf } from "./local/units.ts";
 import { earlierId } from "./reviewPrompt.ts";
 import { ReviewFailed } from "./ReviewFailed.ts";
 import * as Reviews from "./Reviews.ts";
@@ -557,7 +558,8 @@ const make = Effect.gen(function* () {
       // A local model isn't asked about earlier findings: those whose file or quoted code is gone
       // from the head are closed, and the rest are carried apart, not checked again, outside its count.
       const reader = codeOf({ ...code, changed: [] });
-      const still = run.local ? yield* Effect.promise((signal) => Promise.all(earlier.open.map((finding) => stillThere(reader, finding, signal)))) : [];
+      const renames = renamesOf(diff.diff);
+      const still = run.local ? yield* Effect.promise((signal) => Promise.all(earlier.open.map((finding) => stillThere(reader, finding, renames, signal)))) : [];
       const named = run.local ? earlier.open.flatMap((_, index) => (still[index] === false ? [earlierId(index)] : [])) : (submitted.fixed ?? []);
       const { findings: open, fixed, dismissed, unchecked: unshown, dropped } = openFindings(run.local ? { ...earlier, shown: earlier.open } : earlier, yield* Effect.forEach(grounded, (finding) => excerpt(code, finding)), named);
       const before = new Set<ReviewFinding>(earlier.open);

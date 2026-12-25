@@ -1,5 +1,4 @@
-import type { Review, ReviewError } from "@runnerbox/contracts";
-import { coverageSaid, complete } from "./coverage.ts";
+import { mayClear, NOTHING_FOUND_LOCALLY, type Review, type ReviewError } from "@runnerbox/contracts";
 import type { NotReviewed } from "./autoReview.ts";
 
 // What the `RunnerBox review / <base>` commit status says on a pull request's head, for each way a
@@ -45,6 +44,8 @@ export const didntFinish = (review: Review) => (review.merged ? DIDNT_FINISH_AFT
 // What a pending status this server set becomes once the repository's reviews, posting or status is
 // turned off. Not "Not reviewed": it may be a running review's, which then sets its own word.
 export const TURNED_OFF: CommitStatus = { state: "error", description: "Not settled: RunnerBox's status was turned off for this repository" };
+// Settles a pending status once reviews run on a local model, which sets none. Never a pass.
+export const LOCAL_SETS_NONE: CommitStatus = { state: "error", description: "Not settled: reviews now run on a local model, which sets no status" };
 // What a pending status the pass set becomes once no open pull request has its commit as its head
 // into its base: the pull request merged, closed, was pushed to, or its base branch was changed,
 // renamed or deleted. Nothing reviews that commit into that base any more, so no review will read it.
@@ -112,7 +113,8 @@ export function settledStatus(review: Review, merged = review.merged === true): 
     case "done": {
       const p1 = review.findings.filter((finding) => finding.priority === "P1").length;
       // Part of the change unread: never a pass, and never "nothing to fix".
-      if (p1 === 0 && review.coverage !== undefined && !complete(review)) return { state: "error", description: review.coverage.unsettled === 0 ? `${coverageSaid(review.coverage)}, nothing to fix in them` : coverageSaid(review.coverage), ...(review.comment === undefined ? {} : { url: review.comment.url }) };
+      // A local model's review that found nothing isn't an all-clear, so it never passes.
+      if (p1 === 0 && !mayClear(review)) return { state: "error", description: NOTHING_FOUND_LOCALLY, ...(review.comment === undefined ? {} : { url: review.comment.url }) };
       const confidence = review.score === null ? "" : `, confidence ${review.score} of 5`;
       const url = review.comment === undefined ? {} : { url: review.comment.url };
       const said = merged ? `Reviewed after merging: ${p1 > 0 ? `fix ${p1}` : "nothing to fix"}` : p1 > 0 ? `Fix ${p1} before merging` : "Nothing to fix before merging";
