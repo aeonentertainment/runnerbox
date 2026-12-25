@@ -4,19 +4,23 @@ Each job runs in a fresh container inside a firewalled VM, or in [a VM of its ow
 
 ## Start with `runnerbox init`
 
-On the Ubuntu host, as the user the runners will run as (not root), with [`runnerbox.js`](../README.md#install), and in a clone of the repository whose jobs should run there so it can suggest it:
+On the Ubuntu host, as the user the runners will run as (not root), with [`runnerbox.js`](../README.md#install) in your home folder:
 
 ```bash
-node runnerbox.js init
+node ~/runnerbox.js init
 ```
 
 1. It reads the machine as `runnerbox setup check` does. If fixes need root, it prints their whole script and asks.
 2. It asks four questions, each with a suggestion: whose jobs (a repository, or an org's name for all of its repositories), the label, how big one job is, and how many run at once. The size and count come from this machine's memory, CPUs and free disk, with the reason in one line.
-3. It refuses a public repository. Then it explains the fine-grained token that mints runners, with the one permission it needs, takes it without showing it, and checks it with a read before keeping it owner-only. For an org that `runnerbox serve`'s App sign-in already reaches, it offers that instead, with no token.
+3. It refuses a public repository. Then it explains the fine-grained token that mints runners, with the one permission it needs, and takes it without showing it. Before keeping it owner-only, it checks that the token can do the job: it lists the runners, then asks GitHub for a registration token, which registers nothing and lapses within an hour, so a read-only token is turned away here. For an org that `runnerbox serve`'s App sign-in already reaches, it offers that instead, with no token.
 4. It writes the VM's key and config and renders the VM, then says what `create.sh` does and asks before running it. Last, it asks whether to build `runnerbox-dev` as well.
 5. Then, with no more questions, usually 15 to 55 minutes: it runs the fixes, creates the VM, builds the image in it from this release's tag, and starts `up` as a user service that comes back at boot. It ends once a runner is listening, with the line to put in a workflow, how to stop the runners, and how to remove it all.
 
-Run it again after a failure or Ctrl-C, and it continues where it stopped, changing nothing that's done. `--print` writes the files and lists every command without running any. `--yes` takes every suggestion, for a script, which then gives the sudo password (without a terminal) and the token on stdin, a line each. `runnerbox init --undo` lists exactly what init made that's still there, and removes it after asking.
+Run it again after a failure or Ctrl-C, and it continues where it stopped, changing nothing that's done.
+
+To change an answer later, run it again with the new one, such as `--label gpu-box` or `--size small --slots 1`. It shows what that changes in its files and restarts the runners, draining them first, so busy jobs finish. A new size makes the VM again, which it asks before doing (no is the default), and it stops the runners first. An edit you made to `runnerbox.json`, such as a second kind, is kept unless you say otherwise: init shows the difference, keeps the file by default and with `--yes`, and keeps a `.bak` whenever it does rewrite one.
+
+Init only sets up a machine from the start. It won't take over a VM someone made by hand, by the steps below or otherwise: it says so and stops, changing none of it. A file it didn't write is kept unless you say otherwise, and `--undo` removes only what init made. `--print` writes the files and lists every command without running any. `--yes` takes every suggestion, for a script, which then gives the sudo password (without a terminal) and the token on stdin, a line each. `runnerbox init --undo` lists exactly what init made that's still there, and removes it after asking.
 
 Init sets up one install, named `runnerbox`, with its files where the steps below put them: `~/.config/runnerbox/runnerbox.json` and `runnerbox.token`, the VM's key and `vm.json` beside them, and the VM's files in `~/.local/share/runnerbox/vm`. The rest of this guide is the same setup by hand, and the reference for every setting. To use more of it, edit `runnerbox.json` and run `systemctl --user restart runnerbox@runnerbox`, which drains first.
 
