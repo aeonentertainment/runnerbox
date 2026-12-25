@@ -1,6 +1,7 @@
 import { ORIGIN_MAX_LENGTH } from "@runnerbox/contracts";
 
-const onThisMachine = (host: string) => host === "localhost" || host.endsWith(".localhost") || host === "[::1]" || /^127(\.\d{1,3}){3}$/.test(host);
+// A host name, as the URL parser writes it, for this machine alone.
+export const onThisMachine = (host: string) => host === "localhost" || host.endsWith(".localhost") || host === "[::1]" || /^127(\.\d{1,3}){3}$/.test(host);
 
 // The page a request came from, unless it's one of the few things known to be local: no `Origin`
 // (the CLI), the desktop app's own `runnerbox://app`, or a page served from this machine over

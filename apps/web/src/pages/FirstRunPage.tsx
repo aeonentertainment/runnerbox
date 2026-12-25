@@ -12,10 +12,11 @@ import { useFoundMachines } from "../hooks/useFoundMachines.ts";
 import { usePairingField } from "../hooks/usePairingField.ts";
 import { firstRun } from "../lib/firstRun.ts";
 import { releaseRepository } from "../lib/serverUpdate.ts";
-import { platform, platformChoice, platformKind } from "../platform.ts";
+import { platformChoice } from "../platform.ts";
 import { useFirstRunPaired } from "../state/firstRunPaired.ts";
+import { useServedPairing } from "../state/servedPairing.ts";
 
-const PAGE = firstRun({ kind: platformKind, platform });
+const PAGE = firstRun(platformChoice);
 const REPOSITORY = releaseRepository(import.meta.env.RUNNERBOX_RELEASE_REPO);
 // Where a release's own docs say how to give the server an HTTPS address, for the hosted page.
 const HTTPS_DOCS =
@@ -51,7 +52,8 @@ function ConnectMachine() {
   const [settingUp, setSettingUp] = useState(false);
   const connecting = field.phase.kind === "connecting" ? field.phase : null;
   const anything = found.thisMachine !== null || found.sshHosts.length > 0 || found.networkHosts.length > 0 || PAGE.connect === "sign-in";
-  const name = connecting === null ? null : connecting.target.kind === "ssh" ? connecting.target.name : connecting.target.host;
+  const served = useServedPairing();
+  const name = served.state === "pairing" ? "this machine" : connecting === null ? null : connecting.target.kind === "ssh" ? connecting.target.name : connecting.target.host;
   return (
     <div className="flex min-h-svh flex-col">
       <WorkspacePageHeader>
@@ -64,7 +66,9 @@ function ConnectMachine() {
           <>
             <header className="flex flex-col gap-2 pb-6 text-center">
               <h2 className="break-words font-semibold text-[27px] leading-tight tracking-[-0.025em] max-sm:text-[23px]">{name === null ? "Connect a machine" : `Connecting to ${name}`}</h2>
-              {connecting !== null ? (
+              {served.state === "pairing" ? null : served.state === "failed" ? (
+                <p className="text-destructive">The link from runnerbox didn't pair: {served.error} Type a fresh code from runnerbox pair below.</p>
+              ) : connecting !== null ? (
                 <p className="text-muted-foreground">{connecting.target.kind === "ssh" ? "Over SSH, with your own keys and ssh config." : "At its address, with the code it printed."}</p>
               ) : PAGE.setup === "note" ? (
                 <p className="text-muted-foreground">

@@ -19,6 +19,7 @@ import * as Alerts from "../alerts/Alerts.ts";
 import * as ReviewRuns from "../reviews/ReviewRuns.ts";
 import * as ReviewWatch from "../reviews/ReviewWatch.ts";
 import * as QueueConfig from "../runners/QueueConfig.ts";
+import * as WebApp from "../web/WebApp.ts";
 import { layerApp, type UpdateWiring } from "../server.ts";
 import { makeFakeProvider } from "./FakeProvider.ts";
 import { writeFixtures } from "./fixtures.ts";
@@ -62,6 +63,8 @@ export async function startTestServer(
     withoutMethods?: ReadonlyArray<RpcMethod>;
     queue?: QueueConfig.QueueConfig["Service"];
     updates?: UpdateWiring;
+    // The app's files at `/`; none unless given.
+    webApp?: ReadonlyMap<string, Uint8Array> | null;
     // Runs on the state directory before the server reads it.
     prepare?: (stateDir: string) => Promise<void>;
     // Where looking for local model servers goes, so a test never knocks on this machine's real ports.
@@ -78,7 +81,7 @@ export async function startTestServer(
   const scope = Effect.runSync(Scope.make());
   // Two loopback listeners, the one apps use and the tunnel-facing one, each on a port the system
   // picks as it binds, so no other test can take it in between. Their ports are read back once up.
-  const context = await Effect.runPromise(Layer.buildWithScope(layerApp({ host: "127.0.0.1", port: 0, tunnelPort: 0, stateDir, provider: provider.layer, ...(options.codex ? { codex: options.codex.codexLayer } : {}), withoutMethods: options.withoutMethods ?? [], queue: QueueConfig.layerTest(options.queue ?? NO_QUEUE), ...(options.updates ? { updates: options.updates } : {}), localPorts: options.localPorts ?? CLOSED_LOCAL_PORTS }), scope));
+  const context = await Effect.runPromise(Layer.buildWithScope(layerApp({ host: "127.0.0.1", port: 0, tunnelPort: 0, stateDir, provider: provider.layer, ...(options.codex ? { codex: options.codex.codexLayer } : {}), withoutMethods: options.withoutMethods ?? [], queue: QueueConfig.layerTest(options.queue ?? NO_QUEUE), ...(options.updates ? { updates: options.updates } : {}), localPorts: options.localPorts ?? CLOSED_LOCAL_PORTS, webApp: WebApp.layerTest(options.webApp ?? null) }), scope));
   const listening = Context.get(context, ListeningPorts.ListeningPorts);
   const [port, tunnelPort] = await Effect.runPromise(Effect.all([Deferred.await(listening.local), Deferred.await(listening.tunnel)]));
   const auth = Context.get(context, AuthStore.AuthStore);

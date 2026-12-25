@@ -3,9 +3,11 @@
 //   RUNNERBOX_UPDATE_REPO=owner/name node scripts/build.ts [outfile]
 // Without it, as from a checkout, the server knows no repository and can't update itself. The
 // public keys in release-keys.json are written in too: with any, the server installs only releases
-// signed by one of them.
+// signed by one of them. So is the web app, from apps/web/dist, which `pnpm build` builds first and
+// `serve` answers at `/`, as one brotli stream (apps/server/src/web/appArchive.ts).
 import { build } from "esbuild";
 import rootPackage from "../package.json" with { type: "json" };
+import { packApp, readAppDir } from "../apps/server/src/web/appArchive.ts";
 import { readReleaseKeys } from "./release-keys.ts";
 
 const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -22,6 +24,14 @@ const engine = /^>=(\d+)\.(\d+)$/.exec(rootPackage.engines.node);
 if (!engine) throw new Error(`package.json's engines.node is "${rootPackage.engines.node}", not >=major.minor.`);
 const [, major, minor] = engine;
 const nodeCheck = `{ const [major, minor] = process.versions.node.split(".").map(Number); if (major < ${major} || (major === ${major} && minor < ${minor})) { console.error("runnerbox needs Node ${major}.${minor} or newer; this is " + process.versions.node + "."); process.exit(1); } }`;
+// RUNNERBOX_WEB_DIST names another build of the app, as tests do with a small one.
+const appDir = process.env.RUNNERBOX_WEB_DIST || "apps/web/dist";
+const app = await readAppDir(appDir).catch(() => new Map<string, Uint8Array>());
+if (!app.has("index.html")) {
+  console.error(`${appDir} has no index.html. Build the app first: pnpm --filter @runnerbox/web build`);
+  process.exit(1);
+}
+const archive = packApp(app);
 
 await build({
   entryPoints: ["src/main.ts"],
@@ -35,6 +45,7 @@ await build({
   banner: { js: nodeCheck + " import { createRequire as runnerboxCreateRequire } from 'node:module'; const require = runnerboxCreateRequire(import.meta.url);" },
   define: {
     RUNNERBOX_RELEASE_KEYS: JSON.stringify(readReleaseKeys()),
+    RUNNERBOX_WEB_APP: JSON.stringify(archive),
     ...(repository === "" ? {} : { RUNNERBOX_RELEASE_REPO: JSON.stringify(repository) }),
   },
 });

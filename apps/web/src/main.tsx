@@ -12,6 +12,7 @@ import { router } from "./router.tsx";
 import { runtime } from "./runtime.ts";
 import { signOut } from "./signOut.ts";
 import { connectStatusAtom } from "./state/connect.ts";
+import { pairWithItself } from "./state/servedPairing.ts";
 // The bundled Inter, as T3 Code loads it: after the system font in its stack.
 import "@fontsource-variable/inter";
 import "./styles.css";
@@ -24,7 +25,7 @@ const root = document.getElementById("root")!;
 if (platformKind === "refused") {
   root.textContent = "runnerbox can't start: this site's config.json is missing, unreachable or not valid.";
 } else {
-  void runtime.load();
+  void runtime.load().then(pairWithItself);
   // Only a hosted deploy whose config.json names a relay loads Clerk, and only from here.
   const signInChanged = () => appAtomRegistry.refresh(connectStatusAtom);
   void startHostedSignIn(platformChoice, {

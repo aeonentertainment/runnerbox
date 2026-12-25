@@ -34,7 +34,8 @@ const USAGE = `Usage:
   runnerbox link-status
   runnerbox codex-login [--device] [--sign-out]
 
-serve: answers the desktop app over HTTP and WebSocket. Binds 127.0.0.1:4517 by default; reach
+serve: answers the desktop app over HTTP and WebSocket, and serves the web app itself at
+  http://127.0.0.1:4517 to a browser on this machine. Binds 127.0.0.1:4517 by default; reach
   it from another machine over SSH, or through an HTTPS proxy such as tailscale serve, rather
   than binding a public address.
   While it runs, it announces this machine on the local network (mDNS, as _runnerbox._tcp) so the

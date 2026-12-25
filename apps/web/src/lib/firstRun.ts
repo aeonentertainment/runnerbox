@@ -6,11 +6,14 @@ import type { PlatformChoice } from "../platform/choosePlatform.ts";
 // only where the platform has it: the desktop app offers a sign-in, at the relay its build names or
 // one the person names; the hosted page's relay decides, by whether its config gives the page a way
 // to sign in with Clerk.
-export function firstRun({ kind, platform }: PlatformChoice) {
+// A page its own server served is already on the machine, with that server running: it looks for
+// it there and pairs a code alone with it, and has nothing to set up.
+export function firstRun({ kind, platform, servedFrom }: PlatformChoice) {
   const hosted = kind === "hosted";
+  const served = servedFrom !== undefined;
   return {
-    setup: hosted ? "note" : "commands",
-    input: { ssh: platform.ssh !== undefined, thisMachine: !hosted, hosted },
+    setup: served ? "none" : hosted ? "note" : "commands",
+    input: { ssh: platform.ssh !== undefined, thisMachine: !hosted || served, hosted },
     sshConfig: platform.ssh?.configHosts !== undefined,
     network: platform.ssh?.browseNetwork !== undefined,
     connect: platform.connect === undefined ? "none" : hosted ? "if-relay-allows" : "sign-in",
