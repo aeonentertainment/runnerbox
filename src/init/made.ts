@@ -1,0 +1,42 @@
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
+import { type } from "arktype";
+
+// What init itself made on this machine, so --undo removes that and nothing a person made by
+// hand at the same paths, and a VM it left half made is redone rather than counted.
+export const Made = type({
+  "+": "reject",
+  v: "1",
+  // Files and folders, by path.
+  files: "string[]",
+  // `creating` until create.sh finished, so one cut short is removed and made again.
+  "vm?": { "+": "reject", name: "string", state: "'creating' | 'made'" },
+  // The drop-in init wrote, whether the template was init's too, and when init last started the service.
+  "service?": { "+": "reject", wroteTemplate: "boolean", startedAt: "string" },
+});
+
+export type Made = typeof Made.infer;
+
+const NOTHING: Made = { v: 1, files: [] };
+
+export async function readMade(path: string): Promise<Made> {
+  const text = await readFile(path, "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (text === null) return NOTHING;
+  const made = Made(JSON.parse(text));
+  if (made instanceof type.errors) throw new Error(`${path} isn't what runnerbox init writes: ${made.summary}`);
+  return made;
+}
+
+// Changes the record, written whole and then renamed, so a cut-short write leaves the old one.
+export async function updateMade(path: string, change: (made: Made) => Made) {
+  const next = change(await readMade(path));
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  await writeFile(`${path}.new`, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
+  await rename(`${path}.new`, path);
+}
+
+// Notes files init wrote.
+export const madeFiles = (path: string, ...files: string[]) => updateMade(path, (made) => ({ ...made, files: [...new Set([...made.files, ...files])] }));

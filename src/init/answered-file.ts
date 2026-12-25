@@ -2,6 +2,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { InitContext, InitStep } from "./init-step.ts";
 import { differences } from "./json-differences.ts";
+import { madeFiles } from "./made.ts";
 
 type AnsweredFile = {
   id: string;
@@ -40,6 +41,8 @@ export function answeredFile({ id, title, path, expected, mode }: AnsweredFile):
       }
       await mkdir(dirname(file), { recursive: true, mode: 0o700 });
       await writeFile(file, `${JSON.stringify(now, null, 2)}\n`, { mode });
+      // Only a file init created is init's to remove; one a person made stays theirs.
+      if (was === undefined) await madeFiles(context.paths.made, file);
     },
   };
 }

@@ -11,8 +11,11 @@ type Options = {
   anonymous?: number;
   // What the token is told about its scope's runner group, for an org.
   groupAllowsPublic?: boolean;
-  // Tokens GitHub accepts.
+  // Tokens GitHub accepts, and those of them that can only read.
   goodTokens?: string[];
+  readOnlyTokens?: string[];
+  // A status GitHub answers every token request with, as when it's down.
+  githubDown?: number;
   // Whether serve's App sign-in reaches the org.
   app?: boolean;
   // Whether this login has the libvirt group already, and whether sg can add it.
@@ -28,7 +31,7 @@ const ok = (id: string) => ({ id, title: id, verdict: "ok" as const });
 // question and everything that would change the machine. `answers` is read as questions come, so a
 // test can add to it between runs.
 export async function standIn(t: { after: (fn: () => Promise<void>) => void }, answers: string[], options: Options = {}) {
-  const { anonymous = 404, groupAllowsPublic = false, goodTokens = ["good-token"], app = false, sessionGroups = true, sg = true, createExit = 0 } = options;
+  const { anonymous = 404, groupAllowsPublic = false, goodTokens = ["good-token"], readOnlyTokens = [], githubDown, app = false, sessionGroups = true, sg = true, createExit = 0 } = options;
   const home = await mkdtemp(join(tmpdir(), "init-"));
   t.after(() => rm(home, { recursive: true, force: true }));
   const paths = initPaths(home, {});
@@ -50,8 +53,14 @@ export async function standIn(t: { after: (fn: () => Promise<void>) => void }, a
     const token = new Headers(init?.headers).get("Authorization")?.replace("Bearer ", "") ?? null;
     const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
     if (token === null) return anonymous === 200 ? json({ private: false }) : json({}, anonymous);
-    if (!goodTokens.includes(token)) return json({}, 401);
+    if (githubDown) return json({}, githubDown);
+    if (!goodTokens.includes(token) && !readOnlyTokens.includes(token)) return json({}, 401);
     if (url.includes("/actions/runners?")) return json({ total_count: 0, runners: [] });
+    if (url.endsWith("/actions/runners/registration-token")) {
+      if (init?.method !== "POST" || readOnlyTokens.includes(token)) return json({}, 403);
+      events.push("github registration-token");
+      return json({ token: "AAAA", expires_at: "2026-12-25T01:00:00Z" }, 201);
+    }
     if (url.endsWith("/repos/owner/name")) return json({ private: true });
     if (url.includes("/runner-groups/1")) return json({ allows_public_repositories: groupAllowsPublic });
     return json({}, 404);
@@ -67,6 +76,7 @@ export async function standIn(t: { after: (fn: () => Promise<void>) => void }, a
         return answer === "" ? suggested : answer === "y";
       },
       secret: async (question) => next(question),
+      close: () => {},
     },
     probe: {
       user: "owner",
@@ -100,10 +110,10 @@ export async function standIn(t: { after: (fn: () => Promise<void>) => void }, a
           if (args[1] === "restart") {
             machine.active = true;
             // `up` registers its first runner and says so in state.json.
-            const slot = { slot: 1, phase: "registered", since: "2026-12-25T00:00:00Z", runner: "runnerbox-linux-1", detail: null };
+            const slot = { slot: 1, phase: "registered", since: new Date().toISOString(), runner: "runnerbox-linux-1", detail: null };
             const kind = { name: "linux", label: "linux-box", image: "runnerbox-base", building: null, slots: [slot] };
             await mkdir(join(stateDir, INIT_INSTALL), { recursive: true });
-            await writeFile(join(stateDir, INIT_INSTALL, "state.json"), JSON.stringify({ v: 1, install: INIT_INSTALL, pid: 1, startedAt: slot.since, updatedAt: slot.since, stopping: false, kinds: [kind] }));
+            await writeFile(join(stateDir, INIT_INSTALL, "state.json"), JSON.stringify({ v: 1, install: INIT_INSTALL, pid: process.pid, startedAt: slot.since, updatedAt: slot.since, stopping: false, kinds: [kind] }));
           }
           if (args[1] === "disable") machine.active = false;
           return done(0);
@@ -113,10 +123,15 @@ export async function standIn(t: { after: (fn: () => Promise<void>) => void }, a
       stream: async (command, args) => {
         const line = [command, ...args].join(" ");
         events.push(`stream ${line}`);
+        if (line.includes("virsh undefine")) {
+          machine.vm = false;
+          machine.images.clear();
+        }
         if (line.includes("create.sh")) {
-          if (machine.createExit !== 0) return { code: machine.createExit, tail: ["Already exists: VM runnerbox."] };
+          // The VM boots and its host key is pinned before its first boot is waited out.
           machine.vm = true;
           await writeFile(paths.knownHosts, "192.168.122.10 ssh-ed25519 AAAA\n");
+          if (machine.createExit !== 0) return { code: machine.createExit, tail: ["cloud-init failed on the first boot."] };
         }
         const tag = /docker build -t \S*?(runnerbox-[a-z]+)/.exec(line)?.[1];
         if (tag) machine.images.add(tag);
@@ -133,6 +148,8 @@ export async function standIn(t: { after: (fn: () => Promise<void>) => void }, a
       askServe: async (request) => {
         if (!app) throw new Error("runnerbox serve isn't signed in to GitHub.");
         events.push(`serve ${request.op}`);
+        if (request.op === "mint") return { ok: true, runnerId: 7, jitConfig: "jit" };
+        if (request.op === "remove") return { ok: true, removed: true };
         return { ok: true, busy: false };
       },
     },

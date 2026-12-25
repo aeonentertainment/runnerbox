@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { readdir, readFile, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { loadLauncherConfig } from "../launcher/launcher-config.ts";
 import { loadVmConfig } from "../vm/vm-config.ts";
@@ -51,17 +51,20 @@ test("run again, it asks nothing and changes nothing once everything is done", a
   assert.deepEqual(changes(events), []);
 });
 
-test("stopped halfway, a second run asks only the failed step's yes again and goes on from there", async (t) => {
+test("a VM whose first boot failed isn't counted as made: the next run removes it and makes it again, asking only that step's yes", async (t) => {
   const answers = [...EVERYTHING];
   const { context, events, machine } = await standIn(t, answers, { createExit: 1 });
-  await assert.rejects(runInit(steps, context, { print: false }), /^Error: "Create the VM" failed: create\.sh exited with 1\. Its last lines:\nAlready exists: VM runnerbox\.\nRun runnerbox init again to continue from there\.$/);
-  assert.ok(machine.fixed, "the fixes before it ran");
+  await assert.rejects(runInit(steps, context, { print: false }), /^Error: "Create the VM" failed: create\.sh exited with 1\. Its last lines:\ncloud-init failed on the first boot\.\nRun runnerbox init again to continue from there\.$/);
+  assert.ok(machine.fixed && machine.vm, "the fixes ran, and the VM answers SSH");
   events.length = 0;
 
   machine.createExit = 0;
   answers.push("");
   await runInit(steps, context, { print: false });
   assert.deepEqual(events.filter((event) => event.startsWith("ask ")).map((event) => event.slice(4)), ["Run create.sh when the questions are done?"]);
+  const streams = events.filter((event) => event.startsWith("stream"));
+  assert.match(streams[0] ?? "", /^stream bash -c set -euo pipefail.*virsh undefine 'runnerbox'/s, "what the failed run made goes first");
+  assert.match(streams[1] ?? "", /^stream bash .*create\.sh$/);
   assert.ok(!events.some((event) => /^(root|sudo)/.test(event)));
   assert.ok(machine.active);
 });
@@ -70,7 +73,31 @@ test("a public repository is refused before anything is written or run", async (
   const { context, events, paths } = await standIn(t, [...EVERYTHING], { anonymous: 200 });
   await assert.rejects(runInit(steps, context, { print: false }), (error) => error instanceof InitStop && /owner\/name is public/.test(error.message));
   assert.deepEqual(changes(events), ["sudo"]);
-  assert.deepEqual(await readdir(paths.config), ["init.json"]);
+  assert.equal(await fileExists(paths.config), false, "not even the refused answer is saved");
+});
+
+test("a flag that differs from a saved answer wins, and the files follow it after saying what changes", async (t) => {
+  const answers = [...EVERYTHING];
+  const { context, events, paths } = await standIn(t, answers);
+  await runInit(steps, context, { print: false });
+  events.length = 0;
+
+  answers.push("");
+  await runInit(initSteps({ label: "gpu-box" }), context, { print: false });
+  const config = await loadLauncherConfig(paths.runnerConfig);
+  assert.equal(config.runners[0]?.label, "gpu-box");
+  assert.ok(events.includes('say   runners.0.label: "linux-box" → "gpu-box"'));
+  assert.deepEqual(events.filter((event) => event.startsWith("ask ")).map((event) => event.slice(4)), [`Rewrite ${paths.runnerConfig} to match the answers?`]);
+});
+
+test("a token that can only read is refused at the token step, and GitHub's own errors aren't blamed on the token", async (t) => {
+  const { context, events } = await standIn(t, ["", "", "", "", "", "read-only", "good-token", "", ""], { readOnlyTokens: ["read-only"] });
+  await runInit(steps, context, { print: false });
+  assert.ok(events.some((event) => /GitHub answered 403 to a registration token, which needs Read and write, not Read-only/.test(event)));
+  assert.ok(events.includes("github registration-token"));
+
+  const down = await standIn(t, ["", "", "", "", "", "good-token"], { githubDown: 502 });
+  await assert.rejects(runInit(steps, down.context, { print: false }), /GitHub answered 502 to listing the runners, which is GitHub's trouble, not the token's/);
 });
 
 test("GitHub not saying whether it's public stops init too", async (t) => {
@@ -90,12 +117,14 @@ test("a token GitHub refuses is asked for again, and the one that works is kept"
   assert.ok(events.includes("say   GitHub doesn't accept that token."));
 });
 
-test("an org that serve's App reaches registers through it, with no token asked for", async (t) => {
+test("an org that serve's App reaches, and can register a runner in, registers through it with no token asked for", async (t) => {
   const { context, events, paths } = await standIn(t, ["", "acme", "", "", "", "", "", ""], { app: true });
   await runInit(steps, context, { print: false });
   const config = await loadLauncherConfig(paths.runnerConfig);
   assert.deepEqual([config.githubApp, config.tokenFile], [true, undefined]);
   assert.ok(!events.some((event) => event.startsWith("ask Paste the token")));
+  // It registered a runner through serve and removed it, as up will register them.
+  assert.deepEqual(events.filter((event) => event.startsWith("serve")).slice(0, 3), ["serve busy", "serve mint", "serve remove"]);
 });
 
 test("a login from before the libvirt group runs create.sh through sg, and one sg can't help stops with what to do", async (t) => {
@@ -122,4 +151,26 @@ test("--print writes the files and lists every long step's commands without runn
     assert.match(commands, expected);
   }
   assert.ok(await fileExists(paths.runnerConfig));
+});
+
+test("a runnerbox.js run from Downloads is copied somewhere lasting, and the service runs the copy", async (t) => {
+  const { context, paths } = await standIn(t, [...EVERYTHING]);
+  const downloaded = join(context.home, "Downloads", "runnerbox.js");
+  await mkdir(dirname(downloaded), { recursive: true });
+  await writeFile(downloaded, "// runnerbox\n");
+  context.self = { ...context.self, file: downloaded };
+  await runInit(steps, context, { print: false });
+  assert.equal(await readFile(paths.lastingCli, "utf8"), "// runnerbox\n");
+  assert.match(await readFile(join(paths.units, "runnerbox@runnerbox.service.d", "init.conf"), "utf8"), new RegExp(`^ExecStart="/usr/bin/node" "${paths.lastingCli}"`, "m"));
+});
+
+test("a state.json from before init started the service doesn't count as listening", async (t) => {
+  const { context, paths } = await standIn(t, [...EVERYTHING]);
+  await runInit(steps, context, { print: false });
+  const state = join(context.stateDir, "runnerbox", "state.json");
+  const old = JSON.parse(await readFile(state, "utf8"));
+  await writeFile(state, JSON.stringify({ ...old, startedAt: "2026-01-01T00:00:00Z" }));
+  // Its service still reads as running, so only the state's age says it's stale.
+  await assert.rejects(runInit(initSteps({}).filter((step) => step.id === "listening"), context, { print: false }), /No runner was listening after 10 minutes/);
+  assert.ok(await fileExists(paths.made));
 });

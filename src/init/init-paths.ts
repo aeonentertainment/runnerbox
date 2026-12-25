@@ -22,6 +22,10 @@ export function initPaths(home: string, env: Env = process.env) {
     config,
     // What init was told, so a second run continues without asking again.
     answers: join(config, "init.json"),
+    // What init made, for --undo.
+    made: join(config, "init-made.json"),
+    // Where a runnerbox.js run from a temporary folder is kept for the service.
+    lastingCli: join(xdg(env, "XDG_DATA_HOME", home, ".local/share"), "runnerbox", "runnerbox.js"),
     key: join(config, "vm_key"),
     vmConfig: join(config, "vm.json"),
     vmDir,

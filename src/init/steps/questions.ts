@@ -3,6 +3,7 @@ import { type Answers, readAnswers, writeAnswers } from "../answers.ts";
 import { InitStop } from "../init-stop.ts";
 import type { InitContext, InitStep } from "../init-step.ts";
 import type { Prompter } from "../prompter.ts";
+import { madeFiles } from "../made.ts";
 import { readMachine } from "../read-machine.ts";
 import { repoFromRemote } from "../scope-from-git.ts";
 import { JOB_SIZE_NAMES, type JobSize, type Machine, maxSlots, sizeChoices, sizingReason, suggestedSize } from "../sizing.ts";
@@ -109,6 +110,7 @@ export const questions = (suggestions: Suggestions): InitStep => ({
     if (!answers) return;
     await refusePublicRepo(answers.scope, system.fetch);
     await writeAnswers(paths.answers, answers);
+    await madeFiles(paths.made, paths.answers);
     prompter.say(saved ? `The flags replace answers saved in ${paths.answers}.` : `Saved to ${paths.answers}. Delete it to answer again.`);
   },
 });
