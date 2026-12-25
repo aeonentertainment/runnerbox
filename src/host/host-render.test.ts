@@ -182,7 +182,7 @@ test("run-job refuses while another job holds its job user, and starts once that
 const runJob = (standIns: string, call: string, env: Record<string, string> = {}) => {
   const script = jobScript(config);
   const functions = script.slice(script.indexOf("other_ports() {"), script.indexOf("IFS= read -r JIT"));
-  const vars = "JOB_USER=runnerbox; JOB_UID=600; PF_ANCHOR=com.apple/runnerbox-example; PF_RULES=/dev/null; WORK=$(mktemp -d)";
+  const vars = "JOB_USER=runnerbox; JOB_UID=600; PF_ANCHOR=com.apple/runnerbox-example; PF_RULES=/dev/null; WORK=$(mktemp -d); SHARED=(/private/tmp /private/var/tmp /Users/Shared /Library/Caches)";
   return spawnSync("bash", ["-c", `set -euo pipefail; ${vars}\n${functions}\n${standIns}\n${call}`], { encoding: "utf8", env: { ...process.env, ...env } });
 };
 
@@ -231,9 +231,10 @@ test("every socket others may write to in the shared folders is denied to the jo
   // the job user can't search and its own.
   assert.equal(
     readFileSync(join(dir, "find"), "utf8"),
-    "/private/tmp /private/var/tmp /Users/Shared -xdev ( -type d ( ! -perm +0011 -o -user runnerbox ) -prune ) -o -type s ! -user runnerbox ( -perm -0002 -o -perm -0020 ) -print0\n",
+    "/private/tmp /private/var/tmp /Users/Shared /Library/Caches -xdev ( -type d ( ! -perm +0011 -o -user runnerbox ) -prune ) -o -type s ! -user runnerbox ( -perm -0002 -o -perm -0020 ) -print0\n",
   );
-  // A file gone during the search is no failure. A folder it couldn't walk through stops the job.
+  // A file gone during the search is no failure. Any other error, such as a folder it couldn't
+  // walk through, stops the job.
   assert.equal(close([`${dir}/app.sock`], "find: /private/tmp/x: No such file or directory").stdout, "");
   const cut = close([`${dir}/app.sock`], "find: fts_read: File name too long");
   assert.equal(cut.stdout, "couldn't finish looking for sockets runnerbox could connect to: find: fts_read: File name too long\n");

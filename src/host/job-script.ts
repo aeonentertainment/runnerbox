@@ -179,10 +179,10 @@ close_sockets() {
   local sockets=()
   OPEN_SOCKET=""
   SEARCH_FAILED=""
-  find /private/tmp /private/var/tmp /Users/Shared -xdev \\( -type d \\( ! -perm +0011 -o -user "$JOB_USER" \\) -prune \\) \\
+  find "\${SHARED[@]}" -xdev \\( -type d \\( ! -perm +0011 -o -user "$JOB_USER" \\) -prune \\) \\
     -o -type s ! -user "$JOB_USER" \\( -perm -0002 -o -perm -0020 \\) -print0 >"$WORK/sockets" 2>"$WORK/search" || true
-  # A file that goes during the search is no failure. One it couldn't walk through is.
-  SEARCH_FAILED="$(grep -m 1 fts_read "$WORK/search" || true)"
+  # A file that goes during the search is no failure. Any other error is.
+  SEARCH_FAILED="$(grep -m 1 -v 'No such file or directory$' "$WORK/search" || true)"
   [ -z "$SEARCH_FAILED" ] || return 1
   while IFS= read -r -d '' socket; do sockets+=("$socket"); done <"$WORK/sockets"
   [ "\${#sockets[@]}" -gt 0 ] || return 0
@@ -207,6 +207,7 @@ IFS= read -r JIT
 [ -n "$JIT" ] || fail "no registration on stdin."
 # Root's own, for the socket search's results.
 WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
 
 # Fail closed: without the filter a job could reach this machine's own services, the LAN and a tailnet.
 anchor_evaluated || fail "run sudo pfctl -f /etc/pf.conf with Apple's pf.conf, so pf evaluates $PF_ANCHOR, which it doesn't now. Reloading may drop rules a VPN added."
