@@ -35,6 +35,8 @@ export type ClientState = {
   readonly loaded: boolean;
   readonly environments: ReadonlyArray<SavedEnvironment>;
   readonly connections: Readonly<Record<string, ConnectionState>>;
+  // Why the platform's catalog can't be read and written, as its last look found, or null.
+  readonly catalogProblem: string | null;
 };
 
 // Seconds before each retry: quick at first, then every 15 seconds while the server stays away.
@@ -70,7 +72,7 @@ const asConnectionError = (error: unknown) =>
 // gets none. An environment saved before
 // keys were pinned sends its token once on trust, and pins the key if the server accepts it.
 export function createClientRuntime(platform: ClientPlatform) {
-  const store = createStore<ClientState>(() => ({ loaded: false, environments: [], connections: {} }));
+  const store = createStore<ClientState>(() => ({ loaded: false, environments: [], connections: {}, catalogProblem: null }));
   const loops = new Map<string, Fiber.Fiber<unknown, unknown>>();
 
   // A loop can outlive its environment by a step, as when another tab forgot it, so a forgotten
@@ -240,12 +242,37 @@ export function createClientRuntime(platform: ClientPlatform) {
     });
   };
 
+  // Looks at whether the catalog can be read and written, and keeps the answer for the UI.
+  const lookAtCatalog = async () => {
+    const problem = (await platform.catalog.problem?.().catch((error: unknown) => (error instanceof Error ? error.message : String(error)))) ?? null;
+    store.setState({ catalogProblem: problem });
+    return problem;
+  };
+
+  // The catalog's change comes first: one it refuses leaves the environment listed and connected,
+  // and the caller says why.
   const remove = async (environmentId: string) => {
     const environment = store.getState().environments.find((saved) => saved.environmentId === environmentId);
+    try {
+      await platform.catalog.remove(environmentId);
+    } catch (error) {
+      await lookAtCatalog();
+      throw error;
+    }
     stop(environmentId);
-    await platform.catalog.remove(environmentId);
     for (const route of environment?.routes ?? []) if (route.kind === "ssh") await platform.ssh?.closeTunnel(route);
     drop(environmentId);
+  };
+
+  // Moves an unreadable catalog aside, so the list starts empty, and lists it again, so nothing
+  // stays connected that the catalog doesn't have. Gives where the file went.
+  const setAsideCatalog = async () => {
+    if (platform.catalog.setAside === undefined) throw new Error("This app keeps no catalog file to set aside.");
+    const movedTo = await platform.catalog.setAside();
+    const kept = new Set((await platform.catalog.list()).map((saved) => saved.environmentId));
+    for (const saved of store.getState().environments) if (!kept.has(saved.environmentId)) drop(saved.environmentId);
+    await lookAtCatalog();
+    return movedTo;
   };
 
   // A saved environment with an address or SSH route and no pin, as one paired before keys were
@@ -301,6 +328,7 @@ export function createClientRuntime(platform: ClientPlatform) {
       // Checked before the code is spent, so a pairing that can't be saved leaves no session behind.
       const canSave = yield* Effect.promise(() => platform.catalog.canSaveTokens?.() ?? Promise.resolve(true));
       if (!canSave) return yield* new ConnectionError({ reason: platform.pairingKeys === undefined ? "no_keychain" : "no_storage" });
+      if ((yield* Effect.promise(lookAtCatalog)) !== null) return yield* new ConnectionError({ reason: "catalog_unusable" });
       // Where the session must be bound to a key, a server that can't bind one is refused before
       // the code is spent, and a session that comes back unbound isn't kept.
       const keys = platform.pairingKeys;
@@ -395,6 +423,7 @@ export function createClientRuntime(platform: ClientPlatform) {
       store.setState({ loaded: true, environments });
       environments.forEach(start);
       platform.catalog.onForgotten?.(drop);
+      await lookAtCatalog();
     },
 
     pairDirect: (url: string, code: string, label: string, watch?: PairWatch) => pair({ kind: "direct", url }, code, label, watch),
@@ -415,6 +444,8 @@ export function createClientRuntime(platform: ClientPlatform) {
     },
 
     remove,
+    canSetAsideCatalog: platform.catalog.setAside !== undefined,
+    setAsideCatalog,
 
     reconnect(environmentId: string) {
       const environment = store.getState().environments.find((saved) => saved.environmentId === environmentId);

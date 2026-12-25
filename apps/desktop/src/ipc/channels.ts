@@ -4,6 +4,8 @@ export const CHANNELS = {
   catalogSave: "runnerbox:catalog:save",
   catalogRemove: "runnerbox:catalog:remove",
   catalogCanSaveTokens: "runnerbox:catalog:can-save-tokens",
+  catalogProblem: "runnerbox:catalog:problem",
+  catalogSetAside: "runnerbox:catalog:set-aside",
   sshOpenTunnel: "runnerbox:ssh:open-tunnel",
   sshCloseTunnel: "runnerbox:ssh:close-tunnel",
   sshFetchPairingCode: "runnerbox:ssh:fetch-pairing-code",

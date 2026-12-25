@@ -4,7 +4,7 @@ import * as Schema from "effect/Schema";
 import { newServerNonce, verifyServerProof } from "./serverProof.ts";
 
 export class ConnectionError extends Schema.TaggedError<ConnectionError>()("ConnectionError", {
-  reason: Schema.Literals(["unreachable", "unauthorized", "wrong_environment", "incompatible", "pairing_rejected", "tunnel_failed", "relay_refused", "already_paired", "no_keychain", "server_unproven", "relay_unpinned", "pin_conflict", "key_unconfirmed", "membership_ended", "link_gone", "pairing_unbound", "pairing_ended", "pairing_lost", "key_failed", "no_storage"]),
+  reason: Schema.Literals(["unreachable", "unauthorized", "wrong_environment", "incompatible", "pairing_rejected", "tunnel_failed", "relay_refused", "already_paired", "no_keychain", "server_unproven", "relay_unpinned", "pin_conflict", "key_unconfirmed", "membership_ended", "link_gone", "pairing_unbound", "pairing_ended", "pairing_lost", "key_failed", "no_storage", "catalog_unusable"]),
   cause: Schema.optional(Schema.Defect()),
 }) {
   override get message() {
@@ -36,6 +36,8 @@ export class ConnectionError extends Schema.TaggedError<ConnectionError>()("Conn
         return "The server at this address can't prove it's the machine you paired with. If you reinstalled it, forget the environment and pair again.";
       case "no_keychain":
         return "The system keychain isn't available, so runnerbox can't keep a pairing safely. Set up a keychain (on Linux, GNOME Keyring or KWallet) and try again.";
+      case "catalog_unusable":
+        return "Runnerbox can't use the file that keeps its saved machines, so the code wasn't used and can still pair.";
       case "no_storage":
         return "This browser won't let the page keep a pairing, as some private windows don't. Pair from a normal window.";
       case "relay_unpinned":

@@ -1,6 +1,7 @@
 import { PlusIcon } from "lucide-react";
 import { useState } from "react";
 import { useStore } from "zustand";
+import { CatalogProblem } from "../../components/CatalogProblem.tsx";
 import { ConnectionState } from "../../components/ConnectionState.tsx";
 import { ConnectSection } from "../../components/ConnectSection.tsx";
 import { PairForm } from "../../components/PairForm.tsx";
@@ -30,9 +31,16 @@ export function ConnectionsSettings() {
     setAdding(open);
   };
   const { ownerName } = useOwnerName();
+  // A forget the catalog refused, by environment, so the row says why it's still here.
+  const [forgetFailed, setForgetFailed] = useState<{ readonly environmentId: string; readonly message: string } | null>(null);
+  const forget = (environmentId: string) => {
+    setForgetFailed(null);
+    runtime.remove(environmentId).catch((error: unknown) => setForgetFailed({ environmentId, message: error instanceof Error ? error.message : String(error) }));
+  };
   return (
     <SettingsPageContainer>
       <SettingsIntro>The runnerbox servers this app has paired with. Each is one machine and its history.</SettingsIntro>
+      <CatalogProblem className="px-3 sm:px-4" />
       <SettingsSection
         title="Environments"
         headerAction={
@@ -50,9 +58,14 @@ export function ConnectionsSettings() {
                 {saved.environmentId === environment?.environmentId ? <span className="font-normal text-muted-foreground"> shown now</span> : null}
               </>
             }
-            description={orderedRoutes(saved.routes)
-              .map((route) => `${routePhrase(route)}${route.kind === "connect" ? ` (${ownerName(route.owner)})` : ""}, ${routeAddress(route)}`)
-              .join("; ")}
+            description={
+              <>
+                {orderedRoutes(saved.routes)
+                  .map((route) => `${routePhrase(route)}${route.kind === "connect" ? ` (${ownerName(route.owner)})` : ""}, ${routeAddress(route)}`)
+                  .join("; ")}
+                {forgetFailed?.environmentId === saved.environmentId ? <span className="block text-destructive">Not forgotten: {forgetFailed.message}</span> : null}
+              </>
+            }
             control={
               <>
                 <ConnectionState connection={connections[saved.environmentId]} className="text-xs" />
@@ -61,7 +74,7 @@ export function ConnectionsSettings() {
                     Show
                   </Button>
                 )}
-                <Button variant="ghost-destructive" size="xs" onClick={() => void runtime.remove(saved.environmentId)}>
+                <Button variant="ghost-destructive" size="xs" onClick={() => forget(saved.environmentId)}>
                   Forget
                 </Button>
               </>
