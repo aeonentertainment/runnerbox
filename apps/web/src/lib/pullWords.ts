@@ -1,4 +1,4 @@
-import type { PullRequest } from "@runnerbox/contracts";
+import { mayClear, type PullRequest } from "@runnerbox/contracts";
 import { CircleCheck, CircleDashed, CircleX, Loader, type LucideIcon } from "lucide-react";
 import { formatAge } from "./format.ts";
 import { hasFindings, type Standing, standingOf } from "./pullStanding.ts";
@@ -22,7 +22,7 @@ function words(pull: PullRequest, standing: Standing) {
   if (standing === "going") return "Reviewed, checks running";
   if (review?.state === "failed") return "Review failed";
   // A local model's review gives findings, never an all-clear: with none, it still isn't reviewed.
-  if (review?.state === "done" && review.local === true && (pull.headSha === "" || review.headSha === pull.headSha)) return "A local model found nothing";
+  if (review?.state === "done" && !mayClear(review) && (pull.headSha === "" || review.headSha === pull.headSha)) return "A local model found nothing";
   if (review?.state === "done") return "New commits since";
   if (review?.state === "stopped") return "Stopped";
   return pull.skipped ? skippedWords[pull.skipped] : pull.skippedBy ? skippedByWords[pull.skippedBy] : "Not reviewed";

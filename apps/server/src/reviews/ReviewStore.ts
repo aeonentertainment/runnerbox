@@ -14,7 +14,9 @@ import * as ServerPaths from "../config/ServerPaths.ts";
 import { repoDirectory } from "./repoDirectory.ts";
 
 // Each pull request's reviews, in `.server/reviews/<owner>/<name>/<number>.json`, owner-only, the
-// newest first. A review is written when it starts and again as it ends.
+// newest first. A review is written when it starts and again as it ends. A local model's reviews are
+// in `.server/reviews-local/`, the same way: a server from before them, as after a rollback, would
+// read one as Claude's and could call its pull request safe to merge.
 
 const PullFile = Schema.Struct({ v: Schema.Literal(1), reviews: Schema.Array(Review) });
 const decodeFile = Schema.decodeUnknownEffect(Schema.fromJsonString(PullFile));
@@ -58,7 +60,10 @@ const make = Effect.gen(function* () {
   // How many marks each review being worked on here holds.
   const working = new Map<string, number>();
   const puts = yield* SubscriptionRef.make(0);
-  const dirOf = (repo: string) => repoDirectory(join(serverDir, "reviews"), repo);
+  const ROOTS = ["reviews", "reviews-local"] as const;
+  type Root = (typeof ROOTS)[number];
+  const rootOf = (review: Review): Root => (review.local === undefined ? "reviews" : "reviews-local");
+  const dirOf = (root: Root, repo: string) => repoDirectory(join(serverDir, root), repo);
 
   // A review still marked as going that no fiber here was working on was cut short by a restart.
   // `worked` is who was working before the file was read: a review ends by writing its last state,
@@ -69,8 +74,8 @@ const make = Effect.gen(function* () {
       ? { ...review, state: "failed", finishedAt: review.finishedAt ?? review.startedAt, problem: CUT_SHORT }
       : review;
 
-  const read = (repo: string, number: number) =>
-    dirOf(repo).pipe(
+  const readRoot = (root: Root, repo: string, number: number) =>
+    dirOf(root, repo).pipe(
       Effect.flatMap((dir) =>
         fs.readFileString(join(dir, `${number}.json`)).pipe(
           Effect.map(Option.some),
@@ -80,6 +85,8 @@ const make = Effect.gen(function* () {
         ),
       ),
     );
+  const newestFirst = (reviews: ReadonlyArray<Review>) => reviews.toSorted((a, b) => b.startedAt.localeCompare(a.startedAt));
+  const read = (repo: string, number: number) => Effect.forEach(ROOTS, (root) => readRoot(root, repo, number)).pipe(Effect.map((lists) => newestFirst(lists.flat())));
 
   const list = (repo: string, number: number) =>
     Effect.suspend(() => {
@@ -93,29 +100,38 @@ const make = Effect.gen(function* () {
     const number = file?.match(/^(\d+)\.json$/)?.[1];
     return owner && name && number && rest.length === 0 ? [{ repo: `${owner}/${name}`, number: Number(number) }] : [];
   };
-  const all = fs.readDirectory(join(serverDir, "reviews"), { recursive: true }).pipe(
-    Effect.catchTag("PlatformError", (error) => (error.reason._tag === "NotFound" ? Effect.succeed<Array<string>>([]) : Effect.fail(error))),
-    Effect.mapError(unreadable),
-    Effect.map((paths) => paths.flatMap(pullOf)),
+  const pullsIn = (root: Root) =>
+    fs.readDirectory(join(serverDir, root), { recursive: true }).pipe(
+      Effect.catchTag("PlatformError", (error) => (error.reason._tag === "NotFound" ? Effect.succeed<Array<string>>([]) : Effect.fail(error))),
+      Effect.mapError(unreadable),
+      Effect.map((paths) => paths.flatMap(pullOf)),
+    );
+  const all = Effect.forEach(ROOTS, pullsIn).pipe(
+    Effect.map((found) => [...new Map(found.flat().map((pull) => [`${pull.repo}#${pull.number}`, pull])).values()]),
     Effect.flatMap((pulls) => Effect.forEach(pulls, ({ repo, number }) => list(repo, number).pipe(Effect.orElseSucceed((): ReadonlyArray<Review> => [])))),
     Effect.map((lists) => lists.flat()),
   );
 
-  // Writes the pull request's reviews as `change` leaves the others, those without `review`'s ID.
+  // Writes the pull request's reviews as `change` leaves the others, those without `review`'s ID,
+  // each in its root's file. A root's file is written only when it has or had a review.
   const write = (review: Review, change: (others: ReadonlyArray<Review>) => ReadonlyArray<Review>) =>
     lock.withPermits(1)(
       Effect.gen(function* () {
-        const others = (yield* read(review.repo, review.number)).filter((each) => each.id !== review.id);
-        const reviews = change(others);
-        const dir = yield* dirOf(review.repo);
-        yield* fs.makeDirectory(dir, { recursive: true, mode: 0o700 }).pipe(
-          Effect.andThen(writeFileAtomic(fs, join(dir, `${review.number}.json`), `${JSON.stringify({ v: 1, reviews })}\n`)),
-          Effect.mapError(unreadable),
-        );
+        const before = yield* read(review.repo, review.number);
+        const reviews = change(before.filter((each) => each.id !== review.id));
+        for (const root of ROOTS) {
+          const kept = reviews.filter((each) => rootOf(each) === root);
+          if (kept.length === 0 && !before.some((each) => rootOf(each) === root)) continue;
+          const dir = yield* dirOf(root, review.repo);
+          yield* fs.makeDirectory(dir, { recursive: true, mode: 0o700 }).pipe(
+            Effect.andThen(writeFileAtomic(fs, join(dir, `${review.number}.json`), `${JSON.stringify({ v: 1, reviews: kept })}\n`)),
+            Effect.mapError(unreadable),
+          );
+        }
         yield* SubscriptionRef.update(puts, (count) => count + 1);
       }),
     );
-  const put = (review: Review) => write(review, (others) => pruned([review, ...others].toSorted((a, b) => b.startedAt.localeCompare(a.startedAt))));
+  const put = (review: Review) => write(review, (others) => pruned(newestFirst([review, ...others])));
   const remove = (review: Review) => write(review, (others) => others);
 
   const live = <A, E, R>(id: string, work: Effect.Effect<A, E, R>) =>

@@ -10,16 +10,19 @@ export type Code = { readonly dir: string; readonly commit: string; readonly cha
 
 // Models write paths as `a/src/file.ts`, `src/file.ts:194`, `src/file.ts#L194`,
 // `src/file.ts:someFunction` or a file's tail; each is taken as the changed file it names when there
-// is one, whatever follows the name. Otherwise only a line number at the end is taken off, so a name
-// such as `copy(2).ts` stays whole.
+// is one, whatever follows the name, and `preferred`, the file being read, when it's one of several
+// it could be. Otherwise only a line number at the end is taken off, so a name such as `copy(2).ts`
+// stays whole.
 const LINE_SUFFIX = /(?::L?\d+(?:-L?\d+)?|#L\d+(?:-L?\d+)?)$/;
 const names = (name: string, path: string) => path === name || (path.startsWith(name) && /^[:#\s]/.test(path.slice(name.length)));
 const tails = (path: string) => path.split("/").map((_, at, parts) => parts.slice(at).join("/"));
-export const pathIn = (changed: ReadonlyArray<string>, written: string) => {
+export const pathIn = (changed: ReadonlyArray<string>, written: string, preferred?: string) => {
   const trimmed = written.trim();
   if (changed.includes(trimmed)) return trimmed;
   const path = trimmed.replace(/^[ab]\//, "").replace(/^\/+/, "");
-  return changed.find((each) => names(each, path)) ?? changed.find((each) => tails(each).some((tail) => names(tail, path))) ?? path.replace(LINE_SUFFIX, "");
+  const whole = changed.filter((each) => names(each, path));
+  const fits = whole.length > 0 ? whole : changed.filter((each) => tails(each).some((tail) => names(tail, path)));
+  return (preferred !== undefined && fits.includes(preferred) ? preferred : fits[0]) ?? path.replace(LINE_SUFFIX, "");
 };
 
 const cut = (text: string) => (text.length > TOOL_RESULT_CHARS ? `${text.slice(0, TOOL_RESULT_CHARS)}\n[cut at ${TOOL_RESULT_CHARS} characters]` : text);
@@ -69,11 +72,15 @@ export function codeOf(code: Code) {
   const lineCount = async (path: string, signal: AbortSignal) => (await read(path, 1, 1, signal))?.total ?? null;
   // Whether `quote`, spaces squashed and any line numbers it copied from what it read taken off, is
   // in the file within QUOTE_NEAR_LINES of `line`.
+  // Numbers copied with only a space after them, "194 code", are taken off only when that's what
+  // makes the quote match, since a line of code can start with a number and a space.
   const quoted = async (path: string, line: number, quote: string, signal: AbortSignal) => {
-    const wanted = squash(withoutNumbers(quote));
-    if (wanted.length < MIN_QUOTE_CHARS) return false;
+    const bare = withoutNumbers(quote);
+    const wanted = [bare, bare.replace(/^\s*\d+ /gm, "")].map(squash).filter((each) => each.length >= MIN_QUOTE_CHARS);
+    if (wanted.length === 0) return false;
     const near = await read(path, Math.max(1, line - QUOTE_NEAR_LINES), line + QUOTE_NEAR_LINES, signal);
-    return near !== null && squash(near.lines.map((each) => each.text).join(" ")).includes(wanted);
+    const shown = near === null ? "" : squash(near.lines.map((each) => each.text).join(" "));
+    return near !== null && wanted.some((each) => shown.includes(each));
   };
   // A tool call's answer, as text the model reads. Anything wrong is said, never thrown.
   const call = async (name: string, input: Record<string, unknown>, signal: AbortSignal) => {

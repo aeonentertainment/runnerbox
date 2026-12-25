@@ -32,4 +32,8 @@ test("a path a model writes is the changed file it names, whatever follows the n
   // A function's name where a line goes.
   assert.equal(pathIn(files, "src/queue.ts:label"), "src/queue.ts");
   assert.equal(pathIn(files, "queue.ts:label"), "src/queue.ts");
+  // A tail several files share is the one being read, when it's one of them.
+  const indexes = ["src/billing/index.ts", "src/index.ts"];
+  assert.equal(pathIn(indexes, "index.ts:12"), "src/billing/index.ts");
+  assert.equal(pathIn(indexes, "index.ts:12", "src/index.ts"), "src/index.ts");
 });

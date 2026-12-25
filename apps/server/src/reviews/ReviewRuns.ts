@@ -45,7 +45,7 @@ import { findingComment, reviewComment } from "./reviewComment.ts";
 import { anchorOf, commentableLines } from "./diffLines.ts";
 import { dismissedOn, earlierOpen, findingKey, openFindings, scoreWith } from "./openFindings.ts";
 import { matchesAny } from "./pathPatterns.ts";
-import { ACCOUNT_PAUSED, type CommitStatus, didntFinish, QUEUED, reviewing, settledStatus, tooLarge } from "./pullStatus.ts";
+import { ACCOUNT_PAUSED, type CommitStatus, didntFinish, LOCAL_SETS_NONE, QUEUED, reviewing, settledStatus, tooLarge } from "./pullStatus.ts";
 import { claudeStrategy, type Reading as ClaudeReading } from "./claudeStrategy.ts";
 import { localStrategy } from "./localStrategy.ts";
 import { codeOf } from "./local/code.ts";
@@ -289,6 +289,9 @@ const make = Effect.gen(function* () {
   // on a repository that posts, with the owner's switch for it on.
   const STATUS_REFUSED = "GitHub didn't take the status check. The GitHub App needs Commit statuses: Read and write.";
   // A local model's review posts nothing and sets no status.
+  // What a run's review says on a status already set on its head. One queued under Claude whose turn
+  // came on a local model settles it in neutral words, never as its own: that sets no status.
+  const wordOf = (run: Run, review: Review) => (run.local ? LOCAL_SETS_NONE : settledStatus(review));
   const statusOn = (settings: Effect.Success<typeof reviews.settings>, repo: string, run: Run) => !run.local && settings.post.includes(repo) && settings.rules.status;
   // A review sets the status in the context of the base it reviewed into, whatever the pull request is into by then.
   const headOf = (run: Run) => ({ repo: run.review.repo, number: run.review.number, sha: run.review.headSha, base: run.review.base, merged: run.review.merged === true });
@@ -486,7 +489,7 @@ const make = Effect.gen(function* () {
     const settings = yield* reviews.settings;
     const posted: Partial<Review> = !run.local && settings.post.includes(run.review.repo) ? yield* postComments(run, token, lines, settings.rules).pipe(Effect.orElseSucceed(() => ({ commentProblem: COULD_NOT_POST }))) : {};
     const checked = run.checked;
-    const status = settledStatus({ ...run.review, ...posted });
+    const status = wordOf(run, { ...run.review, ...posted });
     const took = checked === null || status === null ? true : yield* statuses.set(headOf(run), checked, status);
     yield* keep(run, { ...posted, ...(took ? {} : { statusProblem: STATUS_REFUSED }) });
   });
@@ -618,7 +621,7 @@ const make = Effect.gen(function* () {
         const earlier = (yield* store.list(run.review.repo, run.review.number).pipe(Effect.orElseSucceed((): ReadonlyArray<Review> => []))).find((each) => each.headSha === run.review.headSha && each.base === run.review.base && each.local === undefined);
         const word = earlier === undefined ? null : settledStatus(earlier);
         yield* (word === null ? statuses.set(headOf(run), run.checked, ACCOUNT_PAUSED, false) : statuses.set(headOf(run), run.checked, word)).pipe(Effect.ignore);
-      } else if (run.checked !== null) yield* setStatus(run, run.checked, settledStatus(run.review) ?? didntFinish(run.review)).pipe(Effect.ignore);
+      } else if (run.checked !== null) yield* setStatus(run, run.checked, wordOf(run, run.review) ?? didntFinish(run.review)).pipe(Effect.ignore);
     }).pipe(Effect.ensuring(Effect.sync(() => runs.delete(keyOf(run.review.repo, run.review.number)))));
 
   // The account and model a review runs on, as they are when its turn comes, not when it was

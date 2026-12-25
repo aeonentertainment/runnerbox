@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { openSession, pairWithCode } from "@runnerbox/client-runtime";
-import { ALL_SCOPES, type AuthScope, DEFAULT_REVIEW_LIMITS, DEFAULT_REVIEW_RULES, type GitHubEvent, notAProblemRule, type Review, type ReviewRules } from "@runnerbox/contracts";
+import { ALL_SCOPES, type AuthScope, DEFAULT_REVIEW_LIMITS, DEFAULT_REVIEW_RULES, type GitHubEvent, notAProblemRule, receivedReviews, type Review, type ReviewRules } from "@runnerbox/contracts";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -170,7 +170,7 @@ async function start(steps: NonNullable<Parameters<typeof makeFakeProvider>[0]["
     for (let tries = 0; tries < 200; tries += 1) {
       const held = await server.reviewing("owner/name", 7);
       const read = await session(["history:read"], (client) => client["reviews.read"]({ repo: "owner/name", number: 7 }));
-      const newest = Exit.isSuccess(read) ? read.value.reviews[0] : undefined;
+      const newest = Exit.isSuccess(read) ? receivedReviews(read.value).reviews[0] : undefined;
       if (!held && newest !== undefined && newest.state !== "queued" && newest.state !== "running") return newest;
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
@@ -1792,7 +1792,7 @@ const localReview = async (script: ModelScript, head: Readonly<Record<string, st
 
 test("a review on a local model gives only what its trace and judgement hold, says what it didn't read, never an all-clear, and posts nothing", async () => {
   const model = await localModel();
-  const { github, provider, session, ended, close } = await start(REVIEW_SCRIPT, { head: { "src/big.ts": `${BIG}\n` } });
+  const { github, provider, server, session, ended, close } = await start(REVIEW_SCRIPT, { head: { "src/big.ts": `${BIG}\n` } });
   try {
     await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
     assert.ok(Exit.isSuccess(await saveLocal(session, model)));
@@ -1810,7 +1810,13 @@ test("a review on a local model gives only what its trace and judgement hold, sa
     // The list says it's a local model's, which never makes a pull request safe to merge.
     const listed = await session(["history:read"], (client) => client["reviews.status"]());
     assert.ok(Exit.isSuccess(listed));
-    assert.equal(listed.value.pulls[0]?.review?.local, true);
+    // Under a key of its own, which an older app doesn't read, so it calls nothing safe to merge.
+    assert.deepEqual([listed.value.pulls[0]?.review, listed.value.pulls[0]?.localReview?.local], [undefined, true]);
+    const read = await session(["history:read"], (client) => client["reviews.read"]({ repo: "owner/name", number: 7 }));
+    assert.deepEqual(Exit.isSuccess(read) ? [read.value.reviews.length, read.value.localReviews?.length] : null, [0, 1]);
+    // And on disk apart from the reviews an older server reads, as after a rollback.
+    assert.equal(JSON.parse(await readFile(join(server.stateDir, ".server", "reviews", "owner", "name", "7.json"), "utf8").catch(() => '{"reviews":[]}')).reviews.length, 0);
+    assert.equal(JSON.parse(await readFile(join(server.stateDir, ".server", "reviews-local", "owner", "name", "7.json"), "utf8")).reviews.length, 1);
     assert.ok(model.chats().some((body) => typeof body === "object" && body !== null && "format" in body));
     assert.deepEqual([provider.inputs.length, github.statuses.length, github.comments.length], [0, 0, 0]);
   } finally {
@@ -1846,24 +1852,69 @@ test("a local review keeps a real bug whose quotes carry their line numbers, or 
   }
 });
 
-test("a local review reads a suspect with no changed file as the part it came from, dropped when its quotes don't bear that out, and two findings quoting one line are one", async () => {
+test("a local review reads a suspect with no changed file as the part it came from, dropped when its quotes don't bear that out, and two findings quoting their own line are one", async () => {
   // As a model wrote it: the lines where the path goes.
-  const guessed: Scripted = { title: "labelling a waiting job throws", path: "lines 2, 9", startLine: 2, endLine: 2, body: "Steps." };
+  const guessed: Scripted = { title: "labelling a waiting job throws", path: "lines 9, 15", startLine: 9, endLine: 9, body: "Steps." };
   const wrong: Scripted = { title: "a guess that doesn't hold", path: "somewhere", startLine: 10, endLine: 10, body: "Steps." };
   const { review, close } = await localReview({
     suspects: [[guessed, wrong], [LABEL]],
     traces: {
-      [guessed.title]: [{ path: "src/queue.ts", line: 1, quote: "export type Job = { readonly id: number; readonly runner: string | null };", says: "a job" }, LABEL_STEPS[1]!],
+      [guessed.title]: LABEL_STEPS,
       [wrong.title]: [{ path: "src/queue.ts", line: 10, quote: "a closing brace that isn't there", says: "made up" }],
       [LABEL.title]: LABEL_STEPS,
     },
     verdicts: ALL_REAL,
   });
   try {
-    assert.deepEqual(review.findings.map((finding) => [finding.path, finding.startLine, finding.title]), [["src/queue.ts", 2, guessed.title]]);
+    assert.deepEqual(review.findings.map((finding) => [finding.path, finding.startLine, finding.title]), [["src/queue.ts", 9, guessed.title]]);
     assert.equal(review.coverage?.unsettled, 0);
   } finally {
     await close();
+  }
+});
+
+// Forty lines of one function, so two places in it are far enough apart to quote apart.
+const STEPS = ["export function run(jobs: ReadonlyArray<string>) {", ...Array.from({ length: 38 }, (_, index) => `  const step${index + 2} = work(jobs, ${index + 2});`), "}"];
+const stepAt = (line: number, quote = STEPS[line - 1]!): Quoted => ({ path: "src/steps.ts", line, quote, says: "this line" });
+test("each suspect in a local review is judged on its own: a neighbour judged not real hides nothing, two bugs sharing only a function's first line are two, and numbers copied with a space are taken off", async () => {
+  const bogus: Scripted = { title: "waiting keeps a job twice", path: "src/queue.ts", startLine: 5, endLine: 5, body: "Steps." };
+  const at = (line: number, title: string): Scripted => ({ title, path: "src/steps.ts", startLine: line, endLine: line, body: "Steps." });
+  const [one, two] = [at(10, "step ten loses the job"), at(30, "step thirty runs twice")];
+  const { review, close } = await localReview(
+    {
+      suspects: [[bogus, one, two], [LABEL]],
+      traces: {
+        [bogus.title]: [
+          { path: "src/queue.ts", line: 4, quote: "export function waiting(jobs: ReadonlyArray<Job>, gone: ReadonlyArray<string>) {", says: "waiting" },
+          { path: "src/queue.ts", line: 5, quote: "return jobs.filter((job) => job.runner === null || gone.includes(job.runner));", says: "the filter" },
+        ],
+        [LABEL.title]: LABEL_STEPS,
+        [one.title]: [stepAt(1), stepAt(10)],
+        [two.title]: [stepAt(1), stepAt(30, `30 ${STEPS[29]}`)],
+      },
+      verdicts: (titles) => titles.map((title, suspect) => ({ suspect, real: title !== bogus.title })),
+    },
+    { "src/steps.ts": `${STEPS.join("\n")}\n` },
+  );
+  try {
+    assert.deepEqual(review.findings.map((finding) => finding.title).toSorted(), [LABEL.title, one.title, two.title].toSorted());
+  } finally {
+    await close();
+  }
+});
+
+test("a local review whose model server fails every answer fails, with the reason, rather than finding nothing", async () => {
+  const model = await startFakeModelServer({ dialect: "ollama", answerFor: () => [{ halt: true }] });
+  const { session, ended, close } = await start(REVIEW_SCRIPT);
+  try {
+    assert.ok(Exit.isSuccess(await saveLocal(session, model)));
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    const review = await ended();
+    assert.deepEqual([review.state, review.findings.length], ["failed", 0]);
+    assert.ok((review.problem ?? "").length > 0);
+  } finally {
+    await close();
+    await model.close();
   }
 });
 
@@ -1980,6 +2031,26 @@ test("a review the Claude account can't run never gives the head a local review'
   }
 });
 
+test("a review queued under Claude whose turn comes on a local model settles its pending status in neutral words", async () => {
+  const model = await localModel();
+  const { code, github, provider, session, close } = await start([{ hang: true }]);
+  const statesOf = (sha: string) => github.statuses.filter((status) => status.sha === sha).map(({ state, description }) => [state, description]);
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    await until(() => provider.inputs.length > 0);
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 8 }));
+    await until(() => statesOf(code.baseSha).length > 0);
+    assert.ok(Exit.isSuccess(await saveLocal(session, model)));
+    await session(ALL_SCOPES, (client) => client["reviews.stop"]({ repo: "owner/name", number: 7 }));
+    await until(() => statesOf(code.baseSha).length > 1);
+    assert.deepEqual(statesOf(code.baseSha), [["pending", "Queued behind another review"], ["error", "Not settled: reviews now run on a local model, which sets no status"]]);
+  } finally {
+    await close();
+    await model.close();
+  }
+});
+
 test("a push replaces a local model's review of the earlier head, which says so", async () => {
   const state = { hang: true };
   const model = await localModel(DEFAULT_SCRIPT, state);
@@ -1994,7 +2065,7 @@ test("a push replaces a local model's review of the earlier head, which says so"
     await idle(server, 7);
     const read = await session(["history:read"], (client) => client["reviews.read"]({ repo: "owner/name", number: 7 }));
     assert.ok(Exit.isSuccess(read));
-    assert.deepEqual(read.value.reviews.map((review) => [review.headSha, review.state === "stopped" ? review.problem : null]), [[code.baseSha, null], [code.headSha, "Replaced by a newer push."]]);
+    assert.deepEqual(receivedReviews(read.value).reviews.map((review) => [review.headSha, review.state === "stopped" ? review.problem : null]), [[code.baseSha, null], [code.headSha, "Replaced by a newer push."]]);
   } finally {
     await close();
     await model.close();

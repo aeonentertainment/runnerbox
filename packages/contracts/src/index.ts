@@ -37,3 +37,4 @@ export * from "./flakyTests.ts";
 export * from "./setup.ts";
 export * from "./pairingLink.ts";
 export * from "./reviewCoverage.ts";
+export * from "./localOnWire.ts";

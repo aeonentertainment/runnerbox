@@ -1,4 +1,4 @@
-import { ConnectPolicyError, RelayGitHubAccessError, RPC_METHODS, RPC_SCOPES, RunnerboxRpcGroup, StateReadError, type TurnRequest } from "@runnerbox/contracts";
+import { ConnectPolicyError, RelayGitHubAccessError, RPC_METHODS, RPC_SCOPES, RunnerboxRpcGroup, sentReviews, sentView, StateReadError, type TurnRequest } from "@runnerbox/contracts";
 import * as Alerts from "../alerts/Alerts.ts";
 import * as Announcement from "../announce/Announcement.ts";
 import * as Effect from "effect/Effect";
@@ -171,8 +171,9 @@ export const layer = (session: Session, answered: ReadonlyArray<string> = Object
         "monitors.status": () => monitors.status(canConfigureMonitors),
         "monitors.save": (settings) => monitors.save(settings),
         "monitors.markRead": ({ itemId }) => monitors.markRead(itemId),
-        "reviews.status": () => reviewWatch.status(mayReview),
-        "reviews.subscribe": () => reviewWatch.changes(mayReview),
+        // A local model's reviews go under keys of their own, which an older app doesn't read.
+        "reviews.status": () => reviewWatch.status(mayReview).pipe(Effect.map(sentView)),
+        "reviews.subscribe": () => reviewWatch.changes(mayReview).pipe(Stream.map(sentView)),
         "github.status": () => github.status(mayReview),
         "github.subscribe": () => github.changes(mayReview),
         "github.signIn": () => github.signIn(mayReview),
@@ -188,19 +189,19 @@ export const layer = (session: Session, answered: ReadonlyArray<string> = Object
         "moveCi.status": () => moveCi.status(mayMove),
         "moveCi.subscribe": () => moveCi.changes(mayMove),
         "moveCi.setRunner": ({ repo, variable, label }) => moveCi.setRunner(repo, variable, label, mayMove),
-        "reviews.setRepo": ({ repo, review }) => reviews.setRepo(repo, review, mayReview, session),
-        "reviews.setPost": ({ repo, post }) => reviews.setPost(repo, post, mayReview, session),
-        "reviews.setModel": ({ model }) => reviewWatch.setModel(model, mayReview),
-        "reviews.setAccount": ({ accountId }) => reviewWatch.setAccount(accountId, mayReview),
-        "reviews.setRules": ({ rules }) => reviews.setRules(rules, mayReview, session),
-        "reviews.setLimits": ({ limits }) => reviews.setLimits(limits, mayReview),
+        "reviews.setRepo": ({ repo, review }) => reviews.setRepo(repo, review, mayReview, session).pipe(Effect.map(sentView)),
+        "reviews.setPost": ({ repo, post }) => reviews.setPost(repo, post, mayReview, session).pipe(Effect.map(sentView)),
+        "reviews.setModel": ({ model }) => reviewWatch.setModel(model, mayReview).pipe(Effect.map(sentView)),
+        "reviews.setAccount": ({ accountId }) => reviewWatch.setAccount(accountId, mayReview).pipe(Effect.map(sentView)),
+        "reviews.setRules": ({ rules }) => reviews.setRules(rules, mayReview, session).pipe(Effect.map(sentView)),
+        "reviews.setLimits": ({ limits }) => reviews.setLimits(limits, mayReview).pipe(Effect.map(sentView)),
         "reviews.insights": ({ days }) => reviews.insights(days),
         "reviews.recentPulls": () => reviews.recentPulls(session),
         "reviews.memory": () => memory.all,
         "reviews.remember": ({ repo, text, from }) => memory.remember(repo, text, session, from),
         "reviews.reword": ({ repo, id, text }) => memory.reword(repo, id, text, session),
         "reviews.forget": ({ repo, id }) => memory.forget(repo, id, session),
-        "reviews.read": ({ repo, number }) => reviewRuns.read(repo, number, mayReview.review),
+        "reviews.read": ({ repo, number }) => reviewRuns.read(repo, number, mayReview.review).pipe(Effect.map(sentReviews)),
         "reviews.diff": ({ repo, number, headSha }) => reviewRuns.diff(repo, number, headSha),
         // Pressing Review, which also reviews a pull request that merged.
         "reviews.start": ({ repo, number }) => reviewRuns.start(repo, number, { merged: true }),

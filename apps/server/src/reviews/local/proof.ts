@@ -23,7 +23,6 @@ import {
   MIN_QUOTE_CHARS,
   MIN_QUOTES,
   QUOTE_NEAR_LINES,
-  SAME_SUSPECT_LINES,
   SUSPECT_ASK,
   SUSPECT_STEPS,
   SUSPECTS_SHARE,
@@ -48,7 +47,7 @@ import type { Unit } from "./units.ts";
 //      doesn't decide.
 //   3. Judgement: the traced suspects, a few at a time with the code they touch in view, which
 //      alone says which are real.
-// Two findings in one file whose traces quote the same line or text are one cause, kept once.
+// Two findings in one file whose traces quote the same line at their own lines are one cause, kept once.
 // It counts the parts it read and the suspects it couldn't prove or rule out, and keeps every
 // finding it proved however it ends. It never says the change is clean: a local model misses bugs.
 
@@ -60,8 +59,9 @@ const Verdicts = Schema.Struct({ verdicts: Schema.Array(Schema.Struct({ suspect:
 type Suspect = typeof Suspect.Type;
 // `guessed` when the model named no changed file, so the part it was reading stands in for it.
 type Raised = Suspect & { readonly guessed: boolean };
-type Held = { readonly path: string; readonly line: number; readonly text: string };
-type Traced = { readonly suspect: Suspect; readonly trigger: string; readonly guards: string; readonly wrongResult: string; readonly quotes: ReadonlyArray<Held> };
+type Held = { readonly path: string; readonly line: number };
+// `own`: the quotes that held at or near the suspect's own lines.
+type Traced = { readonly suspect: Suspect; readonly trigger: string; readonly guards: string; readonly wrongResult: string; readonly own: ReadonlyArray<Held> };
 
 export type Proven = { readonly title: string; readonly path: string; readonly startLine: number; readonly endLine: number; readonly body: string };
 
@@ -82,20 +82,21 @@ export type ProofInput = {
   readonly progress: (read: number, of: number) => void;
 };
 
-// Runs `step`, or says with false that it failed for any reason but a stop, which is rethrown.
-async function unlessStopped(stopped: () => boolean, step: () => Promise<void>) {
+// Runs `step`, and gives what it failed with for any reason but a stop, which is rethrown, or null.
+async function unlessStopped(stopped: () => boolean, step: () => Promise<void>): Promise<{ readonly error: unknown } | null> {
   try {
     await step();
-    return true;
+    return null;
   } catch (error) {
     if (stopped()) throw error;
-    return false;
+    return { error };
   }
 }
 
-// Whether two traced suspects are one cause: in the same file, quoting a line or text in common.
-const sameCause = (a: Traced, b: Traced) =>
-  a.suspect.path === b.suspect.path && a.quotes.some((one) => b.quotes.some((other) => one.text === other.text || (one.path === other.path && one.line === other.line)));
+// Whether two traced suspects are one cause: in the same file, their traces quoting the same line at
+// their own lines. A line quoted elsewhere, as a function's first, or the same text on another line,
+// isn't enough.
+const sameCause = (a: Traced, b: Traced) => a.suspect.path === b.suspect.path && a.own.some((one) => b.own.some((other) => one.path === other.path && one.line === other.line));
 
 export async function prove(input: ProofInput): Promise<{ readonly findings: ReadonlyArray<Proven>; readonly coverage: ReviewCoverage }> {
   const { model, judge, code, units, elapsed } = input;
@@ -106,7 +107,7 @@ export async function prove(input: ProofInput): Promise<{ readonly findings: Rea
 
   // Once its time is up, or its server fails it, a part in flight and those after it aren't read.
   const suspects: Array<Raised> = [];
-  await unlessStopped(input.stopped, async () => {
+  const failed = await unlessStopped(input.stopped, async () => {
     for (const [index, unit] of units.entries()) {
       if (unit.tooBig || index >= MAX_UNITS || elapsed() >= SUSPECTS_SHARE) continue;
       const numbered = await code.numbered(unit.path, unit.from, unit.to, model.signal);
@@ -120,7 +121,7 @@ export async function prove(input: ProofInput): Promise<{ readonly findings: Rea
         else
           suspects.push(
             ...found.value.findings.slice(0, MAX_SUSPECTS_PER_ASK).map((each) => {
-              const path = pathIn(changed, each.path);
+              const path = pathIn(changed, each.path, unit.path);
               return changed.includes(path) ? { ...each, path, guessed: false } : { ...each, path: unit.path, guessed: true };
             }),
           );
@@ -129,17 +130,19 @@ export async function prove(input: ProofInput): Promise<{ readonly findings: Rea
       input.progress(read, units.length);
     }
   });
+  // A model server that failed before answering for any part read nothing, which isn't finding
+  // nothing: the review fails with its reason. Only time running out leaves a review with nothing read.
+  if (failed !== null && read === 0 && !model.signal.aborted) throw failed.error;
 
-  // Each suspect in turn, unless it's near one already traced in the same file, which it repeats: a
-  // suspect ruled out never takes a neighbour with it. Past MAX_TRACED, or once time is up, the
-  // rest are unsettled, as is one whose trace twice gave no answer or quotes that don't hold, unless
+  // Each suspect in turn, traced and judged on its own: one that repeats another is found only once
+  // both are proven (`sameCause`), so a neighbour ruled out never hides a real one. Past MAX_TRACED,
+  // or once time is up, the rest are unsettled, as is one whose trace twice gave no answer or quotes that don't hold, unless
   // its file was only guessed, which its quotes then didn't bear out, so it's dropped.
   const traced: Array<Traced> = [];
   let looked = 0;
   await unlessStopped(input.stopped, async () => {
     for (; looked < suspects.length && traced.length + unsettled < MAX_TRACED && elapsed() < TRACE_SHARE; looked += 1) {
       const raw = suspects[looked]!;
-      if (traced.some((each) => each.suspect.path === raw.path && Math.abs(each.suspect.startLine - raw.startLine) < SAME_SUSPECT_LINES)) continue;
       const suspect = await placed(code, changed, raw, model.signal);
       if (suspect === null) continue;
       const trace = await traceOf(model, code, changed, suspect);
@@ -191,25 +194,24 @@ async function traceOf(model: Model, code: CodeReader, changed: ReadonlyArray<st
   const messages = await gather(model, code, TRACE_SYSTEM, `Suspected bug in ${suspect.path}:${suspect.startLine}-${suspect.endLine}\n${suspect.title}\n${suspect.body}\n\n${suspect.path}:\n${near}`, TRACE_STEPS);
   for (const ask of [TRACE_ASK, `${TRACE_AGAIN} ${TRACE_ASK}`]) {
     const trace = await answer(model, messages, ask, Trace, true);
-    const quotes = trace._tag === "Given" ? await held(code, changed, suspect, trace.value.steps, model.signal) : null;
-    if (trace._tag === "Given" && quotes !== null) return { trigger: trace.value.trigger, guards: trace.value.whatGuardsIt, wrongResult: trace.value.wrongResult, quotes };
+    const own = trace._tag === "Given" ? await held(code, changed, suspect, trace.value.steps, model.signal) : null;
+    if (trace._tag === "Given" && own !== null) return { trigger: trace.value.trigger, guards: trace.value.whatGuardsIt, wrongResult: trace.value.wrongResult, own };
   }
   return null;
 }
 
-// The quotes of a trace that holds, or null: MIN_QUOTES different quotes in it are in the file
-// near the line each names, and one of them is at or near the suspect's own lines.
+// The quotes at or near the suspect's own lines of a trace that holds, or null: MIN_QUOTES different
+// quotes in it are in the file near the line each names, and one of them is at or near its own lines.
 async function held(code: CodeReader, changed: ReadonlyArray<string>, suspect: Suspect, steps: ReadonlyArray<typeof Step.Type>, signal: AbortSignal) {
   const found = new Map<string, Held>();
   for (const step of steps.slice(0, MAX_TRACE_STEPS)) {
     const text = squash(withoutNumbers(step.quote));
-    const path = pathIn(changed, step.path);
+    const path = pathIn(changed, step.path, suspect.path);
     if (text.length < MIN_QUOTE_CHARS || found.has(text)) continue;
-    if (await code.quoted(path, step.line, step.quote, signal)) found.set(text, { path, line: step.line, text });
+    if (await code.quoted(path, step.line, step.quote, signal)) found.set(text, { path, line: step.line });
   }
-  const quotes = [...found.values()];
-  const own = quotes.some((step) => step.path === suspect.path && step.line >= suspect.startLine - QUOTE_NEAR_LINES && step.line <= suspect.endLine + QUOTE_NEAR_LINES);
-  return own && quotes.length >= MIN_QUOTES ? quotes : null;
+  const own = [...found.values()].filter((step) => step.path === suspect.path && step.line >= suspect.startLine - QUOTE_NEAR_LINES && step.line <= suspect.endLine + QUOTE_NEAR_LINES);
+  return own.length > 0 && found.size >= MIN_QUOTES ? own : null;
 }
 
 // One judgement of `batch`, with the code of its files in view: for each suspect whether it's real,

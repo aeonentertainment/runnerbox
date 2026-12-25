@@ -51,6 +51,8 @@ test("a P1 a review after merging found stays until every one is said not to be 
   assert.deepEqual(items({ kept: [late(4, 60 * MINUTE, both)], memory: [{ repo: "owner/name", rules: [rule("A gone runner keeps its job"), rule("The wait never ends")] }] }), []);
   assert.deepEqual(items({ kept: [late(4, 60 * MINUTE, both), late(4, MINUTE, [])] }), []);
   assert.deepEqual(items({ kept: [late(4, 8 * 24 * 60 * MINUTE, both)] }), []);
+  // A local model's newer review carries the P1s it didn't check, so they stay open.
+  assert.equal(items({ kept: [late(4, 60 * MINUTE, both), { ...late(4, MINUTE, []), local: { model: "example-model" }, carried: both }] })[0]?.title, "A review after merging found 2 to fix in owner/name #4");
 });
 
 test("a settled review item comes back when a newer review after merging finds a P1 again", () => {

@@ -236,7 +236,8 @@ export const ReviewDiff = Schema.Struct({ diff: Schema.NullOr(Schema.String) });
 export type ReviewDiff = typeof ReviewDiff.Type;
 
 // A pull request's reviews, the newest first.
-export const PullReviews = Schema.Struct({ reviews: Schema.Array(Review), canReview: Schema.Boolean });
+// A local model's are apart in `localReviews`, which an older app doesn't read (`localOnWire.ts`).
+export const PullReviews = Schema.Struct({ reviews: Schema.Array(Review), localReviews: Schema.optionalKey(Schema.Array(Review)), canReview: Schema.Boolean });
 export type PullReviews = typeof PullReviews.Type;
 
 export const ReviewModel = Schema.Struct({ id: Schema.String, label: Schema.String });
@@ -271,6 +272,9 @@ export const PullRequest = Schema.Struct({
   updatedAt: Schema.String,
   // Its newest review, when it has one. A server that can't review leaves it out.
   review: Schema.optionalKey(ReviewSummary),
+  // Its newest review instead, when that's a local model's: a key of its own, so an older app,
+  // which would read it as Claude's, sees none (`localOnWire.ts`).
+  localReview: Schema.optionalKey(ReviewSummary),
   // Why it's never reviewed unasked: a draft, a bot's, or from a fork. Pressing Review still works.
   skipped: Schema.optionalKey(Schema.Literals(["draft", "bot", "fork"])),
   // Skipped by one of the owner's rules. A separate key, so an older client still reads the view.
@@ -293,6 +297,7 @@ export const MergedPullRequest = Schema.Struct({
   openedAt: Schema.String,
   mergedAt: Schema.String,
   review: Schema.optionalKey(ReviewSummary),
+  localReview: Schema.optionalKey(ReviewSummary),
   ended: Schema.optionalKey(Schema.Literal(true)),
 });
 export type MergedPullRequest = typeof MergedPullRequest.Type;

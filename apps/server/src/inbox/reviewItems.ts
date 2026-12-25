@@ -63,7 +63,8 @@ function lateItems(kept: ReadonlyArray<Review>, memory: ReadonlyArray<RepoMemory
     const at = review.finishedAt ?? review.startedAt;
     if (now - Date.parse(at) >= days * DAY_MS) return [];
     const dismissed = dismissedOn(review.number, rules.get(review.repo) ?? []);
-    const open = review.findings.filter((finding) => finding.priority === "P1" && !dismissed(finding));
+    // A local model's review carries earlier findings it didn't check, which are still open.
+    const open = [...review.findings, ...(review.carried ?? [])].filter((finding) => finding.priority === "P1" && !dismissed(finding));
     if (open.length === 0) return [];
     return [
       {

@@ -10,8 +10,8 @@ const dateOf = (time: string | number) => new Date(time).toISOString().slice(0, 
 const NEAR_LINES = 5;
 const same = (a: ReviewFinding, b: ReviewFinding) => a.path === b.path && (a.title === b.title || Math.abs(a.startLine - b.startLine) <= NEAR_LINES);
 // A finding the owner dismissed is still there, not addressed, so one whose rule goes and comes back
-// open isn't counted a second time.
-const holds = (review: Review | undefined, finding: ReviewFinding) => review !== undefined && [...review.findings, ...(review.dismissed ?? [])].some((each) => same(finding, each));
+// open isn't counted a second time. So is one a local model's review carried without checking it.
+const holds = (review: Review | undefined, finding: ReviewFinding) => review !== undefined && [...review.findings, ...(review.dismissed ?? []), ...(review.carried ?? [])].some((each) => same(finding, each));
 
 // What finished reviews found in the last `days`, with each finding counted in the review that
 // first reported it, and addressed once a later review of the pull request no longer holds it,
