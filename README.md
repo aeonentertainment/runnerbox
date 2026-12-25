@@ -37,7 +37,7 @@ runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-24.04' }}
 
 ## Install
 
-`runnerbox.js` is one file with its dependencies included. It needs [Node 22.19 or newer](https://nodejs.org/en/download); the `nodejs` package on Ubuntu 24.04 is too old. To check a download first, get `runnerbox.js.sha256` from the same [release](https://github.com/aeonentertainment/runnerbox/releases) and run `sha256sum -c runnerbox.js.sha256`.
+`runnerbox.js` is one file with its dependencies included. It needs [Node 22.19 or newer](https://nodejs.org/en/download); the `nodejs` package on Ubuntu 24.04 is too old. To check a download first, get `runnerbox.js.sha256` from the same [release](https://github.com/aeonentertainment/runnerbox/releases) and run `sha256sum -c runnerbox.js.sha256`. That shows the file is whole. A nightly's or stable's signature shows who built it: see [checking a release](docs/release.md#checking-a-release-you-download).
 
 The [app](docs/app.md) is a signed dmg for Mac, on the same release.
 
@@ -46,7 +46,7 @@ The [app](docs/app.md) is a signed dmg for Mac, on the same release.
 Self-hosted runners usually aren't: jobs share a machine, and what one leaves behind the next one finds. runnerbox is built around that problem.
 
 - The token that registers runners stays on the host. A job only gets a registration that works once.
-- On Linux, a firewall keeps jobs off your private network and tailnet. The internet stays reachable, so a job can still send out anything it can read.
+- On Linux, a firewall keeps jobs off your private network and tailnet, though they can still look up names on it through the host's DNS. The internet stays reachable, so a job can still send out anything it can read.
 - Public repositories are refused by default, because anyone can open a pull request on one.
 - No runnerbox account and no telemetry.
 

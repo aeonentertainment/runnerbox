@@ -79,6 +79,18 @@ Then, under Actions, General, check that workflows from fork pull requests don't
 
 Once the first nightly by hand looks right, set `NIGHTLY_ENABLED` to `true` (above).
 
+## Checking a release you download
+
+`runnerbox.js.sha256` shows a download is whole, but it comes from the same release, so it can't show who built it. Nightly and stable releases also carry `runnerbox.js.sig`. To check one, put `runnerbox.js`, `runnerbox.js.sha256` and `runnerbox.js.sig` in one folder and, from a checkout of this repository you trust, run:
+
+```bash
+node scripts/release-signature.ts verify <version> <folder>
+```
+
+`<version>` is the tag without its `v`, such as `0.2.0-nightly.20261223.74`. It passes only if the signature is by a key in that checkout's `release-keys.json`, over that version and the file's sha256. A release made by pushing a tag has no signature, so it fails. Releases carry no build provenance attestation.
+
+Who can push a `v*` tag, and so publish a release that hosts installing by tag will download, is a repository setting: restrict it with a tag ruleset.
+
 ## Signing runnerbox.js
 
 A server that updates itself from the app installs only a release signed by a key it trusts. The keys are the public ones in [`release-keys.json`](../release-keys.json), which `scripts/build.ts` writes into `runnerbox.js`. While that list is empty, nothing is signed and no server asks for a signature. The first release built after a key is in the list is the first one signed, and a server updated to it asks for a signature from then on.
