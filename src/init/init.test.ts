@@ -15,7 +15,7 @@ const steps = initSteps({});
 // Yes to the fixes; every suggestion: the clone's repository, the label, the size, the count; a
 // token; yes to create.sh; yes to runnerbox-dev.
 const EVERYTHING = ["", "", "", "", "", "good-token", "", ""];
-const changes = (events: string[]) => events.filter((event) => /^(root|sudo|stream|systemctl|serve)/.test(event));
+const changes = (events: string[]) => events.filter((event) => /^(root|sudo|stream|systemctl|serve|build)/.test(event));
 
 test("every question, the token and each yes come first; then the machine is fixed, the VM and images built, and the service started, in that order", async (t) => {
   const { context, events, paths } = await standIn(t, [...EVERYTHING]);
@@ -24,10 +24,10 @@ test("every question, the token and each yes come first; then the machine is fix
   const lastQuestion = events.findLastIndex((event) => event.startsWith("ask "));
   const firstChange = events.findIndex((event) => /^(root|stream|systemctl)/.test(event));
   assert.ok(lastQuestion < firstChange, "nothing changes before the last question");
-  assert.ok(events.some((event) => event.includes("The rest usually takes 14 to 53 minutes and asks nothing.")));
+  assert.ok(events.some((event) => event.includes("The rest usually takes 9 to 53 minutes and asks nothing.")));
   assert.deepEqual(
     changes(events).map((event) => event.replace(/^(stream \S+).*(create\.sh|runnerbox-\w+).*$/, "$1 $2").replace(/^(systemctl --user \S+).*$/, "$1")),
-    ["sudo", "root vm-tools", "stream env create.sh", "stream bash runnerbox-base", "stream bash runnerbox-dev", "systemctl --user daemon-reload", "systemctl --user enable", "systemctl --user restart"],
+    ["sudo", "root vm-tools", "stream env create.sh", "build images runnerbox-base runnerbox-dev", "systemctl --user daemon-reload", "systemctl --user enable", "systemctl --user restart"],
   );
 
   const config = await loadLauncherConfig(paths.runnerConfig);
@@ -148,7 +148,7 @@ test("--print writes the files and lists every long step's commands without runn
   const { context, events, paths } = await standIn(t, ["", "", "", "", "good-token", ""]);
   const commands = (await runInit(steps, context, { print: true })).join("\n");
   assert.deepEqual(changes(events), []);
-  for (const expected of [/'\/usr\/bin\/node' '\/opt\/runnerbox\/runnerbox\.js' setup fix --needed/, /create\.sh/, /docker build -t .*runnerbox-base/, /systemctl --user enable --now runnerbox@runnerbox\.service/]) {
+  for (const expected of [/'\/usr\/bin\/node' '\/opt\/runnerbox\/runnerbox\.js' setup fix --needed/, /create\.sh/, /'\/opt\/runnerbox\/runnerbox\.js' 'image' '--config' '.*runnerbox\.json'/, /systemctl --user enable --now runnerbox@runnerbox\.service/]) {
     assert.match(commands, expected);
   }
   assert.ok(await fileExists(paths.runnerConfig));
@@ -215,7 +215,7 @@ test("a new size rebuilds the VM only on a yes, and stops on a no rather than ru
   const streams = events.filter((event) => event.startsWith("stream"));
   assert.match(streams[0] ?? "", /virsh undefine 'runnerbox'/);
   assert.match(streams[1] ?? "", /create\.sh$/);
-  assert.ok(streams.some((event) => event.includes("runnerbox-base")), "its images are built again");
+  assert.ok(events.some((event) => event.startsWith("build images")), "its images are built again");
 });
 
 test("a file init didn't write is kept on a plain Enter, and a yes keeps a .bak of it first", async (t) => {

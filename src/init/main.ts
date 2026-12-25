@@ -1,7 +1,6 @@
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import serverPackage from "../../apps/server/package.json" with { type: "json" };
 import { releaseRepository } from "../../apps/server/src/update/releaseRepository.ts";
 import { shellQuote } from "../launcher/docker-command.ts";
 import { loadLauncherConfig } from "../launcher/launcher-config.ts";
@@ -10,7 +9,6 @@ import { checkMachine } from "../setup/check-machine.ts";
 import { createLocalProbe } from "../setup/probe.ts";
 import { stateDir } from "../tracking/state-dir.ts";
 import { readAnswers } from "./answers.ts";
-import { imageSource } from "./image-source.ts";
 import { initPaths } from "./init-paths.ts";
 import type { InitContext } from "./init-step.ts";
 import { initSteps } from "./init-steps.ts";
@@ -68,8 +66,7 @@ export async function runInitCommand(args: string[]) {
   const probe = createLocalProbe();
   const state = stateDir();
   const checkout = fileURLToPath(new URL("../..", import.meta.url));
-  const release = { release: releaseRepository, version: serverPackage.version, checkout };
-  const system = createLocalSystem(prompter, process.stdin, registrarSocketPath(state));
+  const system = createLocalSystem(prompter, process.stdin, registrarSocketPath(state), checkout);
   const context: InitContext = {
     paths,
     prompter,
@@ -79,7 +76,6 @@ export async function runInitCommand(args: string[]) {
     home,
     self,
     stateDir: state,
-    images: { base: imageSource(release, ""), dev: imageSource(release, "dev") },
     answers,
   };
   if (values.undo) return undoInit(context);

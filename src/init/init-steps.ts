@@ -2,7 +2,7 @@ import type { InitStep } from "./init-step.ts";
 import { createVm } from "./steps/create-vm.ts";
 import { devQuestion } from "./steps/dev-question.ts";
 import { github } from "./steps/github.ts";
-import { baseImage, devImage } from "./steps/images.ts";
+import { images } from "./steps/images.ts";
 import { runnerListening } from "./steps/listening.ts";
 import { machineCheck } from "./steps/machine-check.ts";
 import { machineFixes } from "./steps/machine-fixes.ts";
@@ -28,8 +28,7 @@ export const initSteps = (suggestions: Suggestions): ReadonlyArray<InitStep> => 
   createVm,
   devQuestion,
   runnerConfig,
-  baseImage,
-  devImage,
+  images,
   service,
   runnerListening,
 ];

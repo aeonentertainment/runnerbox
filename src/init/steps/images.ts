@@ -1,47 +1,44 @@
 import { shellQuote } from "../../launcher/docker-command.ts";
+import { loadLauncherConfig } from "../../launcher/launcher-config.ts";
+import { labelIn } from "../../image/image-command.ts";
+import { builtByRunnerbox, imagesUsed } from "../../image/runnerbox-images.ts";
+import type { readFromVm } from "../../vm/run-in-vm.ts";
 import { fileExists } from "../file-exists.ts";
-import type { ImageSource } from "../image-source.ts";
 import type { InitContext, InitStep } from "../init-step.ts";
-import { inVm, sshLine, vmLogin } from "../vm-login.ts";
+import { inVm, vmLogin } from "../vm-login.ts";
 
-const q = shellQuote;
-
-// One shell line that builds `tag` in the VM over init's SSH login: from a git URL Docker fetches
-// in the VM, or from a folder here streamed in as the build context, as `up` builds its images.
-async function buildLine(context: InitContext, tag: string, source: ImageSource) {
+// Whether every one of runnerbox's images the runners' config uses is in the VM, built by runnerbox,
+// as `runnerbox image` checks it, asked over init's own SSH login.
+async function built(context: InitContext) {
+  const { paths, system } = context;
+  if (!(await fileExists(paths.knownHosts))) return false;
   const vm = await vmLogin(context);
-  if ("git" in source) return sshLine(vm, `docker build -t ${q(tag)} ${q(source.git)}`);
-  return `set -o pipefail; tar -C ${q(source.dir)} -cf - . | ${sshLine(vm, `docker build -t ${q(tag)} -`)}`;
+  const read: typeof readFromVm = async ({ command }) => (await system.run("ssh", inVm(vm, command))).stdout;
+  const config = await loadLauncherConfig(paths.runnerConfig);
+  if (!("vm" in config)) return false;
+  for (const { name } of await imagesUsed(config.runners)) {
+    const label = await labelIn(vm, name, read).catch(() => null);
+    if (label === null || !builtByRunnerbox(name, label)) return false;
+  }
+  return true;
 }
 
-// Without a pinned host key there's no VM yet to ask.
-const built = async (context: InitContext, tag: string) =>
-  (await fileExists(context.paths.knownHosts)) && (await context.system.run("ssh", inVm(await vmLogin(context), `docker image inspect ${q(tag)} >/dev/null`))).code === 0;
-
-const build = async (context: InitContext, tag: string, source: ImageSource) => {
-  const { code, tail } = await context.system.stream("bash", ["-c", await buildLine(context, tag, source)]);
-  if (code !== 0) throw new Error(`docker build of ${tag} exited with ${code}. Its last lines:\n${tail.join("\n")}`);
-};
-
-// runnerbox-base, which every job's container starts from.
-export const baseImage: InitStep = {
-  id: "base-image",
-  title: "Build the runner image in the VM",
-  minutes: [2, 8],
+// runnerbox's images the runners use, runnerbox-base and runnerbox-dev if chosen, built the way
+// `runnerbox image` builds them: from this release, labelled with it.
+export const images: InitStep = {
+  id: "images",
+  title: "Build runnerbox's images in the VM",
+  minutes: [2, 28],
   // Not while the VM is about to be made, which comes without images.
-  done: async (context, queued) => !queued.has("create-vm") && (await built(context, "runnerbox-base")),
+  done: async (context, queued) => !queued.has("create-vm") && (await built(context)),
   prepare: async () => true,
-  run: (context) => build(context, "runnerbox-base", context.images.base),
-  print: async (context) => [`# Build the runner image in the VM.\n${await buildLine(context, "runnerbox-base", context.images.base)}`],
-};
-
-// runnerbox-dev, when the answers ask for it.
-export const devImage: InitStep = {
-  id: "dev-image",
-  title: "Build runnerbox-dev in the VM, if chosen",
-  minutes: [5, 20],
-  done: async (context, queued) => !(await context.answers()).devImage || (!queued.has("create-vm") && (await built(context, "runnerbox-dev"))),
-  prepare: async () => true,
-  run: (context) => build(context, "runnerbox-dev", context.images.dev),
-  print: async (context) => [`# Build runnerbox-dev on it, if you want it.\n${await buildLine(context, "runnerbox-dev", context.images.dev)}`],
+  run: async ({ system, paths, self }) => {
+    // Its refusal to build over an image it didn't build names its own --replace, which init lacks.
+    await system.buildImages(paths.runnerConfig).catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      if (!message.includes("--replace")) throw error;
+      throw new Error(`${message.split(" Run this again")[0]} To build over it, run ${[self.node, self.file, "image", "--config", paths.runnerConfig, "--replace"].map(shellQuote).join(" ")}, then init again.`);
+    });
+  },
+  print: async ({ self, paths }) => [`# Build runnerbox's images in the VM.\n${[self.node, self.file, "image", "--config", paths.runnerConfig].map(shellQuote).join(" ")}`],
 };

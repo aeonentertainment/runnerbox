@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { loadLauncherConfig } from "../../launcher/launcher-config.ts";
 import type { SetupStep } from "../../setup/setup-check.ts";
 import { readAnswers } from "../answers.ts";
 import { INIT_INSTALL, initPaths } from "../init-paths.ts";
@@ -109,6 +110,9 @@ export async function standIn(t: { after: (fn: () => Promise<void>) => void }, a
         }
         if (command === "ssh") {
           const remote = args.at(-1) ?? "";
+          // `runnerbox image`'s check of an image's label, as labelIn asks it.
+          const labelled = /Config\.Labels "io\.runnerbox\.image"}}' '?([\w-]+)/.exec(remote)?.[1];
+          if (labelled) return done(0, machine.vm && machine.images.has(labelled) ? `label ${labelled}@1.2.3\n` : "absent\n");
           const image = /docker image inspect '([^']+)'/.exec(remote)?.[1];
           return done(machine.vm && (image === undefined || machine.images.has(image)) ? 0 : 255);
         }
@@ -163,6 +167,12 @@ export async function standIn(t: { after: (fn: () => Promise<void>) => void }, a
         return 0;
       },
       fetch: async (input, init) => github(String(input), init),
+      buildImages: async (runnerConfig) => {
+        const config = await loadLauncherConfig(runnerConfig);
+        const used = new Set(["runnerbox-base", ...("vm" in config ? config.runners.flatMap(({ image }) => (typeof image === "string" ? [image] : [])) : [])]);
+        events.push(`build images ${[...used].join(" ")}`);
+        for (const name of used) machine.images.add(name);
+      },
       askServe: async (request) => {
         if (!app) throw new Error("runnerbox serve isn't signed in to GitHub.");
         events.push(`serve ${request.op}`);
@@ -174,7 +184,6 @@ export async function standIn(t: { after: (fn: () => Promise<void>) => void }, a
     home,
     self: { node: "/usr/bin/node", file: "/opt/runnerbox/runnerbox.js" },
     stateDir,
-    images: { base: { git: "https://github.com/owner/runnerbox.git#v1.2.3:image" }, dev: { git: "https://github.com/owner/runnerbox.git#v1.2.3:image/dev" } },
     answers: async () => {
       const saved = await readAnswers(paths.answers);
       if (!saved) throw new Error("no answers");

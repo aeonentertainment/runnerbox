@@ -1,6 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
+import { buildImages } from "../image/image-command.ts";
 import { askServe } from "../registrar/serve-socket.ts";
 import { runFix } from "../setup/run-fix.ts";
 import type { InitSystem } from "./init-step.ts";
@@ -8,7 +9,8 @@ import type { Prompter } from "./prompter.ts";
 
 // The real machine. In a terminal sudo asks for itself; from a pipe, the sudo password is the next
 // line, as `setup fix` takes it, read once and kept only in memory for this run.
-export function createLocalSystem(prompter: Prompter, input: NodeJS.ReadStream, registrarSocket: string): InitSystem {
+// `checkout` is where a runnerbox run from a checkout keeps its image folder.
+export function createLocalSystem(prompter: Prompter, input: NodeJS.ReadStream, registrarSocket: string, checkout: string): InitSystem {
   let password: string | null = null;
   return {
     run: (command, args) =>
@@ -46,5 +48,6 @@ export function createLocalSystem(prompter: Prompter, input: NodeJS.ReadStream, 
     runAsRoot: (script) => runFix({ script, input: input.isTTY ? input : Readable.from([`${password ?? ""}\n`]) }),
     fetch,
     askServe: (request) => askServe(registrarSocket, request),
+    buildImages: (runnerConfig) => buildImages({ config: runnerConfig, replace: false, checkout }),
   };
 }
