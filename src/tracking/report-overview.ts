@@ -17,13 +17,14 @@ export type Overview = {
 const TOP_ROWS = 10;
 // A typical wait shorter than this isn't worth a sentence.
 const WAIT_WORTH_SAYING_MS = 30_000;
-// Fewer runs than this and a job's wait could be one slow morning.
-const WAIT_MIN_RUNS = 3;
+// Jobs with fewer waits than this aren't compared: their slowest tenth would be one or two waits.
+const WAIT_MIN_RUNS = 10;
 
+// Seconds while they still matter, then hours and minutes.
 const formatRunnerTime = (ms: number) => {
+  if (ms < 3_600_000) return formatDuration(ms);
   const minutes = Math.round(ms / 60_000);
-  if (minutes === 0) return `${Math.round(ms / 1000)}s`;
-  return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
+  return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
 };
 
 const formatShare = (share: number) => (share > 0 && share < 0.01 ? "<1%" : `${Math.round(share * 100)}%`);
@@ -36,6 +37,8 @@ export function overviewOf(summaries: readonly JobSummary[], { window, all }: { 
   const totalMs = summaries.reduce((sum, row) => sum + row.totalMs, 0);
   // A runner column only when jobs ran on more than one kind, since otherwise it says nothing.
   const runnerColumn = new Set(summaries.map((row) => row.runnerType)).size > 1;
+  // And one for jobs that never got a runner, only when some didn't.
+  const noRunnerColumn = summaries.some((row) => row.noRunner > 0);
   const rows = all ? summaries : summaries.slice(0, TOP_ROWS);
   // The workflow is named only where two workflows have a job of the same name.
   const workflows = Map.groupBy(summaries, (row) => row.job);
@@ -43,13 +46,14 @@ export function overviewOf(summaries: readonly JobSummary[], { window, all }: { 
     row.workflow !== null && new Set(workflows.get(row.job)?.map((other) => other.workflow)).size > 1 ? `${row.workflow} / ${row.job}` : row.job;
   return {
     sentences: verdict(summaries, totalMs, (row) => ({ name: runnerColumn ? `${jobLabel(row)} on ${row.runnerType}` : jobLabel(row) }), window),
-    header: ["job", ...(runnerColumn ? ["runner"] : []), "ran", "failed", "passed on retry", "typical", "slow", "wait", "share"],
+    header: ["job", ...(runnerColumn ? ["runner"] : []), "ran", "failed", "passed on retry", ...(noRunnerColumn ? ["no runner"] : []), "typical", "slow", "wait", "share"],
     rows: rows.map((row) => [
       jobLabel(row),
       ...(runnerColumn ? [row.runnerType] : []),
       String(row.ran),
       String(row.failed),
       String(row.passedOnRetry),
+      ...(noRunnerColumn ? [String(row.noRunner)] : []),
       formatDuration(row.p50Ms),
       formatDuration(row.p90Ms),
       formatDuration(row.queueP50Ms),
@@ -89,9 +93,10 @@ function verdict(summaries: readonly JobSummary[], totalMs: number, name: (row: 
     .toSorted((a, b) => (b.queueP50Ms ?? 0) - (a.queueP50Ms ?? 0));
   const [longest] = waiting;
   if (longest?.queueP50Ms != null) {
+    // With at least 10 waits, the nearest-rank P90 is a wait that 1 in 10 or more reached.
     sentences.push([
       name(longest),
-      ` waits longest for a runner: typically ${formatDuration(longest.queueP50Ms)}${longest.queueP90Ms === null ? "" : `, and 1 in 10 waits ${formatDuration(longest.queueP90Ms)} or more`}.`,
+      ` waits longest for a runner of the jobs that ran ${WAIT_MIN_RUNS} times or more: typically ${formatDuration(longest.queueP50Ms)} over its ${longest.ran} runs${longest.queueP90Ms === null ? "" : `, and at least 1 in 10 waited ${formatDuration(longest.queueP90Ms)} or more`}.`,
     ]);
   }
   return sentences;

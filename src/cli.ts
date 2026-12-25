@@ -17,7 +17,8 @@ import { fixesApply, neededRootFixes, rootFixesScript } from "./setup/root-fixes
 import { createLocalProbe, type Probe } from "./setup/probe.ts";
 import { loadLauncherConfig } from "./launcher/launcher-config.ts";
 import { startRunners } from "./launcher/start-runners.ts";
-import { formatOverview, formatStepComparison, formatSummary } from "./tracking/format-report.ts";
+import { formatStepComparison, formatSummary } from "./tracking/format-report.ts";
+import { formatOverview } from "./tracking/format-overview.ts";
 import { formatOverviewMarkdown } from "./tracking/format-report-markdown.ts";
 import { readInstallLogs } from "./tracking/install-logs.ts";
 import { machineDuringJobs } from "./tracking/job-machine.ts";

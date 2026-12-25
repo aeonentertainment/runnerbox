@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { formatOverview } from "./format-report.ts";
+import { formatOverview } from "./format-overview.ts";
+import { displayWidth } from "./display-width.ts";
 import { formatOverviewMarkdown } from "./format-report-markdown.ts";
 import type { JobSummary } from "./report.ts";
 import { overviewOf } from "./report-overview.ts";
@@ -32,19 +33,40 @@ const text = (rows: JobSummary[], all = false) => formatOverview(overviewOf(rows
 
 test("the verdict names the job and the number for runner time, a retry that passed, and the longest wait", () => {
   const { sentences } = overviewOf(
-    [row("build", { totalMs: 90 * MIN }), row("test", { failed: 3, passedOnRetry: 2 }), row("deploy", { ran: 5, queueP50Ms: 95_000, queueP90Ms: 300_000, totalMs: 10 * MIN })],
+    [row("build", { totalMs: 90 * MIN }), row("test", { failed: 3, passedOnRetry: 2 }), row("deploy", { ran: 12, queueP50Ms: 95_000, queueP90Ms: 300_000, totalMs: 10 * MIN })],
     { window, all: false },
   );
   assert.deepEqual(sentences, [
     [{ name: "build" }, " used the most runner time: 1h 30m, 75% of 2h 00m in the last 7 days."],
     [{ name: "test" }, " looks flaky: it failed, then passed on a retry of the same commit, twice out of 10 times it ran."],
-    [{ name: "deploy" }, " waits longest for a runner: typically 1m 35s, and 1 in 10 waits 5m 00s or more."],
+    [{ name: "deploy" }, " waits longest for a runner of the jobs that ran 10 times or more: typically 1m 35s over its 12 runs, and at least 1 in 10 waited 5m 00s or more."],
   ]);
 });
 
-test("failures no retry passed aren't called flaky, and short waits aren't mentioned", () => {
-  const { sentences } = overviewOf([row("build", { failed: 4 }), row("test", { queueP50Ms: 20_000 })], { window, all: false });
+test("failures no retry passed aren't called flaky, and short waits, or long ones over few runs, aren't mentioned", () => {
+  const { sentences } = overviewOf([row("build", { failed: 4 }), row("test", { queueP50Ms: 20_000 }), row("deploy", { ran: 3, queueP50Ms: 40_000, queueP90Ms: 300_000 })], { window, all: false });
   assert.equal(sentences.length, 1);
+});
+
+test("short totals keep their seconds", () => {
+  const { sentences } = overviewOf([row("build", { totalMs: 31_000 }), row("test", { totalMs: 29_000 })], { window, all: false });
+  assert.deepEqual(sentences[0], [{ name: "build" }, " used the most runner time: 31s, 52% of 1m 00s in the last 7 days."]);
+});
+
+test("wide characters count as two columns, and names that differ only in the middle stay apart", () => {
+  const wide = text([row(`テスト${"長".repeat(60)}`), row("build", { runnerType: "macos-14" })]);
+  for (const line of wide.split("\n")) assert.ok(displayWidth(line) <= 100, `${displayWidth(line)}: ${line}`);
+
+  const middle = (shard: string) => `integration ${"x".repeat(50)} ${shard} ${"y".repeat(50)}`;
+  const lines = text([row(middle("alpha")), row(middle("omega"))]).split("\n").filter((line) => line.endsWith(" 50%"));
+  assert.equal(lines.length, 2);
+  assert.notEqual(lines[0]!.split("  ")[0], lines[1]!.split("  ")[0]);
+  assert.match(lines[0]!, /alpha/);
+});
+
+test("jobs that never got a runner get a column only when some didn't", () => {
+  assert.match(text([row("build", { noRunner: 2 }), row("test")]), /^build +10 +0 +0 +2 /m);
+  assert.doesNotMatch(text([row("build"), row("test")]), / no\n/);
 });
 
 test("the table fits 100 columns, keeps both ends of a long name, and has a runner column only for more than one", () => {
