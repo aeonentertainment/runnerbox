@@ -4,10 +4,13 @@
 // enters is the one it looked at, and stops if one isn't. It has no single quote, so it can sit
 // inside one in the script.
 //   empty DIR...           removes everything under each DIR, keeping DIR
-//   own UID DIR...         removes only what UID owns under each DIR, and any folder that empties
+//   own UID DIR...         removes what UID owns under each DIR, and everything inside a folder UID
+//                          owns, whoever owns it; it skips other accounts' folders UID can't enter
 //   left HOME ALLOWED...   prints the first entry under HOME outside the ALLOWED paths, and exits 1
-//   owned UID DIR...       prints the first entry UID owns under each DIR, and exits 1
+//   owned UID DIR...       prints the first entry UID owns under each DIR, and exits 1, skipping the
+//                          same folders own does
 // A check that can't read a folder, or a tree that changed under it, exits 2, so it fails closed.
+// Names are printed with control characters as ?, so a file's name can't write to the log.
 export const CLEAN_TREE = String.raw`
 use strict; use warnings; no warnings "recursion"; use Fcntl qw(:mode);
 my ($how, @rest) = @ARGV;
@@ -18,7 +21,8 @@ elsif ($how eq "left") { my $top; ($top, @allowed) = @rest; @tops = ($top) }
 else { die "clean-tree: no such command: $how\n" }
 my ($top, $dev, @stack);
 sub id { my @s = lstat(shift); return @s ? "$s[0]:$s[1]" : "" }
-sub where { my @p = ($top, @stack, @_); return join("/", @p) if @p <= 8; return join("/", @p[0 .. 4], "...", @p[-2, -1]) }
+sub shown { my $name = shift; $name =~ s/[[:cntrl:]]/?/g; return $name }
+sub where { my @p = map { shown($_) } ($top, @stack, @_); return join("/", @p) if @p <= 8; return join("/", @p[0 .. 4], "...", @p[-2, -1]) }
 sub stop { print where(), ": ", shift, "\n"; exit 2 }
 sub found { print where(shift), "\n"; exit 1 }
 sub enter {
@@ -40,23 +44,30 @@ sub names {
   closedir($dh);
   return \@names;
 }
+# A folder of another account that UID cannot enter holds nothing of its.
+sub closed { my @st = @_; return $uid >= 0 && $st[4] != $uid && !($st[2] & 0011) }
+# A job can lock a file or a folder with chflags uchg or uappnd, which stops even root removing it
+# or anything in it. Root can clear those, from the entry and the folder holding it.
 sub remove {
   my ($name, $dir) = @_;
   return 1 if $dir ? rmdir($name) : unlink($name);
-  # A file the job locked, with chflags uchg.
-  system("chflags", "-h", "nouchg", $name);
+  system("chflags", "-h", "nouchg,nouappnd", $name, ".");
   return $dir ? rmdir($name) : unlink($name);
 }
+# Inside a folder of the job user, or with empty, everything goes, a hard link to a file of another
+# account included: only that name goes, and the file stays wherever else it is linked.
 sub clear {
+  my $all = shift;
   my $here = id(".");
   my $names = names() or return 0;
   my $empty = 1;
   for my $name (@$names) {
     my @st = lstat($name) or next;
-    my $mine = $uid < 0 || $st[4] == $uid;
+    my $mine = $all || $st[4] == $uid;
     if (S_ISDIR($st[2]) && $st[0] == $dev) {
+      if (!$mine && closed(@st)) { $empty = 0; next }
       if (!enter($name, "$st[0]:$st[1]")) { $empty = 0; next }
-      my $cleared = clear();
+      my $cleared = clear($mine);
       leave($here);
       $empty = 0 unless $mine && $cleared && remove($name, 1);
     } elsif ($mine && !S_ISDIR($st[2])) {
@@ -80,8 +91,8 @@ sub look {
     } elsif ($st[4] == $uid) {
       found($name);
     }
-    next unless $dir && $st[0] == $dev;
-    enter($name, "$st[0]:$st[1]") or stop("cannot enter $name: $!");
+    next unless $dir && $st[0] == $dev && !closed(@st);
+    enter($name, "$st[0]:$st[1]") or stop("cannot enter " . shown($name) . ": $!");
     look();
     leave($here);
   }
@@ -93,6 +104,6 @@ for my $each (@tops) {
   $dev = $st[0];
   chdir($top) or stop("cannot enter: $!");
   id(".") eq "$st[0]:$st[1]" or stop("changed while it was cleaned");
-  if ($how eq "empty" || $how eq "own") { clear() } else { look() }
+  if ($how eq "empty") { clear(1) } elsif ($how eq "own") { clear(0) } else { look() }
 }
 `;

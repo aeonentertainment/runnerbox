@@ -77,3 +77,30 @@ test("the home check passes only the containers macOS keeps, and fails on what i
   assert.ok(existsSync(join(home, "Library", "Containers", "app")));
   done();
 });
+
+test("a folder the job locked goes too, with everything in it", { skip: process.platform !== "darwin" && "chflags is macOS's" }, () => {
+  const { home, done } = scratch();
+  mkdirSync(join(home, "locked"));
+  writeFileSync(join(home, "locked", "cache"), "x");
+  assert.equal(spawnSync("chflags", ["uchg", join(home, "locked", "cache"), join(home, "locked")]).status, 0);
+  assert.equal(spawnSync("chflags", ["uappnd", join(home, "locked")]).status, 0);
+  assert.equal(cleanTree("empty", home).status, 0);
+  assert.deepEqual(readdirSync(home), []);
+  done();
+});
+
+test("shared walks pass over other accounts' folders the job user can't enter, and names print safely", () => {
+  const { home: shared, done } = scratch();
+  mkdirSync(join(shared, "closed"));
+  chmodSync(join(shared, "closed"), 0o000);
+  const nobody = String(Number(uid) + 1);
+  // As another account, the closed folder is passed over, where reading it would fail.
+  assert.equal(cleanTree("owned", nobody, shared).status, 0);
+  assert.equal(cleanTree("own", nobody, shared).status, 0);
+  chmodSync(join(shared, "closed"), 0o700);
+  rmSync(join(shared, "closed"), { recursive: true });
+
+  writeFileSync(join(shared, "line\nbreak\u001b[2J"), "");
+  assert.equal(cleanTree("owned", uid, shared).stdout, `${shared}/line?break?[2J\n`);
+  done();
+});

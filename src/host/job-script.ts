@@ -68,12 +68,13 @@ clean() {
   if pgrep -U "$JOB_UID" >/dev/null; then echo "run-job: $JOB_USER still has processes running." >&2; return 1; fi
   crontab -u "$JOB_USER" -r 2>/dev/null || true
   # The places a standard user can write outside its home. Its own temp folders sit two levels
-  # down in /private/var/folders. A check below finds what removing misses, so these don't fail.
-  local dir
-  while IFS= read -r -d '' dir; do
-    clean_tree own "$JOB_UID" "$dir" || true
-    rmdir "$dir" 2>/dev/null || true
-  done < <(find /private/var/folders -mindepth 2 -maxdepth 2 -user "$JOB_USER" -print0 2>/dev/null)
+  # down in /private/var/folders, and hold its caches. A check below finds what removing misses, so
+  # these don't fail.
+  local dir temp=()
+  while IFS= read -r -d '' dir; do temp+=("$dir"); done < <(find /private/var/folders -mindepth 2 -maxdepth 2 -user "$JOB_USER" -print0 2>/dev/null)
+  for dir in \${temp[@]+"\${temp[@]}"}; do
+    clean_tree empty "$dir" || true
+  done
   clean_tree own "$JOB_UID" "\${SHARED[@]}" || true
   # macOS won't let even root remove an account's home folder, or the app containers it keeps under
   # Library. So the home is emptied as far as it goes, and the job only starts if nothing is left but
@@ -89,6 +90,12 @@ clean() {
     echo "run-job: couldn't clean up after the last job: $left" >&2
     return 1
   fi
+  for dir in \${temp[@]+"\${temp[@]}"}; do
+    if ! left="$(clean_tree left "$dir")"; then
+      echo "run-job: couldn't clean up after the last job: $left" >&2
+      return 1
+    fi
+  done
 }
 
 # The ports other accounts are listening on, as a pf list. pf sees who sent a loopback packet or
