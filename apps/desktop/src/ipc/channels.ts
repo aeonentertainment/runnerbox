@@ -29,8 +29,16 @@ export const CHANNELS = {
   updatesCheck: "runnerbox:updates:check",
   updatesInstall: "runnerbox:updates:install",
   clipboardWrite: "runnerbox:clipboard:write",
+  localNetworkOpenSettings: "runnerbox:local-network:open-settings",
+  localNetworkCanWait: "runnerbox:local-network:can-wait",
+  localNetworkWaitStart: "runnerbox:local-network:wait-start",
+  localNetworkWaitStop: "runnerbox:local-network:wait-stop",
+  localNetworkRelaunch: "runnerbox:local-network:relaunch",
+  localNetworkTakeHandOff: "runnerbox:local-network:take-hand-off",
   // Main to the page: the update state, whenever it changes.
   updatesState: "runnerbox:updates:state",
   // Main to the page: the runnerbox machines found on the network, whenever they change.
   networkHosts: "runnerbox:network:hosts",
+  // Main to the page: a Local Network wait ended, with its number and whether the machine answered.
+  localNetworkWaitEnded: "runnerbox:local-network:wait-ended",
 } as const;

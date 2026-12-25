@@ -4,6 +4,7 @@ import type { PairingField } from "../../hooks/usePairingField.ts";
 import { type InputRules, inputHint, sshHint } from "../../lib/firstRunInput.ts";
 import { cn } from "../../lib/utils.ts";
 import { FailureText } from "../FailureText.tsx";
+import { LocalNetworkBlocked } from "../LocalNetworkBlocked.tsx";
 import { Button } from "../ui/button.tsx";
 import { PairingProgress } from "./PairingProgress.tsx";
 import { SshOptions } from "./SshOptions.tsx";
@@ -61,7 +62,8 @@ export function ConnectField({ field, rules }: { field: PairingField; rules: Inp
   const { phase, failure } = field;
   const connecting = phase.kind === "connecting" ? phase : null;
   const shown = connecting === null ? field.text : connecting.target.kind === "ssh" ? connecting.target.route.host : connecting.target.host;
-  const ready = phase.kind === "code" ? field.text.trim() !== "" : ["ssh", "address", "code", "link"].includes(field.input.kind);
+  // Local Network settings are then the one primary action.
+  const ready = failure?.localNetwork === undefined && (phase.kind === "code" ? field.text.trim() !== "" : ["ssh", "address", "code", "link"].includes(field.input.kind));
   const label = phase.kind === "code" ? `Pairing code for ${phase.host}` : rules.hosted ? "Server address" : rules.ssh ? "SSH host, address or pairing code" : "Address or pairing code";
   const input = useRef<HTMLInputElement>(null);
   // Escape cancels however the pairing started: a found row's button goes when the list does, so
@@ -125,7 +127,11 @@ export function ConnectField({ field, rules }: { field: PairingField; rules: Inp
       <p id="first-run-hint" aria-live="polite" className="min-h-5 px-1 text-muted-foreground">
         <Hint field={field} />
       </p>
-      {failure ? <FailureText failure={failure} className="px-1" /> : null}
+      {failure?.localNetwork ? (
+        <LocalNetworkBlocked failure={failure} wait={field.localNetwork} onReopen={field.reopen} className="px-1" />
+      ) : failure ? (
+        <FailureText failure={failure} className="px-1" />
+      ) : null}
       {connecting ? <PairingProgress target={connecting.target} seen={connecting.seen} /> : <SshOptions field={field} />}
     </form>
   );

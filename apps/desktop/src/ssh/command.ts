@@ -29,6 +29,9 @@ export function tunnelArgs(route: SshRoute, localPort: number) {
   return [...hostArgs(route), "-N", "-o", "ExitOnForwardFailure=yes", "-L", `127.0.0.1:${localPort}:127.0.0.1:${route.remotePort}`, "--", route.host];
 }
 
+// Prints the config ssh would use for the route, and connects to nothing.
+export const configArgs = (route: SshRoute) => ["-G", ...hostArgs(route), "--", route.host];
+
 // Runs `<serverCommand> pair --json` there. ssh hands the remote command to the user's shell on
 // that machine, so the command is theirs to write, the same as typing it into ssh.
 export function pairArgs(route: SshRoute) {

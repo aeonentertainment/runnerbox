@@ -3,8 +3,16 @@ import type { PairTarget } from "./pairTarget.ts";
 import { copyIdCommand, readSshFailure, sshCommand } from "./sshFailure.ts";
 
 // What the page says: the message, a line under it (`mono` when it's a command's own words),
-// a command to copy, and a line after the command.
-export type Failure = { readonly message: string; readonly detail: string | null; readonly mono?: boolean; readonly command?: string; readonly after?: string };
+// a command to copy, and a line after the command. `localNetwork` names the machine when macOS may
+// have kept the app's ssh off the network: the screen then has words of its own, and its settings.
+export type Failure = {
+  readonly message: string;
+  readonly detail: string | null;
+  readonly mono?: boolean;
+  readonly command?: string;
+  readonly after?: string;
+  readonly localNetwork?: { readonly name: string };
+};
 
 const messageOf = (failure: unknown) => (failure instanceof Error ? failure.message : "Pairing failed.");
 // What ssh refused with: a forward that failed carries it as its cause; a pairing code's fetch, as itself.
@@ -39,10 +47,12 @@ export function sshPairingFailure(name: string, route: Pick<SshRoute, "host" | "
       return { message: `${name} isn't taking SSH connections.`, detail: "Turn on SSH there, or check the port." };
     case "unreachable":
       return { message: `Couldn't reach ${name}. It may be off, or on another network.`, detail: null };
+    // macOS answers a machine that's off and a refused Local Network access alike, so both stay said.
     case "local_network":
       return {
-        message: `Couldn't reach ${name}. It may be off, or macOS may be blocking runnerbox from your local network.`,
-        detail: "Allow runnerbox in System Settings, Privacy & Security, Local Network, then connect again.",
+        message: `Couldn't reach ${name}. It may be off, or macOS is keeping runnerbox off your network.`,
+        detail: null,
+        localNetwork: { name },
       };
     case "closed":
       return { message: `${name} closed the SSH connection.`, detail: null };
