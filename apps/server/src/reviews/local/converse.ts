@@ -68,15 +68,16 @@ export type Answer<A> = { readonly _tag: "Given"; readonly value: A } | { readon
 const FULL = { _tag: "Full" } as const;
 const NONE = { _tag: "None" } as const;
 
-export async function answer<S extends Schema.Top & { readonly DecodingServices: never }>(model: Model, messages: ReadonlyArray<ChatMessage>, ask: string, schema: S, think: boolean): Promise<Answer<S["Type"]>> {
+// `tokens` is the most the answer, and any thinking before it, may take.
+export async function answer<S extends Schema.Top & { readonly DecodingServices: never }>(model: Model, messages: ReadonlyArray<ChatMessage>, ask: string, schema: S, think: boolean, tokens = ANSWER_TOKENS): Promise<Answer<S["Type"]>> {
   const json = Schema.toJsonSchemaDocument(schema).schema;
   const decode = Schema.decodeUnknownOption(schema);
-  const budget = makeBudget(model.contextSize, ANSWER_TOKENS);
+  const budget = makeBudget(model.contextSize, tokens);
   const asked: ReadonlyArray<ChatMessage> = [...messages, { role: "user", content: ask, images: [] }];
   const fitted = budget.fit(asked, []);
   if ("overflow" in fitted) return FULL;
   for (let tries = 0; tries < ANSWER_TRIES; tries += 1) {
-    const reply = await complete(model, fitted.messages, { tools: false, maxTokens: ANSWER_TOKENS, think, schema: json }).catch((error: unknown) => {
+    const reply = await complete(model, fitted.messages, { tools: false, maxTokens: tokens, think, schema: json }).catch((error: unknown) => {
       if (error instanceof ContextOverflow) return null;
       throw error;
     });

@@ -7,7 +7,8 @@ import {
   DESCRIPTION_CHARS,
   JUDGE_AFTER_LINES,
   JUDGE_BEFORE_LINES,
-  JUDGE_FILES,
+  JUDGE_SUSPECTS,
+  JUDGE_TOKENS,
   JUDGE_MAX_LINES,
   JUDGE_SYSTEM,
   judgeAsk,
@@ -151,16 +152,24 @@ export async function prove(input: ProofInput): Promise<{ readonly findings: Rea
   // Those not traced, the one in flight when time ran out included, are unsettled.
   unsettled += toTrace.length - next;
 
+  // Neighbours in a file are judged together, at most JUDGE_SUSPECTS at a time.
+  const ordered = traced.toSorted((a, b) => a.suspect.path.localeCompare(b.suspect.path) || a.suspect.startLine - b.suspect.startLine);
   const findings: Array<Proven> = [];
-  const files = [...new Set(traced.map((each) => each.suspect.path))];
-  for (let at = 0; at < files.length; at += JUDGE_FILES) {
-    const batch = traced.filter((each) => files.slice(at, at + JUDGE_FILES).includes(each.suspect.path));
+  for (let at = 0; at < ordered.length; at += JUDGE_SUSPECTS) {
+    const batch = ordered.slice(at, at + JUDGE_SUSPECTS);
     const finished = await inTime(input.outOfTime.judge, async () => {
-      findings.push(...(await judgeBatch(judge, code, about, batch, () => (unsettled += 1))));
+      const judged = await judgeBatch(judge, code, about, batch);
+      // A batch that gave no answer is judged again, one suspect at a time, once.
+      const each: Array<Verdict> = [...(judged ?? [])];
+      if (judged === null) for (const one of batch) each.push((await judgeBatch(judge, code, about, [one]))?.[0] ?? null);
+      for (const verdict of each) {
+        if (verdict === null) unsettled += 1;
+        else if (verdict.real) findings.push(verdict.finding);
+      }
     });
     // This batch and every one after it went unjudged.
     if (!finished) {
-      unsettled += traced.filter((each) => files.slice(at).includes(each.suspect.path)).length;
+      unsettled += ordered.length - at;
       break;
     }
   }
@@ -183,9 +192,11 @@ async function holds(code: CodeReader, changed: ReadonlyArray<string>, suspect: 
   return own && held.length >= Math.min(MIN_HELD_STEPS, lines.size);
 }
 
-// One judgement of `batch`, with the code of its files in view. A suspect it leaves out, or names
-// twice or by a number it wasn't given, is unsettled, as is the whole batch when it gives no answer.
-async function judgeBatch(judge: Model, code: CodeReader, about: string, batch: ReadonlyArray<Traced>, unsettle: () => void): Promise<ReadonlyArray<Proven>> {
+// One judgement of `batch`, with the code of its files in view: for each suspect, whether it's real
+// and the finding it is, or null for one it left out, named twice or by a number it wasn't given.
+// Null for the whole batch when it gave no answer.
+type Verdict = { readonly real: boolean; readonly finding: Proven } | null;
+async function judgeBatch(judge: Model, code: CodeReader, about: string, batch: ReadonlyArray<Traced>): Promise<ReadonlyArray<Verdict> | null> {
   const windows: Array<string> = [];
   for (const path of [...new Set(batch.map((each) => each.suspect.path))]) {
     const lines = batch.filter((each) => each.suspect.path === path).map((each) => each.suspect.startLine);
@@ -196,20 +207,13 @@ async function judgeBatch(judge: Model, code: CodeReader, about: string, batch: 
   const listed = batch
     .map((each, index) => `[${index}] ${each.suspect.path}:${each.suspect.startLine} ${each.suspect.title}\nTrigger: ${each.trigger.slice(0, 500)}\nWhat might prevent it: ${each.guards.slice(0, 400)}\nResult: ${each.wrongResult.slice(0, 300)}`)
     .join("\n\n");
-  const judged = await answer(judge, [{ role: "system", content: JUDGE_SYSTEM }], `${about}\n\n${windows.join("\n\n")}\n\n${judgeAsk(listed)}`, Verdicts, true);
-  if (judged._tag !== "Given") {
-    for (const _ of batch) unsettle();
-    return [];
-  }
-  const verdicts = new Map<number, boolean>();
+  const judged = await answer(judge, [{ role: "system", content: JUDGE_SYSTEM }], `${about}\n\n${windows.join("\n\n")}\n\n${judgeAsk(listed)}`, Verdicts, true, JUDGE_TOKENS);
+  if (judged._tag !== "Given") return null;
   const named = new Map<number, number>();
   for (const each of judged.value.verdicts) named.set(each.suspect, (named.get(each.suspect) ?? 0) + 1);
-  for (const each of judged.value.verdicts) if (each.suspect >= 0 && each.suspect < batch.length && named.get(each.suspect) === 1) verdicts.set(each.suspect, each.real);
-  const kept: Array<Proven> = [];
-  for (const [index, each] of batch.entries()) {
-    const real = verdicts.get(index);
-    if (real === undefined) unsettle();
-    else if (real) kept.push({ title: each.suspect.title, path: each.suspect.path, startLine: each.suspect.startLine, endLine: each.suspect.endLine, body: `${each.trigger} ${each.wrongResult}` });
-  }
-  return kept;
+  return batch.map((each, index) => {
+    const verdict = judged.value.verdicts.find((one) => one.suspect === index);
+    if (verdict === undefined || named.get(index) !== 1) return null;
+    return { real: verdict.real, finding: { title: each.suspect.title, path: each.suspect.path, startLine: each.suspect.startLine, endLine: each.suspect.endLine, body: `${each.trigger} ${each.wrongResult}` } };
+  });
 }

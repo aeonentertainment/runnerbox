@@ -1721,8 +1721,9 @@ type ModelScript = {
   readonly suspects?: readonly [ReadonlyArray<Scripted>, ReadonlyArray<Scripted>];
   // A trace's steps for the suspect titled so, or null to answer something that isn't JSON.
   readonly traces?: Readonly<Record<string, ReadonlyArray<Quoted> | null>>;
-  // The verdicts for the suspects listed, by their numbers.
-  readonly verdicts?: (listed: ReadonlyArray<string>) => ReadonlyArray<{ readonly suspect: number; readonly real: boolean }>;
+  // The verdicts for the suspects listed, by their titles in the order given, or null to answer
+  // something that isn't JSON.
+  readonly verdicts?: (titles: ReadonlyArray<string>) => ReadonlyArray<{ readonly suspect: number; readonly real: boolean }> | null;
 };
 const LABEL: Scripted = { title: "label throws on a job with no runner", path: "src/queue.ts:9", startLine: 9, endLine: 9, body: "label of a waiting job reads toUpperCase of null." };
 const MADE_UP: Scripted = { title: "waiting drops jobs twice", path: "b/src/queue.ts", startLine: 1, endLine: 1, body: "Made up." };
@@ -1758,8 +1759,9 @@ const localModel = (script: ModelScript = DEFAULT_SCRIPT, state: { hang: boolean
         return steps == null ? [{ text: "I could not tell." }] : json({ trigger: "A waiting job is labelled.", steps, whatGuardsIt: "nothing", wrongResult: "It throws a TypeError." });
       }
       if (system.startsWith("You check suspected bugs")) {
-        const listed = [...user.matchAll(/^\[(\d+)\] /gm)].map((match) => match[0]);
-        return json({ verdicts: (script.verdicts?.(listed) ?? []).map((each) => ({ ...each, follow: "Followed it." })) });
+        const titles = [...user.matchAll(/^\[\d+\] \S+ (.+)$/gm)].map((match) => match[1] ?? "");
+        const verdicts = script.verdicts === undefined ? [] : script.verdicts(titles);
+        return verdicts === null ? [{ text: "Thinking it over." }] : json({ verdicts: verdicts.map((each) => ({ ...each, follow: "Followed it." })) });
       }
       return [{ text: "Nothing more." }];
     },
@@ -1818,8 +1820,8 @@ test("a local review settles every suspect or says it didn't: a trace that doesn
       [elsewhere.title]: null,
       [nowhere.title]: [{ path: "src/made-up.ts", line: 9999, quote: "nothing is here at all, anywhere", says: "made up" }],
     },
-    // The second traced suspect is left out.
-    verdicts: () => [{ suspect: 0, real: true }],
+    // Only label's is judged: the other traced suspect is left out.
+    verdicts: (titles) => [{ suspect: titles.indexOf(LABEL.title), real: true }],
   });
   const { session, ended, close } = await start(REVIEW_SCRIPT, { head: { "src/big.ts": `${BIG}\n` } });
   try {
@@ -1829,6 +1831,36 @@ test("a local review settles every suspect or says it didn't: a trace that doesn
     assert.deepEqual(review.findings.map((finding) => finding.title), [LABEL.title]);
     assert.deepEqual([review.coverage?.suspects, review.coverage?.unsettled], [5, 2]);
     assert.deepEqual(settledStatus({ ...review, findings: [] }), { state: "error", description: "Read 1 of 2 changes, 2 suspected bugs not settled" });
+  } finally {
+    await close();
+    await model.close();
+  }
+});
+
+test("a judgement that doesn't answer for several suspects judges each alone, once, and one that still doesn't is unsettled", async () => {
+  const waiting: Scripted = { title: "waiting keeps jobs of other kinds", path: "src/queue.ts", startLine: 1, endLine: 1, body: "Steps." };
+  const model = await localModel({
+    suspects: [[LABEL, waiting], []],
+    traces: {
+      [LABEL.title]: LABEL_STEPS,
+      [waiting.title]: [
+        { path: "src/queue.ts", line: 1, quote: "export type Job = { readonly id: number; readonly runner: string | null };", says: "a job" },
+        { path: "src/queue.ts", line: 4, quote: "export function waiting(jobs: ReadonlyArray<Job>, gone: ReadonlyArray<string>) {", says: "waiting" },
+      ],
+    },
+    // As a model that thinks past its tokens on more than one: alone, label's is real, and the other still gets no answer.
+    verdicts: (titles) => (titles.length > 1 || titles[0] !== LABEL.title ? null : [{ suspect: 0, real: true }]),
+  });
+  const { session, ended, close } = await start(REVIEW_SCRIPT);
+  try {
+    assert.ok(Exit.isSuccess(await saveLocal(session, model)));
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    const review = await ended();
+    assert.deepEqual(review.findings.map((finding) => finding.title), [LABEL.title]);
+    assert.deepEqual([review.coverage?.suspects, review.coverage?.unsettled], [2, 1]);
+    // Each judgement had room to think.
+    const judged = model.chats().filter((body) => JSON.stringify(body).includes("You check suspected bugs"));
+    assert.ok(judged.length > 0 && judged.every((body) => JSON.stringify(body).includes('"num_predict":10000')));
   } finally {
     await close();
     await model.close();
