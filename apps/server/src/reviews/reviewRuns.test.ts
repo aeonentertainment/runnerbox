@@ -1790,9 +1790,21 @@ test("a lockfile's part of a diff, and one the owner's patterns ignore, isn't sh
 
 const ACCOUNT_WORDS = ["pending", "Not reviewed yet: the Claude account on the server can't be used"];
 
+// A review whose first turn finds the account at its usage limit, which resets 1.5 seconds after that
+// turn is asked. Counted from the ask, a slow start can't use the time up before the pause begins.
+const limitedFirstTurn = () => {
+  let resetsAt = 0;
+  const steps = (turn: number): ReadonlyArray<FakeStep> => {
+    if (turn > 0) return REVIEW_SCRIPT;
+    resetsAt = Date.now() + 1_500;
+    return [{ fail: "Claude Code can't use your Claude subscription", account: { kind: "limit", resetsAt } }];
+  };
+  return { steps, untilReset: () => new Promise((resolve) => setTimeout(resolve, resetsAt - Date.now() + 50)) };
+};
+
 test("a review the Claude account can't run isn't kept or counted, pauses the pass until the limit resets, and the open pull request goes first after it", async () => {
-  const resetsAt = Date.now() + 1_500;
-  const { code, github, provider, server, session, ended, close } = await start((turn) => (turn === 0 ? [{ fail: "Claude Code can't use your Claude subscription", account: { kind: "limit", resetsAt } }] : REVIEW_SCRIPT));
+  const limit = limitedFirstTurn();
+  const { code, github, provider, server, session, ended, close } = await start(limit.steps);
   const statusesOf = (sha: string) => github.statuses.filter((status) => status.sha === sha).map(({ state, description }) => [state, description]);
   try {
     await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
@@ -1832,7 +1844,7 @@ test("a review the Claude account can't run isn't kept or counted, pauses the pa
     assert.equal(provider.inputs.length, 1);
     assert.deepEqual(latest(github.statuses.filter((status) => status.sha === code.baseSha)), { "RunnerBox review / main": ACCOUNT_WORDS });
 
-    await new Promise((resolve) => setTimeout(resolve, resetsAt - Date.now() + 50));
+    await limit.untilReset();
     await server.checkReviews();
     assert.equal((await ended()).state, "done");
     // The try sets no status of its own: the next pass gives the head the review's word.
@@ -1943,8 +1955,8 @@ test("a review the Claude account can't run gives the head back its earlier revi
 });
 
 test("a pause lifts only on a sign the account works: not for a push still waiting out its minute, nor a try that fails before Claude is asked", async () => {
-  const resetsAt = Date.now() + 1_500;
-  const { github, provider, server, session, close } = await start((turn) => (turn === 0 ? [{ fail: "Claude Code can't use your Claude subscription", account: { kind: "limit", resetsAt } }] : REVIEW_SCRIPT));
+  const limit = limitedFirstTurn();
+  const { github, provider, server, session, close } = await start(limit.steps);
   const paused = async () => {
     const view = await session(["history:read"], (client) => client["reviews.status"]());
     return Exit.isSuccess(view) ? view.value.paused : "unread";
@@ -1956,7 +1968,7 @@ test("a pause lifts only on a sign the account works: not for a push still waiti
     // A push to a commit git can't fetch, still inside its quiet minute once the limit resets.
     github.script.head = forkHead(0);
     github.script.updatedAt = new Date().toISOString();
-    await new Promise((resolve) => setTimeout(resolve, resetsAt - Date.now() + 50));
+    await limit.untilReset();
     await server.checkReviews();
     assert.match((await paused()) ?? "", /usage limit/);
     // Once quiet it's tried, and fails fetching the commit before Claude is asked.
