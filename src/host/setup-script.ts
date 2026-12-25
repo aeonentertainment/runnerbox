@@ -1,6 +1,7 @@
 import { shellQuote } from "../launcher/docker-command.ts";
 import type { HostInstall } from "../launcher/launcher-config.ts";
 import { installPaths } from "./install-paths.ts";
+import { otherInstallsFunction } from "./other-installs.ts";
 import { RUNNER_RELEASE } from "./runner-release.ts";
 
 // The script `host render` writes for macOS. Run with sudo by the user who'll run `up`, from the
@@ -16,6 +17,7 @@ export function setupScript(config: HostInstall) {
     RUNNER_SHA256: RUNNER_RELEASE.darwin.sha256,
     SUDOERS: paths.sudoers,
     RUN_JOB: paths.runJob,
+    INSTALLS: paths.installs,
   };
 
   return `#!/bin/bash
@@ -38,6 +40,10 @@ for file in run-job pf.rules; do [ -f "$file" ] || fail "$file is missing next t
 # An account that already exists is only reused if an earlier run of this script made it, because
 # every job wipes it.
 [ "$JOB_USER" != "$OWNER" ] || fail "The job user can't be your own account."
+# Every job wipes the job user, so it serves this install alone.
+${otherInstallsFunction(config)}
+others="$(other_installs | paste -sd ' ' -)"
+[ -z "$others" ] || fail "$JOB_USER already runs jobs for: $others. Their jobs would kill this one's. Set another host.user in this install's config, render it and run setup.sh again, or delete the folder in $INSTALLS of any install that's gone."
 if id "$JOB_USER" >/dev/null 2>&1; then
   dscl . -read "/Users/$JOB_USER" RealName 2>/dev/null | grep -q 'runnerbox jobs' \\
     || fail "$JOB_USER already exists and wasn't created by this script. Pick another name."

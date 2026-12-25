@@ -14,7 +14,7 @@ To run it as a service, use [`deploy/io.runnerbox.plist`](../deploy/io.runnerbox
 
 A host config has `host` in place of `vm`, and its one runner has no `image`, `limits` or `docker`:
 
-- `host.user` is an account that exists only to run jobs. It's a standard user, hidden from the login window, with a password nobody knows.
+- `host.user` is an account that exists only to run jobs. It's a standard user, hidden from the login window, with a password nobody knows. Each install needs its own, since every job wipes it: setup and `run-job` refuse one another install already uses. `run-job` also won't start while another `run-job` is still running as that account; one that was killed outright stops counting, even if its job runs on.
 - `memoryFloor.hostMiB` works as above. On a Mac it counts free, inactive and speculative memory.
 - `runners` holds one kind with one slot, because cleanup removes everything the job user has.
 - `allowedWorkflows`, optional, lists the only workflows whose jobs may run here. Each entry is matched against the job's workflow ref, such as `owner/name/.github/workflows/release.yml@refs/tags/v1.2.3`, and `*` matches any run of characters. Any other job fails before its first step. For a job in a reusable workflow, the ref is the workflow that called it. Without the list, every job that asks for the label runs on your Mac.

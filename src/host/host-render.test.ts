@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { loadLauncherConfig } from "../launcher/launcher-config.ts";
+import { type HostInstall, loadLauncherConfig } from "../launcher/launcher-config.ts";
 import { installPaths } from "./install-paths.ts";
 import { jobScript } from "./job-script.ts";
 import { jobStartedHook } from "./job-started-hook.ts";
+import { jobUserLock } from "./other-installs.ts";
 import { pfRules } from "./pf-rules.ts";
 import { setupScript } from "./setup-script.ts";
 
@@ -51,4 +55,55 @@ test("every filter rule binds only the job user, and IPv6 loopback stays open to
   assert.equal(rules.length, 2);
   assert.ok(rules.every((rule) => rule.endsWith(" user runnerbox")));
   assert.match(rules[1] ?? "", /on ! lo0 inet6/);
+});
+
+// Runs `install`'s rendered run-job as far as its checks go: its folders and lock under `dir`, the
+// account and group lookups stood in for, nothing on stdin, and every command that could touch a
+// process or the machine replaced by one that fails.
+async function runJobChecks(dir: string, install: HostInstall) {
+  const bin = join(dir, "bin");
+  await mkdir(bin, { recursive: true });
+  const stubs = {
+    id: `[ "$#" -eq 1 ] && echo 0 || echo 4242`,
+    dscl: "echo 'RealName: runnerbox jobs'",
+    dseditgroup: "exit 1",
+    ...Object.fromEntries(["launchctl", "pkill", "pgrep", "pfctl", "crontab", "sudo", "find", "install", "chflags", "caffeinate", "lsof"].map((name) => [name, "exit 99"])),
+  };
+  for (const [name, body] of Object.entries(stubs)) await writeFile(join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+  const script = jobScript(install).replaceAll(installPaths(install).installs, join(dir, "installs")).replaceAll("/var/run/", `${dir}/`);
+  return spawnSync("bash", ["-c", script], { input: "", env: { PATH: `${bin}:/usr/bin:/bin` }, encoding: "utf8" });
+}
+
+async function installed(dir: string, installs: ReadonlyArray<HostInstall>) {
+  for (const install of installs) {
+    await mkdir(join(dir, "installs", install.name), { recursive: true });
+    await writeFile(join(dir, "installs", install.name, "run-job"), jobScript(install));
+  }
+}
+
+test("run-job refuses a job user that another install's run-job names, and no other", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "installs-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await installed(dir, [config, { ...config, name: "apart", host: { user: "other" } }]);
+  assert.match((await runJobChecks(dir, config)).stderr, /actions-runner\.tar\.gz is missing/);
+
+  await installed(dir, [{ ...config, name: "shares" }]);
+  const refused = await runJobChecks(dir, config);
+  assert.equal(refused.status, 1);
+  assert.equal(refused.stderr, `run-job: runnerbox also runs jobs for the install shares. Give each install its own host.user and run setup.sh again.\n`);
+});
+
+test("run-job refuses while another job holds its job user, and starts once that job is gone", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "installs-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await installed(dir, [config]);
+  const lock = jobUserLock(config).replace("/var/run/", `${dir}/`);
+  const holder = spawn("perl", ["-MFcntl=:flock", "-e", 'open(my $f, ">>", $ARGV[0]) or die; flock($f, LOCK_EX) or die; $| = 1; print "held\\n"; sleep 60', lock]);
+  t.after(() => holder.kill());
+  await new Promise((resolve) => holder.stdout.once("data", resolve));
+
+  assert.match((await runJobChecks(dir, config)).stderr, /another job is running as runnerbox/);
+  holder.kill();
+  await new Promise((resolve) => holder.once("exit", resolve));
+  assert.match((await runJobChecks(dir, config)).stderr, /actions-runner\.tar\.gz is missing/);
 });
