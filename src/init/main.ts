@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import serverPackage from "../../apps/server/package.json" with { type: "json" };
 import { releaseRepository } from "../../apps/server/src/update/releaseRepository.ts";
+import { loadLauncherConfig } from "../launcher/launcher-config.ts";
 import { checkMachine } from "../setup/check-machine.ts";
 import { createLocalProbe } from "../setup/probe.ts";
 import { loadVmConfig } from "../vm/vm-config.ts";
@@ -56,11 +57,13 @@ export async function runInitCommand(args: string[]) {
   const context: InitContext = { paths, prompter, probe, checkMachine: () => checkMachine(probe, home), system: createLocalSystem(prompter, process.stdin), self, answers };
   const steps = initSteps({ scope: values.repo ?? values.org, label: values.label, size: values.size, slots: values.slots });
 
-  const commands = await runInit(steps, context, { print: values.print });
+  const commands = await runInit(steps, context, { print: values.print }).finally(() => prompter.close());
   const { network } = await loadVmConfig(paths.vmConfig);
   const checkout = fileURLToPath(new URL("../..", import.meta.url));
   const base = imageSource({ release: releaseRepository, version: serverPackage.version, checkout }, "");
-  const rest = [...commands, ...manualSteps(paths, await answers(), network.address, self, base)];
+  const config = await loadLauncherConfig(paths.runnerConfig);
+  const label = config.runners[0]?.label ?? (await answers()).label;
+  const rest = [...commands, ...manualSteps(paths, { scope: config.scope, label }, network.address, self, base)];
   if (values.print) return console.log(rest.join("\n\n"));
   prompter.say(`\nThis machine and its files are ready. The rest is by hand:\n\n${rest.join("\n\n")}`);
 }

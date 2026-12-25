@@ -3,7 +3,8 @@ import { ok, type SetupCheck, type SetupStep } from "./setup-check.ts";
 import type { Probe } from "./probe.ts";
 
 const GIB = 1024 ** 3;
-const MIN_FREE_GIB = 50;
+// What one VM with one job needs; `runnerbox init` sizes from the same number.
+export const MIN_FREE_GIB = 50;
 const SLEEP_TARGETS = ["sleep.target", "suspend.target", "hibernate.target", "hybrid-sleep.target"];
 
 // What runnerbox needs from the machine itself, and what it can only explain, such as the BIOS.

@@ -12,7 +12,7 @@ import { vmRender } from "./steps/vm-render.ts";
 // once the questions and files are done.
 export const initSteps = (suggestions: Suggestions): ReadonlyArray<InitStep> => [
   machineCheck,
-  machineFixes,
+  machineFixes(),
   questions(suggestions),
   publicRepo,
   vmKey,

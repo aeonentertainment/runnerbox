@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -43,6 +43,7 @@ async function standIn(t: { after: (fn: () => Promise<void>) => void }, answers:
         return answer === "" ? suggested : answer === "y";
       },
       secret: async (question) => next(question),
+      close: () => {},
     },
     probe: {
       user: "owner",
@@ -113,7 +114,32 @@ test("a public repository is refused before anything is written or run as root",
   const { context, events, paths } = await standIn(t, [...SUGGESTIONS], { visibility: 200 });
   await assert.rejects(runInit(steps, context, { print: false }), (error) => error instanceof InitStop && /owner\/name is public/.test(error.message));
   assert.ok(!events.some((event) => event.startsWith("root")));
-  assert.deepEqual(await readdir(paths.config), ["init.json"]);
+  assert.equal(await fileExists(paths.config), false, "not even the refused answer is saved");
+});
+
+test("a flag that differs from a saved answer wins, and the files follow it after saying what changes", async (t) => {
+  const answers = [...SUGGESTIONS];
+  const { context, events, paths } = await standIn(t, answers);
+  await runInit(steps, context, { print: false });
+  events.length = 0;
+
+  answers.push("", "");
+  await runInit(initSteps({ label: "gpu-box", slots: "1" }), context, { print: false });
+  const config = await loadLauncherConfig(paths.runnerConfig);
+  assert.deepEqual(config.runners.map(({ label, slots }) => ({ label, slots })), [{ label: "gpu-box", slots: 1 }]);
+  assert.ok(events.includes('say   runners.0.label: "linux-box" → "gpu-box"'));
+  // One job at once makes a smaller VM too, so its config is shown and asked about first.
+  assert.deepEqual(events.filter((event) => event.startsWith("ask ")).map((event) => event.slice(4)), [`Rewrite ${paths.vmConfig} to match the answers?`, `Rewrite ${paths.runnerConfig} to match the answers?`]);
+});
+
+test("a file kept as it is, after a no, stays that way", async (t) => {
+  const answers = [...SUGGESTIONS];
+  const { context, paths } = await standIn(t, answers);
+  await runInit(steps, context, { print: false });
+  answers.push("n");
+  await runInit(initSteps({ label: "gpu-box" }), context, { print: false });
+  const config = await loadLauncherConfig(paths.runnerConfig);
+  assert.equal(config.runners[0]?.label, "linux-box");
 });
 
 test("GitHub not saying whether it's public stops init too", async (t) => {

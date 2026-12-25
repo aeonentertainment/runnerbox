@@ -69,9 +69,9 @@ test("a fresh install names a fix for each missing piece, and only sudo fixes ne
   );
   assert.ok(!isReady(steps));
   const fixes = steps.flatMap((step) => step.checks.flatMap((check) => (check.fix ? [check.fix.id] : [])));
-  assert.deepEqual(new Set(fixes), new Set(["mask-sleep", "vm-tools", "linger", "unattended-upgrades", "auto-reboot"]));
-  // virsh isn't installed yet, so the pool waits on the packages instead of reading as missing.
-  assert.equal(verdicts(steps).pool, "skipped");
+  // Without libvirt there's no pool yet, so its fix comes with the packages', not a login later.
+  assert.deepEqual(new Set(fixes), new Set(["mask-sleep", "vm-tools", "storage-pool", "linger", "unattended-upgrades", "auto-reboot"]));
+  assert.equal(verdicts(steps).pool, "fixable");
 });
 
 test("Wi-Fi settings resolve the way NetworkManager reads them: the last file by name wins", async () => {

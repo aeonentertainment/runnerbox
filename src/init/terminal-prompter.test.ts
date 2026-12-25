@@ -23,6 +23,11 @@ test("from a pipe, each question reads a line, an empty one takes the suggestion
   assert.match(written(), /Which repository\? \[other\/repo\] /);
 });
 
+test("the end of the input is never a yes", async () => {
+  const { prompter } = piped("");
+  await assert.rejects(prompter.confirm("Run it?", true), /The input ended before an answer to "Run it\?", and that's never taken as a yes\./);
+});
+
 test("with --yes, only secrets read a line", async () => {
   const { prompter } = piped("the-token\n", true);
   assert.equal(await prompter.ask("Label?", "linux-box"), "linux-box");

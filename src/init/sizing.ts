@@ -1,3 +1,5 @@
+import { MIN_FREE_GIB } from "../setup/machine-step.ts";
+
 // How big one job's container is. Medium fits most test suites; large is for builds that link big
 // binaries or run many browsers.
 export const JOB_SIZES = {
@@ -15,23 +17,28 @@ const GIB = 1024;
 // Docker, the VM's own system and the image cache, beside the jobs.
 const VM_OVERHEAD_MIB = 1536;
 const VM_SWAP_GIB = 4;
-// The images and the VM's system, then each job's checkout, caches and build output.
-const VM_BASE_DISK_GIB = 40;
-const DISK_PER_JOB_GIB = 20;
-// Left free on the host's disk, for its own updates and logs.
-const HOST_DISK_SPARE_GIB = 20;
+// Each job's checkout, caches and build output; the VM's system and images; and what the host
+// keeps free for its own updates and logs. One job's worth is setup check's minimum free disk.
+const DISK_PER_JOB_GIB = 15;
+const VM_BASE_DISK_GIB = 25;
+const HOST_DISK_SPARE_GIB = MIN_FREE_GIB - VM_BASE_DISK_GIB - DISK_PER_JOB_GIB;
 
 // What the host keeps for itself: 2 GiB, or an eighth of a big machine.
 const hostKeepsMiB = (memoryMiB: number) => Math.max(2 * GIB, Math.round(memoryMiB / 8));
 
 // How many jobs of `size` fit at once: by memory left after the host and the VM's own needs, by
 // disk, and by CPUs, each job getting its own.
-export function maxSlots(machine: Machine, size: JobSize) {
+function limits(machine: Machine, size: JobSize) {
   const job = JOB_SIZES[size];
-  const byMemory = Math.floor((machine.memoryMiB - hostKeepsMiB(machine.memoryMiB) - VM_OVERHEAD_MIB) / job.memoryMiB);
-  const byDisk = Math.floor((machine.diskFreeGiB - HOST_DISK_SPARE_GIB - VM_BASE_DISK_GIB) / DISK_PER_JOB_GIB);
-  const byCpus = Math.floor(machine.cpus / job.cpus);
-  return Math.max(0, Math.min(byMemory, byDisk, byCpus, 64));
+  return {
+    memory: Math.floor((machine.memoryMiB - hostKeepsMiB(machine.memoryMiB) - VM_OVERHEAD_MIB) / job.memoryMiB),
+    disk: Math.floor((machine.diskFreeGiB - HOST_DISK_SPARE_GIB - VM_BASE_DISK_GIB) / DISK_PER_JOB_GIB),
+    CPUs: Math.floor(machine.cpus / job.cpus),
+  };
+}
+
+export function maxSlots(machine: Machine, size: JobSize) {
+  return Math.max(0, Math.min(...Object.values(limits(machine, size)), 64));
 }
 
 // The biggest size that fits at least once, up to medium, which most suites need.
@@ -64,9 +71,20 @@ export function sizeInstall(machine: Machine, size: JobSize, slots: number) {
   };
 }
 
-// One line on why: what the machine has, and what that leaves for jobs.
+// What each size means, for the question that asks for one.
+export const sizeChoices = () => JOB_SIZE_NAMES.map((size) => `${size} (${JOB_SIZES[size].cpus} CPUs, ${JOB_SIZES[size].memoryMiB / GIB} GiB)`).join(", ");
+
+// One line on why: what the machine has, what that leaves for jobs, and which of memory, disk or
+// CPUs is the limit.
 export function sizingReason(machine: Machine, size: JobSize) {
   const job = JOB_SIZES[size];
+  const fits = limits(machine, size);
   const most = maxSlots(machine, size);
-  return `${Math.floor(machine.memoryMiB / GIB)} GiB, ${machine.cpus} CPUs and ${machine.diskFreeGiB} GiB free here: after ${Math.round(hostKeepsMiB(machine.memoryMiB) / GIB)} GiB for this machine, room for ${most} ${size} job${most === 1 ? "" : "s"} at once (${job.cpus} CPUs and ${job.memoryMiB / GIB} GiB each).`;
+  const limit = (["memory", "disk", "CPUs"] as const).reduce((least, each) => (fits[each] < fits[least] ? each : least));
+  const why = {
+    memory: `Memory is the limit, after ${Math.round(hostKeepsMiB(machine.memoryMiB) / GIB)} GiB for this machine and ${VM_OVERHEAD_MIB / GIB} GiB for the VM's own system`,
+    disk: `Disk is the limit, at ${HOST_DISK_SPARE_GIB + VM_BASE_DISK_GIB} GiB for this machine and the VM's system, then ${DISK_PER_JOB_GIB} GiB for each job`,
+    CPUs: "CPUs are the limit, each job getting its own",
+  }[limit];
+  return `${Math.floor(machine.memoryMiB / GIB)} GiB, ${machine.cpus} CPUs and ${machine.diskFreeGiB} GiB free here. ${why}: room for ${most} ${size} job${most === 1 ? "" : "s"} at once, ${job.cpus} CPUs and ${job.memoryMiB / GIB} GiB each.`;
 }
