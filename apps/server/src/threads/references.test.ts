@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";
 import { makeFakeProvider } from "../testing/FakeProvider.ts";
+import { forkOnceOpen } from "../testing/forkOnceOpen.ts";
 import { startTestServer } from "../testing/testServer.ts";
 import { MAX_FINDINGS_CHARS } from "./references.ts";
 
@@ -17,8 +18,7 @@ const withClient = <A, E>(server: Server, token: string, use: (client: Client) =
 const untilTurnEnds = (events: Stream.Stream<ThreadEvent, unknown>) => events.pipe(Stream.takeUntil((event) => event._tag === "TurnEnded"), Stream.runDrain);
 const ask = (client: Client, input: Parameters<Client["threads.startTurn"]>[0]) =>
   Effect.gen(function* () {
-    const listening = yield* untilTurnEnds(client["threads.subscribe"]({ id: input.id }).pipe(Stream.drop(1))).pipe(Effect.forkChild);
-    yield* Effect.sleep(50);
+    const listening = yield* forkOnceOpen(client["threads.subscribe"]({ id: input.id }), (events) => untilTurnEnds(events.pipe(Stream.drop(1))));
     yield* client["threads.startTurn"](input);
     yield* Fiber.join(listening);
   });

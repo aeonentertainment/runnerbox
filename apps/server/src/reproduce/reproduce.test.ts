@@ -11,6 +11,7 @@ import * as Stream from "effect/Stream";
 import { startFakeUp } from "../testing/fakeUp.ts";
 import { type FakeStep, makeFakeProvider } from "../testing/FakeProvider.ts";
 import { LINUX_IMAGE, writeFixtures } from "../testing/fixtures.ts";
+import { forkOnceOpen } from "../testing/forkOnceOpen.ts";
 import { startTestServer } from "../testing/testServer.ts";
 
 type Server = Awaited<ReturnType<typeof startTestServer>>;
@@ -46,8 +47,7 @@ const withClient = <A, E>(server: Server, token: string, use: (client: Client) =
 // Asks a question and waits for the turn to end.
 const ask = (client: Client, id: string) =>
   Effect.gen(function* () {
-    const done = yield* client["threads.subscribe"]({ id }).pipe(Stream.drop(1), Stream.takeUntil((event) => event._tag === "TurnEnded"), Stream.runDrain, Effect.forkChild);
-    yield* Effect.sleep(50);
+    const done = yield* forkOnceOpen(client["threads.subscribe"]({ id }), (events) => events.pipe(Stream.drop(1), Stream.takeUntil((event) => event._tag === "TurnEnded"), Stream.runDrain));
     yield* client["threads.startTurn"]({ id, text: "Rerun it." });
     yield* Fiber.join(done);
   });

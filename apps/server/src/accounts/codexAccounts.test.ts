@@ -7,6 +7,7 @@ import { ALL_SCOPES, BUILT_IN_ACCOUNT_ID } from "@runnerbox/contracts";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";
+import { forkOnceOpen } from "../testing/forkOnceOpen.ts";
 import { HARNESSES } from "../threads/provider/harnesses.ts";
 import { makeFakeProvider } from "../testing/FakeProvider.ts";
 import { startTestServer } from "../testing/testServer.ts";
@@ -105,13 +106,9 @@ test("a Codex account keyed before Codex refused keys never hands its key to a t
       Effect.gen(function* () {
         const [item] = (yield* client["inbox.list"]({ days: 14 })).items;
         const thread = yield* client["threads.create"]({ subject: { _tag: "inbox", itemId: item!.id }, days: 14 });
-        const done = yield* client["threads.subscribe"]({ id: thread.id }).pipe(
-          Stream.drop(1),
-          Stream.takeUntil((event) => event._tag === "TurnEnded"),
-          Stream.runDrain,
-          Effect.forkChild,
+        const done = yield* forkOnceOpen(client["threads.subscribe"]({ id: thread.id }), (events) =>
+          events.pipe(Stream.drop(1), Stream.takeUntil((event) => event._tag === "TurnEnded"), Stream.runDrain),
         );
-        yield* Effect.sleep(50);
         yield* client["threads.startTurn"]({ id: thread.id, text: "Why?", accountId: "account-0a1b2c3d" });
         yield* Fiber.join(done);
         const listed = (yield* client["providers.list"]()).find((provider) => provider.driver === "codex")!.accounts[0]!;

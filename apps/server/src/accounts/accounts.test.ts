@@ -8,6 +8,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";
 import { makeFakeProvider } from "../testing/FakeProvider.ts";
+import { forkOnceOpen } from "../testing/forkOnceOpen.ts";
 import { startTestServer } from "../testing/testServer.ts";
 
 type Server = Awaited<ReturnType<typeof startTestServer>>;
@@ -97,13 +98,9 @@ test("a turn runs as the account it names: only that account's key reaches the p
         const [item] = (yield* client["inbox.list"]({ days: 14 })).items;
         const thread = yield* client["threads.create"]({ subject: { _tag: "inbox", itemId: item!.id }, days: 14 });
         for (const accountId of [undefined, api.id]) {
-          const done = yield* client["threads.subscribe"]({ id: thread.id }).pipe(
-            Stream.drop(1),
-            Stream.takeUntil((event) => event._tag === "TurnEnded"),
-            Stream.runDrain,
-            Effect.forkChild,
+          const done = yield* forkOnceOpen(client["threads.subscribe"]({ id: thread.id }), (events) =>
+            events.pipe(Stream.drop(1), Stream.takeUntil((event) => event._tag === "TurnEnded"), Stream.runDrain),
           );
-          yield* Effect.sleep(50);
           yield* client["threads.startTurn"]({ id: thread.id, text: "Why?", ...(accountId ? { accountId } : {}) });
           yield* Fiber.join(done);
         }
