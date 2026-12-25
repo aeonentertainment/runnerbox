@@ -7,7 +7,7 @@ import { useRange } from "../hooks/useRange.ts";
 import { useRepo } from "../hooks/useRepo.ts";
 import { useRuns } from "../hooks/useRuns.ts";
 import { useSettingsPlaces } from "../hooks/useSettingsPlaces.ts";
-import { formatAge, jobName } from "../lib/format.ts";
+import { formatAge, jobName, runRef } from "../lib/format.ts";
 import { INSIGHTS, PLACES } from "../lib/places.ts";
 import type { RootSearch } from "../lib/search.ts";
 import { AutocompleteEmpty } from "./ui/autocomplete.tsx";
@@ -51,7 +51,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
       value: "Recent runs",
       items: (runs.data ?? []).slice(0, 100).map((run): Entry => ({
         id: `run:${run.jobId}`,
-        label: `${jobName(run)} #${run.runId}`,
+        label: `${jobName(run)} ${runRef(run)}`,
         detail: `${run.branch ?? ""} ${formatAge(run.createdAt)} ago`.trim(),
         icon: FileText,
         go: () => void navigate({ to: "/runs/$jobId", params: { jobId: String(run.jobId) }, search: keep }),

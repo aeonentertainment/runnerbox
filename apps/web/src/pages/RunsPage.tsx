@@ -11,9 +11,10 @@ import { RepoPicker } from "../components/RepoPicker.tsx";
 import { Input } from "../components/ui/input.tsx";
 import { Toggle, ToggleGroup } from "../components/ui/toggle-group.tsx";
 import { useRange } from "../hooks/useRange.ts";
+import { useHistoryReading } from "../hooks/useHistoryReading.ts";
 import { useRepo } from "../hooks/useRepo.ts";
 import { useRuns } from "../hooks/useRuns.ts";
-import { formatAge, formatDuration, jobName } from "../lib/format.ts";
+import { formatAge, formatDuration, jobName, runRef } from "../lib/format.ts";
 import type { RootSearch } from "../lib/search.ts";
 import { VERDICT_WORDS } from "../lib/vocabulary.ts";
 
@@ -57,6 +58,7 @@ export function RunsPage() {
   const [shown, setShown] = useState<Shown>("all");
   const navigate = useNavigate();
   const runs = useRuns(repo, days);
+  const { reading, line } = useHistoryReading(repo);
   const bar = (
     <PageBar title="Runs">
       {repo ? (
@@ -98,6 +100,7 @@ export function RunsPage() {
     <>
       {bar}
       <PageBody width="expanded" className="gap-3">
+        {reading ? <p className="text-muted-foreground">{line}</p> : null}
         {rows.length > 0 ? <DurationStrip runs={rows} days={days} onSelect={open} /> : null}
         <table className="w-full border-collapse">
           <thead>
@@ -129,7 +132,7 @@ export function RunsPage() {
                 <td className="max-w-64 truncate py-1 pr-4 text-muted-foreground max-sm:max-w-20">{run.branch}</td>
                 <td className={`${WIDE} py-1 pr-4 whitespace-nowrap`}>{run.runnerType}</td>
                 <td className={`${WIDE} py-1 pr-4 font-mono text-[12px] text-muted-foreground`}>{run.headSha?.slice(0, 7) ?? "-"}</td>
-                <td className={`${WIDE} py-1 pr-4 font-mono text-[12px] whitespace-nowrap text-muted-foreground`}>#{run.runId}{run.attempt > 1 ? ` attempt ${run.attempt}` : ""}</td>
+                <td className={`${WIDE} py-1 pr-4 font-mono text-[12px] whitespace-nowrap text-muted-foreground`}>{runRef(run)}{run.attempt > 1 ? ` attempt ${run.attempt}` : ""}</td>
                 <td className="py-1 pr-4 whitespace-nowrap text-muted-foreground max-sm:hidden">{formatAge(run.createdAt)} ago</td>
                 <td className={`${WIDE} py-1 pr-4 text-right whitespace-nowrap text-muted-foreground tabular-nums`}>{formatDuration(run.queueMs)}</td>
                 <td className="py-1 pr-4 text-right whitespace-nowrap tabular-nums">{run.runner === null ? "-" : formatDuration(run.durationMs)}</td>
@@ -138,7 +141,8 @@ export function RunsPage() {
             ))}
           </tbody>
         </table>
-        {rows.length === 0 ? <p className="text-muted-foreground">{runs.data.length === 0 ? "No jobs ran in this repository in this time." : "No run matches."}</p> : null}
+        {rows.length === 0 && runs.data.length > 0 ? <p className="text-muted-foreground">No run matches.</p> : null}
+        {runs.data.length === 0 && !reading ? <p className="text-muted-foreground">No jobs ran in this repository in this time.{line ? ` ${line}` : ""}</p> : null}
       </PageBody>
     </>
   );

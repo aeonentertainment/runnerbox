@@ -5,10 +5,11 @@ import { Atom } from "effect/reactivity";
 import { latest, polledOrFailed } from "../lib/polled.ts";
 import { capabilitiesAtom, connectedAtom } from "./connections.ts";
 import { everywhere } from "./everywhere.ts";
+import { historyReadAtom } from "./historySync.ts";
 
 // What Speed and cost reads from each machine, as atoms: what its runners did and cost, its health,
 // and the job history it builds trends and tables from. These move slowly, so each is asked every
-// five minutes, and a failure shows beside the last answer until an ask answers. An answer about a
+// five minutes, or at once as the machine's sync adds jobs to what it reads, and a failure shows beside the last answer until an ask answers. An answer about a
 // repository carries it, so a page keeping the last answer on screen while the next loads never
 // shows one repository's jobs under another's name.
 
@@ -21,6 +22,7 @@ type RepoDays = Days & { readonly repo: string };
 // Each kind of runner's time and what GitHub would have charged for it.
 export const kindUsageAtom = Atom.family(({ environmentId, days }: Days) =>
   Atom.make((get) => {
+    get(historyReadAtom(environmentId));
     const connection = get(connectedAtom(environmentId));
     return connection === null ? Stream.never : polledOrFailed(connection.client["history.kindUsage"]({ days }), EVERY);
   }).pipe(latest, Atom.setIdleTTL(KEPT)),
@@ -40,6 +42,7 @@ export const healthEverywhereAtom = Atom.family((days: number) => everywhere((en
 // Nothing is asked until the repository is known.
 export const jobTrendsAtom = Atom.family(({ environmentId, repo, days }: Days & { readonly repo: string | undefined }) =>
   Atom.make((get) => {
+    get(historyReadAtom(environmentId));
     const connection = get(connectedAtom(environmentId));
     if (connection === null || repo === undefined || !get(capabilitiesAtom(environmentId)).speed) return Stream.never;
     return polledOrFailed(connection.client["history.jobTrends"]({ repo, days }).pipe(Effect.map((trends) => ({ trends, repo }))), EVERY);
@@ -49,6 +52,7 @@ export const jobTrendsAtom = Atom.family(({ environmentId, repo, days }: Days & 
 // Typical job time and wait across every repository, on a server that has Speed and cost's questions.
 export const overviewAtom = Atom.family(({ environmentId, days }: Days) =>
   Atom.make((get) => {
+    get(historyReadAtom(environmentId));
     const connection = get(connectedAtom(environmentId));
     if (connection === null || !get(capabilitiesAtom(environmentId)).speed) return Stream.never;
     return polledOrFailed(connection.client["history.overview"]({ days }), EVERY);
@@ -58,6 +62,7 @@ export const overviewAtom = Atom.family(({ environmentId, days }: Days) =>
 // How long each job takes on each kind of runner, grouped by label or runner name.
 export const weeklySummaryAtom = Atom.family(({ environmentId, repo, days, by }: RepoDays & { readonly by: GroupBy }) =>
   Atom.make((get) => {
+    get(historyReadAtom(environmentId));
     const connection = get(connectedAtom(environmentId));
     return connection === null ? Stream.never : polledOrFailed(connection.client["history.weeklySummary"]({ repo, days, by }).pipe(Effect.map((answer) => ({ ...answer, repo }))), EVERY);
   }).pipe(latest, Atom.setIdleTTL(KEPT)),
@@ -69,6 +74,7 @@ type Steps = RepoDays & { readonly by: GroupBy; readonly workflow: string | null
 // while another job's steps load the heading still names the job whose steps are shown.
 export const stepComparisonAtom = Atom.family(({ environmentId, repo, days, by, workflow, job }: Steps) =>
   Atom.make((get) => {
+    get(historyReadAtom(environmentId));
     const connection = get(connectedAtom(environmentId));
     if (connection === null) return Stream.never;
     const ask = connection.client["history.stepComparison"]({ repo, days, by, job, ...(workflow ? { workflow } : {}) });

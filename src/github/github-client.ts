@@ -23,7 +23,7 @@ const REQUEST_GAP_MS = 125;
 // How long GitHub asks a client to wait after a secondary limit that names no time.
 const SECONDARY_WAIT_MS = 60_000;
 
-const WorkflowRun = type({ id: "number", run_attempt: "number", created_at: "string", updated_at: "string", conclusion: "string | null" });
+const WorkflowRun = type({ id: "number", run_attempt: "number", "run_number?": "number", created_at: "string", updated_at: "string", conclusion: "string | null" });
 const RunPage = type({ total_count: "number", workflow_runs: WorkflowRun.array() });
 const WorkflowList = type({ total_count: "number" });
 const ErrorBody = type({ message: "string" });
@@ -77,7 +77,8 @@ export function findToken() {
 
 // Reads a repository's Actions history. Without a token it can read only public repositories,
 // within GitHub's 60 requests an hour. Aborting `signal` stops every request, in flight or not.
-export function createGitHubClient(token: string | null, signal = new AbortController().signal) {
+// `apiBase` is GitHub's API host but in tests.
+export function createGitHubClient(token: string | null, signal = new AbortController().signal, apiBase = GITHUB_API) {
   const headers = token === null ? API_HEADERS : githubHeaders(token);
   // What the latest response said is left of the hour, and the requests sent since.
   let budget: Budget | null = null;
@@ -105,7 +106,7 @@ export function createGitHubClient(token: string | null, signal = new AbortContr
     const query = new URLSearchParams(Object.entries(params).map(([key, value]) => [key, String(value)]));
     pending++;
     try {
-      const response = await fetch(`${GITHUB_API}/${path}?${query}`, { headers, signal });
+      const response = await fetch(`${apiBase}/${path}?${query}`, { headers, signal });
       budget = laterBudget(budget, budgetOf(response));
       if (response.ok) return await response.json();
       // Headers that already say it's a limit stop everything at once, before any body is read.

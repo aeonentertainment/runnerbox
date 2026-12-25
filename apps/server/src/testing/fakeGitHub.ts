@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
+import type { JobRecord } from "runnerbox/src/tracking/job-record.ts";
+import { actionsHistory } from "./actionsHistory.ts";
 import { MERGED_FIXTURE } from "./reviewHistory.ts";
 
 // A stand-in for GitHub's Actions and releases API, for the fake server: owner/name has two runs queued, one
@@ -36,12 +38,15 @@ const SAMPLE_LOG = [
 ].join("\n");
 
 // `own` is a branch whose open pull request is the signed-in user's, at the commit its check fails on.
+// `history` is the job records its Actions history is made of (actionsHistory.ts).
 export async function startFakeGitHub(
   now: number,
   code?: { readonly baseSha: string; readonly headSha: string; readonly diff: string },
   running: ReadonlyArray<{ readonly runner: string; readonly job: string; readonly startedAt: string }> = [],
   own?: { readonly branch: string; readonly headSha: string },
+  history: ReadonlyArray<JobRecord> = [],
 ) {
+  const actions = actionsHistory(history);
   const ago = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
   // A job on one of `running`, started when its runner took it: set up and checked out, and now
   // installing or, past 45 seconds, testing.
@@ -182,13 +187,16 @@ export async function startFakeGitHub(
       });
       return;
     }
+    const synced = actions(path);
+    // A little slower than GitHub, so a page reading it can be seen to fill.
+    if (synced !== null) return void setTimeout(() => response.writeHead(200, { ...rate, "content-type": "application/json" }).end(JSON.stringify(synced)), 250);
     if (request.method === "POST" && /^\/repos\/owner\/(?:name|other)\/actions\/jobs\/\d+\/rerun$/.test(path)) return void response.writeHead(201, { ...rate, "content-type": "application/json" }).end("{}");
     // Any job's log, by way of a redirect to the stand-in's own storage, as GitHub sends one.
     const logOf = /^\/repos\/owner\/(?:name|other)\/actions\/jobs\/(\d+)\/logs$/.exec(path);
     if (logOf) return void response.writeHead(302, { ...rate, location: `${base()}/storage/logs/${logOf[1]}` }).end();
     if (path.startsWith("/storage/logs/")) return void response.writeHead(200, { "content-type": "text/plain" }).end(SAMPLE_LOG);
     if (code && path === `/repos/owner/name/compare/${code.baseSha}...${code.headSha}`) return void response.writeHead(200, { ...rate, "content-type": "text/plain" }).end(code.diff);
-    const reply = replies[path] ?? (path.includes("/actions/runs?") ? { workflow_runs: [] } : undefined);
+    const reply = replies[path] ?? (path.includes("/actions/runs?") ? { total_count: 0, workflow_runs: [] } : undefined);
     if (reply === undefined) return void response.writeHead(404, rate).end("{}");
     const body = JSON.stringify(reply);
     const etag = `"${createHash("sha1").update(body).digest("hex")}"`;

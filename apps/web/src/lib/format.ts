@@ -35,6 +35,10 @@ export const formatPercent = (part: number, whole: number) => (whole === 0 ? "-"
 
 export const jobName = (row: { workflow: string | null; job: string }) => (row.workflow ? `${row.workflow} / ${row.job}` : row.job);
 
+// A run as GitHub numbers it in its workflow, "#7". A job synced before the number was kept has
+// only GitHub's run ID, which is named as one so it never reads as the number.
+export const runRef = (run: { runId: number; runNumber?: number }) => (run.runNumber === undefined ? `run ${run.runId}` : `#${run.runNumber}`);
+
 // A file's size as people read it: bytes, KB or MB.
 export const formatBytes = (bytes: number) =>
   bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;

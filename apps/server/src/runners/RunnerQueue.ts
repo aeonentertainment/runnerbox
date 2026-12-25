@@ -9,7 +9,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { createGitHubReader } from "../github/githubReader.ts";
 import { GitHubSignIn } from "../github/GitHubSignIn.ts";
-import { readReportToken } from "../github/reportToken.ts";
+import { readingToken } from "../github/readingToken.ts";
 import * as StateLogs from "../history/StateLogs.ts";
 import { afterPoll, type Outcome, reposToPoll, runIds, runningJobs, usualTimes, waitingJobs } from "./queueRules.ts";
 import { QueueConfig } from "./QueueConfig.ts";
@@ -78,9 +78,7 @@ const make = Effect.gen(function* () {
 
   // One look at GitHub. Returns how long to wait before the next.
   const poll = Effect.gen(function* () {
-    const fromFile = yield* Effect.promise(() => readReportToken(config.reportEnvPath));
-    const signInToken = "refused" in fromFile && signedIn.app !== null ? yield* signedIn.token.pipe(Effect.orElseSucceed(() => null)) : null;
-    const read = signInToken !== null ? { token: signInToken } : "refused" in fromFile ? { refused: `${fromFile.refused}, and the server isn't signed in to GitHub` } : fromFile;
+    const read = yield* readingToken(config.reportEnvPath, signedIn);
     if ("refused" in read) {
       if ((yield* Ref.get(lastRefusal)) !== read.refused) yield* Effect.logWarning(`queue: not checking GitHub: ${read.refused}`);
       yield* Ref.set(lastRefusal, read.refused);

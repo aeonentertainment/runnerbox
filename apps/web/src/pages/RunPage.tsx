@@ -19,7 +19,7 @@ import { useRepo } from "../hooks/useRepo.ts";
 import { useRuns } from "../hooks/useRuns.ts";
 import { useServerCapabilities } from "../hooks/useServerCapabilities.ts";
 import type { useThread } from "../hooks/useThread.ts";
-import { formatAge, jobName } from "../lib/format.ts";
+import { formatAge, jobName, runRef } from "../lib/format.ts";
 import { runHappened, VERDICT_ACTION, VERDICT_WHY } from "../lib/vocabulary.ts";
 
 // The agent is offered until the thread has started, where it may run.
@@ -46,7 +46,7 @@ export function RunPage() {
   const inTheCode = runFailed && (run.verdict === "code" || run.verdict === "unconfirmed");
   // The range only finds the run, so it's offered only while the run isn't in it.
   const bar = (
-    <PageBar title={run ? `${jobName(run)} #${run.runId}` : "Run"} width="readable" parent={{ to: "/runs", label: "Runs" }}>
+    <PageBar title={run ? `${jobName(run)} ${runRef(run)}` : "Run"} width="readable" parent={{ to: "/runs", label: "Runs" }}>
       {run && rerun ? <RerunButton key={run.jobId} environmentId={environmentId} repo={run.repo} jobId={run.jobId} primary={runFailed} /> : null}
       {run ? null : <RangeMenu />}
     </PageBar>
@@ -76,7 +76,7 @@ export function RunPage() {
           <Reading.Root className="enter max-w-4xl">
             <Reading.Header>
               <Reading.Title>
-                {jobName(run)} <span className="text-muted-foreground">#{run.runId}{run.attempt > 1 ? `, attempt ${run.attempt}` : ""}</span>
+                {jobName(run)} <span className="text-muted-foreground">{runRef(run)}{run.attempt > 1 ? `, attempt ${run.attempt}` : ""}</span>
               </Reading.Title>
               <Reading.Meta>{[run.repo, run.headSha?.slice(0, 7), `${formatAge(run.createdAt)} ago`].filter(Boolean).join(", ")}</Reading.Meta>
             </Reading.Header>
