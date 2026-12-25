@@ -20,3 +20,12 @@ export function readingLine(view: HistorySyncView, repo: string | undefined, now
   if (last?.readAt) return `Read from GitHub ${formatAge(last.readAt, now)} ago${!last.complete && last.readBackTo ? `, back to ${day(last.readBackTo)} only` : ""}.${noToken}`;
   return view.canRead || repo === undefined ? null : "No GitHub token to read it with.";
 }
+
+// What a page says instead of an all-clear while `repo`, or any repository, is short of a full read:
+// being read, stopped by a problem, or never read back as far as the server keeps. Null once every
+// one is read in full. Nothing found yet isn't nothing wrong.
+export function unreadLine(view: HistorySyncView, repo: string | undefined, now: number) {
+  const repos = repo === undefined ? view.repos : view.repos.filter((each) => each.repo === repo);
+  if (!repos.some((each) => each.reading || each.problem !== null || !each.complete)) return null;
+  return readingLine(view, repo, now) ?? "Job history isn't read from GitHub in full yet.";
+}

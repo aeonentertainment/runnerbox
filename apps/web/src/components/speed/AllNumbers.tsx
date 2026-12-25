@@ -1,4 +1,4 @@
-import type { GroupBy, JobSummary } from "@runnerbox/contracts";
+import { type GroupBy, type JobSummary, stepLabel } from "@runnerbox/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { useState } from "react";
 import { useActiveEnvironment } from "../../hooks/useEnvironment.ts";
@@ -58,65 +58,69 @@ export function AllNumbers({ repo, days }: { readonly repo: string; readonly day
       // fast reload never shows.
       <div className={`text-[13px] transition-opacity ${reloading ? "opacity-40 delay-150" : ""}`}>
       <Heading>Jobs by runner time</Heading>
-      <table className="w-full border-collapse">
-        <thead className="text-left">
-          <tr>
-            <th className={th}>Job</th><th className={th}>Runner</th>
-            <th className={`${th} text-right`}>Ran</th><th className={`${th} text-right`}>Failed</th><th className={`${th} text-right`}>Retry passed</th><th className={`${th} text-right`}>No runner came</th>
-            <th className={`${th} text-right`}>Typical</th><th className={`${th} text-right`}>Slowest 10%</th><th className={`${th} text-right`}>Typical wait</th>
-            <th className={`${th} text-right`}>VM free, typical</th><th className={`${th} text-right`}>VM swap, high</th><th className={`${th} text-right`}>Total</th>
-          </tr>
-        </thead>
-        <tbody>
-          {jobs.map((row) => (
-            <tr key={`${row.workflow}${row.job}${row.runnerType}`} onClick={() => setPicked(row)} className={row === selected ? "bg-accent" : "hover:bg-surface"}>
-              <td className="py-0.5 pr-3 whitespace-nowrap">
-                <button type="button" aria-pressed={row === selected} className="rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">
-                  {jobName(row)}
-                </button>
-              </td>
-              <td className="py-0.5 pr-3 whitespace-nowrap">{row.runnerType}</td>
-              <td className={num}>{row.ran}</td>
-              <td className={`${num} ${row.failed > 0 ? "text-destructive" : "text-muted-foreground"}`}>{row.failed}</td>
-              <td className={`${num} ${row.passedOnRetry > 0 ? "text-warning" : "text-muted-foreground"}`}>{row.passedOnRetry}</td>
-              <td className={`${num} text-muted-foreground`}>{row.noRunner}</td>
-              <td className={num}>{formatDuration(row.p50Ms)}</td>
-              <td className={num}>{formatDuration(row.p90Ms)}</td>
-              <td className={`${num} text-muted-foreground`}>{formatDuration(row.queueP50Ms)}</td>
-              <td className={`${num} text-muted-foreground`}>{formatMiB(row.vmLowP50MiB)}</td>
-              <td className={`${num} text-muted-foreground`}>{formatMiB(row.vmSwapP90MiB)}</td>
-              <td className={num}>{formatDuration(row.totalMs)}</td>
+      <div className="overflow-x-auto">
+        <table className="w-full border-collapse">
+          <thead className="text-left">
+            <tr>
+              <th className={th}>Job</th><th className={th}>Runner</th>
+              <th className={`${th} text-right`}>Ran</th><th className={`${th} text-right`}>Failed</th><th className={`${th} text-right`}>Retry passed</th><th className={`${th} text-right`}>No runner came</th>
+              <th className={`${th} text-right`}>Typical</th><th className={`${th} text-right`}>Slowest 10%</th><th className={`${th} text-right`}>Typical wait</th>
+              <th className={`${th} text-right`}>VM free, typical</th><th className={`${th} text-right`}>VM swap, high</th><th className={`${th} text-right`}>Total</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {jobs.map((row) => (
+              <tr key={`${row.workflow}${row.job}${row.runnerType}`} onClick={() => setPicked(row)} className={row === selected ? "bg-accent" : "hover:bg-surface"}>
+                <td className="py-0.5 pr-3 whitespace-nowrap">
+                  <button type="button" aria-pressed={row === selected} className="rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                    {jobName(row)}
+                  </button>
+                </td>
+                <td className="py-0.5 pr-3 whitespace-nowrap">{row.runnerType}</td>
+                <td className={num}>{row.ran}</td>
+                <td className={`${num} ${row.failed > 0 ? "text-destructive" : "text-muted-foreground"}`}>{row.failed}</td>
+                <td className={`${num} ${row.passedOnRetry > 0 ? "text-warning" : "text-muted-foreground"}`}>{row.passedOnRetry}</td>
+                <td className={`${num} text-muted-foreground`}>{row.noRunner}</td>
+                <td className={num}>{formatDuration(row.p50Ms)}</td>
+                <td className={num}>{formatDuration(row.p90Ms)}</td>
+                <td className={`${num} text-muted-foreground`}>{formatDuration(row.queueP50Ms)}</td>
+                <td className={`${num} text-muted-foreground`}>{formatMiB(row.vmLowP50MiB)}</td>
+                <td className={`${num} text-muted-foreground`}>{formatMiB(row.vmSwapP90MiB)}</td>
+                <td className={num}>{formatDuration(row.totalMs)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
       {summaryQuery.isError ? <p className="text-muted-foreground">Couldn't read the job history.</p> : null}
       {steps?.of ? (
         <>
           <Heading>Steps of {jobName(steps.of)}, typical of passing runs</Heading>
-          <table className="border-collapse">
-            <thead className="text-left">
-              <tr>
-                <th className={th}>Step</th>
-                {steps.runnerTypes.map((type) => <th key={type} className={`${th} text-right`}>{type}</th>)}
-              </tr>
-            </thead>
-            <tbody>
-              {steps.steps.map((step) => {
-                const values = Object.values(step.p50MsByRunnerType).filter((value) => value !== null);
-                const slowest = values.length > 1 ? Math.max(...values) : null;
-                return (
-                  <tr key={step.name}>
-                    <td className="py-0.5 pr-6">{step.name}</td>
-                    {steps.runnerTypes.map((type) => {
-                      const value = step.p50MsByRunnerType[type] ?? null;
-                      return <td key={type} className={`${num} pl-6 ${value !== null && value === slowest ? "text-warning" : ""}`}>{formatDuration(value)}</td>;
-                    })}
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+          <div className="overflow-x-auto">
+            <table className="border-collapse">
+              <thead className="text-left">
+                <tr>
+                  <th className={th}>Step</th>
+                  {steps.runnerTypes.map((type) => <th key={type} className={`${th} text-right`}>{type}</th>)}
+                </tr>
+              </thead>
+              <tbody>
+                {steps.steps.map((step) => {
+                  const values = Object.values(step.p50MsByRunnerType).filter((value) => value !== null);
+                  const slowest = values.length > 1 ? Math.max(...values) : null;
+                  return (
+                    <tr key={step.name}>
+                      <td className="py-0.5 pr-6">{stepLabel(step.name)}</td>
+                      {steps.runnerTypes.map((type) => {
+                        const value = step.p50MsByRunnerType[type] ?? null;
+                        return <td key={type} className={`${num} pl-6 ${value !== null && value === slowest ? "text-warning" : ""}`}>{formatDuration(value)}</td>;
+                      })}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </>
       ) : null}
       <Heading>Machine headroom</Heading>
@@ -131,26 +135,28 @@ export function AllNumbers({ repo, days }: { readonly repo: string; readonly day
       {summary && summary.launcher.length > 0 ? (
         <>
           <Heading>Launcher</Heading>
-          <table className="border-collapse">
-            <thead className="text-left">
-              <tr>
-                <th className={th}>Install</th><th className={th}>Kind</th><th className={`${th} text-right`}>Runners</th><th className={`${th} text-right`}>Failed</th>
-                <th className={`${th} text-right`}>Released, memory</th><th className={`${th} text-right`}>Released, image</th><th className={`${th} text-right`}>Memory waits</th>
-                <th className={`${th} text-right`}>Long memory wait</th><th className={`${th} text-right`}>Builds</th><th className={`${th} text-right`}>Failed builds</th>
-              </tr>
-            </thead>
-            <tbody>
-              {summary.launcher.map((row) => (
-                <tr key={`${row.install}${row.runnerType}`}>
-                  <td className="py-0.5 pr-3">{row.install}</td><td className="py-0.5 pr-3">{row.runnerType}</td>
-                  <td className={num}>{row.runners}</td><td className={`${num} ${row.failedRunners > 0 ? "text-destructive" : "text-muted-foreground"}`}>{row.failedRunners}</td>
-                  <td className={`${num} text-muted-foreground`}>{row.releasedForMemory}</td><td className={`${num} text-muted-foreground`}>{row.releasedForImage}</td>
-                  <td className={`${num} ${row.memoryWaits > 0 ? "text-warning" : "text-muted-foreground"}`}>{row.memoryWaits}</td><td className={`${num} text-muted-foreground`}>{formatDuration(row.memoryWaitP90Ms)}</td>
-                  <td className={`${num} text-muted-foreground`}>{row.imageBuilds}</td><td className={`${num} ${row.failedBuilds > 0 ? "text-destructive" : "text-muted-foreground"}`}>{row.failedBuilds}</td>
+          <div className="overflow-x-auto">
+            <table className="border-collapse">
+              <thead className="text-left">
+                <tr>
+                  <th className={th}>Install</th><th className={th}>Kind</th><th className={`${th} text-right`}>Runners</th><th className={`${th} text-right`}>Failed</th>
+                  <th className={`${th} text-right`}>Released, memory</th><th className={`${th} text-right`}>Released, image</th><th className={`${th} text-right`}>Memory waits</th>
+                  <th className={`${th} text-right`}>Long memory wait</th><th className={`${th} text-right`}>Builds</th><th className={`${th} text-right`}>Failed builds</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {summary.launcher.map((row) => (
+                  <tr key={`${row.install}${row.runnerType}`}>
+                    <td className="py-0.5 pr-3">{row.install}</td><td className="py-0.5 pr-3">{row.runnerType}</td>
+                    <td className={num}>{row.runners}</td><td className={`${num} ${row.failedRunners > 0 ? "text-destructive" : "text-muted-foreground"}`}>{row.failedRunners}</td>
+                    <td className={`${num} text-muted-foreground`}>{row.releasedForMemory}</td><td className={`${num} text-muted-foreground`}>{row.releasedForImage}</td>
+                    <td className={`${num} ${row.memoryWaits > 0 ? "text-warning" : "text-muted-foreground"}`}>{row.memoryWaits}</td><td className={`${num} text-muted-foreground`}>{formatDuration(row.memoryWaitP90Ms)}</td>
+                    <td className={`${num} text-muted-foreground`}>{row.imageBuilds}</td><td className={`${num} ${row.failedBuilds > 0 ? "text-destructive" : "text-muted-foreground"}`}>{row.failedBuilds}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </>
       ) : null}
       </div>

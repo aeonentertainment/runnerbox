@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { JobLog as JobLogData, JobLogSection } from "@runnerbox/contracts";
+import { type JobLog as JobLogData, type JobLogSection, stepLabel } from "@runnerbox/contracts";
 import { ChevronRight } from "lucide-react";
 import { useState } from "react";
 import { answerOf } from "../../lib/answer.ts";
@@ -34,7 +34,7 @@ function Section({ numbered, words, last }: { numbered: Numbered; words: string;
     <div>
       <button type="button" onClick={() => setOpen(!open)} aria-expanded={shown} className="flex w-full items-center gap-2 py-1 text-left hover:text-foreground">
         <ChevronRight className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", shown && "rotate-90")} />
-        <span className={cn("min-w-0 truncate", section.failed ? "text-destructive" : undefined)}>{section.title || "Output"}</span>
+        <span className={cn("min-w-0 truncate", section.failed ? "text-destructive" : undefined)}>{stepLabel(section.title) || "Output"}</span>
         <span className="ms-auto shrink-0 text-muted-foreground text-xs tabular-nums">{words === "" ? section.lines.length.toLocaleString() : `${matches} of ${section.lines.length.toLocaleString()}`}</span>
       </button>
       {shown ? <Lines lines={section.lines} first={first} words={words} /> : null}

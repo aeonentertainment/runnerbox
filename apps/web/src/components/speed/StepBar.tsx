@@ -1,3 +1,4 @@
+import { stepLabel } from "@runnerbox/contracts";
 import { formatDuration } from "../../lib/format.ts";
 import { cn } from "../../lib/utils.ts";
 
@@ -21,21 +22,21 @@ export function StepBar({ steps, marked }: { readonly steps: readonly { readonly
           return (
             <span
               key={step.name}
-              title={`${step.name} ${formatDuration(step.ms)}`}
+              title={`${stepLabel(step.name)} ${formatDuration(step.ms)}`}
               // Padding only on a labelled block, so a short step keeps its true width.
               className={cn("flex min-w-0.5 items-center overflow-hidden rounded-sm text-xs whitespace-nowrap hover:opacity-85", labelled && "px-1.5", step.name === marked && "ring-1 ring-foreground ring-offset-1 ring-offset-background")}
               style={{ flex: `${step.ms} 1 0`, background: gray(step.name), color: rank.get(step.name) === 0 ? "#141414" : "#ffffff" }}
             >
-              {labelled ? `${step.name} ${formatDuration(step.ms)}` : null}
+              {labelled ? `${stepLabel(step.name)} ${formatDuration(step.ms)}` : null}
             </span>
           );
         })}
       </div>
       <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
         {steps.map((step) => (
-          <span key={step.name} className="flex items-center gap-1.5">
-            <i className="size-2 rounded-[2px]" style={{ background: gray(step.name) }} />
-            {step.name} {formatDuration(step.ms)}
+          <span key={step.name} className="flex min-w-0 items-center gap-1.5 [overflow-wrap:anywhere]">
+            <i className="size-2 shrink-0 rounded-[2px]" style={{ background: gray(step.name) }} />
+            {stepLabel(step.name)} {formatDuration(step.ms)}
           </span>
         ))}
       </div>
