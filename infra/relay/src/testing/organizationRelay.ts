@@ -35,8 +35,12 @@ const planCaps = (value: string | undefined, subscriptions: Subscriptions): Plan
 const people = fakeIdentity(new Proxy<Record<string, string>>({}, { get: (_, token) => (typeof token === "string" && token.startsWith("token-") ? `user_${token.slice(6)}` : undefined) }));
 
 // `plans` is PLAN_LINK_LIMITS as the operator writes it, and `ceiling` FREE_LINK_CEILING as read.
+// The relay's clock stands still at the moment it's set up, unless `now` is given: its rate limits
+// count in fixed windows of the clock, and a test that crossed into the next one on a slow machine
+// would see its budget come back.
 export async function setUp(options: { clerk?: boolean; webhook?: boolean; plans?: string; ceiling?: number; identity?: IdentityVerifier; now?: () => number; db?: D1Like } = {}) {
-  const now = options.now ?? Date.now;
+  const started = Date.now();
+  const now = options.now ?? (() => started);
   const keys = await generateSigningKeyPair();
   const store = createStore(options.db ?? sqliteD1(), now);
   const clerk = fakeClerk();

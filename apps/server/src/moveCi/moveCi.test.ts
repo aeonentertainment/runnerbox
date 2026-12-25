@@ -189,28 +189,37 @@ test("a look one watcher's minute makes is pushed to every watcher as it lands",
   const noRunners = Layer.succeed(RunnerState.RunnerState, RunnerState.RunnerState.of({ current: Effect.succeed([]), changes: Stream.empty }));
   const context = await Effect.runPromise(Layer.build(Layer.mergeAll(MoveCi.layer.pipe(Layer.provide(Layer.mergeAll(signedIn, queue, noRunners))), TestClock.layer())).pipe(Effect.scoped));
   const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect.pipe(Effect.provide(context)));
-  const watch = () => run(Context.get(context, MoveCi.MoveCi).changes({ switch: false }).pipe(Stream.take(2), Stream.runCollect, Effect.forkDetach));
-  // The GitHub stand-in answers on real sockets, so each step waits a moment for it.
-  const settle = () => new Promise((resolve) => setTimeout(resolve, 300));
+  // Each watcher's views as they land. The GitHub stand-in answers on real sockets, so each step
+  // waits for the view it brings rather than for a moment.
+  const watch = async () => {
+    const views: MoveCiView[] = [];
+    const fiber = await run(Context.get(context, MoveCi.MoveCi).changes({ switch: false }).pipe(Stream.take(2), Stream.tap((view) => Effect.sync(() => void views.push(view))), Stream.runDrain, Effect.forkDetach));
+    return { views, fiber };
+  };
+  const heard = async (views: ReadonlyArray<MoveCiView>, count: number, what: string) => {
+    for (const deadline = Date.now() + 10_000; views.length < count; ) {
+      if (Date.now() > deadline) throw new Error(what);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  };
   const jobs = (views: ReadonlyArray<MoveCiView>) => views.map((view) => view.repos.flatMap((repo) => repo.jobs.map((job) => job.job)));
-  const watchers: Array<Awaited<ReturnType<typeof watch>>> = [];
+  const watchers: Array<Awaited<ReturnType<typeof watch>>["fiber"]> = [];
   try {
     const first = await watch();
-    watchers.push(first);
-    await settle();
+    watchers.push(first.fiber);
+    await heard(first.views, 1, "the first watcher never heard the first look");
     // The second watcher joins half a minute in, so its own minute ends half a minute after the first's.
     await run(TestClock.adjust("30 seconds"));
     const second = await watch();
-    watchers.push(second);
-    await settle();
+    watchers.push(second.fiber);
+    await heard(second.views, 1, "the second watcher never heard the look already made");
     github.replies["/repos/owner/name/contents/.github/workflows/ci.yml"] = { encoding: "base64", content: base64(CI.replace("build:", "test:")) };
     // The first watcher's minute makes a new look, which reaches the second at once.
     await run(TestClock.adjust("31 seconds"));
-    await settle();
-    const heard = second.pollUnsafe();
-    assert.ok(heard !== undefined && Exit.isSuccess(heard), "the second watcher heard the new look before its own minute");
-    assert.deepEqual(jobs(heard.value), [["build"], ["test"]]);
-    assert.deepEqual(jobs(await run(Fiber.join(first))), [["build"], ["test"]]);
+    await heard(second.views, 2, "the second watcher didn't hear the new look before its own minute");
+    assert.deepEqual(jobs(second.views), [["build"], ["test"]]);
+    await heard(first.views, 2, "the first watcher didn't hear its own minute's look");
+    assert.deepEqual(jobs(first.views), [["build"], ["test"]]);
   } finally {
     await run(Fiber.interruptAll(watchers));
     await github.close();

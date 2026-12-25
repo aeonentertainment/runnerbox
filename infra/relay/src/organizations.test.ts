@@ -120,9 +120,8 @@ test("one person can't spend the Clerk instance's lookups for everyone", async (
 });
 
 test("many accounts each spending their own lookups reach the relay's cap, not Clerk's: organizations go unavailable, and own machines still answer", async () => {
-  // At the start of a 10-second window, so the whole test falls in one.
-  const offset = 10_000 - (Date.now() % 10_000);
-  const { call, connect, link, listed, clerk } = await setUp({ now: () => Date.now() + offset });
+  // The relay's clock stands still, so the whole test falls in one 10-second window.
+  const { call, connect, link, listed, clerk } = await setUp();
   await link("token-alice", "env-org", org);
   await link("token-dave", "env-own");
   const perAccount = 100;

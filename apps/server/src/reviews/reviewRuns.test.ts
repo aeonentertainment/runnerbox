@@ -1632,16 +1632,19 @@ test("a pull request event from the linked relay runs the pass at once and again
     await new Promise((resolve) => setTimeout(resolve, 1500));
     assert.equal(github.script.listed, before);
 
-    // Pull request 7 opens after reviews were turned on, pushed to 57 seconds ago: a burst of three
-    // events runs one pass, which finds it still settling and sets nothing going.
+    // Pull request 7 opens after reviews were turned on, pushed to 45 seconds ago: a burst of three
+    // events runs one pass, which finds it still settling and sets nothing going. The 15 seconds
+    // left of its minute are the burst's pass's to start in, which a loaded machine needs.
     github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
-    github.script.updatedAt = new Date(Date.now() - 57_000).toISOString();
+    github.script.updatedAt = new Date(Date.now() - 45_000).toISOString();
     await burst("owner/name", ["opened", "reopened", "synchronize"]);
     await until(() => github.script.listed === before + 1);
     await until(() => github.statuses.length === 1);
     assert.deepEqual([provider.inputs.length, github.statuses[0]?.state], [0, "pending"]);
 
-    // Once the push has been quiet for the minute, one more pass reviews it, well before the next minute's poll.
+    // Once the push has been quiet for the minute, one more pass reviews it, well before the next
+    // minute's poll: up to 15 seconds from here, so the review is waited for until it's asked.
+    for (const deadline = Date.now() + 30_000; provider.inputs.length === 0 && Date.now() < deadline; ) await new Promise((resolve) => setTimeout(resolve, 100));
     const review = await ended();
     assert.deepEqual([review.headSha, review.state], [code.headSha, "done"]);
     await until(() => github.statuses.at(-1)?.state === "failure");
