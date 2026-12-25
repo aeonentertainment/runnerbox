@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -173,4 +173,44 @@ test("run-job refuses while another job holds its job user, and starts once that
   holder.kill();
   await new Promise((resolve) => holder.once("exit", resolve));
   assert.match((await runJobChecks(dir, config)).stderr, /actions-runner\.tar\.gz is missing/);
+});
+
+// Runs run-job's functions in bash with `standIns`, shell functions that replace the commands they call.
+const runJob = (standIns: string, call: string, env: Record<string, string> = {}) => {
+  const script = jobScript(config);
+  const functions = script.slice(script.indexOf("other_ports() {"), script.indexOf("IFS= read -r JIT"));
+  const vars = "JOB_USER=runnerbox; JOB_UID=600; PF_ANCHOR=com.apple/runnerbox-example; PF_RULES=/dev/null";
+  return spawnSync("bash", ["-c", `set -euo pipefail; ${vars}\n${functions}\n${standIns}\n${call}`], { encoding: "utf8", env: { ...process.env, ...env } });
+};
+
+test("the filter blocks other accounts' ports, and isn't loaded at all if lsof fails", () => {
+  const lsof = (udp: string) => `lsof() { case "$*" in *TCP*) printf 'p1\\nu501\\nn*:5432\\np2\\nu600\\nn*:3000\\n' ;; *) ${udp} ;; esac; }
+    pfctl() { echo "pfctl $*"; cat; }`;
+  const nothingFound = runJob(lsof("return 1"), "load_filter");
+  assert.equal(nothingFound.status, 0);
+  assert.equal(nothingFound.stdout, "pfctl -q -a com.apple/runnerbox-example -f -\nblock return out quick on lo0 proto tcp to port { 5432 } user 600\n");
+  const failed = runJob(lsof(`echo "lsof: can't read the kernel" >&2; return 1`), "load_filter");
+  assert.notEqual(failed.status, 0);
+  assert.doesNotMatch(failed.stdout, /pfctl/);
+});
+
+test("jobs start only when pf's main rules evaluate the anchor before passing anything for good", () => {
+  const evaluated = (rules: string) => runJob(`pfctl() { printf '%s\\n' "$RULES"; }`, "anchor_evaluated", { RULES: rules }).status;
+  assert.equal(evaluated('scrub-anchor "com.apple/*" all fragment reassemble\nanchor "com.apple/*" all'), 0);
+  assert.equal(evaluated('anchor "com.apple/runnerbox-example" all'), 0);
+  assert.notEqual(evaluated('scrub-anchor "com.apple/*" all fragment reassemble'), 0);
+  assert.notEqual(evaluated('pass out quick all\nanchor "com.apple/*" all'), 0);
+  assert.notEqual(evaluated(""), 0);
+});
+
+test("other accounts' sockets the job user could reach are denied to it, as the job user finds them", () => {
+  const log = join(mkdtempSync(join(tmpdir(), "runnerbox-run-job-")), "sudo");
+  const standIns = `sudo() { echo "sudo $*" > ${log}; shift 3; "$@"; }
+    find() { printf '/private/tmp/app.sock\\0/private/tmp/gone.sock\\0'; }
+    chmod() { echo "chmod $*"; [ "$3" != /private/tmp/gone.sock ]; }`;
+  const closed = runJob(standIns, "close_sockets");
+  assert.equal(closed.status, 0);
+  assert.match(readFileSync(log, "utf8"), /^sudo -u runnerbox -H find \/private\/tmp \/private\/var\/tmp \/Users\/Shared -xdev -type s ! -user runnerbox ! -user root -exec test -w \{\} ; -print0\n$/);
+  // A socket gone before its ACL went on needs none.
+  assert.equal(closed.stdout, "chmod +a user:runnerbox deny write /private/tmp/app.sock\nchmod +a user:runnerbox deny write /private/tmp/gone.sock\n");
 });

@@ -35,7 +35,7 @@ clean_tree() { perl -e '${CLEAN_TREE}' "$@" 9>&-; }
 # What macOS may keep in the job user's home even from root. See clean().
 KEPT=(Library/Containers "Library/Group Containers" Library/ContainerManager "Library/Application Scripts" Library/Mail)
 # The folders outside its home that every account can write to.
-SHARED=(/private/tmp /private/var/tmp /Users/Shared)
+SHARED=(/private/tmp /private/var/tmp /Users/Shared /Library/Caches)
 
 [ "$(id -u)" -eq 0 ] || fail "must run as root, through sudo."
 # The caller's folder is usually inside the owner's home, which the job user can't enter.
@@ -130,16 +130,21 @@ clean() {
 # The ports other accounts are listening on, as a pf list. pf sees who sent a loopback packet or
 # who receives it, never both, so it can't simply keep the job away from other accounts' listeners.
 # A job still has to reach its own, so the job user is blocked from every port someone else holds.
+# lsof exits 1 having found nothing, and then says nothing. Any other failure fails this, so rules
+# are never loaded with their port blocks missing.
 other_ports() {
-  lsof -nP "$@" -F un 2>/dev/null | awk -v job="$JOB_UID" '
+  local found status=0
+  found="$(lsof -nP "$@" -F un 2>&1)" || status=$?
+  [ "$status" -eq 0 ] || { [ "$status" -eq 1 ] && [ -z "$found" ]; } || return 1
+  awk -v job="$JOB_UID" '
     /^u/ { uid = substr($0, 2) }
-    /^n/ && uid != job { n = split($0, part, ":"); if (part[n] ~ /^[0-9]+$/) print part[n] }' | sort -un | paste -sd, -
+    /^n/ && uid != job { n = split($0, part, ":"); if (part[n] ~ /^[0-9]+$/) print part[n] }' <<<"$found" | sort -un | paste -sd, -
 }
 
 load_filter() {
   local tcp udp
-  tcp="$(other_ports -iTCP -sTCP:LISTEN)"
-  udp="$(other_ports -iUDP)"
+  tcp="$(other_ports -iTCP -sTCP:LISTEN)" || return 1
+  udp="$(other_ports -iUDP)" || return 1
   {
     cat "$PF_RULES"
     [ -z "$tcp" ] || echo "block return out quick on lo0 proto tcp to port { $tcp } user $JOB_UID"
@@ -147,23 +152,52 @@ load_filter() {
   } | pfctl -q -a "$PF_ANCHOR" -f - 2>/dev/null
 }
 
+# The anchor's rules only apply if the main rules evaluate it, as Apple's /etc/pf.conf does, and
+# before any rule passes traffic for good.
+anchor_evaluated() {
+  local rules
+  rules="$(pfctl -s rules 2>/dev/null)" || return 1
+  awk -v own="\\"$PF_ANCHOR\\"" '
+    $1 == "anchor" && ($2 == "\\"com.apple/*\\"" || $2 == own) { found = 1; exit }
+    $1 == "pass" && / quick( |$)/ { exit }
+    END { exit !found }' <<<"$rules"
+}
+
+# pf sees TCP and UDP, not Unix sockets. Connecting to one needs write access to it, so each one
+# another account made where every account can reach it, such as an app's in /tmp, gets an ACL
+# that denies the job user that. Root's are the system's own, there for every account.
+close_sockets() {
+  local socket
+  { as_job_user find /private/tmp /private/var/tmp /Users/Shared -xdev -type s ! -user "$JOB_USER" ! -user root -exec test -w {} \\; -print0 2>/dev/null || true; } |
+    while IFS= read -r -d '' socket; do
+      chmod +a "user:$JOB_USER deny write" "$socket" 2>/dev/null || [ ! -S "$socket" ] || {
+        echo "run-job: $JOB_USER could connect to $socket, which $(stat -f %Su "$socket") listens on, and it couldn't be closed. Quit the app that made it." >&2
+        return 1
+      }
+    done
+}
+
+# Without the lock's descriptor, so nothing the job leaves running can hold it.
+as_job_user() { sudo -u "$JOB_USER" -H "$@" 9>&-; }
+
 IFS= read -r JIT
 [ -n "$JIT" ] || fail "no registration on stdin."
 
 # Fail closed: without the filter a job could reach this machine's own services, the LAN and a tailnet.
-load_filter || fail "couldn't load the packet filter rules."
+anchor_evaluated || fail "pf's main rules don't evaluate $PF_ANCHOR, so its rules wouldn't apply. Restore Apple's /etc/pf.conf, which evaluates every com.apple anchor, and load it with: sudo pfctl -f /etc/pf.conf"
+load_filter || fail "couldn't list the ports other accounts listen on, or load the packet filter rules."
+[ -n "$(pfctl -a "$PF_ANCHOR" -s rules 2>/dev/null)" ] || fail "the packet filter rules didn't load into $PF_ANCHOR."
 pfctl -s info 2>/dev/null | grep -q '^Status: Enabled' || pfctl -q -E 2>/dev/null
 pfctl -s info 2>/dev/null | grep -q '^Status: Enabled' || fail "couldn't enable the packet filter."
-# Ports another account opens during the job are closed to it within a few seconds.
-while sleep 5; do load_filter || true; done 9>&- &
+close_sockets || fail "a Unix socket another account listens on stays open to $JOB_USER."
+# Ports and sockets another account opens during the job are closed to it within a few seconds.
+while sleep 5; do load_filter || true; close_sockets || true; done 9>&- &
 FILTER_LOOP=$!
 
 # Whatever an earlier job left, if this script was killed before it could clean up.
 trap 'kill "$FILTER_LOOP" 2>/dev/null; wait "$FILTER_LOOP" 2>/dev/null || true; clean' EXIT
 clean
 
-# Without the lock's descriptor, so nothing the job leaves running can hold it.
-as_job_user() { sudo -u "$JOB_USER" -H "$@" 9>&-; }
 as_job_user mkdir "$JOB_HOME/runner"
 as_job_user tar -xzf "$RUNNER_ARCHIVE" -C "$JOB_HOME/runner"
 cd "$JOB_HOME/runner"
