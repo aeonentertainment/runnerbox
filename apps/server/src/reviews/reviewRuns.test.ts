@@ -142,6 +142,15 @@ async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
 
 // `relay`, when given, is the stand-in relay the server is linked to, with the owner's consent to its GitHub checks.
 // `available`, when given, says at each status whether Claude Code reads as signed in.
+// Runs `use` in a session paired with `server` under `scopes`, and gives its exit.
+const sessionOn =
+  (server: Awaited<ReturnType<typeof startTestServer>>) =>
+  async <A, E>(scopes: ReadonlyArray<AuthScope>, use: (client: Effect.Success<ReturnType<typeof openSession>>["client"]) => Effect.Effect<A, E>) => {
+    const { code: pairing } = await server.createPairingCode(scopes);
+    const { token } = await Effect.runPromise(pairWithCode(server.baseUrl, pairing, "app"));
+    return Effect.runPromise(Effect.scoped(Effect.flatMap(openSession(server.baseUrl, token), ({ client }) => Effect.exit(use(client)))));
+  };
+
 async function start(steps: NonNullable<Parameters<typeof makeFakeProvider>[0]["review"]>, files: Parameters<typeof makeReviewFixture>[1] = {}, relay?: Awaited<ReturnType<typeof startStandInRelay>>, available?: () => boolean) {
   const root = await mkdtemp(join(tmpdir(), "runnerbox-review-test-"));
   const code = makeReviewFixture(root, files);
@@ -152,11 +161,7 @@ async function start(steps: NonNullable<Parameters<typeof makeFakeProvider>[0]["
     await relay?.linkTo(stateDir, { relayChecksGitHubAccess: true });
   };
   const server = await startTestServer({ provider, prepare, queue: { apiBase: github.apiBase, gitBase: code.gitBase, app: TEST_APP, reportEnvPath: "/nonexistent/report.env", timing: TIMING } });
-  const session = async <A, E>(scopes: ReadonlyArray<AuthScope>, use: (client: Effect.Success<ReturnType<typeof openSession>>["client"]) => Effect.Effect<A, E>) => {
-    const { code: pairing } = await server.createPairingCode(scopes);
-    const { token } = await Effect.runPromise(pairWithCode(server.baseUrl, pairing, "app"));
-    return Effect.runPromise(Effect.scoped(Effect.flatMap(openSession(server.baseUrl, token), ({ client }) => Effect.exit(use(client)))));
-  };
+  const session = sessionOn(server);
   await session(ALL_SCOPES, (client) => client["reviews.setRepo"]({ repo: "owner/name", review: true }));
   // The newest review of pull request 7, once it has ended and the server has let it go. A review
   // reads as done before it's posted, and until it's let go the next pass or start is turned away.
@@ -1518,6 +1523,33 @@ test("reviews keep the account they ran on before it could be picked, written ou
     assert.deepEqual((await ended()).account, { id: work.value.id, label: "Claude, work" });
     assert.equal(provider.inputs.at(-1)?.account.label, "Claude, work");
   } finally {
+    await close();
+  }
+});
+
+test("a server from before the choice settles it as it starts, so a default changed before its first pass doesn't move reviews, and a file that also needs a choice needs one", async () => {
+  const setup = await start(REVIEW_SCRIPT);
+  const { provider, server, session, close } = setup;
+  let back: Awaited<ReturnType<typeof startTestServer>> | null = null;
+  try {
+    const work = await session(ALL_SCOPES, (client) => client["accounts.save"]({ driver: "claude", label: "Claude, work", model: null, apiKey: "sk-ant-example-1234" }));
+    assert.ok(Exit.isSuccess(work));
+    await session(ALL_SCOPES, (client) => client["accounts.setDefault"]({ id: work.value.id }));
+    await server.close(false);
+    const path = join(server.stateDir, ".server", "review-account.json");
+    await rm(path, { force: true });
+    back = await restart(server, setup);
+    assert.equal(JSON.parse(await readFile(path, "utf8")).accountId, work.value.id);
+    const asBack = sessionOn(back);
+    await asBack(ALL_SCOPES, (client) => client["accounts.setDefault"]({ id: "claude-subscription" }));
+    await asBack(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    await idle(back, 7);
+    assert.equal(provider.inputs.at(-1)?.account.label, "Claude, work");
+    await writeFile(path, JSON.stringify({ v: 1, accountId: work.value.id, needsChoice: true }));
+    const view = await asBack(["history:read"], (client) => client["reviews.status"]());
+    assert.match(Exit.isSuccess(view) ? (view.value.paused ?? "") : "", /no account is picked for them/);
+  } finally {
+    await back?.close(false);
     await close();
   }
 });

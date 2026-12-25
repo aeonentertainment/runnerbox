@@ -9,8 +9,9 @@ import { writeFileAtomic } from "../config/atomicWrite.ts";
 
 // Which account reviews run on, in `.server/review-account.json`, a file of its own so a server
 // from before the choice, which rewrites the review settings, never drops it. It holds the chosen
-// account, or that reviews need a choice, as when the account they ran on before is gone.
-const AccountFile = Schema.Union([Schema.Struct({ v: Schema.Literal(1), accountId: Schema.String }), Schema.Struct({ v: Schema.Literal(1), needsChoice: Schema.Literal(true) })]);
+// account, or that reviews need a choice, as when the account they ran on before is gone. A file
+// with both needs a choice.
+const AccountFile = Schema.Union([Schema.Struct({ v: Schema.Literal(1), needsChoice: Schema.Literal(true) }), Schema.Struct({ v: Schema.Literal(1), accountId: Schema.String })]);
 const decodeFile = Schema.decodeUnknownOption(Schema.fromJsonString(AccountFile));
 
 // `Unreadable` for a file that's there but can't be read or isn't one this server knows, such as a
@@ -29,7 +30,7 @@ export const makeAccountFile = (fs: FileSystem.FileSystem, serverDir: string) =>
       Effect.map((text): Choice => {
         const file = decodeFile(text);
         if (file._tag === "None") return UNREADABLE;
-        return "accountId" in file.value ? { _tag: "Chosen", accountId: file.value.accountId } : NEEDS_CHOICE;
+        return "needsChoice" in file.value ? NEEDS_CHOICE : { _tag: "Chosen", accountId: file.value.accountId };
       }),
       Effect.catchTag("PlatformError", (error) => Effect.succeed(error.reason._tag === "NotFound" ? null : UNREADABLE)),
     );

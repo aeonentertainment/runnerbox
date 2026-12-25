@@ -237,6 +237,9 @@ const make = Effect.gen(function* () {
     Effect.map((preferred): string | null => (preferred.driver === "claude" ? preferred.id : BUILT_IN_ACCOUNT_ID)),
     Effect.catch((error) => (error.reason === "not_found" ? Effect.succeed(null) : Effect.fail(unreadableAccounts()))),
   );
+  // Settled as the server starts, before any account change is taken, so changing the threads'
+  // default early on can't move reviews. One that can't be read yet is settled when it's asked for.
+  yield* choiceFile.choice(ranOn).pipe(Effect.ignore);
   // Held while the choice of account or model is written, and while a review takes both, so a
   // review never runs on one choice's account with another's model.
   const choiceLock = yield* Semaphore.make(1);
@@ -600,7 +603,7 @@ const make = Effect.gen(function* () {
         return yield* new NotTried();
       }
       run.account = accountKey(account);
-      if (run.review.model !== model || run.review.account?.id !== account.id) yield* keep(run, { model, account: { id: account.id, label: account.label } });
+      if (run.review.model !== model || run.review.account?.id !== account.id || run.review.account?.label !== account.label) yield* keep(run, { model, account: { id: account.id, label: account.label } });
       return { label: account.label, model, apiKey: account.apiKey, home: account.home };
     });
 
