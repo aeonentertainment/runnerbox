@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import * as ServerPaths from "../../config/ServerPaths.ts";
@@ -16,6 +17,24 @@ import { ProviderAdapter, ProviderError, type TurnAccount } from "./ProviderAdap
 const FAKE_CLAUDE = `#!/usr/bin/env node
 const key = process.env.ANTHROPIC_API_KEY;
 if (process.argv[2] === "auth") { console.log(JSON.stringify({ loggedIn: true })); process.exit(0); }
+// A CLI slow to stop: it ignores SIGTERM, and says its pid once it does.
+if (key === "sk-ant-hang-0000") {
+  process.on("SIGTERM", () => {});
+  require("node:fs").writeFileSync(require("node:path").join(process.env.HOME, "hang.pid"), String(process.pid));
+  setInterval(() => {}, 1000);
+}
+// A CLI that stops on SIGTERM, leaving a child in a group of its own that holds its output open.
+if (key === "sk-ant-holder-0000") {
+  const child = require("node:child_process").spawn(process.execPath, ["-e", \`process.on("SIGTERM", () => {}); require("node:fs").writeFileSync(\${JSON.stringify(require("node:path").join(process.env.HOME, "holder.pid"))}, String(process.pid)); setInterval(() => {}, 1000);\`], { stdio: ["ignore", "inherit", "inherit"], detached: true });
+  child.unref();
+  setInterval(() => {}, 1000);
+}
+// A CLI that stops on SIGTERM, leaving a child in its group that ignores it and holds none of its pipes.
+if (key === "sk-ant-orphan-0000") {
+  const child = require("node:child_process").spawn(process.execPath, ["-e", \`process.on("SIGTERM", () => {}); require("node:fs").writeFileSync(\${JSON.stringify(require("node:path").join(process.env.HOME, "orphan.pid"))}, String(process.pid)); setInterval(() => {}, 1000);\`], { stdio: "ignore" });
+  child.unref();
+  setInterval(() => {}, 1000);
+}
 process.stdin.resume();
 process.stdin.on("end", () => {
   // As Claude Code answers when the account can't be used: the API error's kind on its message, then the result.
@@ -70,15 +89,73 @@ after(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-const turn = (account: TurnAccount) =>
+const withAdapter = <A, E>(use: (adapter: ProviderAdapter["Service"]) => Effect.Effect<A, E>) =>
   Effect.gen(function* () {
-    const adapter = yield* ProviderAdapter;
-    return yield* adapter.runTurn({ systemPrompt: "prompt", prompt: "Why?", images: [], mcp: { url: "http://127.0.0.1:9/mcp", token: "rbx_turn" }, reproduce: false, propose: true, review: false, effort: null, account }).pipe(Stream.runCollect);
+    return yield* use(yield* ProviderAdapter);
   }).pipe(
     Effect.provide(ClaudeAdapter.layer.pipe(Layer.provide(ServerPaths.layer(dir)), Layer.provideMerge(NodeServices.layer))),
     Effect.scoped,
     Effect.runPromise,
   );
+const runTurn = (adapter: ProviderAdapter["Service"], account: TurnAccount) =>
+  adapter.runTurn({ systemPrompt: "prompt", prompt: "Why?", images: [], mcp: { url: "http://127.0.0.1:9/mcp", token: "rbx_turn" }, reproduce: false, propose: true, review: false, effort: null, account });
+const turn = (account: TurnAccount) => withAdapter((adapter) => Stream.runCollect(runTurn(adapter, account)));
+
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+// Whether `pid` is gone within a second: a killed process lingers until it's reaped.
+const gone = async (pid: number) => {
+  for (let tries = 0; tries < 40 && alive(pid); tries += 1) await new Promise((resolve) => setTimeout(resolve, 25));
+  return !alive(pid);
+};
+
+// Stops a turn as `key`'s stand-in, once it has written `pidFile`, and returns the pid in it.
+const stopOnce = (key: string, pidFile: string) =>
+  withAdapter((adapter) =>
+    Effect.gen(function* () {
+      const running = yield* runTurn(adapter, { label: "Claude", model: null, apiKey: key, home: null }).pipe(Stream.runDrain, Effect.forkChild);
+      const started = yield* Effect.promise(async () => {
+        for (;;) {
+          const text = await readFile(pidFile, "utf8").catch(() => "");
+          if (text !== "") return Number(text);
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+      });
+      yield* Fiber.interrupt(running);
+      return started;
+    }),
+  );
+
+for (const [name, key, file] of [
+  ["claude, killing it once it has had a moment to stop", "sk-ant-hang-0000", "hang.pid"],
+  ["what claude started, though claude itself stops at once", "sk-ant-orphan-0000", "orphan.pid"],
+] as const) {
+  test(`stopping a turn ends ${name}, before the stop returns`, async () => {
+    const pid = await stopOnce(key, join(dir, file));
+    try {
+      assert.ok(await gone(pid));
+    } finally {
+      if (alive(pid)) process.kill(pid, "SIGKILL");
+    }
+  });
+}
+
+// Only the CLI's own group is ended, so a process outside it is left, but it never holds the stop up.
+test("stopping a turn returns in a bounded time though something outside claude's group holds its output open", async () => {
+  const started = Date.now();
+  const pid = await stopOnce("sk-ant-holder-0000", join(dir, "holder.pid"));
+  try {
+    assert.ok(Date.now() - started < 8_000, `the stop took ${Date.now() - started} ms`);
+  } finally {
+    if (alive(pid)) process.kill(pid, "SIGKILL");
+  }
+});
 
 test("a turn's account key reaches claude, and the server's own key never does", async () => {
   const subscription = [...(await turn({ label: "Claude, subscription", model: null, apiKey: null, home: null }))];

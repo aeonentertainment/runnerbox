@@ -13,6 +13,7 @@ import { newId } from "../../auth/secrets.ts";
 import * as ServerPaths from "../../config/ServerPaths.ts";
 import { claudeArgs, claudeEnv, mcpConfig, promptLine } from "./claudeCommand.ts";
 import { accountKind, decodeLine } from "./claudeMessages.ts";
+import { endProcessGroup } from "./endProcessGroup.ts";
 import { HARNESSES } from "./harnesses.ts";
 import { loginHomeProblem } from "./loginHome.ts";
 import { type AccountProblem, ProviderAdapter, ProviderError, type ProviderEvent, type TurnInput } from "./ProviderAdapter.ts";
@@ -131,16 +132,18 @@ const make = Effect.gen(function* () {
           }),
           (path) => Effect.promise(() => rm(path, { force: true })),
         );
-        // Closing the stream's scope, on interrupt or at the end, stops the process.
+        // Its own process group, so closing the stream's scope, on interrupt or at the end, ends
+        // Claude Code and everything it started, and waits for it.
         const child = yield* Effect.acquireRelease(
           Effect.sync(() =>
             spawn(executable, claudeArgs({ mcpConfigPath, systemPrompt: input.systemPrompt, model: input.account.model ?? envModel, effort: input.effort, reproduce: input.reproduce, propose: input.propose, review: input.review }), {
               cwd,
               env: claudeEnv(process.env, input.account.apiKey, input.account.home),
               stdio: ["pipe", "pipe", "pipe"],
+              detached: true,
             }),
           ),
-          (process) => Effect.sync(() => process.exitCode === null && process.signalCode === null && process.kill("SIGTERM")),
+          (process) => Effect.promise(() => endProcessGroup(process)),
         );
         const exit = exited(child);
         let stderr = "";
