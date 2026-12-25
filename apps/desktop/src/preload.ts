@@ -76,15 +76,20 @@ const bridge: ClientPlatform = {
     ? {
         localNetwork: {
           openSettings: () => invoke(CHANNELS.localNetworkOpenSettings),
-          waitForHost: (host, port, onEnd) => {
+          canWait: () => invoke(CHANNELS.localNetworkCanWait),
+          waitForMachine: (onEnd) => {
             const id = ++waits;
-            const handler = (_event: unknown, ended: number, reached: boolean) => {
-              if (ended !== id) return;
+            const end = (reached: boolean) => {
               ipcRenderer.removeListener(CHANNELS.localNetworkWaitEnded, handler);
               onEnd(reached);
             };
+            const handler = (_event: unknown, ended: number, reached: boolean) => ended === id && end(reached);
             ipcRenderer.on(CHANNELS.localNetworkWaitEnded, handler);
-            void invoke(CHANNELS.localNetworkWaitStart, id, host, port).catch(() => undefined);
+            // Main had no machine to wait for.
+            void invoke<boolean>(CHANNELS.localNetworkWaitStart, id).then(
+              (started) => started || end(false),
+              () => end(false),
+            );
             return () => {
               ipcRenderer.removeListener(CHANNELS.localNetworkWaitEnded, handler);
               void invoke(CHANNELS.localNetworkWaitStop).catch(() => undefined);

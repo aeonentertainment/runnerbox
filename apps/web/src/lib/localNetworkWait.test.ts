@@ -1,99 +1,137 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type LocalNetworkWaitState, localNetworkWait } from "./localNetworkWait.ts";
+import { localNetworkWait } from "./localNetworkWait.ts";
 
-// A stand-in for main: counts the panes opened and the probes started and stopped, and ends the
-// running probe on `answer`.
-function standIn(graceMs = 1_000) {
-  const seen = { opened: 0, probes: [] as Array<{ host: string; port: number | null; stopped: boolean }>, retries: 0, states: [] as LocalNetworkWaitState[] };
+// A stand-in for main: counts the panes opened and the waits started and stopped, and ends the
+// running wait on `answer`.
+function standIn({ canWait = true, opens = true, graceMs = 1_000 } = {}) {
+  const seen = { opened: 0, waits: [] as Array<{ stopped: boolean }>, retries: 0 };
   let ending: ((reached: boolean) => void) | null = null;
   const wait = localNetworkWait({
     bridge: {
-      openSettings: async () => void seen.opened++,
-      waitForHost: (host, port, onEnd) => {
-        const probe = { host, port, stopped: false };
-        seen.probes.push(probe);
+      openSettings: async () => {
+        seen.opened++;
+        if (!opens) throw new Error("no handler");
+      },
+      canWait: async () => canWait,
+      waitForMachine: (onEnd) => {
+        const one = { stopped: false };
+        seen.waits.push(one);
         ending = onEnd;
-        return () => void (probe.stopped = true);
+        return () => void (one.stopped = true);
       },
     },
-    host: "user@example.local",
-    port: null,
     retry: () => void seen.retries++,
-    onChange: (state) => seen.states.push(state),
+    onChange: () => undefined,
     graceMs,
   });
   return { wait, seen, answer: (reached: boolean) => ending?.(reached) };
 }
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const settle = () => pause(0);
 
-test("the button opens the pane and starts one probe for ssh's host; pressing again only reopens the pane", () => {
+test("the button opens the pane, then starts one wait; pressing again only reopens the pane", async () => {
   const { wait, seen } = standIn();
+  await settle();
   wait.press();
+  await settle();
   wait.press();
+  await settle();
   assert.equal(seen.opened, 2);
-  assert.deepEqual(seen.probes, [{ host: "user@example.local", port: null, stopped: false }]);
-  assert.deepEqual(wait.state(), { kind: "waiting", reopen: false });
+  assert.equal(seen.waits.length, 1);
+  assert.deepEqual(wait.state(), { waits: true, phase: "waiting" });
 });
 
-test("an answer retries exactly once, and nothing after it starts or retries anything", () => {
-  const { wait, seen, answer } = standIn();
+test("through a jump host the pane opens and nothing waits", async () => {
+  const { wait, seen } = standIn({ canWait: false });
+  await settle();
   wait.press();
+  await settle();
+  assert.equal(seen.opened, 1);
+  assert.equal(seen.waits.length, 0);
+  assert.deepEqual(wait.state(), { waits: false, phase: "blocked" });
+});
+
+test("when System Settings won't open, the screen says so and doesn't wait", async () => {
+  const { wait, seen } = standIn({ opens: false });
+  await settle();
+  wait.press();
+  await settle();
+  assert.equal(seen.waits.length, 0);
+  assert.equal(wait.state().phase, "unopened");
+});
+
+test("an answer retries exactly once, and nothing after it starts or retries anything", async () => {
+  const { wait, seen, answer } = standIn();
+  await settle();
+  wait.press();
+  await settle();
   answer(true);
   answer(true);
   wait.press();
   wait.cameBack();
+  await settle();
   assert.equal(seen.retries, 1);
-  assert.equal(seen.probes.length, 1);
-  assert.deepEqual(wait.state(), { kind: "blocked" });
+  assert.equal(seen.waits.length, 1);
 });
 
-test("a probe that gives up leaves the button, and no retry", () => {
+test("a wait that gives up leaves the button, and no retry", async () => {
   const { wait, seen, answer } = standIn();
+  await settle();
   wait.press();
+  await settle();
   answer(false);
   assert.equal(seen.retries, 0);
-  assert.deepEqual(wait.state(), { kind: "blocked" });
+  assert.equal(wait.state().phase, "blocked");
 });
 
-test("cancelling and the failure going each stop the probe, and a late answer then retries nothing", () => {
+test("cancelling and the failure going each stop the wait, and a late answer then retries nothing", async () => {
   const cancelled = standIn();
+  await settle();
   cancelled.wait.press();
+  await settle();
   cancelled.wait.cancel();
   cancelled.answer(true);
-  assert.equal(cancelled.seen.probes[0]?.stopped, true);
+  assert.equal(cancelled.seen.waits[0]?.stopped, true);
   assert.equal(cancelled.seen.retries, 0);
-  assert.deepEqual(cancelled.wait.state(), { kind: "blocked" });
+  assert.equal(cancelled.wait.state().phase, "blocked");
 
   const gone = standIn();
+  await settle();
   gone.wait.press();
+  await settle();
   gone.wait.end();
   gone.answer(true);
   gone.wait.press();
-  assert.equal(gone.seen.probes[0]?.stopped, true);
-  assert.equal(gone.seen.probes.length, 1);
+  await settle();
+  assert.equal(gone.seen.waits[0]?.stopped, true);
+  assert.equal(gone.seen.waits.length, 1);
   assert.equal(gone.seen.retries, 0);
 });
 
 test("coming back offers a relaunch only if the machine still hasn't answered a while later", async () => {
-  const still = standIn(20);
+  const still = standIn({ graceMs: 20 });
+  await settle();
   still.wait.press();
+  await settle();
   still.wait.cameBack();
-  assert.deepEqual(still.wait.state(), { kind: "waiting", reopen: false });
+  assert.equal(still.wait.state().phase, "waiting");
   await pause(40);
-  assert.deepEqual(still.wait.state(), { kind: "waiting", reopen: true });
+  assert.equal(still.wait.state().phase, "reopen");
 
-  const answered = standIn(20);
+  const answered = standIn({ graceMs: 20 });
+  await settle();
   answered.wait.press();
+  await settle();
   answered.wait.cameBack();
   answered.answer(true);
   await pause(40);
-  assert.deepEqual(answered.wait.state(), { kind: "blocked" });
+  assert.equal(answered.wait.state().phase, "blocked");
   assert.equal(answered.seen.retries, 1);
 
-  const notPressed = standIn(20);
+  const notPressed = standIn({ graceMs: 20 });
   notPressed.wait.cameBack();
   await pause(40);
-  assert.deepEqual(notPressed.wait.state(), { kind: "blocked" });
+  assert.equal(notPressed.wait.state().phase, "blocked");
 });

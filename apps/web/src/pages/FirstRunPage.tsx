@@ -95,7 +95,7 @@ function ConnectMachine() {
                     Cancel
                   </Button>
                 ) : null
-              ) : field.localNetwork.state.kind === "waiting" ? (
+              ) : ["waiting", "reopen"].includes(field.localNetwork.state.phase) ? (
                 <Button variant="link" size="sm" className="text-muted-foreground" onClick={field.cancel}>
                   Cancel
                 </Button>

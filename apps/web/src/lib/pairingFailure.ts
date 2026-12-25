@@ -3,15 +3,15 @@ import type { PairTarget } from "./pairTarget.ts";
 import { copyIdCommand, readSshFailure, sshCommand } from "./sshFailure.ts";
 
 // What the page says: the message, a line under it (`mono` when it's a command's own words),
-// a command to copy, and a line after the command. `localNetwork` is ssh's host and port when macOS
-// may have kept the app off the network, for the screen to offer its settings and wait.
+// a command to copy, and a line after the command. `localNetwork` names the machine when macOS may
+// have kept the app's ssh off the network: the screen then has words of its own, and its settings.
 export type Failure = {
   readonly message: string;
   readonly detail: string | null;
   readonly mono?: boolean;
   readonly command?: string;
   readonly after?: string;
-  readonly localNetwork?: { readonly host: string; readonly port: number | null };
+  readonly localNetwork?: { readonly name: string };
 };
 
 const messageOf = (failure: unknown) => (failure instanceof Error ? failure.message : "Pairing failed.");
@@ -51,8 +51,8 @@ export function sshPairingFailure(name: string, route: Pick<SshRoute, "host" | "
     case "local_network":
       return {
         message: `Couldn't reach ${name}. It may be off, or macOS is keeping runnerbox off your network.`,
-        detail: "Turn on runnerbox in Local Network settings, and this connects by itself.",
-        localNetwork: { host: route.host, port: route.sshPort },
+        detail: null,
+        localNetwork: { name },
       };
     case "closed":
       return { message: `${name} closed the SSH connection.`, detail: null };

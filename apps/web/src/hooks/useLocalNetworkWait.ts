@@ -3,7 +3,7 @@ import { type LocalNetworkWait, type LocalNetworkWaitState, localNetworkWait } f
 import type { Failure } from "../lib/pairingFailure.ts";
 import { runtime } from "../runtime.ts";
 
-const BLOCKED: LocalNetworkWaitState = { kind: "blocked" };
+const BLOCKED: LocalNetworkWaitState = { waits: false, phase: "blocked" };
 
 // The Local Network wait behind `failure`, while it stands: a new one for each failure, ended for
 // good when it goes, as when the field changes or the screen leaves. `retry` runs at most once.
@@ -13,10 +13,9 @@ export function useLocalNetworkWait(failure: Failure | null, retry: () => void) 
   const onRetry = useEffectEvent(retry);
   useEffect(() => {
     const bridge = runtime.localNetwork;
-    const target = failure?.localNetwork;
     setState(BLOCKED);
-    if (target === undefined || bridge === undefined) return;
-    const made = localNetworkWait({ bridge, host: target.host, port: target.port, retry: () => onRetry(), onChange: setState });
+    if (failure?.localNetwork === undefined || bridge === undefined) return;
+    const made = localNetworkWait({ bridge, retry: () => onRetry(), onChange: setState });
     wait.current = made;
     const back = () => made.cameBack();
     window.addEventListener("focus", back);

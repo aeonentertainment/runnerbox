@@ -173,12 +173,14 @@ export interface ClientPlatform {
   // macOS's Local Network privacy, which can keep the app's ssh off the network. The desktop app's
   // on macOS alone. macOS has no way to ask whether it's allowed, so the app only tries again.
   readonly localNetwork?: {
-    // Opens System Settings at Privacy & Security, Local Network, and nothing else.
+    // Opens System Settings at Privacy & Security, Local Network, and nothing else. Rejects when it can't.
     readonly openSettings: () => Promise<void>;
-    // Tries a plain TCP connect from the app to ssh's destination `host` (any `user@` dropped) at
-    // `port` (22 when null), every second or two, and calls `onEnd` once: true when the machine
-    // answered, false when it gave up after some minutes. The returned function stops it.
-    readonly waitForHost: (host: string, port: number | null, onEnd: (reached: boolean) => void) => () => void;
+    // Whether there's a machine to wait for: the one this page's ssh last couldn't reach, unless
+    // ssh's config sends it through a jump host or proxy.
+    readonly canWait: () => Promise<boolean>;
+    // Tries that machine with a plain TCP connect every second or two, and calls `onEnd` once: true
+    // when it answered, false when it gave up after some minutes. The returned function stops it.
+    readonly waitForMachine: (onEnd: (reached: boolean) => void) => () => void;
     // Quits and opens the app again, which then hands `host`, the name typed, to the first page once.
     readonly relaunch: (host: string) => Promise<void>;
     // The host the last relaunch handed over, once; null after that, or when there was none.

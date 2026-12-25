@@ -30,6 +30,7 @@ export const CHANNELS = {
   updatesInstall: "runnerbox:updates:install",
   clipboardWrite: "runnerbox:clipboard:write",
   localNetworkOpenSettings: "runnerbox:local-network:open-settings",
+  localNetworkCanWait: "runnerbox:local-network:can-wait",
   localNetworkWaitStart: "runnerbox:local-network:wait-start",
   localNetworkWaitStop: "runnerbox:local-network:wait-stop",
   localNetworkRelaunch: "runnerbox:local-network:relaunch",

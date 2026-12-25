@@ -1,24 +1,14 @@
 import { connect } from "node:net";
-import { isSshHost } from "@runnerbox/client-runtime";
 
-// Waits, after macOS refused the app's ssh the local network, for the same machine to answer the
-// app itself. macOS judges a connect from main as it judges the ssh main runs: both are the app's
-// (TN3179, "macOS considers the app to be the responsible code"). macOS has no way to ask whether
-// access is allowed, so the only way to know is a connect, a plain TCP one with nothing sent.
+// Waits for the machine macOS kept the app's ssh from to answer a plain TCP connect, with nothing
+// sent. macOS judges main's connect as it judges the ssh main runs (TN3179: the app is the
+// "responsible code"), and it has no way to ask whether access is allowed.
 
 export type ProbeTarget = { readonly host: string; readonly port: number };
 // One connect: true when the machine answered, false otherwise. `signal` ends it early.
 export type Attempt = (target: ProbeTarget, signal: AbortSignal, timeoutMs: number) => Promise<boolean>;
 
 const OPTIONS = { everyMs: 1_500, forMs: 5 * 60_000, attemptMs: 3_000 };
-
-// Where ssh went for `host` as the page names it: no `user@`, and no brackets round an IPv6
-// address. Null for anything that isn't an SSH host, or a port that isn't one.
-export function probeTarget(host: string, port: number | null): ProbeTarget | null {
-  if (!isSshHost(host) || (port !== null && !(Number.isInteger(port) && port > 0 && port < 65536))) return null;
-  const machine = host.slice(host.lastIndexOf("@") + 1).replace(/^\[(.*)\]$/, "$1");
-  return machine === "" ? null : { host: machine, port: port ?? 22 };
-}
 
 // A refusal answers too: it came back from the machine, so macOS let the connect out. A blocked
 // one fails with EHOSTUNREACH, as ssh's "No route to host" did. Node may try each of a name's

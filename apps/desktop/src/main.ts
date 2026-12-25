@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { userInfo } from "node:os";
 import { extname, join, normalize, resolve, sep } from "node:path";
-import { opensInBrowser, SavedEnvironment, SshRoute, UpdateChannel } from "@runnerbox/client-runtime";
+import { opensInBrowser, readSshRefusal, SavedEnvironment, SshRoute, UpdateChannel } from "@runnerbox/client-runtime";
 import { OrgOwner } from "@runnerbox/contracts";
 import { app, BrowserWindow, clipboard, type IpcMainInvokeEvent, ipcMain, protocol, safeStorage, session, shell } from "electron";
 import * as Effect from "effect/Effect";
@@ -14,7 +14,10 @@ import { createConnect } from "./connect.ts";
 import { isHttpsPage } from "./httpsPage.ts";
 import { CHANNELS } from "./ipc/channels.ts";
 import { handOff, relaunchArgs } from "./localNetwork/handOff.ts";
-import { probeTarget, waitUntilReachable } from "./localNetwork/reachProbe.ts";
+import { comesForward, frontmostApp } from "./localNetwork/comeForward.ts";
+import { waitUntilReachable } from "./localNetwork/reachProbe.ts";
+import { sshTarget } from "./localNetwork/sshTarget.ts";
+import { localNetworkWaits } from "./localNetwork/waits.ts";
 import { browse } from "./network/browser.ts";
 import { configHosts } from "./ssh/configHosts.ts";
 import { createTunnels } from "./ssh/tunnels.ts";
@@ -76,13 +79,18 @@ const sshConfigPath = () => (!app.isPackaged && process.env.RUNNERBOX_DESKTOP_SS
 // checkout may see only this machine's own registrations, so a hand test never browses a real network.
 const browsing = pageTasks();
 const browseLocalOnly = () => !app.isPackaged && process.env.RUNNERBOX_DESKTOP_BROWSE_LOCAL_ONLY === "1";
-// Each window's wait for a machine macOS kept its ssh from, once the page has opened Local Network settings.
-const probing = pageTasks();
+// Each window's wait for the machine macOS kept its ssh from, once the page has opened Local Network settings.
+const waits = localNetworkWaits({ resolve: (route) => sshTarget(route), probe: (target, onEnd) => waitUntilReachable(target, onEnd) });
 // System Settings at Privacy & Security, Local Network: the one pane the app opens.
 const LOCAL_NETWORK_SETTINGS = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_LocalNetwork";
 const handedOff = handOff(process.argv);
 const decodeWaitId = Schema.decodeUnknownSync(Schema.Int);
-const decodeProbe = Schema.decodeUnknownSync(Schema.Tuple([Schema.String, Schema.NullOr(Schema.Number)]));
+// ssh answering `No route to host` on macOS leaves its machine for that page's wait.
+const keepingOff = <T>(event: IpcMainInvokeEvent, route: SshRoute, attempt: () => Promise<T>) =>
+  attempt().catch(async (error: unknown) => {
+    if (process.platform === "darwin" && error instanceof Error && readSshRefusal(error.message)?.kind === "local_network") await waits.keptOff(event.sender, route);
+    throw error;
+  });
 
 // Why this build never updates itself, or null when it has a feed to check. A release build
 // carries `app-update.yml`, naming its feed; one from a checkout, or an unsigned macOS build, has none.
@@ -210,7 +218,8 @@ function registerIpc() {
   });
   ipcMain.handle(CHANNELS.sshOpenTunnel, (event, route: unknown) => {
     fromApp(event);
-    return tunnels.open(decodeRoute(route));
+    const decoded = decodeRoute(route);
+    return keepingOff(event, decoded, () => tunnels.open(decoded));
   });
   ipcMain.handle(CHANNELS.sshCloseTunnel, (event, route: unknown) => {
     fromApp(event);
@@ -218,7 +227,8 @@ function registerIpc() {
   });
   ipcMain.handle(CHANNELS.sshFetchPairingCode, (event, route: unknown) => {
     fromApp(event);
-    return tunnels.fetchPairingCode(decodeRoute(route));
+    const decoded = decodeRoute(route);
+    return keepingOff(event, decoded, () => tunnels.fetchPairingCode(decoded));
   });
   // The names on the user's ssh config's Host lines and nothing else from it, read only when the
   // first-run page asks. No config is no names.
@@ -249,31 +259,36 @@ function registerIpc() {
 }
 
 // What the page may ask of macOS's Local Network privacy: that one pane opened, a wait for the
-// machine its ssh couldn't reach, and a relaunch that hands the typed host to the next launch.
+// machine its own ssh couldn't reach, and a relaunch that hands the typed host to the next launch.
 function registerLocalNetworkIpc() {
-  ipcMain.handle(CHANNELS.localNetworkOpenSettings, (event) => {
+  // Rejects, for the page to say so, when System Settings can't be opened.
+  ipcMain.handle(CHANNELS.localNetworkOpenSettings, async (event) => {
     fromApp(event);
-    return shell.openExternal(LOCAL_NETWORK_SETTINGS);
+    await shell.openExternal(LOCAL_NETWORK_SETTINGS);
+    waits.pressed(event.sender.id);
   });
-  // Replaces the window's last wait, which `pageTasks` also stops. Once the machine answers, the
-  // window comes to the front before the page hears, so its one retry is seen.
-  ipcMain.handle(CHANNELS.localNetworkWaitStart, (event, id: unknown, host: unknown, port: unknown) => {
+  ipcMain.handle(CHANNELS.localNetworkCanWait, (event) => {
+    fromApp(event);
+    return waits.canWait(event.sender.id);
+  });
+  // Replaces the window's last wait. Once the machine answers, the window comes to the front if
+  // `comesForward` allows, or the Dock icon bounces once, before the page connects again.
+  ipcMain.handle(CHANNELS.localNetworkWaitStart, (event, id: unknown) => {
     fromApp(event);
     const waitId = decodeWaitId(id);
-    const target = probeTarget(...decodeProbe([host, port]));
-    if (target === null) throw new Error(`Not an SSH host: ${String(host)}`);
     const contents = event.sender;
-    probing.start(contents, () =>
-      waitUntilReachable(target, (reached) => {
-        if (contents.isDestroyed()) return;
-        if (reached) bringToFront(BrowserWindow.fromWebContents(contents));
-        contents.send(CHANNELS.localNetworkWaitEnded, waitId, reached);
-      }),
-    );
+    return waits.start(contents, async (reached) => {
+      if (reached && !contents.isDestroyed()) {
+        const forward = await comesForward({ appInFront: BrowserWindow.getFocusedWindow() !== null, sincePressMs: waits.sincePressMs(contents.id), frontmost: frontmostApp });
+        if (forward) bringToFront(BrowserWindow.fromWebContents(contents));
+        else app.dock?.bounce("informational");
+      }
+      if (!contents.isDestroyed()) contents.send(CHANNELS.localNetworkWaitEnded, waitId, reached);
+    });
   });
   ipcMain.handle(CHANNELS.localNetworkWaitStop, (event) => {
     fromApp(event);
-    probing.stop(event.sender.id);
+    waits.stop(event.sender.id);
   });
   ipcMain.handle(CHANNELS.localNetworkRelaunch, (event, host: unknown) => {
     fromApp(event);
@@ -373,7 +388,7 @@ app.whenReady().then(() => {
 app.on("will-quit", () => {
   tunnels.closeAll();
   browsing.stopAll();
-  probing.stopAll();
+  waits.stopAll();
 });
 
 app.on("window-all-closed", () => {

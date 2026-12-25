@@ -1,19 +1,11 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:net";
 import { test } from "node:test";
-import { answered, attempt, probeTarget, waitUntilReachable } from "./reachProbe.ts";
+import { answered, attempt, waitUntilReachable } from "./reachProbe.ts";
 
 const target = { host: "example.local", port: 22 };
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const fast = { everyMs: 2, attemptMs: 50 };
-
-test("the probe goes where ssh went: no user, no brackets, port 22 unless named", () => {
-  assert.deepEqual(probeTarget("user@example.local", null), { host: "example.local", port: 22 });
-  assert.deepEqual(probeTarget("[fe80::1%en0]", 2222), { host: "fe80::1%en0", port: 2222 });
-  assert.equal(probeTarget("-oProxyCommand=sh", null), null);
-  assert.equal(probeTarget("example.local", 0), null);
-  assert.equal(probeTarget("user@", null), null);
-});
 
 test("it ends once, reached, on the first connect that gets an answer", async () => {
   const answers = [false, false, true];
