@@ -46,6 +46,10 @@ export function runnerGroup(record: JobRecord, by: GroupBy) {
   return /^(.+)-\d+-\d{10}$/.exec(runner)?.[1] ?? (runner.replace(/([-_ ]\d+)+$/, "") || runner);
 }
 
+// Some workflows name each run after its pull request, as "PR #123", which would give every pull
+// request rows of its own. They're grouped as one.
+export const groupWorkflow = (workflow: string | null) => (workflow !== null && /^PR #\d+$/.test(workflow) ? "PR #N" : workflow);
+
 // A job that never got a machine still has start and end times, so runner is the only proof it ran.
 const durationMs = (record: JobRecord) => elapsedMs(record.startedAt, record.completedAt);
 const queueMs = (record: JobRecord) => elapsedMs(record.createdAt, record.startedAt);

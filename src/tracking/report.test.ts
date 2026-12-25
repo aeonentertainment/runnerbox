@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { JobRecord } from "./job-record.ts";
-import { compareSteps, percentile, summarizeJobs } from "./report.ts";
+import { compareSteps, groupWorkflow, percentile, summarizeJobs } from "./report.ts";
 
 let nextJobId = 1;
 
@@ -173,4 +173,10 @@ test("the step comparison groups by runner too when asked", () => {
     "runner",
   );
   assert.deepEqual(runnerTypes.sort(), ["old-box", "rb-linux"]);
+});
+
+test("workflows named after each pull request group as one, and other names stay", () => {
+  assert.equal(groupWorkflow("PR #5795"), groupWorkflow("PR #12"));
+  assert.equal(groupWorkflow("Push on main"), "Push on main");
+  assert.equal(groupWorkflow(null), null);
 });
