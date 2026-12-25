@@ -1,6 +1,6 @@
 # AI pull request reviews
 
-runnerbox reviews your pull requests on your own machine, through the Claude subscription you already have. You need no runner and no VM, only a machine that stays on.
+runnerbox reviews your pull requests from your own machine, through the Claude subscription you already have. You need no runner and no VM, only a machine that stays on, with Git and Node on it.
 
 ## Set up
 
@@ -11,11 +11,11 @@ runnerbox reviews your pull requests on your own machine, through the Claude sub
    node runnerbox.js serve
    ```
 
-3. Open the [desktop app](app.md) and type the code.
+3. Open the [desktop app](app.md) and type the code. If the server is on another machine, [connect to it](app.md#connect-it-to-a-machine) first.
 4. In Settings, GitHub, approve the code it shows on GitHub, then install the Runnerbox for GitHub App on the repositories to review.
-5. In Settings, Code Review, turn a repository on.
+5. In Settings, under Pull requests, Repositories, turn a repository on.
 
-A pull request opened there is now reviewed on its own, and again on every push. Review on any other pull request does the same by hand. To keep the server running after you log out of a Linux machine, use the [user unit](app.md#keep-the-server-running).
+A pull request opened after that is reviewed on its own, and again once a push has been quiet for a minute. Pull requests from forks and bots, drafts, and ones that were already open wait for you to press Review. So does anything past the daily limit, 40 unless you change it. Settings, Reviews, holds these choices. To keep the server running after you log out of a Linux machine, use the [user unit](app.md#keep-the-server-running).
 
 ## What a review can see
 
@@ -23,11 +23,11 @@ A pull request opened there is now reviewed on its own, and again on every push.
 
 ## Post to GitHub
 
-Posting is off until you turn it on for a repository, under Code Review, Repositories. Then each review:
+Posting is off until you turn it on for a repository, in Settings, Repositories. Then each review:
 
 - rewrites one summary comment on the pull request;
-- leaves each finding as a comment on the lines it points at;
-- sets a `RunnerBox review / <base branch>` status on the reviewed commit, failing while the review has a P1.
+- leaves each new finding as a comment on its line, when that line is part of the diff;
+- sets a `RunnerBox review / <base branch>` status on the reviewed commit, failing while the review has a P1, a problem to fix before merging.
 
 The line comments and the status can each be turned off.
 
@@ -35,7 +35,7 @@ To block merging on it, a branch rule must require the status for its own branch
 
 ## Whose name it posts under
 
-Reviews post under your name, through your GitHub sign-in. They post as the App instead when the machine is linked to a [Connect relay](connect-setup.md) that hands out bot passes and you let it check GitHub access (`runnerbox link --relay-checks-github`). It still reads through your sign-in.
+Reviews post under your name, through your GitHub sign-in. They post as the App instead when the machine is linked to a [Connect relay](connect-setup.md) that hands out bot passes, short-lived tokens for one repository, and you let it check GitHub access (`runnerbox link --relay https://… --relay-checks-github`). That sends your GitHub sign-in's token to the relay, so only do it with a relay you trust. Reviews still read through your sign-in.
 
 - A status never waits for the relay, so one set before a pass comes is under your name.
 - When the relay gives no pass, or GitHub refuses it, the status and a first summary go out under your name and the review says why. A summary the App already posted waits for a pass instead of being replaced.

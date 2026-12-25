@@ -6,7 +6,7 @@ Every inbox item and every run can have a thread: ask a question beside the evid
 
 A thread runs the `claude` CLI on the server's machine, through the Claude Code login already there. runnerbox ships no Anthropic code and holds no model key unless you add an API account. It starts `claude` without the server's other environment variables, so an `ANTHROPIC_API_KEY` there isn't used.
 
-The agent can only call the read-only tools `/mcp` serves, with a token that lasts one turn. A turn sends that item's evidence, including job and branch names, to Anthropic, as the [threat model](threat-model.md) says. Threads are kept in the state directory. A session needs `threads:operate`, which pairing by address or SSH grants and Connect never does.
+The agent gets runnerbox's own tools and nothing else on the machine, with a token that lasts one turn. They read. Two can do more, and only after you've allowed it: with [approved changes](linux-runners.md#approved-changes) on, it can propose a change for you to approve, and while a [reproduce](linux-runners.md#reproduce-containers) you started runs, it can run commands in that container. A turn sends that item's evidence, including job and branch names, to Anthropic, or to OpenAI on a Codex account, as the [threat model](threat-model.md) says. Threads are kept in the state directory. A session needs `threads:operate`, which pairing by address or SSH grants and Connect never does.
 
 - **Model:** a turn runs on the composer's pick, then the account's model, then `RUNNERBOX_CLAUDE_MODEL` on the server, then the login's default.
 - **Files:** a question can carry up to 5: PNG, JPEG, GIF or WebP images up to 10 MB, or text files up to 200 KB. They're kept owner-only under `.server/attachments`, 500 MB at most in all, and go with the thread when it's deleted.
@@ -22,7 +22,7 @@ A Codex account runs on a Codex home of Runnerbox's own, which `runnerbox codex-
 
 - Runnerbox uses your login only by pointing Codex at your home, with your MCP servers and hooks turned off. Your global `AGENTS.md` may load but grants nothing.
 - It never reads or copies your credential files, sends turns only to OpenAI's built-in provider, and won't use a home another user owns or can write to.
-- Codex accounts take no API key. Turns are held to Runnerbox's tools by its own adapter and Codex's read-only sandbox, on Codex 0.167 only.
+- Codex accounts take no API key. Turns are held to Runnerbox's tools by its own adapter and Codex's read-only sandbox, on Codex 0.167.2 or a later 0.167.
 
 ## Monitors
 
@@ -32,7 +32,7 @@ The server checks every 15 minutes. Turning monitors on doesn't look into what's
 
 ## Alerts
 
-Settings, Alerts, holds rules about CI and reviews: a job failed, failed several times in a row, ran slow or waited long for a runner, or a review found a P1. The server checks them every minute and shows what fired under Notifications.
+Settings, Alerts, holds rules about CI and reviews: a job failed, failed several times in a row, ran slow or waited long for a runner, or a review found a P1. The server checks them every minute. What fired shows under Needs you and in Settings, Alerts.
 
 On a machine linked to [Connect](connect-setup.md), it also sends each alert's title through the relay to the Slack channel the account connected, if the relay's owner set Slack up. That's tested locally against a stand-in Slack and not yet deployed.
 

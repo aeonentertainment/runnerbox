@@ -17,12 +17,13 @@ The desktop and web app show the same check under Runners, Set up, checked when 
 `runnerbox setup fix <fix>` runs one of the fixes it names, as root through sudo, then checks again. Each fix is a short fixed script that's safe to run twice; `--print` shows it instead, to read or run yourself with bash. `serve-from-release` needs no sudo: it moves a `runnerbox serve` that runs from a checkout onto the newest signed nightly (or `--release <version>`), points its user unit and `~/.local/bin/runnerbox` at it, and turns off the checkout's update timer, so the app sees its version and can update it. `power-quiet` turns CPU boost off and sets the energy preference to `power`, kept across restarts, which runs a busy machine much cooler and quieter for slightly slower jobs; `power-balanced` puts back the system's defaults. Without a terminal, the first line of stdin is the sudo password (empty when sudo needs none), so a script can run a fix without storing it.
 
 ```bash
+mkdir -p ~/.config/runnerbox
 ssh-keygen -t ed25519 -N '' -f ~/.config/runnerbox/vm_key
 node runnerbox.js vm render --config vm.json --out ~/.local/share/runnerbox/vm
 ~/.local/share/runnerbox/vm/create.sh
 ```
 
-Copy [`runnerbox.vm.example.json`](../runnerbox.vm.example.json) to start. `render` only writes files: a cloud-init seed, the network filter and `create.sh`. Read `create.sh` before you run it. It downloads and checks the cloud image, defines the filter, reserves the VM's address in the libvirt network, boots the VM, and pins its SSH host key in `known_hosts` on first login.
+Copy [`runnerbox.vm.example.json`](../runnerbox.vm.example.json) to start. `render` only writes files: a cloud-init seed, the network filter and `create.sh`. Read `create.sh` before you run it. It downloads and checks the cloud image, defines the filter, reserves the VM's address in the libvirt network, boots the VM, and pins its SSH host key on first login, in a `known_hosts` file beside `create.sh`. Point `vm.knownHostsFile` in the runner config at that file.
 
 - **Base image:** use Ubuntu 24.04. Its default kernel stays on 6.8 through updates.
 - **Firewall:** the VM can reach the internet and the gateway's DNS. It can't reach private, CGNAT, link-local, multicast or broadcast addresses, so not the host's private addresses, your LAN, a tailnet or cloud metadata. IPv6 is dropped, and the VM can only send from its own MAC and reserved address. Only the host can SSH in. CI builds the VM on a clean machine and checks this from inside it. Public addresses of your own machines are still reachable, as the [threat model](threat-model.md) explains.
@@ -44,7 +45,7 @@ node runnerbox.js up --config /path/to/config.json
 
 `runnerbox-dev` adds what most projects' jobs use to the base: Node with pnpm, bun and EAS, Python with uv, Rust and cmake, Playwright's system libraries (not its browsers), gh and the AWS CLI. With it, one kind can serve every repository, and only a project with heavier needs builds its own image `FROM` it.
 
-Copy [`runnerbox.example.json`](../runnerbox.example.json) to start. To run it as a service, use [`deploy/runnerbox@.service`](../deploy/runnerbox@.service).
+Copy [`runnerbox.example.json`](../runnerbox.example.json) to start. To run it as a service, put `runnerbox.js` in `~/runnerbox/`, the config at `~/.config/runnerbox/<name>.json` and [`runnerbox@.service`](../deploy/runnerbox@.service) in `~/.config/systemd/user/`, then run `systemctl --user enable --now runnerbox@<name>` and, once, `loginctl enable-linger`.
 
 - `name` prefixes this install's containers and runners, so give each install on a VM its own.
 - `scope` is `{ "org": "name" }` or `{ "repo": "owner/name" }`. Prefer the narrowest one that works.

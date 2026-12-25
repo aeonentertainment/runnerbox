@@ -13,10 +13,10 @@ That reads your repository's Actions history with your `gh` login and answers: w
 
 ## What it does
 
-- **Explains your CI.** Every run with its cause in plain words: your code, a flaky test, or a machine that ran out of memory.
-- **Runs it on your hardware.** A mini PC or a spare Mac takes your jobs. Each gets a fresh container inside a firewalled VM, or a VM of its own, and is thrown away after.
-- **Reviews pull requests.** On your machine, through the Claude subscription you already have. No per-seat or per-review price.
-- **Answers questions.** Ask an agent about any failure, beside its log and memory chart. Or point your own agent at it over MCP.
+- **Explains your CI.** Every failure with its likely cause in plain words: your code, a test that passed on retry, or a machine that ran out of memory.
+- **Runs it on your hardware.** On a Linux box each job gets a fresh container inside a firewalled VM, or a VM of its own, thrown away after. A Mac runs macOS jobs as a separate user, wiped after each one.
+- **Reviews pull requests.** Run from your machine through the Claude subscription you already have, with no per-seat or per-review price. Claude reads the change and the code around it.
+- **Answers questions.** Ask an agent about any failure, beside the log and memory readings it has. Or point your own agent at it over MCP.
 
 ![A pull request review in the app, with a finding beside the diff](docs/images/review.png)
 
@@ -37,7 +37,7 @@ runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-24.04' }}
 
 ## Install
 
-`runnerbox.js` is one file with its dependencies included. It needs [Node 22.19 or newer](https://nodejs.org/en/download); Ubuntu's own `nodejs` package is too old. To check a download first, get `runnerbox.js.sha256` from the same [release](https://github.com/aeonentertainment/runnerbox/releases) and run `sha256sum -c runnerbox.js.sha256`.
+`runnerbox.js` is one file with its dependencies included. It needs [Node 22.19 or newer](https://nodejs.org/en/download); the `nodejs` package on Ubuntu 24.04 is too old. To check a download first, get `runnerbox.js.sha256` from the same [release](https://github.com/aeonentertainment/runnerbox/releases) and run `sha256sum -c runnerbox.js.sha256`.
 
 The [app](docs/app.md) is a signed dmg for Mac, on the same release.
 
@@ -46,9 +46,9 @@ The [app](docs/app.md) is a signed dmg for Mac, on the same release.
 Self-hosted runners usually aren't: jobs share a machine, and what one leaves behind the next one finds. runnerbox is built around that problem.
 
 - The token that registers runners stays on the host. A job only gets a registration that works once.
-- On Linux, jobs can't reach your host, your network or your tailnet.
+- On Linux, a firewall keeps jobs off your private network and tailnet. The internet stays reachable, so a job can still send out anything it can read.
 - Public repositories are refused by default, because anyone can open a pull request on one.
-- No account and no telemetry.
+- No runnerbox account and no telemetry.
 
 The [threat model](docs/threat-model.md) lists every control and says honestly which are tested. Jobs on a Mac's own OS get [much less protection](docs/threat-model.md#jobs-on-the-hosts-own-os). Found a hole? [Tell us privately](SECURITY.md).
 

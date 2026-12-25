@@ -20,12 +20,12 @@ node runnerbox.js pair     # a fresh code, valid once for 15 minutes
 `serve` listens on 127.0.0.1:4517. The app opens on one field:
 
 - **Same machine:** type the code.
-- **Another machine over SSH:** type its SSH host. The app forwards port 4517 and runs the server's `pair --json` there to get a code. It uses your `~/.ssh/config`, keys and agent, and never asks for a password or accepts an unknown host key.
+- **Another machine over SSH:** type its SSH host. The app forwards port 4517 and runs the server's `pair --json` there to get a code. It uses your `~/.ssh/config`, keys and agent, and never asks for a password. An unknown host key is refused unless your own SSH settings accept new ones.
 - **An address:** type it, then the code.
 
 The app also lists the `Host` names in your `~/.ssh/config` and the runnerbox machines on your local network, without contacting any of them.
 
-**If SSH refuses.** A new computer usually isn't let in yet. The app then gives the one command that fixes it, `ssh-copy-id <host>`, to run once in a terminal, only for a machine you know, since it gets the password you type there. A host key that changed or was revoked gets a warning and no fix. The SSH port, the server's port, its command and a code of your own are offered if the first try fails, and in Settings, Connections.
+**If SSH refuses.** A new computer usually isn't let in yet. The app then gives the one command that fixes it, `ssh-copy-id <host>`, to run once in a terminal, only for a machine you know, since it gets the password you type there. A host key that changed or was revoked gets a warning and no fix. The SSH port, the server's port, its command and a code of your own are offered if the first try fails, and in Settings, Environments.
 
 **Local Network on macOS.** macOS asks once for access, which the app needs both to find machines and to reach them over SSH. If it was refused, the app opens that setting and connects once runnerbox is turned on there.
 
@@ -39,15 +39,22 @@ While it runs, `serve` announces its machine over mDNS as `_runnerbox._tcp`: the
 
 ## Keep the server running
 
-On Linux, enable the user unit in [`deploy/`](../deploy): `systemctl --user enable --now runnerbox-serve`.
+On Linux, put `runnerbox.js` in `~/runnerbox/`, copy [`runnerbox-serve.service`](../deploy/runnerbox-serve.service) to `~/.config/systemd/user/`, then:
+
+```bash
+systemctl --user daemon-reload && systemctl --user enable --now runnerbox-serve
+loginctl enable-linger   # once, so it starts at boot and outlives your login
+```
+
+`node` must be on the PATH of your user services, which a version manager's shell setup doesn't reach.
 
 While the app shows the jobs waiting for this machine's runners, `serve` asks GitHub about them every 20 seconds, with the read-only token in `~/.config/runnerbox/report.env` if that file is owner-only, or else through its [GitHub sign-in](reviews.md#the-github-sign-in). Without either, that part of the app stays hidden.
 
 ## What Home shows
 
-Home opens with one sentence on whether anything needs you. Below it is what does, decided by rules over the logs and written in plain words: what happened, why, and what you can do. That covers failures the machine caused (low memory, a container that died, a lost connection), jobs that keep passing only on retry, jobs that waited over 5 minutes and never got a runner, runner slots that keep failing, and jobs that have become slower. The same problem across repositories, labels or slots is one item.
+Home lists what needs you, with the first item open beside it. It's decided by rules over the logs and written in plain words: what happened, why, and what you can do. That covers failures the machine caused (low memory, a container that died, a lost connection), jobs that keep passing only on retry, jobs that waited over 5 minutes and never got a runner, runner slots that keep failing, and jobs that have become slower. The same problem across repositories, labels or slots is one item.
 
-`⌘K` jumps to any page, item or run. [Threads, monitors and alerts](agents.md) have their own page.
+`⌘K` jumps to a page, an item or a recent run. [Threads, monitors and alerts](agents.md) have their own page.
 
 ## Updates
 
@@ -55,7 +62,7 @@ An app from a release updates itself. It checks its channel shortly after it ope
 
 **Every machine at once.** Update moves each connected server to the app's release, then restarts the app after a 10 second countdown, which Later puts off. Its confirmation lists each machine it skips and why. A server that fails holds the app's restart and offers Retry.
 
-**How a server updates.** `serve` runs the server under a small supervisor. It downloads the exact release beside `runnerbox.js`, checks its sha256, its signature and that it runs on this machine, restarts the server on it, and only puts it in place once it's listening. If it doesn't start, the old version runs again and the server says why. The file it replaced stays as `runnerbox.js.previous`. An update is refused while a thread's agent is answering, a monitor is looking into an item, or a reproduce is running. Only `serve` restarts: each install's `up` picks up the new file at its next restart.
+**How a server updates.** `serve` runs the server under a small supervisor. It downloads the exact release beside `runnerbox.js`, checks its sha256, its signature and that it runs on this machine, restarts the server on it, and only puts it in place once it's listening. If it doesn't start, the old version runs again and the server says why. The file it replaced stays as `runnerbox.js.previous`; if a new one ever won't start, move that back over `runnerbox.js` and restart the service. An update is refused while a thread's agent is answering, a monitor is looking into an item, or a reproduce is running. Only `serve` restarts: each install's `up` picks up the new file at its next restart.
 
 **What can't update this way.** A server too old to update itself gets a command to run on that machine instead, once. So does a release made by pushing a tag, which is never [signed](release.md#signing-runnerboxjs). A build from a checkout or a private repository can't, and neither can a session over Connect.
 
@@ -79,7 +86,7 @@ To run without packaging, `pnpm runnerbox serve` runs the server, and `pnpm --fi
 
 ## The AppImage on Ubuntu
 
-AppImages need FUSE, which on Ubuntu is the `libfuse2` package. On Ubuntu 24.04 and later, AppArmor also stops the AppImage from making the user namespaces Electron's sandbox needs, and an AppImage can't carry the setuid helper Electron falls back to. Electron's documented fix keeps the sandbox:
+AppImages need FUSE, which is the `libfuse2t64` package on Ubuntu 24.04 and later and `libfuse2` before. On Ubuntu 24.04 and later, AppArmor also stops the AppImage from making the user namespaces Electron's sandbox needs, and an AppImage can't carry the setuid helper Electron falls back to. Electron's documented fix keeps the sandbox:
 
 ```bash
 chmod +x runnerbox-*.AppImage && ./runnerbox-*.AppImage --appimage-extract
