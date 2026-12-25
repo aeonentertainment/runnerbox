@@ -91,7 +91,7 @@ What to expect, on Gemma 4 26B (Q4) on a 48 GB M-series Mac busy with other work
 
 - Ten past pull requests, first run with a prototype of this method: seven held 12 bugs another reviewer had found, and Gemma found 3 of the 12, one of them a real bug with money at stake. Three were clean: nothing on two, one small point on the third.
 - With the prototype, on the five pull requests all three models read with the current prompts, holding 8 of those bugs, Gemma found 2, Claude Opus 5.5 found 3 and Claude Fable 5.2 found 5.
-- This code, run again on the three where the prototype had found something, found the same 3. On one of the clean ones it again said nothing.
+- This code, run again on the three where the prototype had found something, found the same 3. On one of the clean ones it again said nothing, and on another it raised three points, none of them confirmed.
 - Most of its other findings aren't confirmed either way.
 - A review took 2 to 39 minutes. One stops asking at 45 minutes, judges what it has traced for at most 4 more, and keeps what it proved.
 
