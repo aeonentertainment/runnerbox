@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { type } from "arktype";
 import { REPO_NAME } from "../github/github-client.ts";
 import { Ipv4 } from "../vm/vm-config.ts";
+import { jobPoolName } from "../jobvm/job-pool.ts";
 
 // No whitespace, because SSH splits its known-hosts option on spaces.
 const AbsolutePath = type("/^\\/\\S*$/");
@@ -200,6 +201,8 @@ function checkJobVms(config: VmInstall, fail: (problem: string) => Error) {
   if ([config, ...runners].some(({ memoryFloor }) => memoryFloor && memoryFloor.vmMiB !== 0)) {
     throw fail("with `jobVms`, set every memoryFloor.vmMiB to 0. Jobs don't run in that VM.");
   }
+  // The install's own pool holds only what `up` puts there, and deletes, so the builder's can't be it.
+  if (jobVms.pool === jobPoolName(config.name)) throw fail(`jobVms.pool can't be ${jobVms.pool}, the pool runnerbox keeps for this install's job VMs.`);
   const { addresses, gateway } = jobVms;
   if (new Set([...addresses, gateway]).size !== addresses.length + 1) {
     throw fail("jobVms.addresses must differ from each other and from the gateway.");

@@ -2,8 +2,8 @@ import type { Virsh } from "./virsh.ts";
 
 // Where libvirt keeps the builder's disk and, if it has one, its cloud-init seed. They're read from
 // the builder itself, so a VM that `vm render` didn't make, with other volume names, works too.
-// The disk has to be a volume in `pool`, because libvirt puts a copy in its source's pool, and
-// job VMs and cleanup only look in `pool`.
+// The disk has to be a volume in `pool`, since its copies are made from that pool into the
+// install's own.
 export async function builderDisks(domain: string, pool: string, virsh: Virsh) {
   const rows = (await virsh(["domblklist", domain, "--details"]))
     .split("\n")

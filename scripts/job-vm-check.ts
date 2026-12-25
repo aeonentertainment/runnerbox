@@ -106,7 +106,8 @@ const neighbours = async () => {
 };
 const sharedVm = await neighbours();
 
-const jobVms = await startJobVms(config, config.jobVms);
+const jobVms = await startJobVms(config, config.jobVms, () => false);
+if (!jobVms) throw new Error("job VMs never started");
 
 // Fails unless it runs in a VM at `own` that an earlier job never wrote to. The marker is written
 // as root through Docker, the way a job that escaped its container could.

@@ -1,3 +1,5 @@
+import { jobVmMark } from "./job-vm-mark.ts";
+
 // A stable MAC in QEMU's local range, made from the address, so an address's DHCP reservation
 // holds whichever slot uses it.
 export function jobMac(address: string) {
@@ -6,7 +8,10 @@ export function jobMac(address: string) {
 }
 
 type JobVm = {
+  install: string;
   domain: string;
+  // The golden copy its disk is a thin layer over, named in its mark.
+  golden: string;
   cpus: number;
   memoryMiB: number;
   // The path of this job's own disk, a thin layer over a golden copy of the builder's.
@@ -22,8 +27,8 @@ type JobVm = {
 // The libvirt domain for one job's VM. It's created transient, so libvirt forgets it once it stops,
 // and it stops instead of rebooting, so a job can't restart into a VM nobody is watching. Disks are
 // named by path, as `vm render` names the builder's. Every other value comes from config that only
-// allows characters safe in XML.
-export function jobVmXml({ domain, cpus, memoryMiB, diskPath, seedPath, network, address, filter }: JobVm) {
+// allows characters safe in XML. Its mark says which install made it, and from which copy.
+export function jobVmXml({ install, domain, golden, cpus, memoryMiB, diskPath, seedPath, network, address, filter }: JobVm) {
   const escapedPath = (path: string) => path.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll("'", "&apos;");
   const seed = seedPath
     ? `    <disk type='file' device='cdrom'>
@@ -36,6 +41,7 @@ export function jobVmXml({ domain, cpus, memoryMiB, diskPath, seedPath, network,
     : "";
   return `<domain type='kvm'>
   <name>${domain}</name>
+  ${jobVmMark(install, golden)}
   <memory unit='MiB'>${memoryMiB}</memory>
   <vcpu>${cpus}</vcpu>
   <cpu mode='host-passthrough'/>

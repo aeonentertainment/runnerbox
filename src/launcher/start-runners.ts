@@ -263,13 +263,16 @@ export async function startRunners(configPath: string) {
 
   if ("vm" in config) {
     // With job VMs, the VM in the config only builds images, and it does one thing at a time.
-    const jobVms = config.jobVms ? await startJobVms(config, config.jobVms) : null;
+    const jobVms = config.jobVms ? await startJobVms(config, config.jobVms, () => stopping) : null;
     const inBuilder: InTurn = jobVms?.inBuilder ?? ((task) => task());
     const sharedBuild = createSharedBuilds();
     // A job VM's networks go with it. The shared VM keeps each slot's, so drop those no slot uses.
-    if (!jobVms) await readFromVm({ vm: config.vm, command: pruneSlotNetworksCommand(config.name) }).catch((error) => console.log(`could not remove unused slot networks: ${message(error)}`));
+    if (!config.jobVms) await readFromVm({ vm: config.vm, command: pruneSlotNetworksCommand(config.name) }).catch((error) => console.log(`could not remove unused slot networks: ${message(error)}`));
+    // Without job VMs ready, as when draining began before an earlier run's were put right, no
+    // kind starts.
+    const kinds = config.jobVms && !jobVms ? [] : config.runners;
     await Promise.all(
-      config.runners.map(async (runner, index) => {
+      kinds.map(async (runner, index) => {
         const recordForType: RecordEvent = (event) => record({ ...event, runnerType: runner.name });
         const imageState: ImageState = {
           image: (current, building) => slotState.image(runner.name, current, building),
