@@ -2,6 +2,8 @@
 
 The app shows what CI needs from you, every run and why it failed, speed and cost, your runners, and your pull requests with their reviews. Each machine runs `runnerbox serve`, which reads that machine's logs and answers over HTTP and WebSocket. One app can show several machines.
 
+![Home in the runnerbox app, on a check that fails in its own code: it's blocking your pull request #42, its last 26 runs as bars with the failures in red, why the code is at fault, the expected and received values, and the failing lines of the test log](images/home.png)
+
 ## Install
 
 [Releases](https://github.com/aeonentertainment/runnerbox/releases) carry a dmg for Apple silicon (`arm64`) or Intel (`x64`), and an x64 AppImage.
