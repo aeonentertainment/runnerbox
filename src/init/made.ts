@@ -9,11 +9,14 @@ export const Made = type({
   v: "1",
   // Files and folders, by path.
   files: "string[]",
+  // The sha256 of what init last wrote to each file it keeps up to date, so an edit since shows.
+  "written?": { "[string]": "string" },
   // The VM as init launched create.sh for it. `launched` until create.sh says it found nothing in
   // the way, so a VM that was already here is never init's; then `creating` until create.sh
   // finished, so one cut short is removed and made again, by these values, whatever vm.json says now;
   // `resizing` once a new size was agreed to, which removes and remakes it the same way.
-  "vm?": { "+": "reject", name: "string", pool: "string", network: "string", address: "string", state: "'launched' | 'creating' | 'resizing' | 'made'" },
+  // `launch` is the ID init passed this run of create.sh, which its marker must hold.
+  "vm?": { "+": "reject", name: "string", pool: "string", network: "string", address: "string", launch: "string", state: "'launched' | 'creating' | 'resizing' | 'made'" },
   // The drop-in init wrote, whether the template was init's too, and when init last started the service.
   "service?": { "+": "reject", wroteTemplate: "boolean", startedAt: "string" },
 });
@@ -43,3 +46,6 @@ export async function updateMade(path: string, change: (made: Made) => Made) {
 
 // Notes files init wrote.
 export const madeFiles = (path: string, ...files: string[]) => updateMade(path, (made) => ({ ...made, files: [...new Set([...made.files, ...files])] }));
+
+// Notes what init just wrote to `file`.
+export const madeWritten = (path: string, file: string, sha256: string) => updateMade(path, (made) => ({ ...made, written: { ...made.written, [file]: sha256 } }));

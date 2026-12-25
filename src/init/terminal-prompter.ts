@@ -55,6 +55,7 @@ export function createTerminalPrompter({ input, output, yes }: Options): Prompte
       output.write("\n");
       return answer?.trim() ?? "";
     },
+    unattended: yes,
     close: () => lines?.close(),
   };
 }

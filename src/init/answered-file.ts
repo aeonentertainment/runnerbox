@@ -1,8 +1,9 @@
+import { createHash } from "node:crypto";
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { InitContext, InitStep } from "./init-step.ts";
 import { differences } from "./json-differences.ts";
-import { madeFiles, readMade } from "./made.ts";
+import { madeFiles, madeWritten, readMade } from "./made.ts";
 
 type AnsweredFile = {
   id: string;
@@ -11,8 +12,8 @@ type AnsweredFile = {
   // What the answers make of the file now.
   expected: (context: InitContext) => Promise<unknown>;
   mode: number;
-  // Asked before the file is rewritten, once its differences are shown; false keeps it. Without
-  // it, the default asks, yes by default for a file init wrote and no for one it didn't.
+  // Asked before the file is rewritten, once its differences are shown; false keeps it, null asks
+  // the default question.
   beforeRewrite?: (context: InitContext) => Promise<boolean | null>;
 };
 
@@ -26,9 +27,12 @@ const current = async (path: string): Promise<unknown> => {
   }
 };
 
+const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
+
 // A JSON file made from the answers. It's done while it matches them. One that differs, from an
-// edit or from answers given again, is shown line by line and rewritten only on a yes; one init
-// didn't write is kept beside it as a .bak first.
+// edit or from answers given again, is shown line by line and rewritten only on a yes, with a .bak
+// kept first. One edited since init last wrote it, such as a kind added by hand, is kept unless the
+// person says otherwise: no is the default, and --yes never overwrites it.
 export function answeredFile({ id, title, path, expected, mode, beforeRewrite }: AnsweredFile): InitStep {
   return {
     id,
@@ -39,17 +43,21 @@ export function answeredFile({ id, title, path, expected, mode, beforeRewrite }:
       const file = path(context);
       const now = await expected(context);
       const was = await current(file);
-      const ours = (await readMade(paths.made)).files.includes(file);
       if (was !== undefined) {
+        const text = await readFile(file, "utf8");
+        const asWritten = (await readMade(paths.made)).written?.[file] === sha256(text);
         prompter.say(`${file} differs from what the answers make of it:`);
         for (const line of differences(was, now)) prompter.say(`  ${line}`);
+        if (!asWritten && prompter.unattended) return prompter.say("  Kept as it is: it changed since init wrote it, and --yes doesn't overwrite a change. Run init without --yes to choose.");
         const asked = (await beforeRewrite?.(context)) ?? null;
-        const rewrite = asked ?? (await prompter.confirm(`Rewrite ${file} to match the answers?${ours ? "" : " Init didn't write it, so it's kept beside it as a .bak first."}`, ours));
+        const rewrite = asked ?? (await prompter.confirm(`Rewrite ${file} to match the answers?${asWritten ? "" : " It changed since init wrote it."} The file as it is now is kept beside it as a .bak.`, asWritten));
         if (!rewrite) return prompter.say("  Kept as it is.");
-        if (!ours) await copyFile(file, `${file}.${new Date().toISOString().replaceAll(":", "-")}.bak`);
+        await copyFile(file, `${file}.${new Date().toISOString().replaceAll(":", "-")}.bak`);
       }
+      const text = `${JSON.stringify(now, null, 2)}\n`;
       await mkdir(dirname(file), { recursive: true, mode: 0o700 });
-      await writeFile(file, `${JSON.stringify(now, null, 2)}\n`, { mode });
+      await writeFile(file, text, { mode });
+      await madeWritten(paths.made, file, sha256(text));
       // Only a file init created is init's to remove; one a person made stays theirs.
       if (was === undefined) await madeFiles(paths.made, file);
     },

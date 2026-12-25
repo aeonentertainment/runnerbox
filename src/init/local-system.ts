@@ -34,6 +34,7 @@ export function createLocalSystem(prompter: Prompter, input: NodeJS.ReadStream, 
         child.once("close", (code) => resolve({ code: code ?? 1, tail }));
       }),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    now: Date.now,
     authorizeRoot: async () => {
       if (input.isTTY) {
         const code = await new Promise<number>((resolve) => spawn("sudo", ["-v"], { stdio: "inherit" }).once("exit", (exit) => resolve(exit ?? 1)).once("error", () => resolve(127)));

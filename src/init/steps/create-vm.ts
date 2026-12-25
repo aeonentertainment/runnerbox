@@ -1,17 +1,27 @@
+import { randomBytes } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { shellQuote } from "../../launcher/docker-command.ts";
 import { loadVmConfig } from "../../vm/vm-config.ts";
-import { fileExists } from "../file-exists.ts";
 import { InitStop } from "../init-stop.ts";
 import type { InitContext, InitStep } from "../init-step.ts";
 import { runWithLibvirt, withLibvirt } from "../libvirt-group.ts";
 import { type Made, updateMade } from "../made.ts";
 import { ownedVm } from "../owned-vm.ts";
 import { removeVmScript } from "../remove-vm-script.ts";
+import { SERVICE } from "../service-unit.ts";
 import { inVm, vmLogin } from "../vm-login.ts";
 
 type Vm = NonNullable<Made["vm"]>;
+// Stops the runners before the VM they run in goes. Stopping drains: busy jobs finish first, for as
+// long as the unit allows, and waiting runners are removed.
+async function stopRunners({ system, prompter }: InitContext) {
+  if ((await system.run("systemctl", ["--user", "is-active", "--quiet", SERVICE])).code !== 0) return;
+  prompter.say("  Stopping the runners first, letting busy jobs finish.");
+  const { code, stderr } = await system.run("systemctl", ["--user", "stop", SERVICE]);
+  if (code !== 0) throw new Error(`systemctl --user stop ${SERVICE} exited with ${code}: ${stderr.trim()}`);
+}
+
 const setVm = (context: InitContext, vm: Vm | null) => updateMade(context.paths.made, ({ vm: _, ...made }) => (vm ? { ...made, vm } : made));
 
 const HAND_MADE = (name: string) =>
@@ -30,7 +40,7 @@ export const createVm: InitStep = {
     const { paths, prompter } = context;
     const half = await ownedVm(paths);
     if (half?.state === "creating") prompter.say(`An earlier run didn't finish making the VM ${half.name}. Init removes what that run made, then makes it again.`);
-    if (half?.state === "resizing") prompter.say(`Init removes the VM ${half.name}, then makes it again at the new size.`);
+    if (half?.state === "resizing") prompter.say(`Init stops the runners, letting busy jobs finish, removes the VM ${half.name}, then makes it again at the new size.`);
     prompter.say(`The VM is made by ${join(paths.vmDir, "create.sh")}, as you, with the libvirt group. Read it if you like. It:`);
     for (const line of [
       "checks nothing is left from an earlier VM, and stops if something is",
@@ -45,21 +55,27 @@ export const createVm: InitStep = {
     const owned = await ownedVm(paths);
     // Finished once, so it's there to be started rather than made again over the top.
     if (owned?.state === "made") throw new Error(`The VM ${owned.name} init made doesn't answer SSH. Start it with virsh -c qemu:///system start ${owned.name}, or run init --undo and then init again.`);
-    if (owned) await runWithLibvirt(context, "Removing the VM an earlier run left", ["bash", "-c", removeVmScript(owned)]);
+    if (owned) {
+      await stopRunners(context);
+      await runWithLibvirt(context, "Removing the VM", ["bash", "-c", removeVmScript(owned)]);
+    }
     const marker = join(paths.vmDir, "started");
     await rm(marker, { force: true });
     const config = await loadVmConfig(paths.vmConfig);
-    const vm: Vm = { name: config.name, pool: config.pool, network: config.network.name, address: config.network.address, state: "launched" };
+    // create.sh writes this run's ID into its marker once nothing was in the way, so only a VM this
+    // very run began is init's.
+    const launch = randomBytes(8).toString("hex");
+    const how = await withLibvirt(context, ["env", `RUNNERBOX_LAUNCH=${launch}`, "bash", join(paths.vmDir, "create.sh")]);
+    if ("problem" in how) throw new Error(how.problem);
+    const vm: Vm = { name: config.name, pool: config.pool, network: config.network.name, address: config.network.address, launch, state: "launched" };
     await setVm(context, vm);
 
-    const how = await withLibvirt(context, ["bash", join(paths.vmDir, "create.sh")]);
-    if ("problem" in how) throw new Error(how.problem);
     const { code, tail } = await system.stream(...how.run);
     if (code === 0) {
       await setVm(context, { ...vm, state: "made" });
       return rm(marker, { force: true });
     }
-    if (await fileExists(marker)) {
+    if (await ownedVm(paths)) {
       await setVm(context, { ...vm, state: "creating" });
       throw new Error(`create.sh exited with ${code}. Its last lines:\n${tail.join("\n")}`);
     }

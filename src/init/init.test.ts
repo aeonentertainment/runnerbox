@@ -27,7 +27,7 @@ test("every question, the token and each yes come first; then the machine is fix
   assert.ok(events.some((event) => event.includes("The rest usually takes 14 to 53 minutes and asks nothing.")));
   assert.deepEqual(
     changes(events).map((event) => event.replace(/^(stream \S+).*(create\.sh|runnerbox-\w+).*$/, "$1 $2").replace(/^(systemctl --user \S+).*$/, "$1")),
-    ["sudo", "root vm-tools", "stream bash create.sh", "stream bash runnerbox-base", "stream bash runnerbox-dev", "systemctl --user daemon-reload", "systemctl --user enable", "systemctl --user restart"],
+    ["sudo", "root vm-tools", "stream env create.sh", "stream bash runnerbox-base", "stream bash runnerbox-dev", "systemctl --user daemon-reload", "systemctl --user enable", "systemctl --user restart"],
   );
 
   const config = await loadLauncherConfig(paths.runnerConfig);
@@ -65,7 +65,7 @@ test("a VM whose first boot failed isn't counted as made: the next run removes i
   assert.deepEqual(events.filter((event) => event.startsWith("ask ")).map((event) => event.slice(4)), ["Run create.sh when the questions are done?"]);
   const streams = events.filter((event) => event.startsWith("stream"));
   assert.match(streams[0] ?? "", /^stream bash -c set -euo pipefail.*virsh undefine 'runnerbox'/s, "what the failed run made goes first");
-  assert.match(streams[1] ?? "", /^stream bash .*create\.sh$/);
+  assert.match(streams[1] ?? "", /^stream env RUNNERBOX_LAUNCH=\w+ bash .*create\.sh$/);
   assert.ok(!events.some((event) => /^(root|sudo)/.test(event)));
   assert.ok(machine.active);
 });
@@ -88,7 +88,7 @@ test("a flag that differs from a saved answer wins, and the files follow it afte
   const config = await loadLauncherConfig(paths.runnerConfig);
   assert.equal(config.runners[0]?.label, "gpu-box");
   assert.ok(events.includes('say   runners.0.label: "linux-box" → "gpu-box"'));
-  assert.deepEqual(events.filter((event) => event.startsWith("ask ")).map((event) => event.slice(4)), [`Rewrite ${paths.runnerConfig} to match the answers?`]);
+  assert.deepEqual(events.filter((event) => event.startsWith("ask ")).map((event) => event.slice(4)), [`Rewrite ${paths.runnerConfig} to match the answers? The file as it is now is kept beside it as a .bak.`]);
 });
 
 test("a token that can only read is refused at the token step, and GitHub's own errors aren't blamed on the token", async (t) => {
@@ -232,4 +232,60 @@ test("a file init didn't write is kept on a plain Enter, and a yes keeps a .bak 
   const backups = (await readdir(dirname(paths.runnerConfig))).filter((name) => name.startsWith("runnerbox.json.") && name.endsWith(".bak"));
   assert.equal(backups.length, 1);
   assert.equal(await readFile(join(dirname(paths.runnerConfig), backups[0] ?? ""), "utf8"), handMade);
+});
+
+test("a new size stops the runners first, so busy jobs finish, and only then removes the VM", async (t) => {
+  const answers = [...EVERYTHING];
+  const { context, events } = await standIn(t, answers);
+  await runInit(steps, context, { print: false });
+  events.length = 0;
+  answers.push("y", "", "");
+  await runInit(initSteps({ slots: "1" }), context, { print: false });
+  const stop = events.indexOf("systemctl --user stop runnerbox@runnerbox.service");
+  const removal = events.findIndex((event) => event.includes("virsh undefine"));
+  assert.ok(stop !== -1 && stop < removal, "stopped before the VM was removed");
+  assert.ok(events.some((event) => event.includes("Stopping the runners first, letting busy jobs finish.")));
+});
+
+test("a VM made by hand with create.sh after init's own launch never ran isn't taken for init's", async (t) => {
+  const answers = [...EVERYTHING];
+  const { context, events, paths } = await standIn(t, answers, { handMade: true });
+  // A launch init recorded, and the marker a run of create.sh by hand leaves.
+  await mkdir(paths.config, { recursive: true });
+  await writeFile(paths.made, JSON.stringify({ v: 1, files: [], vm: { name: "runnerbox", pool: "default", network: "default", address: "192.168.122.10", launch: "a1b2c3d4", state: "launched" } }));
+  await mkdir(paths.vmDir, { recursive: true });
+  await writeFile(join(paths.vmDir, "started"), "by hand\n");
+  await assert.rejects(runInit(steps, context, { print: false }), /init didn't make it, so init changes and removes none of it/);
+  assert.ok(!events.some((event) => event.includes("virsh undefine")));
+});
+
+test("a config edited since init wrote it is kept on Enter and under --yes, and a rewrite keeps a .bak", async (t) => {
+  const answers = [...EVERYTHING];
+  const { context, events, paths } = await standIn(t, answers);
+  await runInit(steps, context, { print: false });
+  const edited = JSON.parse(await readFile(paths.runnerConfig, "utf8"));
+  edited.runners.push({ ...edited.runners[0], name: "quick", label: "quick" });
+  await writeFile(paths.runnerConfig, JSON.stringify(edited));
+
+  events.length = 0;
+  answers.push("");
+  await runInit(initSteps({ label: "gpu-box" }), context, { print: false });
+  assert.ok(events.some((event) => event.includes("It changed since init wrote it.")));
+  assert.equal(JSON.parse(await readFile(paths.runnerConfig, "utf8")).runners.length, 2, "Enter keeps the edit");
+
+  context.prompter.unattended = true;
+  await runInit(initSteps({ label: "gpu-box" }), context, { print: false });
+  assert.equal(JSON.parse(await readFile(paths.runnerConfig, "utf8")).runners.length, 2, "--yes keeps it too");
+
+  context.prompter.unattended = false;
+  answers.push("y");
+  await runInit(initSteps({ label: "gpu-box" }), context, { print: false });
+  const backups = (await readdir(dirname(paths.runnerConfig))).filter((name) => name.startsWith("runnerbox.json.") && name.endsWith(".bak"));
+  assert.equal(backups.length, 1);
+  assert.equal(JSON.parse(await readFile(join(dirname(paths.runnerConfig), backups[0] ?? ""), "utf8")).runners.length, 2);
+});
+
+test("a runner that registers and exits at once isn't counted as listening", async (t) => {
+  const { context } = await standIn(t, [...EVERYTHING], { runnerExits: true });
+  await assert.rejects(runInit(steps, context, { print: false }), /No runner was listening after 10 minutes/);
 });

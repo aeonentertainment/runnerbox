@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SetupStep } from "../../setup/setup-check.ts";
@@ -24,6 +24,8 @@ type Options = {
   createExit?: number;
   // A VM someone made by hand is already here, so create.sh refuses before changing anything.
   handMade?: boolean;
+  // The runner registers, then exits at once, as one does with "Not configured".
+  runnerExits?: boolean;
 };
 
 const ok = (id: string) => ({ id, title: id, verdict: "ok" as const });
@@ -33,7 +35,10 @@ const ok = (id: string) => ({ id, title: id, verdict: "ok" as const });
 // question and everything that would change the machine. `answers` is read as questions come, so a
 // test can add to it between runs.
 export async function standIn(t: { after: (fn: () => Promise<void>) => void }, answers: string[], options: Options = {}) {
-  const { anonymous = 404, groupAllowsPublic = false, goodTokens = ["good-token"], readOnlyTokens = [], githubDown, app = false, sessionGroups = true, sg = true, createExit = 0, handMade = false } = options;
+  const { anonymous = 404, groupAllowsPublic = false, goodTokens = ["good-token"], readOnlyTokens = [], githubDown, app = false, sessionGroups = true, sg = true, createExit = 0, handMade = false, runnerExits = false } = options;
+  // Real time, plus every wait init asked for, so a wait of minutes takes none.
+  let skipped = 0;
+  const clock = () => Date.now() + skipped;
   const home = await mkdtemp(join(tmpdir(), "init-"));
   t.after(() => rm(home, { recursive: true, force: true }));
   const paths = initPaths(home, {});
@@ -79,6 +84,7 @@ export async function standIn(t: { after: (fn: () => Promise<void>) => void }, a
       },
       secret: async (question) => next(question),
       close: () => {},
+      unattended: false,
     },
     probe: {
       user: "owner",
@@ -107,17 +113,17 @@ export async function standIn(t: { after: (fn: () => Promise<void>) => void }, a
           return done(machine.vm && (image === undefined || machine.images.has(image)) ? 0 : 255);
         }
         if (command === "systemctl") {
-          if (args[1] === "is-active") return done(0, machine.active ? "active\n" : "inactive\n");
+          if (args[1] === "is-active") return done(machine.active ? 0 : 3, machine.active ? "active\n" : "inactive\n");
           events.push(line);
           if (args[1] === "restart") {
             machine.active = true;
             // `up` registers its first runner and says so in state.json.
-            const slot = { slot: 1, phase: "registered", since: new Date().toISOString(), runner: "runnerbox-linux-1", detail: null };
+            const slot = { slot: 1, phase: "registered", since: new Date(clock()).toISOString(), runner: "runnerbox-linux-1", detail: null };
             const kind = { name: "linux", label: "linux-box", image: "runnerbox-base", building: null, slots: [slot] };
             await mkdir(join(stateDir, INIT_INSTALL), { recursive: true });
             await writeFile(join(stateDir, INIT_INSTALL, "state.json"), JSON.stringify({ v: 1, install: INIT_INSTALL, pid: process.pid, startedAt: slot.since, updatedAt: slot.since, stopping: false, kinds: [kind] }));
           }
-          if (args[1] === "disable") machine.active = false;
+          if (args[1] === "disable" || args[1] === "stop") machine.active = false;
           return done(0);
         }
         return done(0);
@@ -134,7 +140,7 @@ export async function standIn(t: { after: (fn: () => Promise<void>) => void }, a
           if (machine.handMade) return { code: 1, tail: ["Already exists: VM runnerbox. See Rebuilding in docs/linux-runners.md."] };
           // Past its check for leftovers, create.sh marks the VM as its own, then boots it and pins
           // its host key before waiting out the first boot.
-          await writeFile(join(paths.vmDir, "started"), "runnerbox\n");
+          await writeFile(join(paths.vmDir, "started"), `${/RUNNERBOX_LAUNCH=(\w+)/.exec(line)?.[1] ?? "by hand"}\n`);
           machine.vm = true;
           await writeFile(paths.knownHosts, "192.168.122.10 ssh-ed25519 AAAA\n");
           if (machine.createExit !== 0) return { code: machine.createExit, tail: ["cloud-init failed on the first boot."] };
@@ -143,7 +149,13 @@ export async function standIn(t: { after: (fn: () => Promise<void>) => void }, a
         if (tag) machine.images.add(tag);
         return { code: 0, tail: [] };
       },
-      sleep: async () => {},
+      sleep: async (ms) => {
+        skipped += ms;
+        // A runner that couldn't start is gone by the first wait: its slot backs off.
+        const state = join(stateDir, INIT_INSTALL, "state.json");
+        if (runnerExits) await writeFile(state, (await readFile(state, "utf8").catch(() => "")).replace('"phase":"registered"', '"phase":"backoff"')).catch(() => {});
+      },
+      now: clock,
       authorizeRoot: async () => void events.push("sudo"),
       runAsRoot: async (script) => {
         events.push(`root ${script.includes("apt-get install") ? "vm-tools" : "?"}`);

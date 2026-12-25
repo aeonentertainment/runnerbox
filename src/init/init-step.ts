@@ -13,8 +13,9 @@ export type InitSystem = {
   // Runs a long command as this user with its output shown as it comes, and returns its exit code
   // and last lines, for saying why it failed.
   stream: (command: string, args: string[]) => Promise<{ code: number; tail: string[] }>;
-  // Waits, so a test's clock can skip it.
+  // Waits, and tells the time, so a test's clock can skip ahead.
   sleep: (ms: number) => Promise<void>;
+  now: () => number;
   // Asks for sudo now, while questions are still being asked, so the long part runs without one.
   authorizeRoot: () => Promise<void>;
   // Runs a script as root through sudo and returns its exit code.

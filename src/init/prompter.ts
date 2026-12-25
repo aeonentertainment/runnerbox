@@ -7,6 +7,8 @@ export type Prompter = {
   confirm: (question: string, suggested: boolean) => Promise<boolean>;
   // An answer that isn't shown as it's typed, such as a token.
   secret: (question: string) => Promise<string>;
+  // Whether every question is taken as yes without asking, as with --yes.
+  unattended: boolean;
   // Stops reading input, so a finished run exits even with a pipe left open.
   close: () => void;
 };

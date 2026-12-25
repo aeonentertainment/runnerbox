@@ -26,7 +26,7 @@ async function rebuildForSize(context: InitContext) {
   const vm = await ownedVm(context.paths);
   if (vm?.state !== "made") return null;
   context.prompter.say(`The VM ${vm.name} was made at the old size, and a VM's size is set when it's made.`);
-  const rebuild = await context.prompter.confirm("Remove the VM and make it again at the new size? Its images are built again too, usually 10 to 40 minutes.", false);
+  const rebuild = await context.prompter.confirm("Make the VM again at the new size? The runners stop first, letting busy jobs finish, then the VM is removed and made again with its images, usually 10 to 40 minutes after the last job.", false);
   if (!rebuild) throw new InitStop(`The VM keeps its size, so init stops rather than run it at one the answers don't say. To keep it, give the old size and count again with --size and --slots; to change it, run init again and say yes to making it again.`);
   // Marked as begun, so the VM step removes it by what init recorded, then makes it again.
   await updateMade(context.paths.made, (made) => (made.vm ? { ...made, vm: { ...made.vm, state: "resizing" } } : made));

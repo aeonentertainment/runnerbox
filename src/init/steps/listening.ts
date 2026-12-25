@@ -10,10 +10,14 @@ import { SERVICE } from "../service-unit.ts";
 const WAIT_MS = 10 * 60_000;
 const POLL_MS = 5_000;
 
-// Whether a running `up`, started since init last started the service, says a runner is registered
-// and waiting for a job, or running one, in its state.json. It reads only that, not libvirt, so a
-// service without the libvirt group still counts.
-async function listening({ stateDir, paths }: InitContext) {
+// A runner that registered and has stayed waiting this long has started; one that couldn't, such as
+// one that exits at once with "Not configured", is gone well within it.
+const STAYED_MS = 10_000;
+
+// Whether a running `up`, started since init last started the service, says a runner has been
+// registered and waiting for a job for a while, or is running one, in its state.json. It reads only
+// that, not libvirt, so a service without the libvirt group still counts.
+async function listening({ stateDir, paths, system }: InitContext) {
   const since = (await readMade(paths.made)).service?.startedAt;
   const text = await readFile(join(stateDir, INIT_INSTALL, "state.json"), "utf8").catch(() => null);
   if (since === undefined || text === null) return false;
@@ -25,7 +29,7 @@ async function listening({ stateDir, paths }: InitContext) {
   }
   const state = SlotStateFile(parsed);
   if (state instanceof type.errors || Date.parse(state.startedAt) < Date.parse(since) || !alive(state.pid)) return false;
-  return state.kinds.some((kind) => kind.slots.some((slot) => slot.phase === "registered" || slot.phase === "busy"));
+  return state.kinds.some((kind) => kind.slots.some((slot) => slot.phase === "busy" || (slot.phase === "registered" && system.now() - Date.parse(slot.since) >= STAYED_MS)));
 }
 
 // A process that exists, even one this user may not signal, is alive.
