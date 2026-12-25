@@ -1,4 +1,8 @@
-import { inboxItems } from "@runnerbox/contracts";
+import { inboxItems, RPC_METHODS } from "@runnerbox/contracts";
+import { useStore } from "zustand";
+import { useShallow } from "zustand/react/shallow";
+import { sessionMay } from "../lib/sessionMay.ts";
+import { sessionScopesOf } from "../lib/sessionScopes.ts";
 import { useNavigate } from "@tanstack/react-router";
 import { useAtomSet } from "@effect/atom-react";
 import { CircleCheck, CircleDot, FileText, type LucideIcon, MessageSquareText, Moon, RotateCw, ScanSearch } from "lucide-react";
@@ -41,6 +45,12 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
   const environmentId = useActiveEnvironment().environment?.environmentId ?? "";
   const { rerun } = useServerCapabilities();
   const reviews = usePullRequestsEverywhere();
+  // The machines whose live session may start a review now: a view kept from before a reconnect
+  // with fewer rights says nothing about that.
+  const mayReview = useStore(
+    runtime.store,
+    useShallow((state) => reviews.machines.map((machine) => machine.environmentId).filter((id) => sessionMay(sessionScopesOf(state, id), RPC_METHODS.reviewsStart))),
+  );
   const openChat = useAtomSet(chatDockOpenAtom);
   const chat = useChatDockAvailable();
   // Settle goes through the inbox's own rows and writes, so it reaches every machine reporting the
@@ -81,7 +91,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
         ...(chat ? [{ id: "ask", label: "Ask the agent", detail: "", icon: MessageSquareText, go: () => openChat(true) }] : []),
         // A pull request already being reviewed has nothing to start.
         ...reviews.pulls.flatMap(({ pull, environmentId: on, view }): Entry[] =>
-          view.canReview === true && pull.review?.state !== "queued" && pull.review?.state !== "running" ? [{ id: `review:${on}:${pull.repo}#${pull.number}`, label: `Review #${pull.number} ${pull.title}`, detail: pull.repo, icon: ScanSearch, go: doing(`Reviewing #${pull.number}`, () => reviews.start(on, pull.repo, pull.number)) }] : [],
+          view.canReview === true && mayReview.includes(on) && pull.review?.state !== "queued" && pull.review?.state !== "running" ? [{ id: `review:${on}:${pull.repo}#${pull.number}`, label: `Review #${pull.number} ${pull.title}`, detail: pull.repo, icon: ScanSearch, go: doing(`Reviewing #${pull.number}`, () => reviews.start(on, pull.repo, pull.number)) }] : [],
         ),
         ...(rerun
           ? jobs.flatMap(({ newest }): Entry[] =>

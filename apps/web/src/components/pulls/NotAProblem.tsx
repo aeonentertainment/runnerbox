@@ -26,8 +26,10 @@ export function NotAProblem({ environmentId, review, finding }: { environmentId:
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [reason, setReason] = useState("");
-  // The reason being saved, so Enter and the blur after it save once.
+  // The reason being saved, so Enter and the blur after it save once, and the field as last typed,
+  // which a save that returns after it changed sends again.
   const saving = useRef<string | null>(null);
+  const typed = useRef("");
   if (!available) return null;
   const drafted = notAProblemRule(finding);
   // The reason fits after the drafted words within a rule's length.
@@ -60,21 +62,25 @@ export function NotAProblem({ environmentId, review, finding }: { environmentId:
       await forget(repo, kept.id);
       setKept(null);
       setReason("");
+      typed.current = "";
     });
-  const saveReason = () => {
-    const why = reason.trim();
-    if (why === kept.reason || why === saving.current) return;
+  const save = (id: string, held: string) => {
+    const why = typed.current.trim();
+    if (saving.current !== null || why === held) return;
     saving.current = why;
     run(async () => {
       try {
-        await reword(repo, kept.id, why === "" ? drafted : `${drafted} ${why}`);
+        await reword(repo, id, why === "" ? drafted : `${drafted} ${why}`);
         // An Undo pressed meanwhile stands: the reason went to a rule since forgotten.
-        setKept((current) => (current?.id === kept.id ? { id: kept.id, reason: why } : current));
+        setKept((current) => (current?.id === id ? { id, reason: why } : current));
       } finally {
         saving.current = null;
       }
+      // Changed while that save was out, such as cleared and left: this is the reason to keep.
+      if (typed.current.trim() !== why) save(id, why);
     });
   };
+  const saveReason = () => save(kept.id, kept.reason);
   return (
     <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
       <span className="text-muted-foreground">Won't be reported again in {repo}.</span>
@@ -90,7 +96,10 @@ export function NotAProblem({ environmentId, review, finding }: { environmentId:
           maxLength={room}
           placeholder="Why, if you want to say"
           aria-label="Why it isn't a problem"
-          onChange={(event) => setReason(event.target.value)}
+          onChange={(event) => {
+            typed.current = event.target.value;
+            setReason(event.target.value);
+          }}
           onBlur={saveReason}
           onKeyDown={(event) => {
             if (event.key === "Enter") saveReason();

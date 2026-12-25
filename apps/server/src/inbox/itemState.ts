@@ -9,14 +9,16 @@ import * as Schema from "effect/Schema";
 
 // The owner's choices for one item, as the server stores them, named as T3 Code's thread fields
 // are. `seenAt` is when the inbox last showed the item, so state for one gone for good is dropped.
-export const StoredItemState = Schema.Struct({
+const Choices = Schema.Struct({
   settledOverride: Schema.NullOr(Schema.Literals(["settled", "active"])),
   settledAt: Schema.NullOr(Instant),
   unsettledAt: Schema.NullOr(Instant),
   snoozedUntil: Schema.NullOr(Instant),
   snoozedAt: Schema.NullOr(Instant),
-  seenAt: Instant,
 });
+// `beforeSettle` is what the choices were when the item was last settled, which undoing that
+// settle puts back. Missing from a file written before it.
+export const StoredItemState = Schema.Struct({ ...Choices.fields, seenAt: Instant, beforeSettle: Schema.optionalKey(Choices) });
 export type StoredItemState = typeof StoredItemState.Type;
 
 export const blankState = (now: string): StoredItemState => ({
@@ -33,12 +35,21 @@ export const isBlank = (stored: StoredItemState) => stored.settledOverride === n
 // Settling ends any snooze. Each choice is dated now, since a failure after that date undoes it.
 export const settle = (stored: StoredItemState, now: string): StoredItemState => ({
   ...stored,
+  beforeSettle: { settledOverride: stored.settledOverride, settledAt: stored.settledAt, unsettledAt: stored.unsettledAt, snoozedUntil: stored.snoozedUntil, snoozedAt: stored.snoozedAt },
   settledOverride: "settled",
   settledAt: now,
   unsettledAt: null,
   snoozedUntil: null,
   snoozedAt: null,
 });
+// Undoing the settle dated `settledAt` puts back what the choices were before it: a snooze, an
+// earlier settle, or nothing, so a passing run decides again. Once a newer choice replaced that
+// settle, it changes nothing.
+export const undoSettle = (stored: StoredItemState, settledAt: string): StoredItemState => {
+  if (stored.settledOverride !== "settled" || stored.settledAt !== settledAt) return stored;
+  const { beforeSettle, ...rest } = stored;
+  return { ...rest, ...(beforeSettle ?? { settledOverride: null, settledAt: null, unsettledAt: null, snoozedUntil: null, snoozedAt: null }) };
+};
 export const unsettle = (stored: StoredItemState, now: string): StoredItemState => ({ ...stored, settledOverride: "active", settledAt: null, unsettledAt: now });
 // Re-snoozing acknowledges the latest wake, as in T3 Code.
 export const snooze = (stored: StoredItemState, until: string, now: string): StoredItemState => ({ ...stored, snoozedUntil: until, snoozedAt: now });
