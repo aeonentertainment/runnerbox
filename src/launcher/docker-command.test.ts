@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
+import { jobStartedHook } from "../host/job-started-hook.ts";
 import { dockerRunCommand } from "./docker-command.ts";
 import { loadLauncherConfig, type VmInstall } from "./launcher-config.ts";
 
@@ -55,27 +56,24 @@ test("a docker kind runs under sysbox, never privileged, and other kinds are unc
   assert.doesNotMatch(dockerRunCommand(config.name, runner(config), 1, "runnerbox-base"), /sysbox/);
 });
 
-test("a kind with allowedWorkflows mounts a hook that fails any other workflow's job", async () => {
+test("a kind with allowedWorkflows mounts the hook, and the kind's env can't point the runner elsewhere", async () => {
   const config = await example();
   const allowedWorkflows = ["owner/name/.github/workflows/*@refs/heads/main"];
   // The kind's own env can't swap the hook, because the last -e wins.
   const env = { ACTIONS_RUNNER_HOOK_JOB_STARTED: "/tmp/mine.sh" };
   const command = dockerRunCommand(config.name, { ...runner(config), allowedWorkflows, env }, 1, "runnerbox-base");
 
-  // A stand-in docker runs the mounted hook the way the runner would, for a push and a pull request.
+  // A stand-in docker runs the mounted hook for a listed workflow, then shows the file. A refused
+  // job's hook kills the runner's worker, so that path is tested under a stand-in in src/host.
   const home = execFileSync("mktemp", ["-d"], { encoding: "utf8" }).trim();
   const docker = `docker() { [ "$1" = rm ] && return; for arg; do case "$arg" in "$HOME"/*:ro) hook="\${arg%%:*}";; ACTIONS_RUNNER_HOOK_JOB_STARTED=*) where="$arg";; esac; done
     echo "$where"
     GITHUB_WORKFLOW_REF=owner/name/.github/workflows/ci.yml@refs/heads/main bash "$hook" && echo push-runs
-    GITHUB_WORKFLOW_REF=owner/name/.github/workflows/ci.yml@refs/pull/7/merge bash "$hook" >/dev/null || echo pull-request-refused; }`;
+    cat "$hook"; }`;
   const output = execFileSync("bash", ["-c", `cd "$HOME"; ${docker}; ${command.replace("exec docker", "docker")}`], {
     encoding: "utf8",
     env: { ...process.env, HOME: home },
   });
-  assert.deepEqual(output.trim().split("\n"), [
-    "ACTIONS_RUNNER_HOOK_JOB_STARTED=/runnerbox/job-started.sh",
-    "push-runs",
-    "pull-request-refused",
-  ]);
+  assert.equal(output, `ACTIONS_RUNNER_HOOK_JOB_STARTED=/runnerbox/job-started.sh\npush-runs\n${jobStartedHook(allowedWorkflows)}`);
   execFileSync("rm", ["-rf", home]);
 });

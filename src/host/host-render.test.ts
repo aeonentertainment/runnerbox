@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { copyFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,26 +17,92 @@ const loaded = await loadLauncherConfig("runnerbox.host.example.json");
 if (!("host" in loaded)) throw new Error("the host example isn't a host install");
 const config = loaded;
 
-const hook = (workflowRef: string) =>
-  spawnSync("bash", ["-s"], {
-    input: jobStartedHook(config.runners[0]?.allowedWorkflows ?? []),
-    env: { GITHUB_WORKFLOW_REF: workflowRef },
-    encoding: "utf8",
-  });
+// Stand-ins for the runner's processes, which the hook knows by name: each runs its arguments as a
+// child, then says it carried on. Linux names a script's process after its file and macOS after its
+// interpreter, and node renames its own main thread on Linux, so each OS gets the one that keeps it.
+const dir = mkdtempSync(join(tmpdir(), "runnerbox-hook-"));
+const hookPath = join(dir, "job-started.sh");
+const allowed = [...(config.runners[0]?.allowedWorkflows ?? []), "owner/name/.github/workflows/publish.yml@refs/tags/*", "owner/name/.github/workflows/*@refs/heads/main"];
+writeFileSync(hookPath, jobStartedHook(allowed));
+const standIn = (name: string) => {
+  const path = join(dir, name);
+  if (process.platform === "linux") {
+    writeFileSync(path, `#!/bin/bash\n"$@"\necho "${name} continued $?"\n`, { mode: 0o755 });
+    return (args: string[]) => [path, ...args];
+  }
+  copyFileSync(process.execPath, path);
+  const code = `const [command, ...args] = process.argv.slice(1);
+    const { status } = require("node:child_process").spawnSync(command, args, { stdio: "inherit" });
+    console.log("${name} continued", status);`;
+  return (args: string[]) => [path, "-e", code, ...args];
+};
+const worker = standIn("Runner.Worker");
+const node = standIn("node");
+const step = standIn("step");
+const runnerHook = ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", hookPath];
 
-test("the hook lets a listed workflow run and fails every other job", () => {
-  assert.equal(hook("owner/name/.github/workflows/release.yml@refs/tags/v1.2.3").status, 0);
-  assert.equal(hook("owner/name/.github/workflows/release.yml@refs/heads/main").status, 0);
-  for (const ref of [
+// Runs the hook as the runner does, under `chain`, outermost first. It runs in a process group of its
+// own, so a hook that holds its job is stopped with everything it started.
+const hook = (workflowRef: string, chain = [worker]) => {
+  const [file = "", ...args] = chain.reduceRight((inner, wrap) => wrap(inner), runnerHook);
+  const child = spawn(file, args, { detached: true, stdio: ["ignore", "pipe", "ignore"], env: { PATH: process.env.PATH, GITHUB_WORKFLOW_REF: workflowRef } });
+  let stdout = "";
+  let stopping: NodeJS.Timeout | undefined;
+  // Again until the group is gone, since a kill can land while the hook forks its next sleep.
+  const stopGroup = () => {
+    try {
+      if (child.pid) process.kill(-child.pid, "SIGKILL");
+    } catch {
+      clearInterval(stopping);
+    }
+  };
+  child.stdout.on("data", (chunk) => {
+    stdout += chunk;
+    if (stdout.includes("is held") && !stopping) stopping = setInterval(stopGroup, 100);
+  });
+  return new Promise<{ signal: NodeJS.Signals | null; stdout: string }>((resolve) =>
+    child.on("close", (_code, signal) => {
+      clearInterval(stopping);
+      resolve({ signal, stdout });
+    }),
+  );
+};
+
+test("the hook lets a listed workflow run and stops every other job before any step", async () => {
+  const accepted = [
+    "owner/name/.github/workflows/release.yml@refs/tags/v1.2.3",
+    "owner/name/.github/workflows/release.yml@refs/heads/main",
+    "owner/name/.github/workflows/publish.yml@refs/tags/pkg@1.2.3",
+    "owner/name/.github/workflows/publish.yml@refs/tags/@scope/pkg@1.2.3",
+    "owner/name/.github/workflows/ci.yml@refs/heads/main",
+  ];
+  const refused = [
     "owner/name/.github/workflows/ci.yml@refs/tags/v1.2.3",
     "owner/name/.github/workflows/release.yml@refs/heads/feature",
     "other/name/.github/workflows/release.yml@refs/tags/v1",
+    "owner/name/.github/workflows/ci.yml@refs/heads/x@refs/heads/main",
+    "owner/name/.github/workflows/publish.yml@refs/tags/x@refs/heads/main",
     "",
-  ]) {
-    const result = hook(ref);
-    assert.equal(result.status, 1, ref);
-    assert.match(result.stdout, /^::error::This runner doesn't accept jobs/);
+  ];
+  const results = await Promise.all([...accepted, ...refused].map((ref) => hook(ref)));
+  for (const [index, ref] of accepted.entries()) assert.equal(results[index]?.stdout, "Runner.Worker continued 0\n", ref);
+  for (const [index, ref] of refused.entries()) {
+    const result = results[accepted.length + index];
+    assert.equal(result?.signal, "SIGKILL", ref);
+    assert.match(result?.stdout ?? "", /^::error::This runner doesn't accept jobs/);
+    assert.doesNotMatch(result?.stdout ?? "", /continued/);
   }
+});
+
+test("the hook kills only the worker that started it, and otherwise holds the job", async () => {
+  const refused = "owner/name/.github/workflows/ci.yml@refs/tags/v1.2.3";
+  const [throughNode, underAStep] = await Promise.all([hook(refused, [worker, node]), hook(refused, [worker, step])]);
+  assert.equal(throughNode.signal, "SIGKILL");
+  assert.doesNotMatch(throughNode.stdout, /Runner.Worker continued/);
+  // A worker further up could be another runner's, such as one whose job ran this. So the hook
+  // never returns, and this test stops it.
+  assert.match(underAStep.stdout, /couldn't find the runner worker that started this hook, so this job is held/);
+  assert.doesNotMatch(underAStep.stdout, /continued/);
 });
 
 test("the scripts are valid bash", () => {
