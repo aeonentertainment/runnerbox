@@ -103,7 +103,7 @@ test("Move CI keeps to the owner's budget: a repository without workflows waits 
     const waited = await status();
     // The rows from before stand in, and the view says why.
     assert.equal(waited.repos[0]?.patch?.includes("vars.LINUX_RUNNER"), true);
-    assert.match(waited.problem ?? "", /asked Runnerbox to wait/);
+    assert.match(waited.problem ?? "", /asked runnerbox to wait/);
     const asked = github.asked.length;
     await later(2);
     await status();

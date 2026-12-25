@@ -105,7 +105,7 @@ export function CiRepoRow({ repo, runners, runs, canSwitch, setRunner }: { repo:
     say(
       "approve",
       <span className="text-warning">
-        {owner} hasn't allowed Runnerbox to set variables. {allow}
+        {owner} hasn't allowed runnerbox to set variables. {allow}
       </span>,
     );
   if (repo.switch === "unread") say("unread", "GitHub didn't answer for its variables, so this tries again within a minute.");
@@ -160,7 +160,7 @@ export function CiRepoRow({ repo, runners, runs, canSwitch, setRunner }: { repo:
       ) : null}
       {open ? (
         <div className="col-span-full pt-1.5">
-          <MoveCiSteps repo={repo} landed={landed} choose={repo.switch === "approve" ? <span className="text-warning text-xs">{owner} hasn't allowed Runnerbox to set variables. {allow}</span> : switches("start")} />
+          <MoveCiSteps repo={repo} landed={landed} choose={repo.switch === "approve" ? <span className="text-warning text-xs">{owner} hasn't allowed runnerbox to set variables. {allow}</span> : switches("start")} />
         </div>
       ) : null}
     </div>

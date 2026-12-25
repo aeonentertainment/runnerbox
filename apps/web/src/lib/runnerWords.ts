@@ -20,5 +20,5 @@ export function runnerPhase(phase: SlotPhase, job?: string | null) {
   }
 }
 
-// A runner an older Runnerbox reports as registered, which it can't tell apart from one on a job.
+// A runner an older runnerbox reports as registered, which it can't tell apart from one on a job.
 export const READY_OR_RUNNING = { text: "ready or running a job", tone: "text-muted-foreground" } as const;

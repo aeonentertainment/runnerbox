@@ -1,6 +1,7 @@
 import type { Episode } from "@runnerbox/contracts";
 import { ChevronRight } from "lucide-react";
 import { formatAge, formatDuration } from "../../lib/format.ts";
+import { cn } from "../../lib/utils.ts";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible.tsx";
 
 const SHOWN_ROWS = 10;
@@ -20,9 +21,10 @@ export function Episodes({ episodes }: { episodes: ReadonlyArray<MachineEpisode>
         return (
           <Collapsible key={`${machine}-${episode.id}`}>
             <CollapsibleTrigger className="group/episode grid w-full grid-cols-[1rem_4.25rem_minmax(0,1fr)] items-start text-left">
-              <ChevronRight className="mt-0.5 size-3.5 text-muted-foreground transition-transform duration-150 group-data-panel-open/episode:rotate-90" />
+              {/* Red marks what went wrong; the sentence stays plain so a run of them stays readable. */}
+              <ChevronRight className={cn("mt-0.5 size-3.5 transition-transform duration-150 group-data-panel-open/episode:rotate-90", episode.bad ? "text-destructive" : "text-muted-foreground")} />
               <span className="whitespace-nowrap text-muted-foreground tabular-nums">{formatAge(episode.endedAt, now)} ago</span>
-              <span className={episode.bad ? "text-destructive" : undefined}>
+              <span>
                 {machine ? <span className="text-muted-foreground">{machine} · </span> : null}
                 {episode.sentence}
               </span>

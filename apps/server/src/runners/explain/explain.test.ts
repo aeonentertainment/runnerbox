@@ -88,6 +88,11 @@ test("with some kinds full and another ready, it names which wait and which can 
   assert.equal(result.headline, "2 jobs running. New jobs for example-linux and example-docker will wait. light can still take jobs.");
 });
 
+test("a machine that stopped reporting says so once, and not what it last said was running", () => {
+  const result = explain({ install: install({ linux: busy }, { stale: true, updatedAt: iso(NOW - 2 * MINUTE) }) });
+  assert.equal(result.headline, "Runnerbox stopped reporting 2 minutes ago, so what's below is how it last looked.");
+});
+
 test("a quiet machine says how many runners are ready, and never that a label's jobs will wait", () => {
   const result = explain();
   assert.equal(result.headline, "Nothing running. 6 runners ready.");
@@ -134,7 +139,7 @@ test("a kind whose runners keep failing says so up top, and its episode gives th
   const events = Array.from({ length: 4 }, (_, index) => runner("docker", 1, NOW - 10 * MINUTE + index * 2 * MINUTE, 3000, { exitCode: 125 }));
   const retrying = [slot(1, "backoff", { detail: "the last runner exited 125 within a minute" })];
   const result = explain({ install: install({ docker: retrying }), events });
-  assert.match(result.headline, /The docker runners keep failing before they take a job, so Runnerbox waits before each try\./);
+  assert.match(result.headline, /The docker runners keep failing before they take a job, so runnerbox waits before each try\./);
   const tile = result.runners.find((each) => each.kind === "docker");
   assert.equal(tile?.state, "retrying");
   assert.equal(tile?.why, "Its last runner stopped within a minute of starting.");
@@ -188,7 +193,7 @@ test("the memory picture follows where jobs run, and says when there's no readin
   assert.ok(host.memory._tag === "reading" && host.memory.machine === "host" && host.memory.floorMiB === 1024 && host.memory.unmeasured !== null);
 
   const onHost = { ...busy, kinds: busy.kinds.map((kind) => ({ ...kind, runsIn: "host" as const })) };
-  assert.deepEqual(explain({ install: onHost, samples }).memory, { _tag: "none", why: "Jobs here run on the machine itself, and Runnerbox doesn't measure its memory yet." });
+  assert.deepEqual(explain({ install: onHost, samples }).memory, { _tag: "none", why: "Jobs here run on the machine itself, and runnerbox doesn't measure its memory yet." });
 
   assert.deepEqual(explain({ install: busy }).memory, { _tag: "none", why: "No memory reading in the last 3 minutes." });
 });

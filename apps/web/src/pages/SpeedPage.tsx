@@ -26,6 +26,7 @@ import { useRange } from "../hooks/useRange.ts";
 import { useRepo } from "../hooks/useRepo.ts";
 import { useRuns } from "../hooks/useRuns.ts";
 import { useServerCapabilityState } from "../hooks/useServerCapabilities.ts";
+import { addTotals, rangeDays } from "../lib/addTotals.ts";
 import { answerOf } from "../lib/answer.ts";
 import { dailyTotalsEverywhereAtom } from "../state/history.ts";
 import { healthEverywhereAtom, jobTrendsAtom, kindUsageEverywhereAtom, overviewAtom } from "../state/speed.ts";
@@ -44,7 +45,7 @@ export function SpeedPage() {
   const { days } = useRange();
   const { repo, loaded, failed } = useRepo();
   const { capabilities, known } = useServerCapabilityState();
-  const { environment } = useActiveEnvironment();
+  const { environment, connection } = useActiveEnvironment();
   const [machine, setMachine] = useState(ALL_MACHINES);
   const [picked, setPicked] = useState<string | null>(null);
   const environmentId = environment?.environmentId ?? "";
@@ -55,10 +56,10 @@ export function SpeedPage() {
   const repoTotals = useAtomValue(dailyTotalsEverywhereAtom({ days, repo: repo ?? null }));
   // Carries its repo, so a range change keeps it on screen while the next loads but another repo's
   // jobs never show under this repo's name.
-  const trendsQuery = useKept(answerOf(useAtomValue(jobTrendsAtom({ environmentId, repo, days }))));
+  const trendsQuery = useKept(answerOf(useAtomValue(jobTrendsAtom({ environmentId, repo, days }))), environmentId);
   // The same runs atom Runs reads.
   const runs = useRuns(repo, days);
-  const overview = useKept(answerOf(useAtomValue(overviewAtom({ environmentId, days }))));
+  const overview = useKept(answerOf(useAtomValue(overviewAtom({ environmentId, days }))), environmentId);
   const inbox = useInbox();
   const bar = (
     <PageBar title="Speed and cost" width="wide">
@@ -86,8 +87,9 @@ export function SpeedPage() {
     );
   }
   // Only a server that has said it's older gets the tables alone; before it answers, the page holds
-  // the shape a current server fills.
-  if (known && !capabilities.speed) {
+  // the shape a current server fills. Offline offers nothing to do, which isn't the server being
+  // older, so what was loaded stays.
+  if (known && connection?.status === "connected" && !capabilities.speed) {
     return (
       <>
         {bar}
@@ -101,9 +103,6 @@ export function SpeedPage() {
   const reports = answered.map((answer) => answer.report);
   const kinds = reports.flatMap((report) => report.kinds);
   const priced = reports.flatMap((report) => (report.totalCost ? [report.totalCost.usd] : []));
-  // What the picked machines' runners recorded, which is the time that's priced. Job history, below,
-  // also covers jobs no runner here recorded, so the two can differ.
-  const pricedMs = kinds.reduce((total, kind) => total + kind.runnerMs, 0);
   const trends = trendsQuery.data !== undefined && trendsQuery.data.repo === repo ? trendsQuery.data.trends : undefined;
   const settled = (query: { data: unknown; isError: boolean }) => query.data !== undefined || query.isError;
   const active = usage.find((answer) => answer.environment.environmentId === environment?.environmentId);
@@ -120,6 +119,12 @@ export function SpeedPage() {
     const reviewDays = answers.flatMap((answer) => (answer.data && shown(answer.environment.environmentId) ? answer.data : []));
     return { reviews: reviewDays.reduce((total, day) => total + day.reviews, 0), usd: reviewDays.reduce((total, day) => total + day.reviewCostUsd, 0) };
   };
+  // The same daily totals and range Overview reads, for the picked repository. Job history is the
+  // same on every machine that syncs it, so like the rest of the page they're the active machine's
+  // own answer, never another machine's. A server too old for daily totals has only the inbox's
+  // summary, over every repository.
+  const activeDays = repoTotals.find((answer) => answer.environment.environmentId === environmentId)?.data;
+  const facts = activeDays ? addTotals(rangeDays(activeDays, days)) : summary;
   const allSpend = spend(totals);
   const repoSpend = spend(repoTotals);
   const reviews = allSpend.reviews > 0 || allSpend.usd > 0 ? { ...allSpend, repo: repo && repoTotals.some((answer) => answer.data) && repoSpend.usd !== allSpend.usd ? { name: repo, ...repoSpend } : null } : null;
@@ -134,8 +139,8 @@ export function SpeedPage() {
             150 ms, so a fast reload never shows. */}
         <div className={`flex flex-col gap-10 transition-opacity ${reloading ? "opacity-40 delay-150" : ""}`}>
           <div className="flex flex-col gap-7">
-            {shownRepo ? <Savings usd={priced.length > 0 ? priced.reduce((total, usd) => total + usd, 0) : null} pricedMs={pricedMs} pricesReadOn={reports[0]?.pricesReadOn ?? null} days={days} reviewUsd={reviews?.usd ?? null} /> : <SavingsGhost />}
-            {shownRepo ? <Facts ownMs={summary?.ownMachinesMs ?? null} githubMs={summary?.githubMachinesMs ?? null} typicalJobMs={overview.data?.p50Ms ?? null} typicalWaitMs={summary?.typicalWaitMs ?? null} /> : <FactsGhost />}
+            {shownRepo ? <Savings usd={priced.length > 0 ? priced.reduce((total, usd) => total + usd, 0) : null} pricesReadOn={reports[0]?.pricesReadOn ?? null} days={days} reviewUsd={reviews?.usd ?? null} /> : <SavingsGhost />}
+            {shownRepo ? <Facts ownMs={facts?.ownMachinesMs ?? null} githubMs={facts?.githubMachinesMs ?? null} typicalJobMs={overview.data?.p50Ms ?? null} typicalWaitMs={facts?.typicalWaitMs ?? null} /> : <FactsGhost />}
           </div>
           <Section title="Health, machine by machine" note={`last ${HEALTH_DAYS} days`}>
             {shownRepo ? (

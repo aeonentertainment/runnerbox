@@ -127,7 +127,7 @@ const make = Effect.gen(function* () {
         await checkOwnership(path);
         return await ask(path, request, timeoutMs);
       },
-      catch: (error) => new ReproduceError({ why: error instanceof Error ? error.message : "Couldn't reach Runnerbox on the machine." }),
+      catch: (error) => new ReproduceError({ why: error instanceof Error ? error.message : "Couldn't reach runnerbox on the machine." }),
     });
     const answer = yield* decodeAnswer(line).pipe(Effect.mapError(() => new ReproduceError({ why: "Runnerbox on the machine sent an answer the server doesn't understand." })));
     if (!answer.ok) return yield* new ReproduceError({ why: answer.error });

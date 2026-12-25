@@ -11,7 +11,8 @@ import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } f
 
 const CONFIG = { ms: { label: "Took" } } satisfies ChartConfig;
 
-// The last runs of an item's check as bars, each as tall as it took, failures in red, with the
+// The last runs of an item's check as bars, each as tall as it took, failures in red and the
+// machine's in amber, with the
 // commit it stopped passing at named under its bar. Pressing a bar opens that run. Draws nothing for
 // an item about no one check, or when none of its runs are in the range.
 export function RunHistory({ item }: { item: InboxItem }) {
@@ -24,15 +25,18 @@ export function RunHistory({ item }: { item: InboxItem }) {
   const { bars, brokeAt } = history;
   const broke = brokeAt === null ? undefined : bars[brokeAt]?.run.headSha?.slice(0, 7);
   const failed = bars.filter((bar) => bar.failed).length;
+  const byMachine = bars.filter((bar) => bar.machine).length;
+  // One sentence for the whole strip, so the item's own count of its kind of failure never reads as a rival total.
+  const told = [`${bars.length} runs on any branch`, failed > 0 ? `${failed} failed` : null, byMachine > 0 ? `${byMachine} because of the machine` : null].filter(Boolean).join(", ");
   return (
     <figure>
-      <ChartContainer config={CONFIG} className="aspect-auto h-16 w-full [&_.recharts-bar-rectangle]:cursor-pointer" role="img" aria-label={`The last ${bars.length} runs, ${failed} failed`}>
+      <ChartContainer config={CONFIG} className="aspect-auto h-16 w-full [&_.recharts-bar-rectangle]:cursor-pointer" role="img" aria-label={told}>
         <BarChart data={bars} margin={{ top: 0, right: 0, bottom: 0, left: 0 }} barCategoryGap={2}>
           <YAxis domain={[0, "dataMax"]} hide />
           <ChartTooltip
             cursor={false}
             isAnimationActive={false}
-            content={<ChartTooltipContent hideIndicator labelFormatter={(_, payload) => `${payload[0]?.payload.failed ? "Failed" : "Passed"} ${formatAge(payload[0]?.payload.run.startedAt)} ago`} formatter={(value, _name, bar) => `${formatDuration(Number(value))}${bar.payload.run.branch ? ` on ${bar.payload.run.branch}` : ""}`} />}
+            content={<ChartTooltipContent hideIndicator labelFormatter={(_, payload) => `${payload[0]?.payload.machine ? "Failed because of the machine" : payload[0]?.payload.failed ? "Failed" : "Passed"} ${formatAge(payload[0]?.payload.run.startedAt)} ago`} formatter={(value, _name, bar) => `${formatDuration(Number(value))}${bar.payload.run.branch ? ` on ${bar.payload.run.branch}` : ""}`} />}
           />
           <Bar
             dataKey="ms"
@@ -44,7 +48,7 @@ export function RunHistory({ item }: { item: InboxItem }) {
             {...draw}
           >
             {bars.map((bar) => (
-              <Cell key={bar.run.jobId} fill={bar.failed ? "var(--destructive)" : "color-mix(in srgb, var(--foreground) 22%, transparent)"} />
+              <Cell key={bar.run.jobId} fill={bar.machine ? "var(--warning)" : bar.failed ? "var(--destructive)" : "color-mix(in srgb, var(--foreground) 22%, transparent)"} />
             ))}
           </Bar>
         </BarChart>
@@ -55,9 +59,7 @@ export function RunHistory({ item }: { item: InboxItem }) {
             failing since <code className="font-mono text-foreground">{broke}</code>
           </span>
         ) : (
-          <span>
-            last {bars.length} runs on any branch{failed > 0 ? `, ${failed} failed` : ""}
-          </span>
+          <span>{told}</span>
         )}
       </figcaption>
     </figure>

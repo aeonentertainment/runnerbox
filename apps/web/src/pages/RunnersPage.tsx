@@ -21,6 +21,7 @@ import { useRange } from "../hooks/useRange.ts";
 import { useAtomValue } from "@effect/atom-react";
 import { useRunnerMachines } from "../hooks/useRunnerMachines.ts";
 import { type RunnerMachine, runnerQueueEverywhereAtom } from "../state/runnerMachines.ts";
+import { lastSeen, offline } from "../lib/lastSeen.ts";
 import { capabilitiesAtom } from "../state/connections.ts";
 import { formatAge } from "../lib/format.ts";
 import { parseSearch, type RootSearch } from "../lib/search.ts";
@@ -73,7 +74,7 @@ export function RunnersPage() {
       <>
         {bar}
         <ThreadColumn key={install ? picked.key : picked.environmentId} subject={install ? { _tag: "runners", install: install.install } : null} title="These runners" placeholder="Ask about these runners">
-          {(thread) => <WorkspacePageContainer width="expanded" className="gap-9 pb-8 text-[13px]">{view(thread.ready && thread.view.items.length === 0 && thread.permitted && thread.provider?.available ? { send: () => void thread.send(RUNNERS_QUESTION) } : null)}</WorkspacePageContainer>}
+          {(thread) => <WorkspacePageContainer width="expanded" className="gap-9 pb-8 text-[13px]">{view(!offline(picked.connection) && thread.ready && thread.view.items.length === 0 && thread.permitted && thread.provider?.available ? { send: () => void thread.send(RUNNERS_QUESTION) } : null)}</WorkspacePageContainer>}
         </ThreadColumn>
       </>
     );
@@ -98,7 +99,8 @@ function Runners({ machines, picked, onPick, ask }: { machines: ReadonlyArray<Ru
   const answered = shown.flatMap((machine) => (machine.install ? [{ ...machine, install: machine.install }] : []));
   // Ages on the page are measured from the newest answer, so it renders the same from the same data.
   const now = Math.max(0, ...answered.map((machine) => machine.now));
-  const tiles = answered.filter((machine) => !machine.install.stale).flatMap((machine) => machine.install.runners);
+  // Only a machine seen now counts toward what's working; one seen as it last reported says so beside its name.
+  const tiles = answered.filter((machine) => !lastSeen(machine)).flatMap((machine) => machine.install.runners);
   const running = tiles.filter((tile) => tile.state === "running").length;
   const shownQueues = [...new Set(shown.map((machine) => machine.environmentId))].flatMap((environmentId) => {
     const queue = queues.get(environmentId);
@@ -113,7 +115,8 @@ function Runners({ machines, picked, onPick, ask }: { machines: ReadonlyArray<Ru
   return (
     <>
       <header className="flex flex-col gap-3">
-        {answered.map((machine) => (
+        {/* The server's headline tells its machine now, so it's left out while that machine isn't connected. */}
+        {answered.filter((machine) => !offline(machine.connection)).map((machine) => (
           <p key={machine.key} className="max-w-[72ch] text-[15px] leading-relaxed">
             {several ? <span className="text-muted-foreground">{machine.name} · </span> : null}
             {machine.install.headline}

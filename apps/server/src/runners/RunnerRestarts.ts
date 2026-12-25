@@ -52,7 +52,7 @@ const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => null),
     );
 
-  // Whether this install's Runnerbox is running now, from the state it keeps fresh.
+  // Whether this install's runnerbox is running now, from the state it keeps fresh.
   const running = (install: string) =>
     runners.current.pipe(
       Effect.map((installs) => installs.some((state) => state.install === install && !state.stale)),
@@ -61,7 +61,7 @@ const make = Effect.gen(function* () {
 
   // Why the owner can't restart from here, when it's their own switch: changes off, which a running
   // install says either by refusing or, with reproduce off too, by opening no control socket. Null
-  // otherwise, as for a Runnerbox too old to be asked or not running, which leaves the command alone.
+  // otherwise, as for a runnerbox too old to be asked or not running, which leaves the command alone.
   const switchedOff = (install: string, why: string) =>
     why === RESTARTS_OFF ? Effect.succeed(RESTARTS_OFF) : why === UpSocket.NOT_TAKING_REQUESTS ? Effect.map(running(install), (live) => (live ? RESTARTS_OFF : null)) : Effect.succeed(null);
 

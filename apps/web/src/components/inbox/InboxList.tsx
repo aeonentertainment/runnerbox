@@ -79,7 +79,20 @@ export function InboxList({ rows, machines, selectedId }: { rows: InboxRows; mac
       </div>
       {rows.handled.length > 0 ? (
         <p className="px-2.5 text-muted-foreground text-xs">
-          Handled without you: {rows.handled.map(lowerFirst).join(", ")}.
+          Handled without you:{" "}
+          {rows.handled.map(({ title, itemId }, index) => (
+            <span key={title}>
+              {index > 0 ? ", " : null}
+              {itemId === null ? (
+                lowerFirst(title)
+              ) : (
+                <Link to="/inbox/$itemId" params={{ itemId }} search={keep} className="underline-offset-4 hover:text-foreground hover:underline">
+                  {lowerFirst(title)}
+                </Link>
+              )}
+            </span>
+          ))}
+          .
         </p>
       ) : null}
     </nav>

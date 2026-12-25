@@ -211,7 +211,7 @@ const make = Effect.gen(function* () {
       return store.put(run.review);
     });
 
-  // A review runs on a Claude account: the owner's default when it is one, else Runnerbox's own login.
+  // A review runs on a Claude account: the owner's default when it is one, else runnerbox's own login.
   const reviewer = Effect.gen(function* () {
     const preferred = yield* accounts.resolve(undefined);
     return preferred.driver === "claude" ? preferred : yield* accounts.resolve(BUILT_IN_ACCOUNT_ID);

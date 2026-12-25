@@ -164,7 +164,7 @@ export function afterPoll(outcome: Outcome, failures: number, timing: Timing, no
   });
   switch (outcome.kind) {
     case "limited":
-      return pause(outcome.untilMs, "GitHub asked Runnerbox to wait before checking again.");
+      return pause(outcome.untilMs, "GitHub asked runnerbox to wait before checking again.");
     case "refused":
       return backOff(`GitHub refused the token in report.env (${outcome.status}).`);
     case "forbidden":
@@ -173,8 +173,8 @@ export function afterPoll(outcome: Outcome, failures: number, timing: Timing, no
       return backOff(`Couldn't check GitHub: ${outcome.message}.`);
     case "ok": {
       const share = outcome.budget ? outcome.budget.remaining / outcome.budget.limit : 1;
-      if (outcome.budget && share < STOP_BELOW) return pause(outcome.budget.resetAt, "The GitHub token's hourly limit is nearly used, so Runnerbox stopped checking until it resets.");
-      if (share < SLOW_BELOW) return { delayMs: timing.slowMs, status: "slowed" as QueueStatus, reason: "The GitHub token's hourly limit is getting low, so Runnerbox checks less often.", resumesAt: null, failures: 0 };
+      if (outcome.budget && share < STOP_BELOW) return pause(outcome.budget.resetAt, "The GitHub token's hourly limit is nearly used, so runnerbox stopped checking until it resets.");
+      if (share < SLOW_BELOW) return { delayMs: timing.slowMs, status: "slowed" as QueueStatus, reason: "The GitHub token's hourly limit is getting low, so runnerbox checks less often.", resumesAt: null, failures: 0 };
       return { delayMs: timing.pollMs, status: "watching" as QueueStatus, reason: null, resumesAt: null, failures: 0 };
     }
   }

@@ -4,7 +4,7 @@ const HOUR_MS = 3_600_000;
 
 // An install's free memory over the hour before `now`, from the minute samples, measured where its
 // runners are limited: the VM when the server reads the VM, the host otherwise. `floorMiB` is the
-// line below which Runnerbox pauses runners, when the records say it. Null with no samples.
+// line below which runnerbox pauses runners, when the records say it. Null with no samples.
 export function freeMemory(samples: ReadonlyArray<MachineSample>, install: InstallExplained, now: number) {
   const reading = install.memory._tag === "reading" ? install.memory : null;
   const points = samples.flatMap((sample) => {

@@ -7,13 +7,12 @@ import { ServerBehindNotice, UpdateRunNotice, useUpdateRun } from "./ServerUpdat
 import { Button } from "./ui/button.tsx";
 import { useActiveEnvironment } from "../hooks/useEnvironment.ts";
 import { answerOf } from "../lib/answer.ts";
+import { PAIRING_ENDED } from "../lib/pairingEnded.ts";
 import { runtime } from "../runtime.ts";
 import { aboutAtom } from "../state/serverStatus.ts";
 import type { RootSearch } from "../lib/search.ts";
 
 const APP_VERSION = packageJson.version;
-// A pairing the server or this browser no longer holds; only pairing again brings it back.
-const PAIR_AGAIN = new Set(["unauthorized", "pairing_ended", "pairing_lost"]);
 
 // Shown while the active environment is offline, or runs a server older than this app, or is
 // updating. Whatever was loaded stays on screen below it. An update's restart drops the socket on
@@ -37,10 +36,10 @@ export function ConnectionNotice() {
         <span className="text-destructive">{connection.message}</span>
         <span className="text-muted-foreground">
           {connection.retryAt === null ? "Not retrying." : "Retrying on its own."}
-          {cached ? " Showing what was loaded before." : ""}
+          {cached ? " Showing what was loaded before." : " Check that the machine is on and runnerbox runs there."}
         </span>
         <span className="flex-1" />
-        {PAIR_AGAIN.has(connection.reason) ? (
+        {PAIRING_ENDED.has(connection.reason) ? (
           <Link to="/settings/connections" search={(previous: RootSearch) => previous} className="text-foreground">
             Forget it and pair again
           </Link>

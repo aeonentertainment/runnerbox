@@ -61,7 +61,7 @@ function actionFor(cause: WaitCause, machine: string) {
     if (cause.tight === "host") return `Free up memory on ${machine}, then add a runner. It ran low on memory while these jobs ran.`;
     return `Add a runner on ${machine}.`;
   }
-  return `Check that Runnerbox is running on ${machine}.`;
+  return `Check that runnerbox is running on ${machine}.`;
 }
 
 // Jobs that waited long enough for a runner and never got one. One cause, one item: every
@@ -101,7 +101,7 @@ export function waitItems(input: InboxInput): InboxItem[] {
       ...(unknown ? [`The logs don't show which of your runners serve ${listed(unknownKinds)}, so they don't say why these jobs waited.`] : []),
     ];
     const machines = [...new Set(known.map(({ machine }) => machine))];
-    const fix = [...new Set(known.map(({ cause, machine }) => actionFor(cause, machine)))].join(" ") || `Check that Runnerbox is running on ${UNKNOWN_MACHINE}.`;
+    const fix = [...new Set(known.map(({ cause, machine }) => actionFor(cause, machine)))].join(" ") || `Check that runnerbox is running on ${UNKNOWN_MACHINE}.`;
     const gaveUp = `${plural(jobs.length, "job")} waited more than ${minutes} minutes for a runner and gave up.`;
     const words =
       quiet === "other_runners"

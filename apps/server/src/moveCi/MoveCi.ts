@@ -150,7 +150,7 @@ const make = Effect.gen(function* () {
       if (!waited) reader.prune();
       const before = new Map(looked?.rows.map((row) => [row.repo, row]));
       const rows = read.flatMap((repo, index) => (repo !== null ? [repo] : (before.get(reached.repos[index] ?? "") ?? [])));
-      const problem = waited ? "GitHub asked Runnerbox to wait, so some repositories are as they were last read." : reached.problem;
+      const problem = waited ? "GitHub asked runnerbox to wait, so some repositories are as they were last read." : reached.problem;
       // A repository with no workflows has nothing to move.
       looked = { at: now, repos, app: reached.app, rows: rows.filter((row) => row.jobs.length > 0 || row.problem !== null), problem };
       yield* SubscriptionRef.update(changed, (count) => count + 1);

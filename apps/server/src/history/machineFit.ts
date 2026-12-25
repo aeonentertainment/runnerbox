@@ -10,7 +10,7 @@ const SAMPLE_MS = 60_000;
 // it says how often free memory fell under it, when new jobs had to wait; without it, how low free
 // memory went, and that the records don't say where the floor is. More runners are said to need
 // more memory first only when a kind is the bottleneck and memory was short.
-// `floorOf` gives an install's VM floor in MiB, 0 when Runnerbox holds no job back for VM memory,
+// `floorOf` gives an install's VM floor in MiB, 0 when runnerbox holds no job back for VM memory,
 // with the kinds that keep a lower floor of their own; or null when its records don't say.
 export type Floor = { readonly vmMiB: number; readonly lowerKinds: readonly string[] };
 
@@ -20,7 +20,7 @@ export function machineFit(installs: readonly string[], floorOf: (install: strin
     const floor = floorOf(install);
     // A floor of 0 holds nothing back, so there's no line to draw.
     const floorMiB = floor && floor.vmMiB > 0 ? floor.vmMiB : null;
-    if (vm.length === 0) return { install, floorMiB, lowestMiB: null, totalMiB: null, sentence: "No memory readings for this machine yet. They come from Runnerbox running on it." };
+    if (vm.length === 0) return { install, floorMiB, lowestMiB: null, totalMiB: null, sentence: "No memory readings for this machine yet. They come from runnerbox running on it." };
     const lowest = vm.reduce((low, sample) => (sample.availableMiB < low.availableMiB ? sample : low));
     const totalMiB = Math.max(...vm.map((sample) => sample.totalMiB));
     const under = floorMiB === null ? [] : vm.filter((sample) => sample.availableMiB < floorMiB);
@@ -32,12 +32,12 @@ export function machineFit(installs: readonly string[], floorOf: (install: strin
     const except = floor && floor.lowerKinds.length > 0 ? `, except on the ${listed([...floor.lowerKinds])} runners, which keep less free` : "";
     const room =
       floor === null
-        ? `${low} The machine's records don't say how much memory Runnerbox keeps free.`
+        ? `${low} The machine's records don't say how much memory runnerbox keeps free.`
         : floorMiB === null
           ? `${low} Runnerbox doesn't hold jobs back for memory on this machine's VM.`
           : under.length === 0
-            ? `Free memory stayed above the ${memory(floorMiB)} that Runnerbox keeps free the whole time.`
-            : `Free memory fell under the ${memory(floorMiB)} that Runnerbox keeps free on ${plural(days, "day")}, for ${plainDuration(under.length * SAMPLE_MS)} in all, and new jobs waited then${except}.`;
+            ? `Free memory stayed above the ${memory(floorMiB)} that runnerbox keeps free the whole time.`
+            : `Free memory fell under the ${memory(floorMiB)} that runnerbox keeps free on ${plural(days, "day")}, for ${plainDuration(under.length * SAMPLE_MS)} in all, and new jobs waited then${except}.`;
     const bottlenecks = kinds.filter((kind) => kind.install === install && kind.bottleneck?.cause === "slots").map((kind) => kind.kind);
     const more = short && bottlenecks.length > 0 ? ` Adding more ${listed(bottlenecks)} runners would need more memory first.` : "";
     return { install, floorMiB, lowestMiB: lowest.availableMiB, totalMiB, sentence: `${room}${more}` };

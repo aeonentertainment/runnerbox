@@ -75,7 +75,7 @@ test("a failure gets a verdict, and only the machine's failures need the runner 
     ["unconfirmed", "failed_once"],
   ]);
   assert.equal(items[0]!.title, "The ci / e2e check failed because example ran out of memory");
-  assert.equal(items[0]!.happened, "The ci / e2e check failed once in 1 run. Memory ran out on example while it ran.");
+  assert.equal(items[0]!.happened, "The ci / e2e check failed because of the machine once in 1 run. Memory ran out on example while it ran.");
   assert.equal(items[0]!.why, "The code isn't at fault. The same code passed when it ran again. You run example, so only a change on example fixes it.");
   assert.equal(items[0]!.action, "Run fewer jobs at once on example, so each one has the memory it needs.");
   // The exact figures stay in the evidence.
@@ -91,7 +91,7 @@ test("low memory during a failed job points at the machine", () => {
     }),
   );
   assert.deepEqual(failures(items), [["infra", "needs_you"]]);
-  assert.equal(items[0]!.happened, "The ci / test check failed once in 1 run. Memory ran out on this machine while it ran.");
+  assert.equal(items[0]!.happened, "The ci / test check failed because of the machine once in 1 run. Memory ran out on this machine while it ran.");
   assert.deepEqual(items[0]!.evidence.reasons, ["the VM had 0.3 GB of its 8.0 GB free"]);
   assert.equal(items[0]!.evidence.machine?.vmLowMiB, 300);
 });
@@ -336,7 +336,7 @@ test("a machine failure says what happened in plain words, and its figures stay 
   const failed = job({ conclusion: "failure", runner });
   const events: LauncherEvent[] = [{ install: "example", event: "runner", slot: 3, runner, startedAt: iso(NOW), durationMs: 1, exitCode: 137, released: false }];
   const [item] = deriveInbox(input({ jobs: [failed], events, machine: (candidate) => (candidate === failed ? { samples: 4, vmLowMiB: 574, vmTotalMiB: 16384 } : undefined) }));
-  assert.equal(item!.happened, "The ci / test check failed once in 1 run. Memory ran out on example while it ran.");
+  assert.equal(item!.happened, "The ci / test check failed because of the machine once in 1 run. Memory ran out on example while it ran.");
   assert.deepEqual(item!.evidence.reasons, ["the VM had 0.6 GB of its 16.0 GB free", "its container stopped with exit code 137, which means it was killed for using too much memory"]);
 });
 
@@ -344,10 +344,10 @@ test("swapping alone reads as running short of memory, not as running out", () =
   const failed = job({ conclusion: "failure" });
   const item = (machine: { vmLowMiB?: number; vmTotalMiB?: number; hostLowMiB?: number; hostTotalMiB?: number; vmSwapPeakMiB?: number }) =>
     deriveInbox(input({ jobs: [failed], machine: (candidate) => (candidate === failed ? { samples: 4, ...machine } : undefined) }))[0]!;
-  assert.equal(item({ vmLowMiB: 300, vmTotalMiB: 8192, hostLowMiB: 500, hostTotalMiB: 32768 }).happened, "The ci / test check failed once in 1 run. Memory ran out on this machine while it ran.");
+  assert.equal(item({ vmLowMiB: 300, vmTotalMiB: 8192, hostLowMiB: 500, hostTotalMiB: 32768 }).happened, "The ci / test check failed because of the machine once in 1 run. Memory ran out on this machine while it ran.");
   const swapping = item({ vmLowMiB: 5120, vmTotalMiB: 16384, vmSwapPeakMiB: 1536 });
   assert.equal(swapping.title, "The ci / test check failed because this machine ran short of memory");
-  assert.equal(swapping.happened, "The ci / test check failed once in 1 run. Memory ran short on this machine while it ran.");
+  assert.equal(swapping.happened, "The ci / test check failed because of the machine once in 1 run. Memory ran short on this machine while it ran.");
   const [dry] = deriveInbox(input({ jobs: [failed], machine: (candidate) => (candidate === failed ? { samples: 4, vmLowMiB: 4, vmTotalMiB: 8192 } : undefined) }));
   assert.deepEqual(dry!.evidence.reasons, ["the VM had under 0.1 GB of its 8.0 GB free"]);
 });

@@ -33,9 +33,10 @@ test("over Connect the session's own scopes count, not the ones the machine was 
   assert.equal(sessionMay(sessionScopesOf(connected(environment.routes[0]!, environment.scopes), "env"), RPC_METHODS.accessSessions), true);
 });
 
-test("before any session answers, an older pairing with access:write reads as the server widens it", () => {
-  const older: SavedEnvironment = { ...environment, scopes: ["history:read", "runners:read", "access:write"] };
-  assert.deepEqual([...sessionScopesOf({ loaded: true, environments: [older], connections: {}, catalogProblem: null }, "env")].sort(), [...ALL_SCOPES].sort());
+test("nothing may be done without a live session, whatever the pairing or the last session held", () => {
+  const offline: ClientState = { loaded: true, environments: [environment], connections: { env: { status: "disconnected", reason: "unreachable", message: "", retryAt: null, scopes: environment.scopes } }, catalogProblem: null };
+  assert.deepEqual(sessionScopesOf(offline, "env"), []);
+  assert.deepEqual(sessionScopesOf({ loaded: true, environments: [environment], connections: {}, catalogProblem: null }, "env"), []);
 });
 
 let server: Awaited<ReturnType<typeof startTestServer>>;

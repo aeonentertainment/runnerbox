@@ -11,10 +11,9 @@ export function headline(install: InstallState, runners: readonly RunnerTile[], 
   const ready = count("ready");
   const unsure = count("maybe_running");
 
-  const status = [
-    install.stale ? `Runnerbox stopped reporting ${plainDuration(now - Date.parse(install.updatedAt))} ago, so this may be out of date.` : null,
-    install.stopping ? "Runnerbox is finishing its jobs and then stopping." : null,
-  ];
+  // Stale records don't say what the machine does now, so what it last said about its jobs isn't told as now.
+  if (install.stale) return `Runnerbox stopped reporting ${plainDuration(now - Date.parse(install.updatedAt))} ago, so what's below is how it last looked.`;
+  const status = [install.stopping ? "Runnerbox is finishing its jobs and then stopping." : null];
   const work = running > 0 ? `${plural(running, "job")} running.` : unsure > 0 ? null : "Nothing running.";
   // A kind can take a job now when one of its runners is ready, or may be on an older `up`.
   const open = (kind: InstallState["kinds"][number], states: ReadonlyArray<RunnerTile["state"]>) =>
@@ -29,7 +28,7 @@ export function headline(install: InstallState, runners: readonly RunnerTile[], 
   const can = full.length > 0 && taking.length > 0 ? `${listed(taking.map((kind) => kind.name))} can still take jobs.` : null;
   const failingWords = install.kinds
     .filter((kind) => failing.has(kind.name))
-    .map((kind) => `The ${kind.name} runners keep failing before they take a job, so Runnerbox waits before each try.`);
+    .map((kind) => `The ${kind.name} runners keep failing before they take a job, so runnerbox waits before each try.`);
   const images = install.kinds.map((kind) =>
     kind.building
       ? `The ${kind.name} image is rebuilding.`
