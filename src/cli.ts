@@ -103,6 +103,10 @@ async function main() {
     const { runServerCommand } = await import("../apps/server/src/commands.ts");
     return runServerCommand(args);
   }
+  if (args[0] === "init") {
+    const { runInitCommand } = await import("./init/main.ts");
+    return runInitCommand(args.slice(1));
+  }
   const parsed = parseCommandLine(args);
   if (!parsed) return;
   const { values, positionals } = parsed;

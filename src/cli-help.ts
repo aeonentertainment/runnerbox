@@ -20,6 +20,7 @@ export const COMMANDS: readonly Command[] = [
   { group: "Open the app", name: "serve", args: "", what: "This machine's history and runners, for the app and agents", example: "runnerbox serve" },
   { group: "Open the app", name: "pair", args: "", what: "A one-time code, good for 15 minutes, that pairs an app", example: "runnerbox pair" },
   { group: "Open the app", name: "link", args: "--relay <url>", what: "Reach this machine from anywhere, through Runnerbox Connect", example: "runnerbox link --relay https://relay.example.com" },
+  { group: "Run jobs on your machine", name: "init", args: "[--print] [--undo]", what: "Set this machine up to run one repository's jobs, asking first", example: "runnerbox init" },
   { group: "Run jobs on your machine", name: "setup check", args: "", what: "Whether this machine can host the VM, and what to fix", example: "runnerbox setup check" },
   { group: "Run jobs on your machine", name: "setup fix", args: "<fix> | --needed", what: "Run the fixes setup check names, as root", example: "runnerbox setup fix --needed" },
   { group: "Run jobs on your machine", name: "vm render", args: "--config <file> --out <dir>", what: "Write the VM's seed, firewall and create.sh", example: "runnerbox vm render --config vm.json --out vm" },
@@ -35,7 +36,7 @@ export const COMMANDS: readonly Command[] = [
 const GROUPS: readonly { group: Group; example: string | null }[] = [
   { group: "See your CI", example: "runnerbox report owner/name" },
   { group: "Open the app", example: "runnerbox open" },
-  { group: "Run jobs on your machine", example: "runnerbox setup check" },
+  { group: "Run jobs on your machine", example: "runnerbox init" },
   { group: "The rest", example: null },
 ];
 const NAME_WIDTH = 14;
