@@ -1495,6 +1495,57 @@ test("an automatic review whose start can't be counted doesn't start, so none ru
   }
 });
 
+test("reviews keep the account they ran on before it could be picked, written out as the owner's choice", async () => {
+  const { provider, server, session, ended, close } = await start(REVIEW_SCRIPT);
+  try {
+    const work = await session(ALL_SCOPES, (client) => client["accounts.save"]({ driver: "claude", label: "Claude, work", model: null, apiKey: "sk-ant-example-1234" }));
+    assert.ok(Exit.isSuccess(work));
+    await session(ALL_SCOPES, (client) => client["accounts.setDefault"]({ id: work.value.id }));
+    // As a server from before the choice left its settings.
+    const path = join(server.stateDir, ".server", "reviews.json");
+    const { account: _account, ...before } = JSON.parse(await readFile(path, "utf8"));
+    await writeFile(path, JSON.stringify(before));
+    const view = await session(["history:read"], (client) => client["reviews.status"]());
+    assert.ok(Exit.isSuccess(view));
+    assert.equal(view.value.account?.id, work.value.id);
+    assert.equal(JSON.parse(await readFile(path, "utf8")).account, work.value.id);
+    // A later default is the threads', not the reviews'.
+    await session(ALL_SCOPES, (client) => client["accounts.setDefault"]({ id: "claude-subscription" }));
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    await ended();
+    assert.equal(provider.inputs.at(-1)?.account.label, "Claude, work");
+  } finally {
+    await close();
+  }
+});
+
+test("a review account that's gone pauses reviews and says why, and nothing else runs them until another is picked", async () => {
+  const { github, provider, server, session, ended, close } = await start(REVIEW_SCRIPT);
+  const said = /the account reviews run on is no longer on the server\. Pick another under Settings, Reviews\./;
+  try {
+    const work = await session(ALL_SCOPES, (client) => client["accounts.save"]({ driver: "claude", label: "Claude, work", model: null, apiKey: "sk-ant-example-1234" }));
+    assert.ok(Exit.isSuccess(work));
+    assert.ok(Exit.isSuccess(await session(ALL_SCOPES, (client) => client["reviews.setAccount"]({ accountId: work.value.id }))));
+    assert.match(Cause.pretty((await session(ALL_SCOPES, (client) => client["reviews.setAccount"]({ accountId: "nowhere" }))).pipe((exit) => (Exit.isFailure(exit) ? exit.cause : Cause.empty))), /isn't on the server any more/);
+    await session(ALL_SCOPES, (client) => client["accounts.remove"]({ id: work.value.id }));
+    const view = await session(["history:read"], (client) => client["reviews.status"]());
+    assert.ok(Exit.isSuccess(view));
+    assert.equal(view.value.account, null);
+    assert.match(view.value.paused ?? "", said);
+    const pressed = await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    assert.ok(Exit.isFailure(pressed));
+    assert.match(Cause.pretty(pressed.cause), said);
+    github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
+    await server.checkReviews();
+    assert.equal(provider.inputs.length, 0);
+    assert.ok(Exit.isSuccess(await session(ALL_SCOPES, (client) => client["reviews.setAccount"]({ accountId: "claude-subscription" }))));
+    await server.checkReviews();
+    assert.equal((await ended()).state, "done");
+  } finally {
+    await close();
+  }
+});
+
 test("a review too large to run says so in its status, whatever the owner's line limit was", () => {
   const review: Review = { id: "r0", repo: "owner/name", number: 7, title: "t", author: "someone", branch: "b", base: "main", headSha: "a".repeat(40), additions: 1, deletions: 0, changedFiles: 1, state: "failed", startedAt: "2026-11-15T10:30:00Z", finishedAt: "2026-11-15T10:31:00Z", model: "opus", costUsd: null, filesRead: 0, score: null, impact: null, reach: null, verdict: null, findings: [], problem: tooLarge(1200) };
   assert.deepEqual(settledStatus(review), { state: "error", description: "Not reviewed: too many changed lines to review well" });
@@ -2022,7 +2073,7 @@ test("changing the review account lifts a pause on reviews at once", async () =>
     await session(ALL_SCOPES, (client) =>
       Effect.gen(function* () {
         const api = yield* client["accounts.save"]({ driver: "claude", label: "Claude, API", model: null, apiKey: "sk-ant-api03-example-0000" });
-        yield* client["accounts.setDefault"]({ id: api.id });
+        yield* client["reviews.setAccount"]({ accountId: api.id });
       }),
     );
     await server.checkReviews();

@@ -191,6 +191,7 @@ export const layer = (session: Session, answered: ReadonlyArray<string> = Object
         "reviews.setRepo": ({ repo, review }) => reviews.setRepo(repo, review, mayReview, session),
         "reviews.setPost": ({ repo, post }) => reviews.setPost(repo, post, mayReview, session),
         "reviews.setModel": ({ model }) => reviews.setModel(model, mayReview),
+        "reviews.setAccount": ({ accountId }) => reviewWatch.setAccount(accountId, mayReview),
         "reviews.setRules": ({ rules }) => reviews.setRules(rules, mayReview, session),
         "reviews.setLimits": ({ limits }) => reviews.setLimits(limits, mayReview),
         "reviews.insights": ({ days }) => reviews.insights(days),

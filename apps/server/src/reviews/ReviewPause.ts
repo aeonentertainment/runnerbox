@@ -2,8 +2,7 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import type { AccountProblem } from "../threads/provider/ProviderAdapter.ts";
-import { type AccountPause, pausedAfter, waitAfter } from "./accountPause.ts";
+import { type AccountPause, type PauseProblem, pausedAfter, waitAfter } from "./accountPause.ts";
 
 // Whether reviews wait for the Claude account they run on (accountPause.ts), shared by what starts
 // reviews and what tells the owner. In memory: a restart forgets it, and the next try finds out again.
@@ -16,7 +15,7 @@ export class ReviewPause extends Context.Service<
     // How long ago, in milliseconds, the pause's last try failed.
     readonly since: (pause: AccountPause) => Effect.Effect<number>;
     // A review failed on the account named `account`: reviews wait from now.
-    readonly failed: (problem: AccountProblem, account: string) => Effect.Effect<void>;
+    readonly failed: (problem: PauseProblem, account: string) => Effect.Effect<void>;
     // The account works, or the pause no longer holds. With `held`, only while it's still that pause.
     readonly lift: (held?: AccountPause) => Effect.Effect<void>;
     // Claude Code reads as signed out on the paused account: reviews wait for a sign-in, and are
