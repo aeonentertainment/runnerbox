@@ -24,6 +24,11 @@ test("a machine that can answer is waited for until it does, or the wait is over
   assert.equal(speedLayout([...answers.slice(0, 1), { environmentId: "slow", canAnswer: true, data: summary({ upRunning: true }), isError: false }], "this", false).own, true, "up running on another machine");
 });
 
+test("a machine that disconnected keeps the layout its last summary gave", () => {
+  const answers = [{ environmentId: "this", canAnswer: false, data: summary({ ownMachine: true }), isError: false }];
+  assert.deepEqual(speedLayout(answers, "this", false), { decided: true, own: true });
+});
+
 test("with no summary on the active machine, the machine layout", () => {
   assert.equal(speedLayout([{ environmentId: "older", canAnswer: false, data: undefined, isError: false }], "older", false).own, true);
 });
