@@ -10,8 +10,8 @@ export type Overview = {
   sentences: Sentence[];
   header: string[];
   rows: string[][];
-  // Jobs left out of `rows`.
-  more: number;
+  // A last line on what the table leaves out, or null.
+  footer: string | null;
 };
 
 const TOP_ROWS = 10;
@@ -59,7 +59,7 @@ export function overviewOf(summaries: readonly JobSummary[], { window, all }: { 
       formatDuration(row.queueP50Ms),
       totalMs === 0 ? "-" : formatShare(row.totalMs / totalMs),
     ]),
-    more: summaries.length - rows.length,
+    footer: summaries.length > rows.length ? `and ${summaries.length - rows.length} more, --all` : null,
   };
 }
 

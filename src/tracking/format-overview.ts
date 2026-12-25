@@ -17,9 +17,10 @@ const pad = (text: string, width: number, right: boolean) => {
 
 // The verdict, then the jobs that used the most runner time, within 100 columns. `color` sets names
 // in bold and the header and footer dim; the caller decides, from a terminal and NO_COLOR.
-export function formatOverview({ sentences, header, rows, more }: Overview, { color }: { color: boolean }) {
+export function formatOverview({ sentences, header, rows, footer }: Overview, { color }: { color: boolean }) {
   const dim = (text: string) => (color ? `\x1b[2m${text}\x1b[22m` : text);
   const bold = (text: string) => (color ? `\x1b[1m${text}\x1b[22m` : text);
+  if (rows.length === 0) return sentences.map((sentence) => wrap(sentence, bold)).join("\n");
 
   const cells = rows.map((row) => row.map(stripControlCharacters));
   const runnerColumn = header[1] === "runner";
@@ -52,7 +53,7 @@ export function formatOverview({ sentences, header, rows, more }: Overview, { co
     ...(sentences.length > 0 ? [""] : []),
     ...headerLines.map((row) => dim(line(row))),
     ...cells.map((row, index) => line(row.map((cell, column) => fitted[column]![index] ?? cell))),
-    ...(more > 0 ? [dim(`and ${more} more, --all`)] : []),
+    ...(footer === null ? [] : [dim(footer)]),
   ].join("\n");
 }
 
@@ -68,7 +69,7 @@ function wrap(sentence: Sentence, name: (text: string) => string) {
     let used = 0;
     let space = -1;
     while (end < chars.length && used + charWidth(chars[end]!.char) <= WIDTH) {
-      if (chars[end]!.char === " ") space = end;
+      if (chars[end]!.char === " " && !insideDuration(chars, end)) space = end;
       used += charWidth(chars[end++]!.char);
     }
     if (end < chars.length && space > start) end = space;
@@ -85,6 +86,12 @@ function wrap(sentence: Sentence, name: (text: string) => string) {
     start = chars[end]?.char === " " ? end + 1 : end;
   }
   return lines.join("\n");
+}
+
+// A space inside a duration, as in "1m 12s" or "2h 05m", which a line shouldn't break at.
+function insideDuration(chars: readonly { char: string }[], at: number) {
+  const before = chars.slice(Math.max(0, at - 2), at).map(({ char }) => char).join("");
+  return /\d[hm]$/.test(before) && /\d/.test(chars[at + 1]?.char ?? "");
 }
 
 // A header split at the space that makes it narrowest, when that's still at least as wide as its
