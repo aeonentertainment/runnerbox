@@ -28,3 +28,19 @@ test("a context cache is counted per layer: sliding-window layers keep their win
   assert.deepEqual(gptOss, { perToken: 24 * 8 * 128 * 2, fixed: 0 });
   assert.equal(kvCache({ "x.attention.head_count": 8 }), null);
 });
+
+test("metadata that doesn't say what every layer holds gives no estimate, rather than a wrong one", () => {
+  const base = { "x.block_count": 4, "x.attention.head_count": 8, "x.attention.head_count_kv": 4, "x.attention.key_length": 64, "x.attention.value_length": 64 };
+  assert.ok(kvCache(base) !== null);
+  for (const [why, change] of [
+    ["no head counts", { "x.attention.head_count_kv": [], "x.attention.head_count": undefined }],
+    ["a list shorter than the layers", { "x.attention.head_count_kv": [4, 4] }],
+    ["a count as text", { "x.attention.head_count_kv": "4" }],
+    ["a negative count", { "x.attention.head_count_kv": [4, -1, 4, 4] }],
+    ["an interval of 0", { "x.full_attention_interval": 0 }],
+    ["an interval past the layers", { "x.full_attention_interval": 9 }],
+    ["no layer count", { "x.block_count": "4" }],
+  ] as const) {
+    assert.equal(kvCache({ ...base, ...change }), null, why);
+  }
+});

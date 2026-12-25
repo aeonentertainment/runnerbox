@@ -6,10 +6,10 @@ export const kiloTokens = (count: number) => `${Math.floor(count / 1000)}k`;
 const weightGb = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
 const memoryGb = (bytes: number) => `${Math.round(bytes / 2 ** 30)} GB`;
 
-// What a model needs in memory, roughly: its weights and the context it runs with. Where the server
-// doesn't say what a token of context holds, a fifth of the weights stands in for it.
+// What a model needs in memory, roughly: its weights and the context it runs with. Only where the
+// server says what its layers hold (Ollama): a flat guess elsewhere was wrong too often to say.
 export const memoryNeeded = (model: LocalModel, contextSize: number) =>
-  model.sizeBytes === null ? null : model.sizeBytes + (model.kvBytesPerToken === undefined ? model.sizeBytes * 0.2 : model.kvBytesPerToken * contextSize + (model.kvFixedBytes ?? 0));
+  model.sizeBytes === null || model.kvBytesPerToken === undefined ? null : model.sizeBytes + model.kvBytesPerToken * contextSize + (model.kvFixedBytes ?? 0);
 // The machine a server runs on, as the server reports it: its memory, what CI holds of it (its VMs
 // and the memory kept free for jobs), and the environment's name, so a laptop managing another
 // machine never reads "this machine" as itself.

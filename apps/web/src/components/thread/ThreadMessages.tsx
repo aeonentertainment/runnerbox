@@ -57,7 +57,7 @@ export function ThreadMessages({ view, error, environmentId, onCancelQueued }: {
       {view.partial ? <AnswerRow text={view.partial.text} at={null} last={false} /> : null}
       {view.running && asked ? (
         <div className="pb-1.5">
-          <WorkingRow since={asked.at} stepSince={lastStep?.at ?? null} writing={view.partial !== null} />
+          <WorkingRow since={asked.at} stepSince={lastStep?.at ?? null} writing={view.partial !== null && view.partial.text.trim() !== ""} />
         </div>
       ) : null}
       {view.queued ? (

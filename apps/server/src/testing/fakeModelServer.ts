@@ -25,6 +25,8 @@ export async function startFakeModelServer(options: {
   readonly answerFor?: (body: unknown) => ReadonlyArray<ModelStep>;
   // Every request answers with a redirect.
   readonly redirect?: boolean;
+  // Requests to this path get their connection dropped before any answer, as a server restarting does.
+  readonly dropOn?: string;
   // Ollama refuses a chat longer than its `num_ctx` when told not to truncate, as 0.40.26 does,
   // counting a token for each run of letters and each other character, as digit-splitting
   // tokenizers do. Told to truncate, it would drop the oldest messages instead.
@@ -99,6 +101,10 @@ export async function startFakeModelServer(options: {
       const path = req.url ?? "";
       const body: unknown = raw === "" ? null : JSON.parse(raw);
       requests.push({ path, body, authorization: req.headers.authorization });
+      if (options.dropOn === path) {
+        req.socket.destroy();
+        return;
+      }
       if (options.redirect) {
         res.writeHead(302, { location: "http://203.0.113.9/" });
         res.end();
