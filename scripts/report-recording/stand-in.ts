@@ -65,7 +65,8 @@ for (let index = 0; index < 32; index++) {
     ["e2e", 250_000, 7_000, ["success"]],
     ["lint", 30_000, 5_000, ["success"]],
   ]);
-  if (index % 3 === 0) addRun("deploy", created + 15 * MIN, [["deploy", 95_000, 70_000, ["success"]]]);
+  // Deploys wait for a runner of their own, and twice that week much longer.
+  if (index % 3 === 0) addRun("deploy", created + 15 * MIN, [["deploy", 95_000, index === 9 || index === 21 ? 390_000 : 70_000, ["success"]]]);
 }
 
 // GitHub's run list, filtered by `created` and newest first, and each run's jobs. Each answer

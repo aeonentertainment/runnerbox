@@ -40,13 +40,18 @@ test("the verdict names the job and the number for runner time, a retry that pas
   assert.deepEqual(sentences, [
     [{ name: "build" }, " used the most runner time: 1h 30m, 75% of 2h 00m in the last 7 days."],
     [{ name: "test" }, " looks flaky: 2 of the 10 times it ran, it failed and a later retry of the same commit passed."],
-    [{ name: "deploy" }, " waits longest for a runner of the jobs with 10 or more measured waits: typically 1m 35s over its 12, and at least 1 in 10 waited 5m 00s or more."],
+    [{ name: "deploy" }, " waits longest for a runner: typically 1m 35s over its 12 runs, and sometimes 5m 00s."],
   ]);
 });
 
 test("failures no retry passed aren't called flaky, and short waits, or long ones over few runs, aren't mentioned", () => {
   const { sentences } = overviewOf([row("build", { failed: 4 }), row("test", { queueP50Ms: 20_000 }), row("deploy", { ran: 3, waits: 3, queueP50Ms: 40_000, queueP90Ms: 300_000 }), row("lint", { ran: 11, waits: 9, queueP50Ms: 40_000, queueP90Ms: 300_000 })], { window, all: false });
   assert.equal(sentences.length, 1);
+});
+
+test("slow waits get a word only when they're far longer than typical", () => {
+  const { sentences } = overviewOf([row("deploy", { queueP50Ms: 60_000, queueP90Ms: 120_000 })], { window, all: false });
+  assert.deepEqual(sentences.at(-1), [{ name: "deploy" }, " waits longest for a runner: typically 1m 00s over its 10 runs."]);
 });
 
 test("short totals keep their seconds", () => {
