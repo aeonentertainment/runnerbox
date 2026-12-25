@@ -1,4 +1,4 @@
-import { readdir } from "node:fs/promises";
+import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { LauncherEvent } from "@runnerbox/contracts";
 import * as Context from "effect/Context";
@@ -55,9 +55,22 @@ const make = Effect.gen(function* () {
     catch: (cause) => new LogReadError({ what: "job log", cause }),
   });
 
+  // Each job log's last read, reused while the file's size, times and inode are what they were.
+  // Stat comes first, so a write during the read changes what the next call sees.
+  const lastRead = new Map<string, { readonly stamp: string; readonly records: ReadonlyArray<JobRecord> }>();
+  const readJobLog = async (path: string) => {
+    const info = await stat(path).catch((error: NodeJS.ErrnoException) => (error.code === "ENOENT" ? null : Promise.reject(error)));
+    const stamp = info === null ? "missing" : `${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
+    const kept = lastRead.get(path);
+    if (kept?.stamp === stamp) return kept.records;
+    const records = await createJobLog(path).read();
+    lastRead.set(path, { stamp, records });
+    return records;
+  };
+
   const jobs = Effect.fn("StateLogs.jobs")(function* (repo: string, since: number) {
     const records = yield* Effect.tryPromise({
-      try: () => createJobLog(join(stateDir, `${repo.replace("/", "__")}.ndjson`)).read(),
+      try: () => readJobLog(join(stateDir, `${repo.replace("/", "__")}.ndjson`)),
       catch: (cause) => new LogReadError({ what: "job log", cause }),
     });
     return records.filter((record) => Date.parse(record.createdAt) >= since);

@@ -15,6 +15,7 @@ import * as ListeningPorts from "../config/ListeningPorts.ts";
 import * as GitHubEvents from "../github/GitHubEvents.ts";
 import * as GitHubEventSubscriptions from "../github/GitHubEventSubscriptions.ts";
 import * as Monitors from "../monitors/Monitors.ts";
+import * as Alerts from "../alerts/Alerts.ts";
 import * as ReviewRuns from "../reviews/ReviewRuns.ts";
 import * as ReviewWatch from "../reviews/ReviewWatch.ts";
 import * as QueueConfig from "../runners/QueueConfig.ts";
@@ -32,6 +33,22 @@ const makeFakeProviderUnavailable = () => makeFakeProvider({ turns: [], availabl
 // supervised.
 // Test servers never read a real report.env or reach GitHub unless a test says where.
 const NO_QUEUE = { apiBase: "http://127.0.0.1:9", reportEnvPath: "/nonexistent/report.env", timing: { pollMs: 50, slowMs: 200, maxBackoffMs: 400, idleMs: 200, checkMs: 20 } };
+
+// `effect` with the clock `ms` ahead of the real one.
+const later = <A, E>(effect: Effect.Effect<A, E>, ms: number) =>
+  Clock.clockWith((clock) =>
+    effect.pipe(
+      Effect.provideService(Clock.Clock, {
+        currentTimeMillisUnsafe: () => clock.currentTimeMillisUnsafe() + ms,
+        currentTimeMillis: Effect.map(clock.currentTimeMillis, (at) => at + ms),
+        currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe() + BigInt(ms) * 1_000_000n,
+        currentTimeNanos: Effect.map(clock.currentTimeNanos, (at) => at + BigInt(ms) * 1_000_000n),
+        monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
+        monotonicTimeNanos: clock.monotonicTimeNanos,
+        sleep: (duration) => clock.sleep(duration),
+      }),
+    ),
+  );
 
 export async function startTestServer(
   options: {
@@ -66,6 +83,7 @@ export async function startTestServer(
   const monitors = Context.get(context, Monitors.Monitors);
   const reviewWatch = Context.get(context, ReviewWatch.ReviewWatch);
   const reviewRuns = Context.get(context, ReviewRuns.ReviewRuns);
+  const alerts = Context.get(context, Alerts.Alerts);
   return {
     baseUrl: `http://127.0.0.1:${port}`,
     port,
@@ -78,26 +96,15 @@ export async function startTestServer(
     checkGitHubSubscriptions: () => Effect.runPromise(githubSubscriptions.check),
     // Runs a monitor pass now, instead of waiting for the next 15 minutes.
     checkMonitors: () => Effect.runPromise(monitors.check),
+    // Checks the alert rules now, instead of waiting for the next minute.
+    checkAlerts: () => Effect.runPromise(alerts.check),
     // Runs the pass that reviews unasked now, instead of waiting for the next minute.
     checkReviews: () => Effect.runPromise(reviewWatch.check),
     // The same pass, with its clock `ms` ahead, for what waits on time, such as a status settled only
     // once two passes a minute apart missed its pull request.
-    checkReviewsLater: (ms: number) =>
-      Effect.runPromise(
-        Clock.clockWith((clock) =>
-          reviewWatch.check.pipe(
-            Effect.provideService(Clock.Clock, {
-              currentTimeMillisUnsafe: () => clock.currentTimeMillisUnsafe() + ms,
-              currentTimeMillis: Effect.map(clock.currentTimeMillis, (at) => at + ms),
-              currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe() + BigInt(ms) * 1_000_000n,
-              currentTimeNanos: Effect.map(clock.currentTimeNanos, (at) => at + BigInt(ms) * 1_000_000n),
-              monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
-              monotonicTimeNanos: clock.monotonicTimeNanos,
-              sleep: (duration) => clock.sleep(duration),
-            }),
-          ),
-        ),
-      ),
+    checkReviewsLater: (ms: number) => Effect.runPromise(later(reviewWatch.check, ms)),
+    // Checks the alert rules now, with the clock `ms` ahead, or behind for a negative `ms`.
+    checkAlertsLater: (ms: number) => Effect.runPromise(later(alerts.check, ms)),
     // Whether the server still holds a review of the pull request: queued, running, or posting a
     // review already kept as done. Until it lets go, a pass or a start turns the next one away.
     reviewing: (repo: string, number: number) => Effect.runPromise(reviewRuns.running(repo, number)),
