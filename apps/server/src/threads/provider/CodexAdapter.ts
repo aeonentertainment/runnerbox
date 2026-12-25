@@ -14,6 +14,7 @@ import { allowedTools, appliedProblems, appServerArgs, DISABLED_FEATURES, launch
 import { codexEnv, codexHome } from "./codexCommand.ts";
 import { decodeMessage, type ErrorResponse, McpServers, ProviderConfig, type Response, ThreadStarted } from "./codexProtocol.ts";
 import { decide, type TurnState } from "./codexTurnPolicy.ts";
+import { endProcessGroup } from "./endProcessGroup.ts";
 import { effortLevels, HARNESSES } from "./harnesses.ts";
 import { loginHomeProblem } from "./loginHome.ts";
 import { SERVER_NAME } from "./runnerboxTools.ts";
@@ -55,27 +56,6 @@ const exited = (child: ChildProcess) =>
     child.once("error", (error) => resolve(error.message));
     child.once("close", (code) => resolve(code ?? -1));
   });
-
-// Ends Codex and everything it started: the group gets SIGTERM now, and SIGKILL 2 s later if it's
-// still there. Resolves once Codex has closed, so nothing it writes outlives what's cleaned up after.
-export function killGroup(child: ChildProcess) {
-  const { pid } = child;
-  const closed = new Promise<void>((resolve) => {
-    if (pid === undefined || child.exitCode !== null || child.signalCode !== null) return resolve();
-    child.once("close", () => resolve());
-  });
-  if (pid === undefined) return closed;
-  const signal = (name: NodeJS.Signals) => {
-    try {
-      process.kill(-pid, name);
-    } catch {
-      // The group is already gone.
-    }
-  };
-  signal("SIGTERM");
-  setTimeout(() => signal("SIGKILL"), 2000).unref();
-  return closed;
-}
 
 // Runnerbox's own home is made owner-only before `codex` runs, since it would otherwise make it
 // itself, open to all. The owner's home is theirs: Runnerbox never makes or changes it.
@@ -223,7 +203,7 @@ export const makeWith = (find: () => string | null) =>
                 detached: true,
               }),
             ),
-            (process) => Effect.promise(() => killGroup(process)),
+            (process) => Effect.promise(() => endProcessGroup(process)),
           );
           return talk(child, turn, thread, input, allowedInstructions);
         }),

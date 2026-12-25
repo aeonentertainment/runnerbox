@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import * as ServerPaths from "../../config/ServerPaths.ts";
@@ -16,6 +17,12 @@ import { ProviderAdapter, ProviderError, type TurnAccount } from "./ProviderAdap
 const FAKE_CLAUDE = `#!/usr/bin/env node
 const key = process.env.ANTHROPIC_API_KEY;
 if (process.argv[2] === "auth") { console.log(JSON.stringify({ loggedIn: true })); process.exit(0); }
+// A CLI slow to stop: it ignores SIGTERM, and says its pid once it does.
+if (key === "sk-ant-hang-0000") {
+  process.on("SIGTERM", () => {});
+  require("node:fs").writeFileSync(require("node:path").join(process.env.HOME, "hang.pid"), String(process.pid));
+  setInterval(() => {}, 1000);
+}
 process.stdin.resume();
 process.stdin.on("end", () => {
   // As Claude Code answers when the account can't be used: the API error's kind on its message, then the result.
@@ -70,15 +77,49 @@ after(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-const turn = (account: TurnAccount) =>
+const withAdapter = <A, E>(use: (adapter: ProviderAdapter["Service"]) => Effect.Effect<A, E>) =>
   Effect.gen(function* () {
-    const adapter = yield* ProviderAdapter;
-    return yield* adapter.runTurn({ systemPrompt: "prompt", prompt: "Why?", images: [], mcp: { url: "http://127.0.0.1:9/mcp", token: "rbx_turn" }, reproduce: false, propose: true, review: false, effort: null, account }).pipe(Stream.runCollect);
+    return yield* use(yield* ProviderAdapter);
   }).pipe(
     Effect.provide(ClaudeAdapter.layer.pipe(Layer.provide(ServerPaths.layer(dir)), Layer.provideMerge(NodeServices.layer))),
     Effect.scoped,
     Effect.runPromise,
   );
+const runTurn = (adapter: ProviderAdapter["Service"], account: TurnAccount) =>
+  adapter.runTurn({ systemPrompt: "prompt", prompt: "Why?", images: [], mcp: { url: "http://127.0.0.1:9/mcp", token: "rbx_turn" }, reproduce: false, propose: true, review: false, effort: null, account });
+const turn = (account: TurnAccount) => withAdapter((adapter) => Stream.runCollect(runTurn(adapter, account)));
+
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+test("stopping a turn ends claude before it returns, killing it once it has had a moment to stop", async () => {
+  const pidFile = join(dir, "hang.pid");
+  const pid = await withAdapter((adapter) =>
+    Effect.gen(function* () {
+      const running = yield* runTurn(adapter, { label: "Claude", model: null, apiKey: "sk-ant-hang-0000", home: null }).pipe(Stream.runDrain, Effect.forkChild);
+      const started = yield* Effect.promise(async () => {
+        for (;;) {
+          const text = await readFile(pidFile, "utf8").catch(() => "");
+          if (text !== "") return Number(text);
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+      });
+      yield* Fiber.interrupt(running);
+      return started;
+    }),
+  );
+  try {
+    assert.equal(alive(pid), false);
+  } finally {
+    if (alive(pid)) process.kill(pid, "SIGKILL");
+  }
+});
 
 test("a turn's account key reaches claude, and the server's own key never does", async () => {
   const subscription = [...(await turn({ label: "Claude, subscription", model: null, apiKey: null, home: null }))];
