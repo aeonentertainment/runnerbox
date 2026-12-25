@@ -15,13 +15,17 @@ export type ChatMessage =
 export type ToolSpec = { readonly name: string; readonly description: string; readonly parameters: unknown };
 
 // `contextSize` is set per request only where the server takes it (Ollama); elsewhere it's the
-// server's own, which the loop budgets for. `maxTokens` bounds the answer.
+// server's own, which the loop budgets for. `maxTokens` bounds the answer. `schema`, a JSON schema,
+// asks for an answer that matches it, where the server takes one; the caller checks it either way.
+// `think` turns a reasoning model's thinking off or on for one request, where the server takes it.
 export type ChatRequest = {
   readonly model: string;
   readonly messages: ReadonlyArray<ChatMessage>;
   readonly tools: ReadonlyArray<ToolSpec>;
   readonly contextSize: number;
   readonly maxTokens: number;
+  readonly schema?: unknown;
+  readonly think?: boolean;
 };
 
 // What a server streams back. `End` closes each answer, with the tool calls it asked for and the

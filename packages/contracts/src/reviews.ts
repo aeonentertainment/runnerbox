@@ -109,6 +109,15 @@ export const notAProblemRule = (finding: Pick<ReviewFinding, "priority" | "path"
 export const ReviewFlowStep = Schema.Struct({ from: Schema.String, to: Schema.String, says: Schema.String });
 export type ReviewFlowStep = typeof ReviewFlowStep.Type;
 
+// Why a part of the change wasn't read: one hunk alone too big to hold in view, more parts than a
+// review reads, the review's time up, or no answer from the model that could be read.
+export const ReviewCoverage = Schema.Struct({
+  parts: Schema.Int,
+  read: Schema.Int,
+  skipped: Schema.Array(Schema.Struct({ path: Schema.String, from: Schema.Int, to: Schema.Int, why: Schema.Literals(["too_big", "too_many", "out_of_time", "no_answer"]) })),
+});
+export type ReviewCoverage = typeof ReviewCoverage.Type;
+
 // `queued` waits for the review ahead of it. `stopped` is the owner's stop; `failed` says why in `problem`.
 export const ReviewState = Schema.Literals(["queued", "running", "done", "failed", "stopped"]);
 export type ReviewState = typeof ReviewState.Type;
@@ -191,6 +200,14 @@ export const Review = Schema.Struct({
   // Its pull request had merged when it started, so it read the head and base it merged with and
   // what it found is already on the base branch. Left out by every review of an open one.
   merged: Schema.optionalKey(Schema.Literal(true)),
+  // A review on a model on the owner's own hardware, by its name. Left out by every other.
+  local: Schema.optionalKey(Schema.Struct({ model: Schema.String })),
+  // How much of the change it read: its parts, those read, and each it didn't, with why. Left out
+  // by a review that reads the change whole, as a Claude review does. One that didn't read every
+  // part never says there's nothing to fix.
+  coverage: Schema.optionalKey(ReviewCoverage),
+  // While it runs, the parts read so far, of how many.
+  progress: Schema.optionalKey(Schema.Struct({ read: Schema.Int, of: Schema.Int })),
 });
 export type Review = typeof Review.Type;
 

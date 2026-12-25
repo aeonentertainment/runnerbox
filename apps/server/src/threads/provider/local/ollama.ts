@@ -173,7 +173,9 @@ export const ollamaChat =
       // both without a word. Without them it refuses, and the loop trims instead.
       truncate: false,
       shift: false,
-      ...(thinks ? { think: true } : {}),
+      // Only a model Ollama says reasons is told whether to; others refuse the option.
+      ...(thinks ? { think: request.think ?? true } : {}),
+      ...(request.schema === undefined ? {} : { format: request.schema }),
       options: { num_ctx: request.contextSize, num_predict: request.maxTokens },
     };
     const reply = await send(endpoint, "POST", "/api/chat", body, GENERATION, signal).catch((error: unknown) => {

@@ -12,6 +12,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { type FakeStep, makeFakeProvider } from "../testing/FakeProvider.ts";
 import { mcpSession } from "../testing/mcpClient.ts";
@@ -1707,6 +1708,87 @@ test("a review account that's gone pauses reviews and says why, and nothing else
     assert.equal((await ended()).state, "done");
   } finally {
     await close();
+  }
+});
+
+// A stand-in local model that finds the fixture's bug: `label` calls toUpperCase on a runner that
+// may be null. One suspect it raises quotes a line that isn't there, so its trace doesn't hold.
+// `hang` makes every answer hang until the review goes.
+const ModelAsked = Schema.Struct({ messages: Schema.Array(Schema.Struct({ role: Schema.String, content: Schema.String })), format: Schema.optional(Schema.Unknown) });
+const localModel = (state: { hang: boolean } = { hang: false }) =>
+  startFakeModelServer({
+    dialect: "ollama",
+    answerFor: (body) => {
+      if (state.hang) return [{ hang: true }];
+      const request = Schema.decodeUnknownSync(ModelAsked)(body);
+      const system = request.messages[0]?.content ?? "";
+      const user = request.messages[1]?.content ?? "";
+      const asked = request.format !== undefined;
+      const json = (value: unknown) => [{ text: JSON.stringify(value) }];
+      if (system.startsWith("You find real bugs")) {
+        if (!asked) return request.messages.some((message) => message.role === "tool") ? [{ text: "Read it." }] : [{ tool: "read_file", arguments: '{"path":"src/queue.ts","startLine":1,"endLine":10}' }];
+        return system.includes("empty, missing, malformed")
+          ? json({ findings: [{ title: "label throws on a job with no runner", path: "src/queue.ts:9", startLine: 9, endLine: 9, body: "label of a waiting job reads toUpperCase of null." }] })
+          : json({ findings: [{ title: "waiting drops jobs twice", path: "b/src/queue.ts", startLine: 1, endLine: 1, body: "Made up." }] });
+      }
+      if (system.startsWith("You check whether one suspected bug is real")) {
+        if (!asked) return [{ text: "Traced." }];
+        return user.includes("label throws")
+          ? json({ trigger: "A waiting job is labelled.", steps: [{ path: "src/queue.ts", line: 8, quote: "export function label(job: Job) {", says: "label takes any job" }, { path: "src/queue.ts", line: 9, quote: "return job.runner.toUpperCase();", says: "runner is null for a waiting job" }], whatGuardsIt: "nothing", wrongResult: "It throws a TypeError.", real: true })
+          : json({ trigger: "Twice.", steps: [{ path: "src/queue.ts", line: 1, quote: "jobs.filter(dropTwice)", says: "made up" }], whatGuardsIt: "nothing", wrongResult: "Lost jobs.", real: true });
+      }
+      if (system.startsWith("You check suspected bugs")) return json({ verdicts: [{ suspect: 0, follow: "label runs toUpperCase on null.", real: true }] });
+      return [{ text: "Nothing more." }];
+    },
+  });
+const BIG = Array.from({ length: 500 }, (_, index) => `export const line${index} = ${index};`).join("\n");
+
+test("a review on a local model reads the change in parts, keeps only what its trace and judgement hold, and posts nothing", async () => {
+  const model = await localModel();
+  const { github, provider, session, ended, close } = await start(REVIEW_SCRIPT, { head: { "src/big.ts": `${BIG}\n` } });
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    const local = await session(ALL_SCOPES, (client) => client["providers.save"]({ driver: "local", label: "Workstation", model: null, local: { url: model.url, kind: "ollama", model: "example-model", contextSize: 32_768, lan: false } }));
+    assert.ok(Exit.isSuccess(local));
+    assert.ok(Exit.isSuccess(await session(ALL_SCOPES, (client) => client["reviews.setAccount"]({ accountId: local.value.id }))));
+    assert.ok(Exit.isSuccess(await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }))));
+    const review = await ended();
+    assert.equal(review.state, "done", review.problem ?? "")
+    assert.deepEqual(review.findings.map((finding) => [finding.priority, finding.path, finding.startLine, finding.title]), [["P1", "src/queue.ts", 9, "label throws on a job with no runner"]]);
+    assert.deepEqual(review.local, { model: "example-model" });
+    assert.deepEqual([review.score, review.verdict, review.costUsd], [null, null, 0]);
+    // The new file's one hunk is too big to hold in view, so the review says it didn't read it.
+    assert.deepEqual(review.coverage, { parts: 2, read: 1, skipped: [{ path: "src/big.ts", from: 1, to: 541, why: "too_big" }] });
+    assert.deepEqual(settledStatus({ ...review, findings: [] }), { state: "error", description: "Read 1 of 2 changes, nothing to fix in them" });
+    // Asked through the server's schema for each answer.
+    assert.ok(model.chats().some((body) => typeof body === "object" && body !== null && "format" in body));
+    assert.deepEqual([provider.inputs.length, github.statuses.length, github.comments.length], [0, 0, 0]);
+  } finally {
+    await close();
+    await model.close();
+  }
+});
+
+test("a push replaces a local model's review of the earlier head", async () => {
+  const state = { hang: true };
+  const model = await localModel(state);
+  const { code, github, session, server, close } = await start(REVIEW_SCRIPT);
+  try {
+    const local = await session(ALL_SCOPES, (client) => client["providers.save"]({ driver: "local", label: "Workstation", model: null, local: { url: model.url, kind: "ollama", model: "example-model", contextSize: 32_768, lan: false } }));
+    assert.ok(Exit.isSuccess(local));
+    await session(ALL_SCOPES, (client) => client["reviews.setAccount"]({ accountId: local.value.id }));
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    await until(() => model.chats().length > 0);
+    github.script.head = code.baseSha;
+    state.hang = false;
+    assert.ok(Exit.isSuccess(await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }))));
+    await idle(server, 7);
+    const read = await session(["history:read"], (client) => client["reviews.read"]({ repo: "owner/name", number: 7 }));
+    assert.ok(Exit.isSuccess(read));
+    assert.deepEqual(read.value.reviews.map((review) => [review.headSha, review.state === "stopped"]), [[code.baseSha, false], [code.headSha, true]]);
+  } finally {
+    await close();
+    await model.close();
   }
 });
 

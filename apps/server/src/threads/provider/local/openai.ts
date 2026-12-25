@@ -171,6 +171,7 @@ export const openaiChat =
       stream: true,
       stream_options: { include_usage: true },
       max_tokens: request.maxTokens,
+      ...(request.schema === undefined ? {} : { response_format: { type: "json_schema", json_schema: { name: "answer", schema: request.schema } } }),
     };
     const reply = await send(endpoint, "POST", "/v1/chat/completions", body, GENERATION, signal).catch((error: unknown) => {
       throw error instanceof LocalModelError && isOverflow(error.detail) ? new ContextOverflow(error.detail) : error;
