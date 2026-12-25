@@ -208,7 +208,7 @@ async function main() {
   const until = new Date();
   const since = new Date(until.getTime() - Number(days) * DAY_MS);
   const store = createJobLog(defaultLogPath(repo));
-  const lastDays = `the last ${plural(Number(days), "day")}`;
+  const lastDays = days === "1" ? "the last day" : `the last ${plural(Number(days), "day")}`;
 
   // A summary reads only what's already recorded, so it can run from a timer without a token.
   // Every name the report prints goes through this, so --redact hides it, the empty case's included.
