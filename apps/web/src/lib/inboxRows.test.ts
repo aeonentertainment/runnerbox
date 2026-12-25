@@ -33,12 +33,13 @@ test("a machine's own kind of item stays its own row, even under the same id, so
   assert.deepEqual(rows.needsYou.map((row) => row.copies.map((copy) => copy.environmentId)), [["a"], ["b"]]);
 });
 
-test("what needs you is sorted by cost across machines, blocking first", () => {
+test("what needs you is sorted by cost across machines, the owner's own broken pull request first", () => {
+  const yours = { ...item("yours", "2026-11-17T09:00:00Z", "blocking"), verdict: "code" as const };
   const rows = inboxRows([
     { environmentId: "a", inbox: inbox(item("nothing", "2026-11-17T10:00:00Z", "nothing_yet"), item("uncosted", "2026-11-17T10:00:00Z")) },
-    { environmentId: "b", inbox: inbox(item("slower", "2026-11-17T10:00:00Z", "slower"), item("blocking", "2026-11-17T10:00:00Z", "blocking")) },
+    { environmentId: "b", inbox: inbox(item("slower", "2026-11-17T10:00:00Z", "slower"), item("blocking", "2026-11-17T10:00:00Z", "blocking"), yours) },
   ]);
-  assert.deepEqual(rows.needsYou.map((row) => row.id), ["blocking", "slower", "nothing", "uncosted"]);
+  assert.deepEqual(rows.needsYou.map((row) => row.id), ["yours", "blocking", "slower", "nothing", "uncosted"]);
 });
 
 test("snoozed and settled items leave what needs you for their shelves", () => {

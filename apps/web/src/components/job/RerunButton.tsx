@@ -4,8 +4,9 @@ import { Button } from "../ui/button.tsx";
 
 type State = { readonly kind: "idle" | "asking" | "started" } | { readonly kind: "failed"; readonly why: string };
 
-// Runs the job again on GitHub. It shows under Runs once a runner picks it up.
-export function RerunButton({ environmentId, repo, jobId }: { environmentId: string; repo: string; jobId: number }) {
+// Runs the job again on GitHub. It shows under Runs once a runner picks it up. `primary` on a
+// failure, where running it again is the first thing to try.
+export function RerunButton({ environmentId, repo, jobId, primary = false }: { environmentId: string; repo: string; jobId: number; primary?: boolean }) {
   const [state, setState] = useState<State>({ kind: "idle" });
   const rerun = () => {
     setState({ kind: "asking" });
@@ -18,7 +19,7 @@ export function RerunButton({ environmentId, repo, jobId }: { environmentId: str
     <span className="flex min-w-0 items-center gap-2">
       {state.kind === "failed" ? <span className="truncate text-destructive text-xs" title={state.why}>{state.why}</span> : null}
       {state.kind === "started" ? <span className="text-muted-foreground text-xs">Rerun started</span> : null}
-      <Button size="xs" variant="outline" disabled={state.kind === "asking" || state.kind === "started"} onClick={rerun}>
+      <Button size="xs" variant={primary ? "default" : "outline"} disabled={state.kind === "asking" || state.kind === "started"} onClick={rerun}>
         Rerun
       </Button>
     </span>

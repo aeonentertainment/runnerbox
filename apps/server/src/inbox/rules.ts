@@ -6,7 +6,8 @@ import { capitalize, durationMs, memory, memoryOf, isFailure, jobKey, jobName, l
 
 // The inbox's judgement: rules over data already recorded that tell the machine's failures from
 // the code's. The person who reads it owns the machines, not the code, so a failure in a job's own
-// code is for its author; what points at the machine, the runners or the wait needs them.
+// code is for its author, unless the author is them; what points at the machine, the runners or
+// the wait needs them.
 
 export type InboxInput = {
   now: number;
@@ -15,10 +16,15 @@ export type InboxInput = {
   machine: (job: JobRecord) => (JobMachine & { vmTotalMiB?: number; hostTotalMiB?: number }) | undefined;
   events: readonly LauncherEvent[];
   installs: readonly InstallState[];
-  // The head commit of each open pull request, by repository, for the repositories whose pull
-  // requests the server read through the GitHub sign-in. A repository missing from it wasn't read.
-  openPulls?: ReadonlyMap<string, readonly string[]> | undefined;
+  // Each open pull request's number, author and head commit, by repository, for the repositories
+  // whose pull requests the server read through the GitHub sign-in. A repository missing from it wasn't read.
+  openPulls?: ReadonlyMap<string, readonly OpenPull[]> | undefined;
+  // The GitHub login the server is signed in as, whose own pull requests a failing check in its
+  // code blocks. Unknown without the sign-in.
+  login?: string | null | undefined;
 };
+
+export type OpenPull = { readonly number: number; readonly author: string; readonly headSha: string };
 
 // The VM or host had less than this share of its memory available at some sample during the job.
 export const LOW_MEMORY_SHARE = 0.1;

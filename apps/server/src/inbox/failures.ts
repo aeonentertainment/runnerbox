@@ -2,12 +2,16 @@ import type { InboxCost, InboxItem, QuietKind } from "@runnerbox/contracts";
 import type { JobRecord } from "runnerbox/src/tracking/job-record.ts";
 import { runnerType } from "runnerbox/src/tracking/report.ts";
 import { fixFor, mainCause } from "./advice.ts";
-import { blockingCost, NOTHING_YET } from "./cost.ts";
+import { blockingCost, NOTHING_YET, ownBlocked } from "./cost.ts";
 import { at, capitalize, isFailure, jobKey, jobName, plural, present, sameUnit } from "./jobs.ts";
 import { machineOf, machinesOf, UNKNOWN_MACHINE } from "./machines.ts";
 import { classifyFailures, evidenceFor, type InboxInput, type MachineCause, plainCause, type Unit } from "./rules.ts";
 
 const RESOLVED_ACTION = "Nothing to do now. If it fails this way again, it comes back here.";
+// What the owner can do about a failure in the code, as the run page says it (apps/web's
+// VERDICT_ACTION): the item and the run offer the fix prompt and the agent beside it.
+export const CODE_ACTION = "The change broke this.";
+export const UNCONFIRMED_ACTION = "The change may have broken this. Run it again: a second failure would show it's the code.";
 // A job flaky this often in the window is worth a look even though each retry passed.
 const FREQUENT_FLAKES = 3;
 
@@ -107,16 +111,18 @@ export function failureItems(input: InboxInput): InboxItem[] {
           machines >= 2
             ? `It failed on ${machines} different machines, and they looked fine, so the code is at fault.`
             : `It failed ${failed.length === 2 ? "both" : `all ${failed.length}`} tries, and the machine looked fine, so the code is at fault.`;
-        return isFixed
-          ? item("resolved", { title: `${capitalize(check)} failed in its own code, and a later run passed`, happened: `${howOften}${later}`, why, action: RESOLVED_ACTION })
-          : item("own_code", { title: `${capitalize(check)} fails in its own code`, happened: howOften, why, action: "Nothing for you. GitHub already told whoever changed the code." });
+        if (isFixed) return item("resolved", { title: `${capitalize(check)} failed in its own code, and a later run passed`, happened: `${howOften}${later}`, why, action: RESOLVED_ACTION });
+        // Someone else's code is theirs to fix and stays counted; the owner's own pull request is theirs.
+        const yours = ownBlocked(job.repo, new Set(group.map((each) => latestOf(each).headSha).filter(present)), input);
+        const words = { title: `${capitalize(check)} fails in its own code`, happened: howOften, why, action: CODE_ACTION };
+        return yours === null ? item("own_code", words) : item(null, words, yours);
       }
       case "unconfirmed":
         return item("failed_once", {
           title: `${capitalize(check)} failed once`,
           happened: `${howOften}${later}`,
           why: "It failed once, and nothing points at the machine.",
-          action: "Run it again if it matters. A second failure would show whether it's the code.",
+          action: UNCONFIRMED_ACTION,
         });
     }
   });

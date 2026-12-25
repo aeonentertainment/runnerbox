@@ -13,6 +13,7 @@ import { FailureValues } from "../job/FailureValues.tsx";
 import { Reading } from "../Reading.tsx";
 import { ThreadColumn } from "../ThreadColumn.tsx";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible.tsx";
+import { ChangeBrokeIt } from "./ChangeBrokeIt.tsx";
 import { FreeMemoryProof } from "./FreeMemoryProof.tsx";
 import { ItemPulls } from "./ItemPulls.tsx";
 import { InboxActions } from "./InboxActions.tsx";
@@ -73,7 +74,11 @@ export function InboxItemView({ row, machines, writes, onAway }: { row: ItemRow;
                 {item.happened} {item.why}
               </p>
               {item.repo && failed ? <FailureValues repo={item.repo} jobId={failed.jobId} /> : null}
-              <Reading.Section heading="The fix">{item.action}</Reading.Section>
+              {item.repo && failed && (item.verdict === "code" || item.verdict === "unconfirmed") ? (
+                <ChangeBrokeIt item={item} repo={item.repo} jobId={failed.jobId} environmentId={environmentId} />
+              ) : (
+                <Reading.Section heading="The fix">{item.action}</Reading.Section>
+              )}
               {item.repo && item.pulls && item.pulls.length > 0 ? <ItemPulls repo={item.repo} pulls={item.pulls} /> : null}
               {memory ? (
                 <EnvironmentScope value={memory.environmentId}>

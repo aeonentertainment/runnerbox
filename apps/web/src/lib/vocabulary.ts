@@ -16,11 +16,12 @@ export const VERDICT_WHY: Record<Verdict, string> = {
   unconfirmed: "It failed once, on one kind of runner, and nothing points at the machine.",
 };
 
+// The code's and the unconfirmed say what the inbox says (apps/server/src/inbox/failures.ts).
 export const VERDICT_ACTION: Record<Verdict, string> = {
   infra: "Ask the agent to look at the machine while it ran, and what to change.",
-  code: "Nothing for you: the check already told whoever changed the code.",
+  code: "The change broke this.",
   flaky: "Ask the agent to compare it with the runs that passed.",
-  unconfirmed: "Run it again if it matters. A second failure would show whether it's the code.",
+  unconfirmed: "The change may have broken this. Run it again: a second failure would show it's the code.",
 };
 
 // One sentence on how a run went.

@@ -204,6 +204,13 @@ test("a slot whose last three runners failed is reported, and a success ends the
     ["runner 1", 3],
     ["runner 2", 3],
   ]);
+  // With another runner of the kind still working, jobs only wait longer; with none, none starts.
+  const kind = (name: string) => ({ name, label: `example-${name}`, image: null, building: null, slots: [1, 2].map((slot) => ({ slot, phase: "backoff" as const, since: iso(NOW), runner: null, detail: null })) });
+  const live = (...kinds: string[]) => [{ install: "example", pid: 1, startedAt: iso(NOW), updatedAt: iso(NOW), stopping: false, stale: false, kinds: kinds.map(kind) }];
+  const costWith = (installs: ReturnType<typeof live>) => deriveInbox(input({ events: [...events, ...[4, 5, 6].map((minute) => runnerEvent(2, minute, 125))], installs })).find((item) => item.kind === "failing_slot")?.cost;
+  assert.deepEqual(items[0]!.cost, { level: "slower", text: "Fewer runners take jobs" });
+  assert.deepEqual(costWith(live("linux", "docker")), { level: "blocking", text: "No linux runner takes jobs" });
+  assert.deepEqual(costWith(live("linux")), { level: "blocking", text: "No job runs on example" });
 });
 
 test("a slow run is noted, and three slow runs in a row need you", () => {
@@ -346,9 +353,32 @@ test("a check failing on an open pull request's head commit says it blocks it", 
   const runner = "example-linux-3-1780000000";
   const events: LauncherEvent[] = [{ install: "example", event: "runner", slot: 3, runner, startedAt: iso(NOW), durationMs: 1, exitCode: 137, released: false }];
   const failed = job({ conclusion: "failure", runner, headSha: sha });
-  const cost = (heads: string[]) => deriveInbox(input({ jobs: [failed], events, openPulls: new Map([["owner/name", heads]]) }))[0]!.cost;
+  const cost = (heads: string[]) =>
+    deriveInbox(input({ jobs: [failed], events, openPulls: new Map([["owner/name", heads.map((headSha, index) => ({ number: index + 1, author: "someone", headSha }))]]) }))[0]!.cost;
   assert.deepEqual(cost([sha, "d".repeat(40)]), { level: "blocking", text: "Blocking 1 pull request" });
-  assert.deepEqual(cost(["d".repeat(40)]), { level: "nothing_yet", text: "Nothing yet" });
+  assert.deepEqual(cost(["d".repeat(40)]), { level: "nothing_yet", text: "Not blocking anything" });
+});
+
+test("a failure in the code of the signed-in user's own pull request needs them, before anything else", () => {
+  const sha = "c".repeat(40);
+  const runner = "example-linux-3-1780000000";
+  const events: LauncherEvent[] = [{ install: "example", event: "runner", slot: 3, runner, startedAt: iso(NOW), durationMs: 1, exitCode: 137, released: false }];
+  const jobs = [
+    job({ job: "build", conclusion: "failure", runner, headSha: "d".repeat(40), at: NOW - minutes(5) }),
+    job({ conclusion: "failure", headSha: sha, branch: "feat/gate", at: NOW - minutes(90) }),
+    job({ conclusion: "failure", headSha: sha, branch: "feat/gate", attempt: 2, at: NOW - minutes(80) }),
+  ];
+  const openPulls = new Map([["owner/name", [{ number: 41, author: "Octocat", headSha: sha }, { number: 7, author: "octocat", headSha: "d".repeat(40) }]]]);
+  const code = (login: string | null) => deriveInbox(input({ jobs, events, openPulls, login })).find((item) => item.verdict === "code")!;
+  const yours = deriveInbox(input({ jobs, events, openPulls, login: "octocat" })).filter((item) => item.group === "needs_you");
+  assert.deepEqual(yours.map((item) => [item.verdict, item.cost?.text]), [
+    ["code", "Blocking your pull request #41"],
+    ["infra", "Blocking 1 pull request"],
+  ]);
+  assert.equal(yours[0]!.action, "The change broke this.");
+  // Someone else's code is counted, not listed, and so is anyone's while who is signed in isn't known.
+  assert.equal(code("someone").quiet, "own_code");
+  assert.equal(code(null).quiet, "own_code");
 });
 
 test("a machine failure on two machines names both, since each needs the change", () => {

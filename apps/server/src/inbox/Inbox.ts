@@ -3,6 +3,7 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as GitHubSignIn from "../github/GitHubSignIn.ts";
 import { machineLookup } from "../history/machineLookup.ts";
 import * as StateLogs from "../history/StateLogs.ts";
 import { Proposals } from "../proposals/Proposals.ts";
@@ -23,7 +24,7 @@ import type { InboxInput } from "./rules.ts";
 // home screen, each item's snooze or settle, and the fix a rule proposed for it. See rules.ts for
 // the judgement, derive.ts for how it's put together, InboxState.ts for the owner's choices and
 // RuleFixes.ts for the fixes. Open pull requests come from the reviews' list, so a failing check
-// can say how many it blocks. With `reviews` it adds reviewItems.ts's, which monitors and rule fixes never see.
+// can say how many it blocks, and whether one is the signed-in user's own. With `reviews` it adds reviewItems.ts's, which monitors and rule fixes never see.
 export class Inbox extends Context.Service<
   Inbox,
   {
@@ -43,6 +44,7 @@ const make = Effect.gen(function* () {
   const memory = yield* ReviewMemory.ReviewMemory;
   const pauses = yield* ReviewPause.ReviewPause;
   const proposals = yield* Proposals;
+  const signedIn = yield* GitHubSignIn.GitHubSignIn;
   // Without the sign-in, or when GitHub's answer was partial, nothing is counted rather than counted short.
   const openPulls = reviews.heads.pipe(
     Effect.map((heads) => heads ?? undefined),
@@ -69,6 +71,11 @@ const make = Effect.gen(function* () {
       events: yield* logs.events(since),
       installs: yield* runners.current,
       openPulls: yield* openPulls,
+      // Who is signed in, so a failure blocking their own pull request needs them. Unknown, it doesn't.
+      login: yield* signedIn.status.pipe(
+        Effect.map((status) => status.account),
+        Effect.orElseSucceed(() => null),
+      ),
     };
     const all = withReviews ? [...deriveInbox(input), ...(yield* reviewing(now, days, withPaused))].toSorted(inboxOrder) : deriveInbox(input);
     return { input, items: yield* state.attach(all) };
