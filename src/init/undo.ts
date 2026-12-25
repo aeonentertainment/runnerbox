@@ -1,4 +1,4 @@
-import { rm } from "node:fs/promises";
+import { rm, rmdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { loadVmConfig } from "../vm/vm-config.ts";
 import { fileExists } from "./file-exists.ts";
@@ -27,7 +27,9 @@ export async function undoInit(context: InitContext) {
       remove: async () => {
         const stopped = await system.run("systemctl", ["--user", "disable", "--now", SERVICE]);
         if (stopped.code !== 0) throw new Error(`systemctl --user disable --now ${SERVICE} exited with ${stopped.code}: ${stopped.stderr.trim()}`);
-        await rm(dirname(dropIn), { recursive: true, force: true });
+        // Only init's drop-in: another beside it, such as one a person added, stays.
+        await rm(dropIn, { force: true });
+        await rmdir(dirname(dropIn)).catch(() => {});
         if (wroteTemplate) await rm(template, { force: true });
         await system.run("systemctl", ["--user", "daemon-reload"]);
         await updateMade(paths.made, ({ service: _, ...rest }) => rest);

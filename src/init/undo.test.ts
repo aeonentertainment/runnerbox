@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileExists } from "./file-exists.ts";
 import { InitStop } from "./init-stop.ts";
@@ -38,6 +38,19 @@ test("undo lists what init made and removes nothing without a yes, then all of i
   events.length = 0;
   await undoInit(context);
   assert.ok(events.includes("say Nothing runnerbox init made is here."));
+});
+
+test("a drop-in a person added beside init's stays, with its folder", async (t) => {
+  const answers = [...EVERYTHING];
+  const { context, paths } = await standIn(t, answers);
+  const theirs = join(paths.units, "runnerbox@runnerbox.service.d", "theirs.conf");
+  await mkdir(dirname(theirs), { recursive: true });
+  await writeFile(theirs, "[Service]\nEnvironment=A=1\n");
+  await runInit(initSteps({}), context, { print: false });
+  answers.push("y");
+  await undoInit(context);
+  assert.ok(await fileExists(theirs));
+  assert.equal(await fileExists(join(dirname(theirs), "init.conf")), false);
 });
 
 test("a file a person made, which init was told to keep, isn't init's to remove", async (t) => {
