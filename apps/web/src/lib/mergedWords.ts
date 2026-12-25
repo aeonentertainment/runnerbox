@@ -1,11 +1,12 @@
-import type { MergedPullRequest, PullRequest } from "@runnerbox/contracts";
+import { mayClear, type MergedPullRequest, type PullRequest } from "@runnerbox/contracts";
 import { CircleCheck, CircleDashed, CircleX, Loader, type LucideIcon } from "lucide-react";
 import type { Standing } from "./pullStanding.ts";
 
 type Said = { readonly icon: LucideIcon; readonly tone: string; readonly words: string; readonly standing: Standing | null };
 
 // A merged pull request's standing, in its GitHub status's words (fix counts P1s). Reviewed with nothing
-// to fix fits no standing filter: it isn't "safe to merge", it merged.
+// to fix fits no standing filter: it isn't "safe to merge", it merged. A local model's review that
+// found nothing to fix isn't an all-clear, so it's still not reviewed.
 export function mergedSaid(row: MergedPullRequest): Said {
   const review = row.review;
   if (review === undefined) {
@@ -23,9 +24,10 @@ export function mergedSaid(row: MergedPullRequest): Said {
     case "stopped":
       return { icon: CircleDashed, tone: "text-muted-foreground", words: "Review after merging stopped", standing: "unreviewed" };
     case "done":
-      return review.p1 > 0
-        ? { icon: CircleX, tone: "text-destructive", words: `Reviewed after merging, fix ${review.p1}`, standing: "fix" }
-        : { icon: CircleCheck, tone: "text-success", words: "Reviewed after merging, nothing to fix", standing: null };
+      if (review.p1 > 0) return { icon: CircleX, tone: "text-destructive", words: `Reviewed after merging, fix ${review.p1}`, standing: "fix" };
+      return mayClear(review)
+        ? { icon: CircleCheck, tone: "text-success", words: "Reviewed after merging, nothing to fix", standing: null }
+        : { icon: CircleDashed, tone: "text-muted-foreground", words: "Merged, a local model found nothing to fix", standing: "unreviewed" };
   }
 }
 

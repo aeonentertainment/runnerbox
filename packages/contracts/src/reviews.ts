@@ -109,6 +109,16 @@ export const notAProblemRule = (finding: Pick<ReviewFinding, "priority" | "path"
 export const ReviewFlowStep = Schema.Struct({ from: Schema.String, to: Schema.String, says: Schema.String });
 export type ReviewFlowStep = typeof ReviewFlowStep.Type;
 
+// How much of a change a review on a local model read: the parts of the changed files it had to
+// read, those every question was answered for, and the bugs it suspected but couldn't prove or rule
+// out. It never says the change is clean however much it read: a local model misses bugs.
+export const ReviewCoverage = Schema.Struct({ parts: Schema.Int, read: Schema.Int, unsettled: Schema.Int });
+export type ReviewCoverage = typeof ReviewCoverage.Type;
+
+// Whether a review may say there's nothing to fix, set a passing status or call a pull request safe
+// to merge: only one on Claude. A local model's gives findings, never an all-clear.
+export const mayClear = (review: { readonly local?: unknown }) => review.local === undefined;
+
 // `queued` waits for the review ahead of it. `stopped` is the owner's stop; `failed` says why in `problem`.
 export const ReviewState = Schema.Literals(["queued", "running", "done", "failed", "stopped"]);
 export type ReviewState = typeof ReviewState.Type;
@@ -191,6 +201,15 @@ export const Review = Schema.Struct({
   // Its pull request had merged when it started, so it read the head and base it merged with and
   // what it found is already on the base branch. Left out by every review of an open one.
   merged: Schema.optionalKey(Schema.Literal(true)),
+  // Open findings from earlier reviews this one didn't check again, kept apart from its own and
+  // outside its count, as a review on a local model leaves them. Left out by every other review.
+  carried: Schema.optionalKey(Schema.Array(ReviewFinding)),
+  // A review on a model on the owner's own hardware, by its name. Left out by every other.
+  local: Schema.optionalKey(Schema.Struct({ model: Schema.String })),
+  // How much of the change a local model's review read. Left out by a Claude review, which reads it whole.
+  coverage: Schema.optionalKey(ReviewCoverage),
+  // While it runs, the parts read so far, of how many.
+  progress: Schema.optionalKey(Schema.Struct({ read: Schema.Int, of: Schema.Int })),
 });
 export type Review = typeof Review.Type;
 
@@ -205,6 +224,8 @@ export const ReviewSummary = Schema.Struct({
   impact: Schema.NullOr(ReviewImpact),
   p1: Schema.Int,
   p2: Schema.Int,
+  // A local model's review, which never makes a pull request safe to merge.
+  local: Schema.optionalKey(Schema.Literal(true)),
 });
 export type ReviewSummary = typeof ReviewSummary.Type;
 
@@ -215,7 +236,8 @@ export const ReviewDiff = Schema.Struct({ diff: Schema.NullOr(Schema.String) });
 export type ReviewDiff = typeof ReviewDiff.Type;
 
 // A pull request's reviews, the newest first.
-export const PullReviews = Schema.Struct({ reviews: Schema.Array(Review), canReview: Schema.Boolean });
+// A local model's are apart in `localReviews`, which an older app doesn't read (`localOnWire.ts`).
+export const PullReviews = Schema.Struct({ reviews: Schema.Array(Review), localReviews: Schema.optionalKey(Schema.Array(Review)), canReview: Schema.Boolean });
 export type PullReviews = typeof PullReviews.Type;
 
 export const ReviewModel = Schema.Struct({ id: Schema.String, label: Schema.String });
@@ -250,6 +272,9 @@ export const PullRequest = Schema.Struct({
   updatedAt: Schema.String,
   // Its newest review, when it has one. A server that can't review leaves it out.
   review: Schema.optionalKey(ReviewSummary),
+  // Its newest review instead, when that's a local model's: a key of its own, so an older app,
+  // which would read it as Claude's, sees none (`localOnWire.ts`).
+  localReview: Schema.optionalKey(ReviewSummary),
   // Why it's never reviewed unasked: a draft, a bot's, or from a fork. Pressing Review still works.
   skipped: Schema.optionalKey(Schema.Literals(["draft", "bot", "fork"])),
   // Skipped by one of the owner's rules. A separate key, so an older client still reads the view.
@@ -272,6 +297,7 @@ export const MergedPullRequest = Schema.Struct({
   openedAt: Schema.String,
   mergedAt: Schema.String,
   review: Schema.optionalKey(ReviewSummary),
+  localReview: Schema.optionalKey(ReviewSummary),
   ended: Schema.optionalKey(Schema.Literal(true)),
 });
 export type MergedPullRequest = typeof MergedPullRequest.Type;
@@ -334,6 +360,9 @@ export const ReviewInsights = Schema.Struct({
   days: Schema.Array(ReviewInsightsDay),
   pulls: Schema.Int,
   reviews: Schema.Int,
+  // Of `reviews`, how many ran on a local model, whose finding nothing isn't an all-clear. An older
+  // server leaves it out.
+  localReviews: Schema.optionalKey(Schema.Int),
   repos: Schema.Array(Schema.Struct({ repo: RepoName, reviews: Schema.Int, findings: Schema.Int })),
   // The newest first, at most a few hundred.
   findings: Schema.Array(CaughtFinding),

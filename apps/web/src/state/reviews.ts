@@ -1,4 +1,4 @@
-import type { ReviewsView } from "@runnerbox/contracts";
+import { receivedReviews, receivedView, type ReviewsView } from "@runnerbox/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
@@ -29,8 +29,9 @@ const askedAtom = Atom.family((environmentId: string) =>
     const connection = get(connectedAtom(environmentId));
     const capabilities = get(capabilitiesAtom(environmentId));
     if (connection === null || !capabilities.reviews) return Stream.never;
-    if (capabilities.reviewsPush) return connection.client["reviews.subscribe"]().pipe(Stream.retry(Schedule.spaced("30 seconds")));
-    return polled(connection.client["reviews.status"](), "30 seconds", { every: "3 seconds", when: reviewing });
+    // A local model's reviews come apart from the others, and are put back here.
+    if (capabilities.reviewsPush) return connection.client["reviews.subscribe"]().pipe(Stream.map(receivedView), Stream.retry(Schedule.spaced("30 seconds")));
+    return polled(connection.client["reviews.status"]().pipe(Effect.map(receivedView)), "30 seconds", { every: "3 seconds", when: reviewing });
   }).pipe(Atom.setIdleTTL(KEPT)),
 );
 
@@ -39,7 +40,7 @@ const askedAtom = Atom.family((environmentId: string) =>
 export const reviewsAtom = Atom.family((environmentId: string) =>
   Atom.writable(
     (get) => get(askedAtom(environmentId)),
-    (ctx, view: ReviewsView) => ctx.setSelf(AsyncResult.success(view)),
+    (ctx, view: ReviewsView) => ctx.setSelf(AsyncResult.success(receivedView(view))),
     (refresh) => refresh(askedAtom(environmentId)),
   ).pipe(Atom.setIdleTTL(KEPT)),
 );
@@ -79,7 +80,7 @@ export const pullReviewsAtom = Atom.family((key: PullKey) =>
     get(newestListedAtom(key));
     const connection = get(connectedAtom(key.environmentId));
     if (connection === null) return Stream.never;
-    return Stream.fromEffectSchedule(connection.client["reviews.read"]({ repo: key.repo, number: key.number }), Schedule.spaced("3 seconds")).pipe(
+    return Stream.fromEffectSchedule(connection.client["reviews.read"]({ repo: key.repo, number: key.number }).pipe(Effect.map(receivedReviews)), Schedule.spaced("3 seconds")).pipe(
       Stream.takeUntil((kept) => !going(kept.reviews[0])),
       Stream.retry(Schedule.max([Schedule.spaced("3 seconds"), Schedule.recurs(2)])),
     );

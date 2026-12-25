@@ -39,11 +39,11 @@ const best = (findings: ReadonlyArray<ReviewFinding>, most: number) => {
 };
 
 // What a review starts from: the open findings of `last`, the pull request's newest earlier finished
-// review, each with the commit it was found on, and the reviewer is `shown` at most `most` of them,
+// review, those it carried unchecked included, each with the commit it was found on, and the reviewer is `shown` at most `most` of them,
 // the lowest priority and then the oldest left out. Those `dismisses` matches are dismissed instead.
 // Dismissed ones stay in the record, so one whose rule goes is open again.
 export function earlierOpen(last: Review | undefined, dismisses: (finding: ReviewFinding) => boolean, most: number) {
-  const findings = last === undefined ? [] : [...last.findings, ...(last.dismissed ?? [])].map((finding) => ({ ...finding, commit: finding.commit ?? last.headSha }));
+  const findings = last === undefined ? [] : [...last.findings, ...(last.carried ?? []), ...(last.dismissed ?? [])].map((finding) => ({ ...finding, commit: finding.commit ?? last.headSha }));
   const open = findings.filter((finding) => !dismisses(finding));
   return { open, shown: best(open, most), dismissed: onceEach(findings.filter(dismisses)), dismisses };
 }

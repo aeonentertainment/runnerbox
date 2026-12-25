@@ -11,4 +11,5 @@ export const summaryOf = (review: Review): ReviewSummary => ({
   impact: review.impact,
   p1: review.findings.filter((finding) => finding.priority === "P1").length,
   p2: review.findings.filter((finding) => finding.priority === "P2").length,
+  ...(review.local === undefined ? {} : { local: true as const }),
 });

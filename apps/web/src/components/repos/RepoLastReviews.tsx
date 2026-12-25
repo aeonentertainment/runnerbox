@@ -1,4 +1,4 @@
-import type { PullRequest, ReviewSummary } from "@runnerbox/contracts";
+import { mayClear, type PullRequest, type ReviewSummary } from "@runnerbox/contracts";
 import { Link } from "@tanstack/react-router";
 import { formatAge } from "../../lib/format.ts";
 import { repoName } from "../../lib/repoGroups.ts";
@@ -22,7 +22,8 @@ function outcome(review: ReviewSummary) {
     case "done":
       if (review.p1 > 0) return { text: `${review.p1} to fix`, tone: "text-destructive" };
       if (review.p2 > 0) return { text: `${review.p2} worth a look`, tone: "text-warning" };
-      return { text: "clean", tone: "text-success" };
+      // A local model's finding nothing isn't an all-clear.
+      return mayClear(review) ? { text: "clean", tone: "text-success" } : { text: "found nothing", tone: "text-muted-foreground" };
   }
 }
 

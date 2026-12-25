@@ -5,6 +5,7 @@ import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Duration from "effect/Duration";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -44,8 +45,13 @@ import { findingComment, reviewComment } from "./reviewComment.ts";
 import { anchorOf, commentableLines } from "./diffLines.ts";
 import { dismissedOn, earlierOpen, findingKey, openFindings, scoreWith } from "./openFindings.ts";
 import { matchesAny } from "./pathPatterns.ts";
-import { ACCOUNT_PAUSED, type CommitStatus, didntFinish, QUEUED, reviewing, settledStatus, tooLarge } from "./pullStatus.ts";
+import { ACCOUNT_PAUSED, type CommitStatus, didntFinish, LOCAL_SETS_NONE, QUEUED, reviewing, settledStatus, tooLarge } from "./pullStatus.ts";
 import { claudeStrategy, type Reading as ClaudeReading } from "./claudeStrategy.ts";
+import { localStrategy } from "./localStrategy.ts";
+import { codeOf } from "./local/code.ts";
+import { stillThere } from "./local/stillThere.ts";
+import { renamesOf } from "./local/units.ts";
+import { earlierId } from "./reviewPrompt.ts";
 import { ReviewFailed } from "./ReviewFailed.ts";
 import * as Reviews from "./Reviews.ts";
 import * as ReviewMemory from "./ReviewMemory.ts";
@@ -77,6 +83,11 @@ const GITHUB_GIT = "https://github.com";
 const DIFF_CHARS_PER_LINE = 100;
 const MAX_DIFF_CHARS = 300_000;
 const REVIEW_LIMIT = "20 minutes";
+// A local model reads the change in parts and stops politely at its limit, keeping what it
+// proved; the review is cut off only if it runs this much past that.
+const LOCAL_LIMIT_MS = 45 * 60_000;
+const LOCAL_OVERRUN_MINUTES = 5;
+const REPLACED = "Replaced by a newer push.";
 // The turn's MCP token is revoked when the review ends. This only bounds one a crash left behind.
 const TOKEN_TTL_MS = 30 * 60_000;
 const EXCERPT_LINES = 40;
@@ -107,7 +118,9 @@ type Reading = ClaudeReading & { readonly dir: string; readonly commit: string }
 // review account it runs on, as accountKey names it. `quiet` for one run while reviews wait for the
 // account, a try, which sets no status: the pass gives the head its word once it ends. `asked` once
 // a turn of it has ended, which only then says whether the account works.
-type Run = { review: Review; stopped: boolean; fiber?: Fiber.Fiber<void, unknown>; checked: string | null; auto: boolean; account: string; quiet: boolean; asked: boolean };
+// `local` for one on a local model, which posts nothing and sets no status.
+// `replaced` once a push replaced it.
+type Run = { review: Review; stopped: boolean; replaced?: boolean; fiber?: Fiber.Fiber<void, unknown>; checked: string | null; auto: boolean; account: string; quiet: boolean; asked: boolean; local: boolean };
 
 type StartOptions = {
   readonly merged?: boolean;
@@ -187,7 +200,8 @@ const make = Effect.gen(function* () {
   const accounts = yield* AccountStore.AccountStore;
   const auth = yield* AuthStore.AuthStore;
   const endpoint = yield* LocalEndpoint.LocalEndpoint;
-  const claude = (yield* Drivers).get("claude");
+  const drivers = yield* Drivers;
+  const claude = drivers.get("claude");
   const scope = yield* Effect.scope;
   const { descriptor } = yield* EnvironmentIdentity.EnvironmentIdentity;
   const gitBase = config.gitBase ?? GITHUB_GIT;
@@ -262,7 +276,7 @@ const make = Effect.gen(function* () {
   // Names a review account by what it runs as, so a pause holds only while it's the same one.
   const accountKey = (account: Ready) => createHash("sha256").update(JSON.stringify([account.id, account.home, account.apiKey])).digest("hex");
   // Whether an account can run a review on this machine now.
-  const readyOn = (account: Ready) => claude.status({ hasKey: account.apiKey !== null, home: account.home });
+  const readyOn = (account: Ready) => drivers.get(account.driver).status({ hasKey: account.apiKey !== null, home: account.home, ...(account.local === undefined ? {} : { local: { server: account.local, apiKey: account.apiKey } }) });
 
   const gitFailure = <A>(result: GitResult<A>): Effect.Effect<A, ReviewFailed> => (result.ok ? Effect.succeed(result.value) : Effect.fail(new ReviewFailed({ why: result.why })));
 
@@ -274,7 +288,11 @@ const make = Effect.gen(function* () {
   // The status check a review sets on the commit it reviews, which a branch rule can require: only
   // on a repository that posts, with the owner's switch for it on.
   const STATUS_REFUSED = "GitHub didn't take the status check. The GitHub App needs Commit statuses: Read and write.";
-  const statusOn = (settings: Effect.Success<typeof reviews.settings>, repo: string) => settings.post.includes(repo) && settings.rules.status;
+  // A local model's review posts nothing and sets no status.
+  // What a run's review says on a status already set on its head. One queued under Claude whose turn
+  // came on a local model settles it in neutral words, never as its own: that sets no status.
+  const wordOf = (run: Run, review: Review) => (run.local ? LOCAL_SETS_NONE : settledStatus(review));
+  const statusOn = (settings: Effect.Success<typeof reviews.settings>, repo: string, run: Run) => !run.local && settings.post.includes(repo) && settings.rules.status;
   // A review sets the status in the context of the base it reviewed into, whatever the pull request is into by then.
   const headOf = (run: Run) => ({ repo: run.review.repo, number: run.review.number, sha: run.review.headSha, base: run.review.base, merged: run.review.merged === true });
   // Sets it with `token`, which the run keeps once GitHub took it, so however the review ends its
@@ -469,9 +487,9 @@ const make = Effect.gen(function* () {
   // posted it: the App or the owner, and why the owner when it was to be the App.
   const post = Effect.fn("ReviewRuns.post")(function* (run: Run, token: string, lines: ReturnType<typeof commentableLines>) {
     const settings = yield* reviews.settings;
-    const posted: Partial<Review> = settings.post.includes(run.review.repo) ? yield* postComments(run, token, lines, settings.rules).pipe(Effect.orElseSucceed(() => ({ commentProblem: COULD_NOT_POST }))) : {};
+    const posted: Partial<Review> = !run.local && settings.post.includes(run.review.repo) ? yield* postComments(run, token, lines, settings.rules).pipe(Effect.orElseSucceed(() => ({ commentProblem: COULD_NOT_POST }))) : {};
     const checked = run.checked;
-    const status = settledStatus({ ...run.review, ...posted });
+    const status = wordOf(run, { ...run.review, ...posted });
     const took = checked === null || status === null ? true : yield* statuses.set(headOf(run), checked, status);
     yield* keep(run, { ...posted, ...(took ? {} : { statusProblem: STATUS_REFUSED }) });
   });
@@ -499,7 +517,7 @@ const make = Effect.gen(function* () {
       if (!reached.repos.includes(pull.repo)) return yield* new ReviewError({ reason: reached.problem === null ? "unknown_repo" : "github_unreachable" });
       const { token } = reached;
       const posting = yield* reviews.settings;
-      if (statusOn(posting, pull.repo) && !run.quiet) yield* setStatus(run, token, reviewing(run.review));
+      if (statusOn(posting, pull.repo, run) && !run.quiet) yield* setStatus(run, token, reviewing(run.review));
       const dir = yield* repoDirectory(join(serverDir, "review-code"), pull.repo);
       // Stopping the review ends git too, so it never outlives the review holding the repository's locks or the token.
       yield* Effect.promise((signal) => fetchCommits(dir, `${gitBase}/${pull.repo}.git`, token, [pull.headSha], signal)).pipe(Effect.flatMap(gitFailure));
@@ -524,7 +542,9 @@ const make = Effect.gen(function* () {
       const remembered = yield* memory.rulesOf(pull.repo);
       const earlier = yield* openBefore(run.review, remembered);
       const code = { dir, commit: pull.headSha };
-      const submitted = yield* strategy({ pull, diff: shown.diff, brief, ruleFiles, earlier: earlier.shown, rules, remembered: remembered.map((rule) => rule.text), code, account }, { asked: Effect.sync(() => void (run.asked = true)) });
+      const material = { pull, diff: shown.diff, brief, ruleFiles, earlier: earlier.shown, rules, remembered: remembered.map((rule) => rule.text), code, account, limitMs: LOCAL_LIMIT_MS };
+      const hooks = { asked: Effect.sync(() => void (run.asked = true)), progress: (read: number, of: number) => keep(run, { progress: { read, of } }).pipe(Effect.ignore) };
+      const submitted = yield* (run.local ? localStrategy(material, hooks) : strategy(material, hooks));
       // The prompt already asks for P1s only; a P2 the reviewer reports anyway is still left out.
       const asked = rules.strictness === "high" ? submitted.findings.filter((finding) => finding.priority === "P1") : submitted.findings;
       // A finding is a rule's only when its rule is a whole rule, or a whole sentence of one, from a
@@ -538,18 +558,34 @@ const make = Effect.gen(function* () {
         const quoted = finding.rule === null || ruleFile === undefined || ruleFile === null ? null : quotedRule(ruleFiles?.files ?? [], ruleFile, finding.rule);
         return quoted === null ? { ...finding, earlier: was, rule: null } : { ...finding, earlier: was, rule: quoted.rule, ruleFile: quoted.path };
       });
-      const { findings, fixed, dismissed, unchecked, dropped } = openFindings(earlier, yield* Effect.forEach(grounded, (finding) => excerpt(code, finding)), submitted.fixed ?? []);
+      // A local model isn't asked about earlier findings: those whose file or quoted code is gone
+      // from the head are closed, and the rest are carried apart, not checked again, outside its count.
+      const reader = codeOf({ ...code, changed: [] });
+      const renames = renamesOf(diff.diff);
+      const still = run.local ? yield* Effect.promise((signal) => Promise.all(earlier.open.map((finding) => stillThere(reader, finding, renames, signal)))) : [];
+      const named = run.local ? earlier.open.flatMap((_, index) => (still[index] === false ? [earlierId(index)] : [])) : (submitted.fixed ?? []);
+      const { findings: open, fixed, dismissed, unchecked: unshown, dropped } = openFindings(run.local ? { ...earlier, shown: earlier.open } : earlier, yield* Effect.forEach(grounded, (finding) => excerpt(code, finding)), named);
+      const before = new Set<ReviewFinding>(earlier.open);
+      const carried = run.local ? open.filter((finding) => before.has(finding)) : [];
+      const findings = run.local ? open.filter((finding) => !before.has(finding)) : open;
+      const unchecked = run.local ? carried.length : unshown;
       // A score held below the reviewer's means its verdict didn't count the findings it carried,
       // so the verdict, which could read "safe to merge" beside "Fix 1 before merging", is left out.
       // A strategy that can't judge the change as a whole gives no score, and so no verdict.
       const score = submitted.score === undefined ? null : scoreWith(submitted.score, findings);
       const verdict = score === null || score < (submitted.score ?? 0) ? null : (submitted.verdict ?? null);
-      yield* keep(run, { state: "done", finishedAt: yield* nowIso, costUsd: submitted.costUsd, filesRead: submitted.filesRead, score, impact: submitted.impact ?? null, reach: submitted.reach ?? null, verdict, findings, ...(fixed.length > 0 ? { fixed } : {}), ...(dismissed.length > 0 ? { dismissed } : {}), ...(unchecked > 0 ? { unchecked } : {}), ...(dropped > 0 ? { dropped } : {}), ...(submitted.summary ? { summary: submitted.summary } : {}), ...(submitted.flow && submitted.flow.length > 0 ? { flow: submitted.flow } : {}) });
+      yield* keep(run, { state: "done", finishedAt: yield* nowIso, costUsd: submitted.costUsd, filesRead: submitted.filesRead, score, impact: submitted.impact ?? null, reach: submitted.reach ?? null, verdict, findings, ...(fixed.length > 0 ? { fixed } : {}), ...(dismissed.length > 0 ? { dismissed } : {}), ...(unchecked > 0 ? { unchecked } : {}), ...(dropped > 0 ? { dropped } : {}), ...(submitted.summary ? { summary: submitted.summary } : {}), ...(submitted.flow && submitted.flow.length > 0 ? { flow: submitted.flow } : {}), ...(submitted.coverage === undefined ? {} : { coverage: submitted.coverage }), ...(carried.length > 0 ? { carried } : {}) });
       // After the review is kept as done, so a comment that can't be posted doesn't cost the review.
       // Uninterruptible, so a stop or the time limit can't land between GitHub taking the comment
       // and its ID being kept, which would leave a second comment for the next review to make.
       yield* Effect.uninterruptible(post(run, token, commentableLines(diff.diff)).pipe(Effect.catch(() => keep(run, { commentProblem: COULD_NOT_POST }).pipe(Effect.ignore))));
-    }).pipe(Effect.scoped, Effect.timeoutOrElse({ duration: REVIEW_LIMIT, orElse: () => Effect.fail(new ReviewFailed({ why: "The review took longer than 20 minutes and was stopped." })) }));
+    }).pipe(
+      Effect.scoped,
+      Effect.timeoutOrElse({
+        duration: run.local ? Duration.sum(Duration.millis(LOCAL_LIMIT_MS), Duration.minutes(LOCAL_OVERRUN_MINUTES)) : REVIEW_LIMIT,
+        orElse: () => Effect.fail(new ReviewFailed({ why: run.local ? "The review ran past its time and was stopped." : "The review took longer than 20 minutes and was stopped." })),
+      }),
+    );
 
   // However the work ended, the review says so. A stop by the server leaves it to read as cut short.
   // The run is let go only once its check is settled, so the pass that settles every head (ReviewWatch.ts)
@@ -575,16 +611,17 @@ const make = Effect.gen(function* () {
         const finishedAt = yield* nowIso;
         const problem = error instanceof ReviewFailed ? error.why : error instanceof Error ? error.message : "The review failed.";
         if (failed) yield* keep(run, { state: "failed", finishedAt, problem }).pipe(Effect.ignore);
-        else if (run.stopped) yield* keep(run, { state: "stopped", finishedAt }).pipe(Effect.ignore);
+        else if (run.stopped) yield* keep(run, { state: "stopped", finishedAt, ...(run.replaced ? { problem: REPLACED } : {}) }).pipe(Effect.ignore);
       }
       // A check set pending is never left that way, which a required check would turn into a merge
       // nobody can make. One that wasn't a review gives back the word of the head's earlier review, or
       // leaves the head pending as the pass's word, which the pass settles once its pull request goes.
       if (run.checked !== null && unreviewed) {
-        const earlier = (yield* store.list(run.review.repo, run.review.number).pipe(Effect.orElseSucceed((): ReadonlyArray<Review> => []))).find((each) => each.headSha === run.review.headSha && each.base === run.review.base);
+        // A local model's review never speaks for a head on GitHub.
+        const earlier = (yield* store.list(run.review.repo, run.review.number).pipe(Effect.orElseSucceed((): ReadonlyArray<Review> => []))).find((each) => each.headSha === run.review.headSha && each.base === run.review.base && each.local === undefined);
         const word = earlier === undefined ? null : settledStatus(earlier);
         yield* (word === null ? statuses.set(headOf(run), run.checked, ACCOUNT_PAUSED, false) : statuses.set(headOf(run), run.checked, word)).pipe(Effect.ignore);
-      } else if (run.checked !== null) yield* setStatus(run, run.checked, settledStatus(run.review) ?? didntFinish(run.review)).pipe(Effect.ignore);
+      } else if (run.checked !== null) yield* setStatus(run, run.checked, wordOf(run, run.review) ?? didntFinish(run.review)).pipe(Effect.ignore);
     }).pipe(Effect.ensuring(Effect.sync(() => runs.delete(keyOf(run.review.repo, run.review.number)))));
 
   // The account and model a review runs on, as they are when its turn comes, not when it was
@@ -603,8 +640,16 @@ const make = Effect.gen(function* () {
         return yield* new NotTried();
       }
       run.account = accountKey(account);
-      if (run.review.model !== model || run.review.account?.id !== account.id || run.review.account?.label !== account.label) yield* keep(run, { model, account: { id: account.id, label: account.label } });
-      return { label: account.label, model, apiKey: account.apiKey, home: account.home };
+      // What ran it, recorded when its turn starts: the account, the model, and whether it's a
+      // local model's, which may differ from when it was queued.
+      run.local = account.local !== undefined;
+      const { local: _was, ...rest } = run.review;
+      const ran: Review = { ...rest, model: account.local?.model ?? model, account: { id: account.id, label: account.label }, ...(account.local === undefined ? {} : { local: { model: account.local.model } }) };
+      if (ran.model !== run.review.model || ran.account?.id !== run.review.account?.id || ran.account?.label !== run.review.account?.label || ran.local?.model !== run.review.local?.model) {
+        run.review = ran;
+        yield* store.put(run.review);
+      }
+      return { label: account.label, model, apiKey: account.apiKey, home: account.home, ...(account.local === undefined ? {} : { local: account.local }) };
     });
 
   // An automatic review waits while the account is paused, unless a try is due, which it then is.
@@ -680,7 +725,8 @@ const make = Effect.gen(function* () {
     }
     const { account } = now;
     const status = yield* readyOn(account);
-    if (!status.available) return yield* new ReviewError({ reason: "provider_unavailable" });
+    if (!status.available) return yield* new ReviewError({ reason: "provider_unavailable", ...(account.local === undefined ? {} : { said: status.fix ?? "The local model's server can't be reached." }) });
+    const local = account.local !== undefined;
     const auto = options?.auto === true;
     const held = yield* holding;
     if (!auto && held !== null && (yield* pauses.since(held)) < PRESSED_AGAIN_MS) return yield* new ReviewError({ reason: "account_unusable", said: pausedSaid(held.problem) });
@@ -696,7 +742,14 @@ const make = Effect.gen(function* () {
     return yield* lock.withPermits(1)(
       Effect.gen(function* () {
         const key = keyOf(repo, number);
-        if (runs.has(key)) return yield* new ReviewError({ reason: "review_running" });
+        const running = runs.get(key);
+        // A push replaces a local model's review of an earlier head, which takes long enough that
+        // waiting for it would review what's no longer there.
+        if (running !== undefined && local && running.local && running.review.headSha !== pull.headSha && running.fiber !== undefined) {
+          running.stopped = true;
+          running.replaced = true;
+          yield* Fiber.interrupt(running.fiber);
+        } else if (running !== undefined) return yield* new ReviewError({ reason: "review_running" });
         const review: Review = {
           id: newId(),
           repo,
@@ -712,8 +765,9 @@ const make = Effect.gen(function* () {
           state: "queued",
           startedAt: yield* nowIso,
           finishedAt: null,
-          model: now.model,
+          model: account.local?.model ?? now.model,
           account: { id: account.id, label: account.label },
+          ...(account.local === undefined ? {} : { local: { model: account.local.model } }),
           costUsd: null,
           filesRead: 0,
           score: null,
@@ -725,7 +779,7 @@ const make = Effect.gen(function* () {
           ...(pull.state === "merged" ? { merged: true as const } : {}),
         };
         if (options?.charge !== undefined) yield* options.charge(review);
-        const run: Run = { review, stopped: false, checked: null, auto, account: accountKey(account), quiet: held !== null, asked: false };
+        const run: Run = { review, stopped: false, checked: null, auto, account: accountKey(account), quiet: held !== null, asked: false, local };
         // Marked as worked on before it's written, and held until its work has marked it too, so a
         // read in between never takes a queued review for one a restart cut short.
         yield* store.live(
@@ -733,7 +787,7 @@ const make = Effect.gen(function* () {
           Effect.gen(function* () {
             yield* store.put(review);
             // One review runs at a time, so one that starts while another is here waits, and its check says so.
-            const queue = runs.size > 0 && statusOn(settings, repo) && !run.quiet ? setStatus(run, reached.token, QUEUED).pipe(Effect.ignore) : Effect.void;
+            const queue = runs.size > 0 && statusOn(settings, repo, run) && !run.quiet ? setStatus(run, reached.token, QUEUED).pipe(Effect.ignore) : Effect.void;
             runs.set(key, run);
             // Forked into the service's scope, so stopping the server interrupts it. Started at once, so
             // its own mark is in place before the one around it ends.
@@ -791,7 +845,7 @@ const make = Effect.gen(function* () {
         if (poster.by === "owner" && !poster.chosen) return null;
       }
       const key = keyOf(repo, number);
-      const run: Run = { review: seen, stopped: false, checked: null, auto: false, account: "", quiet: false, asked: false };
+      const run: Run = { review: seen, stopped: false, checked: null, auto: false, account: "", quiet: false, asked: false, local: false };
       const held = yield* lock.withPermits(1)(
         Effect.sync(() => {
           if (runs.has(key)) return false;

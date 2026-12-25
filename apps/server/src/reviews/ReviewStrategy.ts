@@ -1,4 +1,4 @@
-import type { ReviewFinding, ReviewRules } from "@runnerbox/contracts";
+import type { ReviewCoverage, ReviewFinding, ReviewRules } from "@runnerbox/contracts";
 import type * as Effect from "effect/Effect";
 import type * as Scope from "effect/Scope";
 import type { SubmittedReview } from "../mcp/reviewTool.ts";
@@ -20,14 +20,19 @@ export type ReviewMaterial = {
   readonly remembered: ReadonlyArray<string>;
   readonly code: { readonly dir: string; readonly commit: string };
   readonly account: TurnAccount;
+  // How long the review may take. A strategy that reads the change in parts stops politely by then,
+  // keeping what it proved, and says what it didn't read.
+  readonly limitMs: number;
 };
 
 // What a strategy hands back: the findings it reports, and whatever else it can say. One that
 // can't judge the change as a whole leaves its score and verdict out rather than invent them.
-export type ReviewResult = Pick<SubmittedReview, "findings"> & Partial<Omit<SubmittedReview, "findings">> & { readonly costUsd: number | null; readonly filesRead: number };
+// `coverage` when it read the change in parts, so less than all of it may have been read.
+export type ReviewResult = Pick<SubmittedReview, "findings"> & Partial<Omit<SubmittedReview, "findings">> & { readonly costUsd: number | null; readonly filesRead: number; readonly coverage?: ReviewCoverage };
 
 // `asked` runs once the account has been asked something, which only then says whether it works.
-export type ReviewHooks = { readonly asked: Effect.Effect<void> };
+// `progress` as it reads the change in parts: how many are read, of how many.
+export type ReviewHooks = { readonly asked: Effect.Effect<void>; readonly progress: (read: number, of: number) => Effect.Effect<void> };
 
 // One way to review a change: a Claude turn, or a local model's steps. ReviewRuns gives it the
 // material and keeps everything around it: queueing, limits, grounding findings on the diff and

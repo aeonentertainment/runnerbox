@@ -17,7 +17,7 @@ import * as GitHubEvents from "../github/GitHubEvents.ts";
 import { autoBudget, type ListedPull, QUIET_MS, rerunOf, reviewOf, whyNotReviewed } from "./autoReview.ts";
 import { type MergedPull, owedOf, owedRoom } from "./owedReviews.ts";
 import { pausedSaid } from "./accountPause.ts";
-import { ACCOUNT_PAUSED, type CommitStatus, dayLimit, OWED, OWED_ENDED, QUEUED, REVIEWING, refusedStatus, settledStatus, skippedStatus } from "./pullStatus.ts";
+import { ACCOUNT_PAUSED, type CommitStatus, dayLimit, LOCAL_SETS_NONE, OWED, OWED_ENDED, QUEUED, REVIEWING, refusedStatus, settledStatus, skippedStatus } from "./pullStatus.ts";
 import { runEventPasses } from "../github/eventPasses.ts";
 import * as ReviewPause from "./ReviewPause.ts";
 import * as ReviewRuns from "./ReviewRuns.ts";
@@ -97,7 +97,12 @@ const make = Effect.gen(function* () {
       Effect.andThen(writeFileAtomic(fs, path, `${JSON.stringify({ v: 1, started: [...recent, review.startedAt] })}\n`)),
       Effect.mapError(() => new ReviewError({ reason: "unreadable" })),
     );
-  const paidFor = (pull: ListedPull, rerun: boolean, recent: ReadonlyArray<string>) => (rerun ? { rerunOf: { headSha: pull.headSha, base: pull.base } } : { charge: count(recent) });
+  // A local model costs nothing, so its reviews aren't counted toward the day's limit.
+  const paidFor = (pull: ListedPull, rerun: boolean, recent: ReadonlyArray<string>, local: boolean) => (rerun ? { rerunOf: { headSha: pull.headSha, base: pull.base } } : local ? {} : { charge: count(recent) });
+  const onLocal = runs.account.pipe(
+    Effect.map(({ chosen }) => chosen?.driver === "local"),
+    Effect.orElseSucceed(() => false),
+  );
   // Owed reviews set aside, by pull request, until when. In memory, so a restart tries each again.
   const setAside = new Map<string, number>();
 
@@ -115,7 +120,10 @@ const make = Effect.gen(function* () {
     let refused = false;
     const waiting = () => pause !== null && (!pause.due || tried || queued);
     const token = (yield* github.reach.pipe(Effect.orElseSucceed(() => null)))?.token ?? null;
-    const on = (repo: string) => settings.repos.includes(repo) && settings.post.includes(repo) && settings.rules.status;
+    // A local model's reviews set no status, nor does the pass while reviews run on one.
+    const local = yield* onLocal;
+    const on = (repo: string) => !local && settings.repos.includes(repo) && settings.post.includes(repo) && settings.rules.status;
+    const wordOf = (review: Review, merged?: boolean) => (review.local === undefined ? settledStatus(review, merged) : null);
     const headOf = (pull: ListedPull, merged = false) => ({ repo: pull.repo, number: pull.number, sha: pull.headSha, base: pull.base, merged });
     // `merged` for a merged pull request, whose word never shows over an open one's.
     const mark = (pull: ListedPull, status: CommitStatus | null, { reviewed = false, merged = false } = {}) => (status !== null && pull.headSha !== "" && on(pull.repo) ? statuses.claim(headOf(pull, merged), status, reviewed) : Effect.void);
@@ -148,7 +156,7 @@ const make = Effect.gen(function* () {
           }
           // A comment that waited for a bot pass is posted first, so the status links to it.
           const reposted = yield* runs.repost(pull.repo, pull.number);
-          yield* mark(pull, settledStatus(reposted?.id === review.id ? reposted : review, false), { reviewed: true });
+          yield* mark(pull, wordOf(reposted?.id === review.id ? reposted : review, false), { reviewed: true });
           return;
         }
         const why = whyNotReviewed(pull, { since: since[pull.repo], reviews: kept, now, rules });
@@ -159,12 +167,12 @@ const make = Effect.gen(function* () {
         if (waiting()) return yield* mark(pull, ACCOUNT_PAUSED);
         const rerun = rerunOf(pull, known) !== undefined;
         const { recent, room, perDay } = yield* budget;
-        if (!room && !rerun) return yield* mark(pull, dayLimit(perDay));
+        if (!room && !rerun && !local) return yield* mark(pull, dayLimit(perDay));
         // Counted only once it has started. One that couldn't, such as while an earlier commit's review
         // still runs, or with Claude signed out, is tried again next pass, and doesn't hold up the
         // rest. One that merged after it was listed isn't started as open: it's owed, and waits its
         // turn behind those that merged before it.
-        const started = yield* runs.start(pull.repo, pull.number, { merged: false, auto: true, ...paidFor(pull, rerun, recent) }).pipe(
+        const started = yield* runs.start(pull.repo, pull.number, { merged: false, auto: true, ...paidFor(pull, rerun, recent, local) }).pipe(
           Effect.catch((error) => Effect.succeed({ status: refusedStatus(error.reason) })),
         );
         if ("status" in started) {
@@ -187,7 +195,7 @@ const make = Effect.gen(function* () {
         // Settled by the pass once it ends, as an open one's is: also one that started while the pull
         // request was open, which nothing else settles once the server was killed in the middle of it.
         held.push(pull);
-        if (!(yield* runs.running(review.repo, review.number))) yield* mark(pull, settledStatus(review), { reviewed: true, merged: true });
+        if (!(yield* runs.running(review.repo, review.number))) yield* mark(pull, wordOf(review), { reviewed: true, merged: true });
         continue;
       }
       const own = yield* store.list(pull.repo, pull.number).pipe(Effect.option);
@@ -214,9 +222,9 @@ const make = Effect.gen(function* () {
         const { recent, perDay } = yield* budget;
         const room = owedRoom(recent.length, perDay);
         const rerun = (pull: MergedPull) => rerunOf(pull, reviewsOf(pull)) !== undefined;
-        const next = owed.find((pull) => !setAside.has(`${pull.repo}#${pull.number}`) && !startedNow.has(JSON.stringify([pull.repo, pull.headSha, pull.base])) && (room || rerun(pull)));
+        const next = owed.find((pull) => !setAside.has(`${pull.repo}#${pull.number}`) && !startedNow.has(JSON.stringify([pull.repo, pull.headSha, pull.base])) && (room || rerun(pull) || local));
         if (next === undefined) return;
-        const started = yield* runs.start(next.repo, next.number, { merged: true, auto: true, ...paidFor(next, rerun(next), recent) }).pipe(Effect.catch((error) => Effect.succeed(error.reason)));
+        const started = yield* runs.start(next.repo, next.number, { merged: true, auto: true, ...paidFor(next, rerun(next), recent, local) }).pipe(Effect.catch((error) => Effect.succeed(error.reason)));
         if (typeof started !== "string") {
           tried = true;
           return;
@@ -233,7 +241,7 @@ const make = Effect.gen(function* () {
     if (pause?.due === true && !tried && !refused && !queued && soonest === null && readWhole) yield* pauses.lift(pause.held);
     // A repository counts as read whole only when its merges and the kept reviews were too.
     const heads = (list: ReadonlyArray<ListedPull>) => list.filter((pull) => pull.headSha !== "").map((pull) => headOf(pull));
-    if (token !== null) yield* statuses.settle(token, heads(pulls), heads(held), on, Option.isSome(everyReview) ? whole.filter((repo) => mergedWhole.includes(repo)) : []);
+    if (token !== null) yield* statuses.settle(token, heads(pulls), heads(held), on, Option.isSome(everyReview) ? whole.filter((repo) => mergedWhole.includes(repo)) : [], local ? LOCAL_SETS_NONE : undefined);
     // A review after merging whose comment waits for a bot pass is posted here, found among the kept
     // reviews; after the settle, so this never sits between a start and it.
     const listed = new Set(pulls.map((pull) => `${pull.repo}#${pull.number}`));
@@ -252,7 +260,7 @@ const make = Effect.gen(function* () {
     Effect.all([reviews.status(may), budget, statuses.forbidden, runs.paused, runs.account]).pipe(
       Effect.map(([view, { room }, forbidden, pause, { chosen, choices }]) => {
         const paused = pause === null ? null : pausedSaid(pause.problem);
-        return { ...view, autoPaused: !room, problem: view.problem ?? paused ?? refusedOn(forbidden), ...(paused === null ? {} : { paused }), account: chosen, accounts: choices };
+        return { ...view, autoPaused: !room && chosen?.driver !== "local", problem: view.problem ?? paused ?? refusedOn(forbidden), ...(paused === null ? {} : { paused }), account: chosen, accounts: choices };
       }),
     );
   const setAccount = (accountId: string, may: Reviews.May) => runs.chooseAccount(accountId).pipe(Effect.andThen(status(may)));

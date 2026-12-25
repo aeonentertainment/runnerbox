@@ -55,3 +55,10 @@ test("a finding the owner dismissed isn't addressed, and back open once its rule
   );
   assert.deepEqual(insights.findings.map(({ title, addressed }) => [title, addressed]), [["Retries forever", false]]);
 });
+
+test("a finding a local model's review carried without checking it isn't addressed", () => {
+  const open = finding("Retries forever", 7);
+  const insights = reviewInsights([review("a1", 1, "2026-11-20T10:00:00Z", [open]), { ...review("a2", 1, "2026-11-21T10:00:00Z", []), local: { model: "example-model" }, carried: [open] }], Date.parse("2026-11-23T00:00:00Z"), 7);
+  assert.deepEqual(insights.findings.map(({ title, addressed }) => [title, addressed]), [["Retries forever", false]]);
+  assert.deepEqual([insights.reviews, insights.localReviews], [2, 1]);
+});

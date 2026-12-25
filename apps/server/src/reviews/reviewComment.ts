@@ -1,4 +1,4 @@
-import type { Review, ReviewFinding, ReviewFlowStep } from "@runnerbox/contracts";
+import { coverageLine, localResult, mayClear, type Review, type ReviewFinding, type ReviewFlowStep } from "@runnerbox/contracts";
 import { MAX_EARLIER } from "../mcp/reviewTool.ts";
 import { MAX_OPEN } from "./openFindings.ts";
 
@@ -116,6 +116,8 @@ export function flowDiagram(flow: ReadonlyArray<ReviewFlowStep>) {
 const AFTER_MERGE = "This review ran after the pull request merged, so anything it found is already on the base branch.";
 
 const headline = (review: Review) => {
+  // A local model's review gives what it found, never an all-clear.
+  if (!mayClear(review)) return localResult(review);
   const p1 = review.findings.filter((finding) => finding.priority === "P1").length;
   const p2 = review.findings.length - p1;
   if (p1 > 0) return review.merged ? `Fix ${p1}` : `Fix ${p1} before merging`;
@@ -148,7 +150,15 @@ const closedList = (heading: string, findings: ReadonlyArray<ReviewFinding> = []
   findings.length === 0 ? [] : [`#### ${heading}`, "", ...findings.map((finding) => `- **${finding.priority}** ${asText(finding.title)}`), ""];
 // Open findings past the most a reviewer is given are carried and counted, but nobody checked them this time.
 const uncheckedLine = (review: Review) =>
-  review.unchecked === undefined ? [] : [`${review.unchecked} of the open ${review.unchecked === 1 ? "finding" : "findings"} from earlier reviews ${review.unchecked === 1 ? "wasn't" : "weren't"} checked again: a review is given at most ${MAX_EARLIER}, the highest priority and newest first.`, ""];
+  review.unchecked === undefined || review.carried !== undefined
+    ? []
+    : [`${review.unchecked} of the open ${review.unchecked === 1 ? "finding" : "findings"} from earlier reviews ${review.unchecked === 1 ? "wasn't" : "weren't"} checked again: ${review.local === undefined ? `a review is given at most ${MAX_EARLIER}, the highest priority and newest first` : "a review on a local model doesn't check earlier findings"}.`, ""];
+// What a local model's review didn't read or settle, in one line.
+const coverageLines = (review: Review) => {
+  const said = review.coverage === undefined ? null : coverageLine(review.coverage);
+  // The server's own words and numbers, so not text to escape.
+  return said === null ? [] : [said, ""];
+};
 
 // Open findings past the most a review keeps are dropped from it, so they're in neither the headline nor the status.
 const droppedLine = (review: Review) =>
@@ -187,6 +197,7 @@ export function reviewComment(review: Review, site = "https://github.com") {
     ...(review.merged ? [AFTER_MERGE, ""] : []),
     `### ${headline(review)}`,
     "",
+    ...coverageLines(review),
     [review.score === null ? null : `Confidence ${review.score} of 5`, review.impact === null ? null : `${review.impact} impact`].filter((part) => part !== null).join(" · "),
     "",
     ...(review.summary ? ["#### What this change does", "", asText(review.summary), ""] : []),
@@ -195,11 +206,15 @@ export function reviewComment(review: Review, site = "https://github.com") {
     ...(review.verdict === null ? [] : [asText(review.verdict), ""]),
     ...closedList("No longer holding", review.fixed),
     ...closedList("Dismissed by the owner", review.dismissed),
+    // A review on a local model leaves earlier findings unchecked, apart from its own and its count.
+    ...closedList("From earlier reviews, not checked again", review.carried),
     ...uncheckedLine(review),
     ...droppedLine(review),
     ...rulesNote(review),
   ];
-  const foot = ["", `<sub>Reviewed commit <code>${review.headSha.slice(0, 7)}</code>. ${FOOTER}.</sub>`];
+  // The model's name is the account's, so it's text; the rest is the server's own words.
+  const by = review.local === undefined ? "" : ` Reviewed by ${asText(review.local.model)} on the owner's machine.`;
+  const foot = ["", `<sub>Reviewed commit <code>${review.headSha.slice(0, 7)}</code>.${by} ${FOOTER}.</sub>`];
   const details: string[] = [];
   let used = [...head, ...foot].join("\n").length;
   let left = 0;

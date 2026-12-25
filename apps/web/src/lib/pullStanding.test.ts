@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Check, PullRequest, ReviewSummary } from "@runnerbox/contracts";
+import { mergedSaid } from "./mergedWords.ts";
 import { standingOf } from "./pullStanding.ts";
+import { reviewState } from "./reviewWords.ts";
 
 const head = "a".repeat(40);
 const check = (state: Check["state"]): Check => ({ name: "lint", workflow: "ci", state, startedAt: null, durationMs: null });
@@ -30,4 +32,17 @@ test("a clean review isn't safe to merge while a check failed or is still going"
 test("a check that shows what happened without deciding never makes a pull request fix or going", () => {
   const shown = (state: Check["state"]): Check => ({ ...check(state), decides: false });
   assert.equal(standingOf(pull({}, [check("passed"), shown("failed"), shown("running")])), "safe");
+});
+
+test("a local model's review never makes a pull request safe to merge, though what it found is still to fix", () => {
+  assert.equal(standingOf(pull({ local: true })), "unreviewed");
+  assert.equal(standingOf(pull({ local: true }, [check("passed")])), "unreviewed");
+  assert.equal(standingOf(pull({ local: true, p1: 1 })), "fix");
+});
+
+test("a local model's review that found nothing reads as found nothing wherever a review is put in words", () => {
+  const found = pull({ local: true }).review!;
+  assert.equal(reviewState(found, head), "Found nothing");
+  const merged = mergedSaid({ repo: "owner/name", number: 7, title: "A change", author: "someone", branch: "fix", base: "main", headSha: head, openedAt: "2026-11-15T10:00:00Z", mergedAt: "2026-11-15T11:00:00Z", review: found });
+  assert.deepEqual([merged.words, merged.standing], ["Merged, a local model found nothing to fix", "unreviewed"]);
 });

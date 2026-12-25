@@ -85,7 +85,8 @@ export function ReviewInsightsPage() {
           </OverviewSection>
           <OverviewSection title="Bugs caught each day" aside={`${insights.findings.length.toLocaleString()} ${words.now.toLowerCase()}`}>
             {insights.findings.length === 0 ? (
-              <p className="text-muted-foreground">Reviews found nothing to fix {words.now.toLowerCase()}.</p>
+              // A local model's finding nothing isn't an all-clear, so none of them says "to fix".
+              <p className="text-muted-foreground">{(insights.localReviews ?? 0) > 0 ? "Reviews found nothing" : "Reviews found nothing to fix"} {words.now.toLowerCase()}.</p>
             ) : (
               <DayBars
                 days={dayList}

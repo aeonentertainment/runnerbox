@@ -1,4 +1,4 @@
-import type { Review, ReviewFinding, ReviewSummary } from "@runnerbox/contracts";
+import { mayClear, type Review, type ReviewFinding, type ReviewSummary } from "@runnerbox/contracts";
 
 // Reviews in the owner's words. A review that's done has its findings held here, whether or not it was also posted on the pull request.
 
@@ -17,7 +17,9 @@ export function reviewState(review: ReviewSummary, headSha: string) {
       return "Stopped";
     case "done":
       if (headSha !== "" && review.headSha !== headSha) return "New commits since";
-      return review.p1 + review.p2 === 0 ? "Clean" : "Held for you";
+      if (review.p1 + review.p2 > 0) return "Held for you";
+      // A local model's finding nothing isn't an all-clear.
+      return mayClear(review) ? "Clean" : "Found nothing";
   }
 }
 
