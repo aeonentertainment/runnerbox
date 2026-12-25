@@ -32,6 +32,7 @@ export type ReproducerActions = {
   roomFor: (runner: RunnerType) => Promise<string | null>;
   slotsWaiting: () => number;
   every: (ms: number, check: () => Promise<void>) => () => void;
+  // Monotonic, since it only times idleness and age.
   now: () => number;
   newId: () => string;
   log: (message: string) => void;

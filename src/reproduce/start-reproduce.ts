@@ -37,7 +37,7 @@ export async function startReproduce(config: VmInstall & { reproduce: { sourceTo
     },
     slotsWaiting: up.slotsWaiting,
     every,
-    now: Date.now,
+    now: () => performance.now(),
     newId: () => randomBytes(4).toString("hex"),
     log: (line) => console.log(line),
   });

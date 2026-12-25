@@ -18,7 +18,9 @@ type GoldenActions = {
   // The builder's Docker images, one `name:tag` per line. Fails while the builder is down.
   builderTags: () => Promise<string>;
   wait: (ms: number) => Promise<void>;
+  // A monotonic clock for deadlines, and wall time for naming copies.
   now: () => number;
+  wall: () => number;
   log: (message: string) => void;
 };
 
@@ -26,7 +28,7 @@ type GoldenActions = {
 // builder shut down, so it's always consistent, and nothing else changes it afterwards: jobs write
 // to their own thin layer on top. Jobs never run in the builder itself.
 export function createGoldenDisk({ install, domain, disk, pool }: Builder, actions: GoldenActions) {
-  const { virsh, inTurn, builderTags, wait, now, log } = actions;
+  const { virsh, inTurn, builderTags, wait, now, wall, log } = actions;
   const clock = { wait, now };
   let current: { volume: string; tags: Set<string> } | null = null;
   const holds = new Map<string, number>();
@@ -38,7 +40,7 @@ export function createGoldenDisk({ install, domain, disk, pool }: Builder, actio
     if ((await state()) !== "running") await virsh(["start", domain]);
     await untilAnswers(builderTags, BUILDER_TIMEOUT_MS, clock);
     const tags = new Set((await builderTags()).split("\n").filter(Boolean));
-    const volume = `${install}-golden-${Math.floor(now() / 1000)}.qcow2`;
+    const volume = `${install}-golden-${Math.floor(wall() / 1000)}.qcow2`;
 
     log(`golden: stopping ${domain} to copy its disk`);
     await virsh(["shutdown", domain]);

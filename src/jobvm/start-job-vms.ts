@@ -18,7 +18,8 @@ export async function startJobVms(config: VmInstall, jobVms: NonNullable<VmInsta
   const filter = await ensureJobNetwork({ install, ...jobVms }, virsh);
   const { disk: builderDisk, seed: seedPath } = await builderDisks(jobVms.builder, pool, virsh);
   const inBuilder = createTurns();
-  const clock = { wait: async (ms: number) => void (await wait(ms)), now: Date.now, log: console.log };
+  // Deadlines run on a monotonic clock, so a wall clock set back can't stretch them.
+  const clock = { wait: async (ms: number) => void (await wait(ms)), now: () => performance.now(), log: console.log };
   const golden = createGoldenDisk(
     { install, domain: jobVms.builder, disk: builderDisk, pool },
     {
@@ -26,6 +27,7 @@ export async function startJobVms(config: VmInstall, jobVms: NonNullable<VmInsta
       inTurn: inBuilder,
       builderTags: () => readFromVm({ vm: builder, command: "docker image ls --format '{{.Repository}}:{{.Tag}}'" }),
       ...clock,
+      wall: Date.now,
     },
   );
 

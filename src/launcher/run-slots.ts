@@ -26,7 +26,10 @@ type SlotActions = {
   // Calls `check` every `ms` until the returned function is called.
   every: (ms: number, check: () => Promise<void>) => () => void;
   wait: (ms: number) => Promise<void>;
+  // Wall time, for runner names and what's recorded, and a monotonic clock for how long things take,
+  // since the wall clock can be set back.
   now: () => number;
+  monotonic: () => number;
   log: (message: string) => void;
   record: (event: LauncherEvent) => void;
   // True once `up` is draining: each slot finishes its current runner, then registers no more.
@@ -34,8 +37,9 @@ type SlotActions = {
   // What the slot is doing now, for the live state file. Optional, since nothing depends on it.
   report?: (slot: number, phase: SlotPhase, details?: { runner?: string; detail?: string }) => void;
   // With a pool: why the slot can't register a runner yet, or null once it has a place; giving the
-  // place back; and whether its idle runner should give way to a kind the full pool keeps waiting.
-  pool?: { admit: (slot: number) => Promise<string | null>; leave: (slot: number) => void; surplus: (slot: number) => boolean };
+  // place back; whether its idle runner should give way to a kind the full pool keeps waiting; and
+  // keeping its place after all, when a runner `surplus` let go couldn't be removed.
+  pool?: { admit: (slot: number) => Promise<string | null>; leave: (slot: number) => void; surplus: (slot: number) => boolean; kept: (slot: number) => void };
 };
 
 // Keeps `slots` runners waiting for jobs, each with a single-use registration minted here on the
@@ -56,7 +60,7 @@ export async function runSlots(
 }
 
 async function runSlot(installName: string, slot: number, actions: SlotActions, registered: Map<number, number>) {
-  const { mint, runContainer, image, roomForJob, joinLine, release, every, wait, now, log, record, stopping } = actions;
+  const { mint, runContainer, image, roomForJob, joinLine, release, every, wait, now, monotonic, log, record, stopping } = actions;
   const report = actions.report ?? (() => {});
   const iso = (ms: number) => new Date(ms).toISOString();
 
@@ -76,23 +80,32 @@ async function runSlot(installName: string, slot: number, actions: SlotActions, 
       }
     }
     // A runner takes any job it's offered, so the only time to hold a job back is before registering.
+    // A slot waiting for memory still holds its place in the pool, so it gives it up as an idle
+    // runner would, to quiet hours or another kind's queued job.
     const turn = joinLine();
     let waitedFor = await turn.room();
+    let givenUp = false;
     if (waitedFor) {
-      const waitStarted = now();
+      const waitStarted = { at: now(), mono: monotonic() };
       log(`slot ${slot}: waiting for memory: ${waitedFor}`);
-      while (waitedFor && !stopping()) {
+      while (waitedFor && !stopping() && !(givenUp = pool?.surplus(slot) ?? false)) {
         report(slot, "waiting", { detail: waitedFor });
         await wait(CHECK_MS);
         waitedFor = await turn.room();
       }
-      record({ event: "memory_wait", slot, startedAt: iso(waitStarted), durationMs: now() - waitStarted });
-      if (!stopping()) log(`slot ${slot}: memory is back above the floor`);
+      record({ event: "memory_wait", slot, startedAt: iso(waitStarted.at), durationMs: monotonic() - waitStarted.mono });
+      if (!stopping() && !waitedFor) log(`slot ${slot}: memory is back above the floor`);
     }
     turn.leave();
     if (stopping()) {
       pool?.leave(slot);
       return report(slot, "stopped");
+    }
+    if (pool && (givenUp || pool.surplus(slot))) {
+      log(`slot ${slot}: gave its place in the pool up before registering`);
+      pool.leave(slot);
+      await wait(POOL_CHECK_MS);
+      continue;
     }
 
     const runnerName = `${installName}-${slot}-${Math.floor(now() / 1000)}`;
@@ -117,7 +130,7 @@ async function runSlot(installName: string, slot: number, actions: SlotActions, 
 
     registered.set(slot, registration.runnerId);
     report(slot, "registered", { runner: runnerName });
-    const startedAt = now();
+    const startedAt = { at: now(), mono: monotonic() };
     // An idle runner is removed when memory drops, so the slot waits again, or when the image changes,
     // so the next job gets it. A refusal means it took a job, which a JIT runner never gives back.
     const startedImage = image();
@@ -130,6 +143,8 @@ async function runSlot(installName: string, slot: number, actions: SlotActions, 
       const surplus = !newImage && !short && (pool?.surplus(slot) ?? false);
       if (!newImage && !short && !surplus) return;
       if (!(await release(registration.runnerId))) {
+        // Still here, so its place isn't freeing, and another idle runner may be asked instead.
+        if (surplus) pool?.kept(slot);
         busy = true;
         report(slot, "busy", { runner: runnerName });
         return;
@@ -146,10 +161,11 @@ async function runSlot(installName: string, slot: number, actions: SlotActions, 
     registered.delete(slot);
     pool?.leave(slot);
     // A released runner exits fast on purpose, so that isn't a broken VM.
-    const brokenFast = !released && exitCode !== 0 && now() - startedAt < FAST_FAILURE_MS;
+    const ranMs = monotonic() - startedAt.mono;
+    const brokenFast = !released && exitCode !== 0 && ranMs < FAST_FAILURE_MS;
     // Kept only then, so the app can say why the runner never took a job.
     const why = brokenFast && lastLine ? { lastLine } : {};
-    record({ event: "runner", slot, runner: runnerName, startedAt: iso(startedAt), durationMs: now() - startedAt, exitCode, released, image: startedImage, ...why });
+    record({ event: "runner", slot, runner: runnerName, startedAt: iso(startedAt.at), durationMs: ranMs, exitCode, released, image: startedImage, ...why });
     log(`slot ${slot}: ${runnerName} finished (${exitCode})`);
     if (stopping()) return report(slot, "stopped");
     report(slot, "backoff", { detail: brokenFast ? `the last runner exited ${exitCode} within a minute` : "Starting the next runner." });

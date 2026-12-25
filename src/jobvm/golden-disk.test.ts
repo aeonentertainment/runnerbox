@@ -32,6 +32,7 @@ function fakes({ cloneFails = false } = {}) {
       },
       wait: async (ms) => void (world.time += ms),
       now: () => world.time,
+      wall: () => world.time,
       log: () => {},
     },
   );

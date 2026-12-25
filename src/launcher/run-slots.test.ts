@@ -18,6 +18,8 @@ function fakes({
   releasable = true,
   checksPerRun = 1,
   stopAfterFirst = false,
+  // How far the wall clock moves while a job runs, when it isn't jobMs, as when it's set back.
+  wallMs = undefined as number | undefined,
 } = {}) {
   // `images` answers image() in turn, then stays on its last answer.
   let image = images.shift() ?? "app:1";
@@ -28,6 +30,7 @@ function fakes({
   const checks: (() => Promise<void>)[] = [];
   let waits = 0;
   let time = 1_700_000_000_000;
+  let mono = 0;
   return {
     events,
     recorded,
@@ -52,7 +55,8 @@ function fakes({
       runContainer: async (slot: number, registration: string, _image: string) => {
         events.push(`run ${slot} ${registration}`);
         for (const check of checks.splice(0)) for (let tick = 0; tick < checksPerRun; tick++) await check();
-        time += jobMs;
+        time += wallMs ?? jobMs;
+        mono += jobMs;
         return { exitCode, lastLine: null };
       },
       wait: async (ms: number) => {
@@ -60,6 +64,7 @@ function fakes({
         if (++waits >= waitsBeforeStop) throw new Stop();
       },
       now: () => time,
+      monotonic: () => mono,
       log: (message: string) => void events.push(`log ${message}`),
       record: (event: LauncherEvent) => void recorded.push(event),
       stopping: () => stopAfterFirst && events.some((event) => event.startsWith("run ")),
@@ -188,6 +193,13 @@ test("a released runner's quick exit doesn't back off like a broken VM", async (
   assert.equal(events.at(-1), "wait 5000");
 });
 
+test("a wall clock set back during a job doesn't make it look like a broken VM", async () => {
+  const { actions, events, recorded } = fakes({ exitCode: 1, jobMs: 120_000, wallMs: -3_600_000 });
+  await assert.rejects(runSlots("box", 1, actions), Stop);
+  assert.equal(events.at(-1), "wait 5000");
+  assert.equal(recorded.find((event) => event.event === "runner")?.durationMs, 120_000);
+});
+
 test("a draining slot finishes its runner, registers no other, and returns", async () => {
   const { actions, events } = fakes({ stopAfterFirst: true, waitsBeforeStop: 99 });
   await runSlots("box", 2, actions);
@@ -230,7 +242,9 @@ test("in a pool, a slot registers only once admitted, gives its place back after
   const pool = {
     admit: async (slot: number) => (events.push(`admit ${slot}`), asked.shift() ?? null),
     leave: (slot: number) => void events.push(`leave ${slot}`),
-    surplus: (_slot: number) => true,
+    // Spare once its runner is up, as when another kind's job arrives.
+    surplus: (_slot: number) => events.some((event) => event.startsWith("run ")),
+    kept: (slot: number) => void events.push(`kept ${slot}`),
   };
   await assert.rejects(runSlots("box", 1, { ...actions, pool }), Stop);
 
@@ -239,4 +253,18 @@ test("in a pool, a slot registers only once admitted, gives its place back after
   assert.ok(events.includes("log slot 1: removed idle box-1-1700000000: another kind needs its place in the pool"));
   assert.ok(events.indexOf("leave 1") > events.indexOf("release 7"));
   assert.equal(recorded.find((event) => event.event === "runner")?.released, "surplus");
+});
+
+test("a slot waiting for memory gives its place up, before minting, when quiet hours take it", async () => {
+  const { actions, events } = fakes({ rooms: ["the host is short"], waitsBeforeStop: 2 });
+  let asked = 0;
+  const pool = {
+    admit: async (slot: number) => (events.push(`admit ${slot}`), asked > 1 ? "quiet hours: the pool has no slots now" : null),
+    leave: (slot: number) => void events.push(`leave ${slot}`),
+    // Quiet hours start while it waits.
+    surplus: (_slot: number) => ++asked > 1,
+    kept: () => {},
+  };
+  await assert.rejects(runSlots("box", 1, { ...actions, pool }), Stop);
+  assert.deepEqual(events.filter((event) => !event.startsWith("log")), ["admit 1", "wait 15000", "leave 1", "wait 1000"]);
 });

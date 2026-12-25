@@ -121,7 +121,7 @@ export async function startRunners(configPath: string) {
           warm: config.pool.warm ?? 1,
           kinds: config.runners,
           demand: serveDemand(stateDir(), config.runners.map((runner) => ({ name: runner.name, want: { label: runner.label, ...scopeOf(runner) } }))),
-          now: Date.now,
+          now: () => performance.now(),
         })
       : null;
 
@@ -223,7 +223,7 @@ export async function startRunners(configPath: string) {
       {
         // Checked before every registration, because a repository can be made public while this runs.
         mint: (runnerName) => registrarAt(index).mint(runnerName, runner.label),
-        ...(pool ? { pool: { admit: (slot: number) => pool.admit(runner.name, slot), leave: (slot: number) => pool.leave(runner.name, slot), surplus: (slot: number) => pool.surplus(runner.name, slot) } } : {}),
+        ...(pool ? { pool: { admit: (slot: number) => pool.admit(runner.name, slot), leave: (slot: number) => pool.leave(runner.name, slot), surplus: (slot: number) => pool.surplus(runner.name, slot), kept: (slot: number) => pool.kept(runner.name, slot) } } : {}),
         runContainer: async (slot, registration, image) => {
           const path = join(stateDir(), config.name, "stderr", `${runner.name}-${slot}`);
           const { result: exitCode, lastLine } = await withStderrFile(path, (stderr) => job.run(slot, registration, image, stderr));
@@ -236,6 +236,7 @@ export async function startRunners(configPath: string) {
         every,
         wait: async (ms) => void (await wait(ms)),
         now: Date.now,
+        monotonic: () => performance.now(),
         log: (line) => console.log(`${runner.name} ${line}`),
         record: (event) =>
           record({
