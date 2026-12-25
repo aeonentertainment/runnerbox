@@ -1846,6 +1846,27 @@ test("a local review keeps a real bug whose quotes carry their line numbers, or 
   }
 });
 
+test("a local review reads a suspect with no changed file as the part it came from, dropped when its quotes don't bear that out, and two findings quoting one line are one", async () => {
+  // As a model wrote it: the lines where the path goes.
+  const guessed: Scripted = { title: "labelling a waiting job throws", path: "lines 2, 9", startLine: 2, endLine: 2, body: "Steps." };
+  const wrong: Scripted = { title: "a guess that doesn't hold", path: "somewhere", startLine: 10, endLine: 10, body: "Steps." };
+  const { review, close } = await localReview({
+    suspects: [[guessed, wrong], [LABEL]],
+    traces: {
+      [guessed.title]: [{ path: "src/queue.ts", line: 1, quote: "export type Job = { readonly id: number; readonly runner: string | null };", says: "a job" }, LABEL_STEPS[1]!],
+      [wrong.title]: [{ path: "src/queue.ts", line: 10, quote: "a closing brace that isn't there", says: "made up" }],
+      [LABEL.title]: LABEL_STEPS,
+    },
+    verdicts: ALL_REAL,
+  });
+  try {
+    assert.deepEqual(review.findings.map((finding) => [finding.path, finding.startLine, finding.title]), [["src/queue.ts", 2, guessed.title]]);
+    assert.equal(review.coverage?.unsettled, 0);
+  } finally {
+    await close();
+  }
+});
+
 test("a local review counts what it couldn't settle, and keeps what it proved when a later judgement's connection drops", async () => {
   const at = (line: number, title: string): Scripted => ({ title, path: "src/big.ts", startLine: line, endLine: line, body: "Steps." });
   const big = [at(100, "big line 100"), at(200, "big line 200"), at(300, "big line 300")];
