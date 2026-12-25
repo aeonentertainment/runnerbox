@@ -13,7 +13,8 @@ const MARK: Record<Standing, { readonly icon: LucideIcon; readonly tone: string 
 
 function words(pull: PullRequest, standing: Standing) {
   const review = pull.review;
-  if (hasFindings(pull)) return `${(review?.p1 ?? 0) + (review?.p2 ?? 0)} to fix`;
+  // In the review's own words: only what must be fixed is "to fix", and the rest is to consider.
+  if (hasFindings(pull) && review) return review.p1 > 0 ? `${review.p1} to fix` : `${review.p2} to consider`;
   if (standing === "fix") return "A check failed";
   if (standing === "safe") return "Safe to merge";
   if (review?.state === "running") return `Reviewing, ${formatAge(review.startedAt)} in`;

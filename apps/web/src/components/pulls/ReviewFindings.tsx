@@ -40,7 +40,8 @@ const keysOf = (findings: ReadonlyArray<ReviewFinding>) => {
 // finding the diff can't show at its line, being outside the change, in a file it doesn't hold, or
 // from an earlier commit whose lines may have moved, is told above it with where it was and its
 // lines, as every finding is until the diff has loaded. One line first says how many there are to
-// fix. J and K select the next and previous while focus is in here, C copies the selected one's
+// fix, and pressing it goes to the first. J and K select the next and previous while focus is in
+// here, C copies the selected one's
 // prompt and A asks the agent about it; none of them act from a text field. `behind` names the
 // commit the review read when the pull request has moved on since.
 export function ReviewFindings({ environmentId, review, canConfigure, behind }: { environmentId: string; review: Review; canConfigure: boolean; behind: string | null }) {
@@ -54,9 +55,16 @@ export function ReviewFindings({ environmentId, review, canConfigure, behind }: 
   const elsewhere = review.findings.filter((finding) => !inline(finding));
   const placed = review.findings.filter(inline).toSorted((a, b) => (files ?? []).findIndex((file) => file.name === a.path) - (files ?? []).findIndex((file) => file.name === b.path) || a.endLine - b.endLine);
   const ordered = [...elsewhere, ...placed];
-  // It opens on the first finding to fix, else the first.
-  const [chosen, setChosen] = useState<string | null>(null);
-  const current = (ordered.find((finding) => keyOf(finding) === chosen) ?? ordered.find((finding) => finding.priority === "P1") ?? ordered[0]) ?? null;
+  // It opens on the first finding to fix, else the first, chosen once by its key, so the diff
+  // loading and moving findings around never changes which one C and A act on.
+  const firstToFix = review.findings.find((finding) => finding.priority === "P1");
+  const [chosen, setChosen] = useState(() => {
+    const opening = firstToFix ?? review.findings[0];
+    return opening ? keyOf(opening) : null;
+  });
+  // Whether the owner has moved off the one it opened on.
+  const [moved, setMoved] = useState(false);
+  const current = (ordered.find((finding) => keyOf(finding) === chosen) ?? ordered[0]) ?? null;
   const selected = current === null ? -1 : ordered.indexOf(current);
   const fix = useAskAboutFinding(environmentId);
   const { copyToClipboard, isCopied } = useCopyToClipboard({ onError: failed });
@@ -76,13 +84,15 @@ export function ReviewFindings({ environmentId, review, canConfigure, behind }: 
     const finding = ordered[index];
     if (!finding) return;
     setChosen(keyOf(finding));
+    setMoved(true);
     document.getElementById(idOf(finding))?.scrollIntoView({ block: "center" });
   };
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.metaKey || event.ctrlKey || event.altKey || event.nativeEvent.isComposing || ordered.length === 0) return;
     if (event.target instanceof Element && event.target.closest(TYPING)) return;
     const key = /^Key[A-Z]$/.test(event.code) ? event.code.slice(3).toLowerCase() : event.key.toLowerCase();
-    const act = key === "j" ? () => select(Math.min(ordered.length - 1, selected + 1)) : key === "k" ? () => select(Math.max(0, selected - 1)) : key === "c" && current && CAN_COPY ? () => copy(current) : key === "a" && current && fix.available ? () => ask(current) : null;
+    // The first J goes to the finding it opened on, which may be far down the page.
+    const act = key === "j" ? () => select(!moved ? selected : Math.min(ordered.length - 1, selected + 1)) : key === "k" ? () => select(Math.max(0, selected - 1)) : key === "c" && current && CAN_COPY ? () => copy(current) : key === "a" && current && fix.available ? () => ask(current) : null;
     if (act === null) return;
     // Kept from the page's own keys, so J and K here move through findings, not pull requests.
     event.preventDefault();
@@ -107,7 +117,10 @@ export function ReviewFindings({ environmentId, review, canConfigure, behind }: 
         merged={merged}
         where={excerpt && inline(finding) ? `${finding.path}, ${where(finding)}` : where(finding)}
         selected={isSelected}
-        onSelect={() => setChosen(key)}
+        onSelect={() => {
+          setChosen(key);
+          setMoved(true);
+        }}
         code={excerpt}
         actions={
           <FindingActions
@@ -144,11 +157,11 @@ export function ReviewFindings({ environmentId, review, canConfigure, behind }: 
     // where they are, so the region draws no ring of its own.
     <section aria-label="Findings" tabIndex={0} onKeyDown={onKeyDown} className="flex flex-col gap-3 outline-none">
       <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-        {toFix > 0 ? (
-          <span className="font-semibold">
+        {firstToFix ? (
+          <button type="button" className="rounded-sm font-semibold outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring" onClick={() => select(ordered.indexOf(firstToFix))}>
             <span className="text-destructive">{toFix} to fix</span>
             {merged ? "" : " before merging"}
-          </span>
+          </button>
         ) : null}
         {toConsider > 0 ? <span className="text-muted-foreground">{toConsider} to consider</span> : null}
         <span className="ms-auto flex gap-3 text-muted-foreground text-xs max-sm:hidden pointer-coarse:hidden">
