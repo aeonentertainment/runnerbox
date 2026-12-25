@@ -94,11 +94,11 @@ export const originOf = (text: string) => (URL.canParse(text) ? new URL(text).or
 export type Lookup = (hostname: string) => Promise<ReadonlyArray<{ readonly address: string; readonly family: number }>>;
 export const systemLookup: Lookup = (hostname) => dnsLookup(hostname, { all: true, verbatim: true });
 
-// Resolves the host once and checks every address it has: a name with any public address is
-// refused, so a rebinding answer can't pick it. Of the rest, an allowed one is picked, loopback
-// first, and addresses no server is at (a Mac's link-local beside its LAN address) are passed
-// over. Requests then connect to the checked address, never resolving again. `lan` is the owner's
-// confirmation for their own network.
+// Resolves the host once and picks an allowed address, loopback first, passing over the rest: a
+// home network's name often carries a public IPv6 address and a link-local one beside its LAN
+// address. Requests then connect to the address picked and never resolve again, so another answer
+// can't move them. A name with no allowed address is refused. `lan` is the owner's confirmation
+// for their own network.
 export async function resolveTarget(text: string, lan: boolean, lookup: Lookup = systemLookup): Promise<Target | LocalModelError> {
   const url = parseServerUrl(text);
   if (url instanceof LocalModelError) return url;
@@ -115,12 +115,11 @@ export async function resolveTarget(text: string, lan: boolean, lookup: Lookup =
   if (addresses.length === 0) return new LocalModelError({ reason: "unreachable", detail: `${hostname} doesn't resolve to an address from this machine.` });
   const kinds = addresses.map(kindOf);
   const literal = addresses.length === 1 && addresses[0] === hostname;
-  const publicAddress = addresses.find((_, index) => kinds[index] === "public");
   const usable = kinds.findIndex((kind) => kind === "loopback");
   // Loopback first, so `localhost` stays this machine's.
   const index = usable !== -1 ? usable : kinds.findIndex((kind) => kind === "private");
-  if (publicAddress !== undefined || index === -1) {
-    const bad = publicAddress ?? addresses[0]!;
+  if (index === -1) {
+    const bad = addresses.find((_, each) => kinds[each] === "public") ?? addresses[0]!;
     return refused(literal ? `Runnerbox doesn't send threads to ${bad}: only this machine and private, tailnet or .local addresses on your own network.` : `${hostname} resolves to ${bad}, which isn't this machine or your own network, so Runnerbox doesn't send threads there.`);
   }
   const addressClass = kinds[index] === "loopback" ? "loopback" : "private";

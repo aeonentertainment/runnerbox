@@ -294,6 +294,22 @@ test("a context too small for a thread can't be saved, and says what it needs", 
   }
 });
 
+test("a removed local default stays the default, gone, so a monitor's look and a new turn are refused, never moved to Claude", () =>
+  withLocal({ dialect: "ollama" }, async (server, fake) => {
+    const { refused, providers } = await withClient(server, (client) =>
+      Effect.gen(function* () {
+        const account = yield* saveLocal(client, fake, "ollama");
+        yield* client["accounts.setDefault"]({ id: account.id });
+        yield* client["accounts.remove"]({ id: account.id });
+        const [item] = (yield* client["inbox.list"]({ days: 14 })).items;
+        const thread = yield* client["threads.create"]({ subject: { _tag: "inbox", itemId: item!.id }, days: 14 });
+        return { refused: yield* Effect.flip(client["threads.startTurn"]({ id: thread.id, text: "Why?" })), providers: yield* client["providers.list"]() };
+      }),
+    );
+    assert.equal(refused._tag === "ThreadError" && refused.reason, "account_not_found");
+    assert.ok(providers.every((provider) => provider.accounts.every((account) => !account.isDefault)));
+  }));
+
 test("a local default that's gone is never replaced by Claude: a turn that needs the default is refused", async () => {
   const server = await startTestServer({ provider: makeFakeProvider({ turns: [[{ text: "Claude answered." }]] }) });
   try {

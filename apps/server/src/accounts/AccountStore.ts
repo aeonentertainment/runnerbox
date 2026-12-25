@@ -221,10 +221,12 @@ const make = Effect.gen(function* () {
     yield* update((files) => {
       if (id === BUILT_IN_ACCOUNT_ID) return Effect.fail(new AccountError({ reason: "built_in" }));
       if (!all(files).some((account) => account.id === id)) return Effect.fail(new AccountError({ reason: "not_found" }));
+      // A removed local default stays the default, gone, so nothing moves to Claude until the
+      // owner picks another; any other removed default hands over to the built-in account.
       const claude = {
         ...files.claude,
         accounts: files.claude.accounts.filter((account) => account.id !== id),
-        defaultId: files.claude.defaultId === id ? BUILT_IN_ACCOUNT_ID : files.claude.defaultId,
+        defaultId: files.claude.defaultId === id && !id.startsWith(LOCAL_ID_PREFIX) ? BUILT_IN_ACCOUNT_ID : files.claude.defaultId,
       };
       const others = files.others.accounts.some((account) => account.id === id) ? { ...files.others, accounts: files.others.accounts.filter((account) => account.id !== id) } : files.others;
       const local = files.local.accounts.some((account) => account.id === id) ? { ...files.local, accounts: files.local.accounts.filter((account) => account.id !== id) } : files.local;

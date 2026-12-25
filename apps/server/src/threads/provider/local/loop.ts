@@ -119,25 +119,25 @@ export async function runLoop(turn: LoopTurn, chat: Chat, tools: McpTools, emit:
 
   const maxCalls = turn.maxSteps * CALLS_PER_STEP;
   let calls = 0;
-  let said = false;
   for (let step = 0; ; step += 1) {
     const last = step >= turn.maxSteps || calls >= maxCalls;
     if (last) messages = [...messages, { role: "user", content: `You've used all your tool calls for this question. Answer now from what you have.`, images: [] }];
     const { content, thinking, end } = await ask(last ? [] : specs);
-    if (content.trim() !== "") {
-      said = true;
-      emit({ _tag: "Text", text: content });
-    }
+    const said = content.trim() !== "";
+    if (said) emit({ _tag: "Text", text: content });
     if (end.finish === "length" && end.toolCalls.length === 0) throw failed(`${turn.model}'s answer reached its limit of ${tokens(maxTokens)} tokens and was cut off.`);
     if (end.toolCalls.length === 0 || last) {
       if (said) return;
-      // An answer with nothing in it is a failure the owner should see, not a turn that completed.
+      // The last answer must say something: words before a tool call aren't an answer, and an
+      // ending with nothing in it is a failure the owner should see, not a turn that completed.
       throw failed(
         end.toolCalls.length > 0
           ? `${turn.model} kept calling tools after its last step and gave no answer.`
-          : thinking.trim() !== ""
-            ? `${turn.model} only thought it over and gave no answer.`
-            : `${turn.model} ended without saying anything${end.finish === "other" ? ", and its server didn't say why" : ""}.`,
+          : calls > 0
+            ? `${turn.model} used its tools, then gave no answer.`
+            : thinking.trim() !== ""
+              ? `${turn.model} only thought it over and gave no answer.`
+              : `${turn.model} ended without saying anything${end.finish === "other" ? ", and its server didn't say why" : ""}.`,
       );
     }
     // Only so many calls run from one answer, and in a turn; the model is told what didn't.

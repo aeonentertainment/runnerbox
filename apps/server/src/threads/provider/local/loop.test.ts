@@ -5,7 +5,7 @@ import * as Schema from "effect/Schema";
 import { startFakeModelServer } from "../../../testing/fakeModelServer.ts";
 import type { ProviderEvent } from "../ProviderAdapter.ts";
 import { resolveTarget } from "./address.ts";
-import { type Chat, type ChatChunk, type ChatMessage, type ChatRequest, ContextOverflow } from "./chat.ts";
+import { type Chat, type ChatChunk, type ChatMessage, type ChatRequest, ContextOverflow, isOverflow } from "./chat.ts";
 import { makeBudget } from "./context.ts";
 import { runLoop } from "./loop.ts";
 import { ollamaChat } from "./ollama.ts";
@@ -109,7 +109,7 @@ test("one answer runs at most 8 calls and a turn 4 a step, and the model is told
   );
   assert.equal(ran, 12, "3 steps of 4");
   assert.match(String(requests[1]?.messages.at(-1)?.content), /ran only the first 8 of the 3000 calls/);
-  assert.ok(ended instanceof LocalModelError && /ended without saying anything/.test(ended.detail), "an ending with nothing said fails, and says why");
+  assert.ok(ended instanceof LocalModelError && /used its tools, then gave no answer/.test(ended.detail), "an ending with nothing said fails, and says why");
 });
 
 test("a tool that refuses its arguments answers the model, and the turn goes on", async () => {
@@ -128,6 +128,17 @@ test("an answer with nothing in it fails the turn and says what happened", async
   const outcome = (chat: Chat) => runLoop(turn, chat, tools, () => {}, new AbortController().signal).then(() => "completed", (error: unknown) => (error instanceof LocalModelError ? error.detail : "threw"));
   assert.equal(await outcome(ending([end])), "example-model ended without saying anything.");
   assert.equal(await outcome(ending([{ _tag: "Thinking", text: "Hmm." }, end])), "example-model only thought it over and gave no answer.");
+  // Words before a tool call aren't the answer: the ending after it must say something.
+  let asked = 0;
+  const lookThenNothing: Chat = async function* () {
+    asked += 1;
+    if (asked === 1) {
+      yield { _tag: "Text", text: "Let me look." };
+      yield { ...end, toolCalls: [{ id: "call_1", name: "read_log", arguments: "{}" }], finish: "tool_calls" };
+    } else yield end;
+  };
+  assert.equal(await outcome(lookThenNothing), "example-model used its tools, then gave no answer.");
+  assert.ok(isOverflow("the prompt is longer than the context length (40210 > 32768)"), "Ollama 0.40.26's words for a chat too long");
 });
 
 test("a request the server refuses as too long is sent again with less in it, and one that never fits says so", async () => {

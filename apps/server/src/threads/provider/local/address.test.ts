@@ -23,10 +23,12 @@ test("an address on the owner's network needs their confirmation, and loopback d
   assert.equal(reasonOf(await resolveTarget("http://studio.local:1234", true, resolvesTo("192.168.1.30"))), "private");
 });
 
-test("a hostname is resolved once, every address it has is checked, and requests go to the one checked", async () => {
+test("a hostname is resolved once, an allowed address is picked, and requests go to that one", async () => {
   assert.equal(reasonOf(await resolveTarget("http://models.example:8000", true, resolvesTo("203.0.113.9"))), "address_refused");
-  // A rebinding answer that mixes a private address with a public one is refused outright.
-  assert.equal(reasonOf(await resolveTarget("http://models.example:8000", true, resolvesTo("192.168.1.30", "203.0.113.9"))), "address_refused");
+  // A home network's name with a public IPv6 address beside its LAN one: the LAN one is pinned.
+  const home = await resolveTarget("http://studio.local:1234", true, resolvesTo("2001:db8::5", "192.168.1.30"));
+  assert.ok(!(home instanceof LocalModelError));
+  assert.equal(home.address, "192.168.1.30");
   assert.equal(reasonOf(await resolveTarget("http://metadata.example", true, resolvesTo("169.254.169.254"))), "address_refused");
   // A Mac's .local name carries its link-local address beside its LAN one: the LAN one is used.
   const studio = await resolveTarget("http://studio.local:1234", true, resolvesTo("fe80::1c2b:3a4d:5e6f:7a8b", "192.168.1.30"));
