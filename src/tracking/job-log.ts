@@ -1,4 +1,4 @@
-import { appendFile, mkdir, open, readFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { type } from "arktype";
 import { distinctJobs, JobRecord } from "./job-record.ts";
@@ -39,29 +39,12 @@ export function createJobLog(path: string) {
     async append(records: readonly JobRecord[]) {
       if (records.length === 0) return;
       await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+      // A write cut short, ours or another writer's, leaves half a line. Starting on a new line keeps
+      // it from swallowing this record, and the empty line it leaves otherwise is skipped on read.
       const text = records.map((record) => `${JSON.stringify(record)}\n`).join("");
-      // A write cut short leaves half a line; starting a new one keeps it from swallowing this record.
-      const separator = (await endsMidLine(path)) ? "\n" : "";
-      await appendFile(path, separator + text, { mode: 0o600 });
+      await appendFile(path, `\n${text}`, { mode: 0o600 });
     },
   };
-}
-
-async function endsMidLine(path: string) {
-  const file = await open(path, "r").catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return null;
-    throw error;
-  });
-  if (!file) return false;
-  try {
-    const { size } = await file.stat();
-    if (size === 0) return false;
-    const last = Buffer.alloc(1);
-    await file.read(last, 0, 1, size - 1);
-    return last[0] !== 0x0a;
-  } finally {
-    await file.close();
-  }
 }
 
 function parseLine(line: string) {

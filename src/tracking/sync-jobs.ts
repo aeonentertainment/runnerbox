@@ -27,19 +27,21 @@ const attemptKey = (runId: number, attempt: number) => `${runId}:${attempt}`;
 // where it stopped. A rerun has a new attempt number, which is how it gets fetched again.
 export async function syncJobs({ repo, since, until, source, store, onRunSynced }: SyncOptions) {
   const jobIds = new Set<number>();
-  // Per attempt: the jobs recorded, and how many GitHub listed. Fewer means a write was cut short.
-  const attempts = new Map<string, { recorded: number; listed: number }>();
+  const attempts = new Set<string>();
+  // Per run: the jobs recorded, every attempt's, and how many GitHub listed. Fewer means a write
+  // was cut short, whichever attempt it was writing.
+  const runs = new Map<number, { recorded: number; listed: number }>();
   const remember = (record: JobRecord) => {
     jobIds.add(record.jobId);
-    const key = attemptKey(record.runId, record.attempt);
-    const attempt = attempts.get(key) ?? { recorded: 0, listed: 0 };
-    attempts.set(key, { recorded: attempt.recorded + 1, listed: Math.max(attempt.listed, record.attemptJobs ?? 0) });
+    attempts.add(attemptKey(record.runId, record.attempt));
+    const run = runs.get(record.runId) ?? { recorded: 0, listed: 0 };
+    runs.set(record.runId, { recorded: run.recorded + 1, listed: Math.max(run.listed, record.runJobs ?? 0) });
   };
   for (const record of await store.lines()) if (!jobIds.has(record.jobId)) remember(record);
 
   const isRecorded = (runId: number, attempt: number) => {
-    const counts = attempts.get(attemptKey(runId, attempt));
-    return counts !== undefined && counts.recorded >= counts.listed;
+    const counts = runs.get(runId);
+    return attempts.has(attemptKey(runId, attempt)) && counts !== undefined && counts.recorded >= counts.listed;
   };
   let added = 0;
 
@@ -50,16 +52,12 @@ export async function syncJobs({ repo, since, until, source, store, onRunSynced 
     for await (const run of source.runs(repo, day)) {
       if (isRecorded(run.id, run.run_attempt)) continue;
 
-      // One job per ID: a job listed twice would be stored twice and its attempt would never add up.
+      // One job per ID: a job listed twice would be stored twice and its run would never add up.
       const jobs = [...new Map((await source.jobs(repo, run.id)).map((job) => [job.id, job])).values()];
       // A rerun can start after the run was listed. Records never change, so wait until it ends.
       if (jobs.some((job) => job.conclusion === null)) continue;
 
-      const listed = new Map<number, number>();
-      for (const job of jobs) listed.set(job.run_attempt, (listed.get(job.run_attempt) ?? 0) + 1);
-      const fresh = jobs
-        .filter((job) => !jobIds.has(job.id))
-        .map((job) => toJobRecord(repo, job, listed.get(job.run_attempt) ?? 0));
+      const fresh = jobs.filter((job) => !jobIds.has(job.id)).map((job) => toJobRecord(repo, job, jobs.length));
       await store.append(fresh);
 
       for (const record of fresh) remember(record);
