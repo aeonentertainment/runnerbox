@@ -153,10 +153,10 @@ const uncheckedLine = (review: Review) =>
   review.unchecked === undefined || review.carried !== undefined
     ? []
     : [`${review.unchecked} of the open ${review.unchecked === 1 ? "finding" : "findings"} from earlier reviews ${review.unchecked === 1 ? "wasn't" : "weren't"} checked again: ${review.local === undefined ? `a review is given at most ${MAX_EARLIER}, the highest priority and newest first` : "a review on a local model doesn't check earlier findings"}.`, ""];
-// What a local model's review didn't read or settle, in one line.
+// What a local model's review didn't read or settle.
 const coverageLines = (review: Review) => {
-  const said = review.coverage === undefined ? null : coverageLine(review.coverage);
-  // The server's own words and numbers, so not text to escape.
+  // The server's own words, with the change's paths escaped.
+  const said = review.coverage === undefined ? null : coverageLine(review.coverage, asText);
   return said === null ? [] : [said, ""];
 };
 

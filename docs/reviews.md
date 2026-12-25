@@ -17,6 +17,10 @@ runnerbox reviews your pull requests from your own machine, through the Claude s
 
 A pull request opened after that is reviewed on its own, and again once a push has been quiet for a minute. Pull requests from forks and bots, drafts, and ones that were already open wait for you to press Review. So does anything past the daily limit, 40 unless you change it. Settings, Reviews, holds these choices. To keep the server running after you log out of a Linux machine, use the [user unit](app.md#keep-the-server-running).
 
+## The account reviews run on
+
+Settings, Reviews, Reviews run on, picks the account and, for Claude, the model. Any account whose provider can review is listed, [local models](local-models.md#reviews) included. A server that never had the choice keeps reviewing on the account it already used, and writes that down as your choice. Reviews never move to another account on their own: if the one you picked is removed, or none was picked and the old default is gone, reviews pause and say so until you pick one. Changing the default account for threads doesn't change it.
+
 ## What a review can see
 
 `serve` fetches the pull request's head commit as git objects, with nothing checked out, and runs a Claude turn on your account that can read that commit and nothing else on the machine. The score and findings stay on the server and show in the app. The diff and the files it reads go to Anthropic, as they do when you use Claude Code.
@@ -47,5 +51,9 @@ Reviews post under your name, through your GitHub sign-in. They post as the App 
 `serve` reads pull requests as you, through a GitHub App. GitHub hands it a token for your account after you approve a code; no key or secret is involved. The token is kept owner-only on the server's machine and never sent back. It can do what the App was given on the repositories you picked and no more.
 
 A fork with its own App names it by `RUNNERBOX_GITHUB_APP_CLIENT_ID` and `RUNNERBOX_GITHUB_APP_SLUG` in the environment `serve` starts with, and must grant it Commit statuses: Read and write for the status.
+
+## Reviews on a local model
+
+A review on a local model reads the change a part at a time and lists only bugs it traced through lines the server checked are in the code. It never calls a pull request clean or safe to merge, because a small model misses more than it finds: with nothing found it says so, and that it isn't an all-clear. Its page names the model, the machine it ran on and the files it didn't read. It posts nothing to GitHub until you turn on Post to GitHub for it in Settings, Reviews, which picking another account or changing its model or address turns off again. Its status never passes, so a branch rule that requires it blocks every merge. It doesn't count toward the daily limit. [Local models](local-models.md#reviews) has how it works and what to expect.
 
 The [threat model](threat-model.md) lists each control on all of this and how far it's been tested.

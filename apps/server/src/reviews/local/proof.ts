@@ -1,4 +1,4 @@
-import type { ReviewCoverage } from "@runnerbox/contracts";
+import { type ReviewCoverage, UNREAD_NAMED } from "@runnerbox/contracts";
 import * as Schema from "effect/Schema";
 import type { ChatMessage } from "../../threads/provider/local/chat.ts";
 import type { CodeReader } from "./code.ts";
@@ -99,11 +99,20 @@ async function unlessStopped(stopped: () => boolean, step: () => Promise<void>):
 // isn't enough.
 const sameCause = (a: Traced, b: Traced) => a.suspect.path === b.suspect.path && a.own.some((one) => b.own.some((other) => one.path === other.path && one.line === other.line));
 
+// The files with a part it didn't read, each whole when it read none of it, the first few by path.
+function unreadOf(units: ReadonlyArray<Unit>, read: ReadonlySet<Unit>) {
+  const left = new Map<string, boolean>();
+  for (const unit of units) if (!read.has(unit)) left.set(unit.path, true);
+  if (left.size === 0) return {};
+  for (const unit of read) if (left.has(unit.path)) left.set(unit.path, false);
+  return { unread: { files: left.size, named: [...left].slice(0, UNREAD_NAMED).map(([path, whole]) => ({ path, whole })) } };
+}
+
 export async function prove(input: ProofInput): Promise<{ readonly findings: ReadonlyArray<Proven>; readonly coverage: ReviewCoverage }> {
   const { model, judge, code, units, elapsed } = input;
   const changed = [...new Set(units.map((unit) => unit.path))];
   const about = `Pull request: ${input.title}\n${input.description.slice(0, DESCRIPTION_CHARS)}`;
-  let read = 0;
+  const read = new Set<Unit>();
   let unsettled = 0;
 
   // Once its time is up, or its server fails it, a part in flight and those after it aren't read.
@@ -127,13 +136,13 @@ export async function prove(input: ProofInput): Promise<{ readonly findings: Rea
             }),
           );
       }
-      if (answered) read += 1;
-      input.progress(read, units.length);
+      if (answered) read.add(unit);
+      input.progress(read.size, units.length);
     }
   });
   // A model server that failed before answering for any part read nothing, which isn't finding
   // nothing: the review fails with its reason. Only time running out leaves a review with nothing read.
-  if (failed !== null && read === 0 && !model.signal.aborted) throw failed.error;
+  if (failed !== null && read.size === 0 && !model.signal.aborted) throw failed.error;
 
   // Each suspect in turn, traced and judged on its own: one that repeats another is found only once
   // both are proven (`sameCause`), so a neighbour ruled out never hides a real one. Past MAX_TRACED,
@@ -182,7 +191,7 @@ export async function prove(input: ProofInput): Promise<{ readonly findings: Rea
     }
   }
   unsettled += Math.max(0, findings.length - MAX_FINDINGS);
-  return { findings: findings.slice(0, MAX_FINDINGS), coverage: { parts: units.length, read, unsettled } };
+  return { findings: findings.slice(0, MAX_FINDINGS), coverage: { parts: units.length, read: read.size, unsettled, ...unreadOf(units, read) } };
 }
 
 // The suspect where it really is: in a changed file, its range inside the file and at most

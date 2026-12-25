@@ -19,8 +19,10 @@
 // `--account-down` fails every review as Claude Code does when Claude refuses a lapsed plan, to see
 // reviews pause.
 // `--local-models` runs a stand-in Ollama on a free loopback port, where Settings, Providers looks
-// for one, with a model that calls tools, one that can't and a cloud one. Without it, looking finds
-// nothing: the fixture server never asks this machine's real model servers.
+// for one, with a model that calls tools, one that can't and a cloud one, which also reviews: picked
+// under Settings, Reviews, it finds the fixture's bug, and the pull request gains a file too big to
+// read. Without it, looking finds nothing: the fixture server never asks this machine's real model
+// servers.
 // It writes fixtures under <dir>, prints a pairing code, and runs until stopped. Never point it
 // at a real state directory. Keep <dir> short: the reproduce socket's path must fit in about
 // 100 characters.
@@ -43,6 +45,7 @@ import { makeFakeProvider } from "./FakeProvider.ts";
 import { fakeUpdates } from "./fakeUpdates.ts";
 import { startFakeUp } from "./fakeUp.ts";
 import { startFakeGitHub } from "./fakeGitHub.ts";
+import { localReviewAnswer } from "./fakeLocalReviewer.ts";
 import { startFakeModelServer } from "./fakeModelServer.ts";
 import { TEST_APP, writeGitHubSession } from "./githubSession.ts";
 import { LINUX_IMAGE, writeFixtures } from "./fixtures.ts";
@@ -88,7 +91,9 @@ if (runners) setInterval(runners.heartbeat, 10_000);
 // fixtures, and never reads a real report.env or reaches GitHub.
 // Its first pull request is a real branch of a small repository made beside the fixtures, so a
 // review really fetches and reads it.
-const reviewed = makeReviewFixture(join(resolve(target), "git"), { base: { "src/queuePage.ts": QUEUE_PAGE }, head: { "src/queuePage.ts": QUEUE_PAGE } });
+// With --local-models, the pull request gains a file too big for a local model to read.
+const bigFixtures = values["local-models"] ? { "src/fixtures.ts": `${Array.from({ length: 500 }, (_, index) => `export const fixture${index + 1} = ${index + 1};`).join("\n")}\n` } : {};
+const reviewed = makeReviewFixture(join(resolve(target), "git"), { base: { "src/queuePage.ts": QUEUE_PAGE }, head: { "src/queuePage.ts": QUEUE_PAGE, ...bigFixtures } });
 const fakeGitHub = await startFakeGitHub(Date.now(), reviewed, runners?.running, ownHead ? { branch: "feat/gate", headSha: ownHead } : undefined, unsynced);
 const fakeReportEnv = join(resolve(target), "report.env");
 await writeFile(fakeReportEnv, "GITHUB_TOKEN=not-a-real-token\n", { mode: 0o600 });
@@ -156,6 +161,8 @@ const ollama = values["local-models"]
       ],
       // Calls the tool it's offered first, then answers once it has a result.
       answerFor: (body) => {
+        const reviewing = localReviewAnswer(body);
+        if (reviewing !== null) return reviewing;
         const text = JSON.stringify(body);
         if (text.includes('"role":"tool"')) return [{ text: text.includes("runner_count") ? "There are 3 runners." : "The machine, not the code: the VM ran short of memory while two jobs ran." }];
         return text.includes('"runner_count"') ? [{ tool: "runner_count", arguments: "{}" }] : [{ text: "Checking the inbox. " }, { tool: "ci_inbox", arguments: '{"days":14}' }];

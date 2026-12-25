@@ -193,6 +193,7 @@ export const layer = (session: Session, answered: ReadonlyArray<string> = Object
         "reviews.setPost": ({ repo, post }) => reviews.setPost(repo, post, mayReview, session).pipe(Effect.map(sentView)),
         "reviews.setModel": ({ model }) => reviewWatch.setModel(model, mayReview).pipe(Effect.map(sentView)),
         "reviews.setAccount": ({ accountId }) => reviewWatch.setAccount(accountId, mayReview).pipe(Effect.map(sentView)),
+        "reviews.setLocalPosting": ({ post }) => reviewWatch.setLocalPosting(post, mayReview).pipe(Effect.map(sentView)),
         "reviews.setRules": ({ rules }) => reviews.setRules(rules, mayReview, session).pipe(Effect.map(sentView)),
         "reviews.setLimits": ({ limits }) => reviews.setLimits(limits, mayReview).pipe(Effect.map(sentView)),
         "reviews.insights": ({ days }) => reviews.insights(days),

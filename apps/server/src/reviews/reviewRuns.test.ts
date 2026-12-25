@@ -1739,9 +1739,11 @@ const DEFAULT_SCRIPT: ModelScript = {
   verdicts: ALL_REAL,
 };
 const ModelAsked = Schema.Struct({ messages: Schema.Array(Schema.Struct({ role: Schema.String, content: Schema.String })), format: Schema.optional(Schema.Unknown) });
-const localModel = (script: ModelScript = DEFAULT_SCRIPT, state: { hang: boolean } = { hang: false }) =>
+// `delayMs` holds back each answer, so a test can act while a review runs.
+const localModel = (script: ModelScript = DEFAULT_SCRIPT, state: { hang: boolean } = { hang: false }, delayMs = 0) =>
   startFakeModelServer({
     dialect: "ollama",
+    delayMs,
     answerFor: (body) => {
       if (state.hang) return [{ hang: true }];
       const request = Schema.decodeUnknownSync(ModelAsked)(body);
@@ -1801,12 +1803,13 @@ test("a review on a local model gives only what its trace and judgement hold, sa
     assert.equal(review.state, "done", review.problem ?? "");
     // The made-up suspect beside it, whose quote isn't there even when asked again, takes nothing with it.
     assert.deepEqual(review.findings.map((finding) => [finding.priority, finding.path, finding.startLine, finding.title]), [["P1", "src/queue.ts", 9, "label throws on a job with no runner"]]);
-    assert.deepEqual(review.local, { model: "example-model" });
+    assert.deepEqual(review.local, { model: "example-model", at: model.url.replace("http://", "") });
     assert.deepEqual([review.score, review.verdict, review.costUsd], [null, null, 0]);
     // The new file's one hunk is too big to hold in view, and the made-up suspect is unsettled.
-    assert.deepEqual(review.coverage, { parts: 2, read: 1, unsettled: 1 });
+    assert.deepEqual(review.coverage, { parts: 2, read: 1, unsettled: 1, unread: { files: 1, named: [{ path: "src/big.ts", whole: true }] } });
     assert.deepEqual(settledStatus({ ...review, findings: [] }), { state: "error", description: "Found nothing. A local model misses bugs, so this isn't an all-clear." });
-    assert.match(reviewComment({ ...review, findings: [] }), /^### Found nothing\. A local model misses bugs, so this isn't an all-clear\.\n\nRead 1 of 2 parts, 1 suspected bug not settled\./);
+    // The path is escaped as Markdown, so it's read without the escapes.
+    assert.match(reviewComment({ ...review, findings: [] }).replace(/[\u200b\\]/g, ""), /^### Found nothing\. A local model misses bugs, so this isn't an all-clear\.\n\nDidn't read src\/big\.ts\. 1 suspected bug not settled\./);
     // The list says it's a local model's, which never makes a pull request safe to merge.
     const listed = await session(["history:read"], (client) => client["reviews.status"]());
     assert.ok(Exit.isSuccess(listed));
@@ -1819,6 +1822,65 @@ test("a review on a local model gives only what its trace and judgement hold, sa
     assert.equal(JSON.parse(await readFile(join(server.stateDir, ".server", "reviews-local", "owner", "name", "7.json"), "utf8")).reviews.length, 1);
     assert.ok(model.chats().some((body) => typeof body === "object" && body !== null && "format" in body));
     assert.deepEqual([provider.inputs.length, github.statuses.length, github.comments.length], [0, 0, 0]);
+  } finally {
+    await close();
+    await model.close();
+  }
+});
+
+test("a local model's reviews post once the owner turns that on for it, saying what ran them and never passing", async () => {
+  const model = await localModel();
+  const { github, session, ended, close } = await start(REVIEW_SCRIPT);
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    assert.ok(Exit.isSuccess(await saveLocal(session, model)));
+    const off = await session(["history:read"], (client) => client["reviews.status"]());
+    assert.equal(Exit.isSuccess(off) ? off.value.localPosting : null, false);
+    const on = await session(ALL_SCOPES, (client) => client["reviews.setLocalPosting"]({ post: true }));
+    assert.equal(Exit.isSuccess(on) ? on.value.localPosting : null, true);
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    await ended();
+    await until(() => github.comments.length > 0);
+    assert.match(github.comments[0]?.body ?? "", /^### Found 1\./);
+    assert.match(github.comments[0]?.body ?? "", /Reviewed by example\S*model on the owner's machine\./);
+    assert.deepEqual(latest(github.statuses)["RunnerBox review / main"], ["failure", "Fix 1 before merging"]);
+    // On Claude there's no such switch: it posts as each repository's says.
+    await session(ALL_SCOPES, (client) => client["reviews.setAccount"]({ accountId: "claude-subscription" }));
+    const refused = await session(ALL_SCOPES, (client) => client["reviews.setLocalPosting"]({ post: true }));
+    assert.ok(Exit.isFailure(refused) && /This one is for a local model/.test(Cause.pretty(refused.cause)));
+  } finally {
+    await close();
+    await model.close();
+  }
+});
+
+test("a local model's posting is off again once another account is picked or the account moves to another model, and turned off while a review runs it holds", async () => {
+  const model = await localModel(DEFAULT_SCRIPT, { hang: false }, 150);
+  const { github, session, ended, close } = await start(REVIEW_SCRIPT);
+  const posting = async () => {
+    const view = await session(["history:read"], (client) => client["reviews.status"]());
+    return Exit.isSuccess(view) ? view.value.localPosting : null;
+  };
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    const local = await saveLocal(session, model);
+    assert.ok(Exit.isSuccess(local));
+    await session(ALL_SCOPES, (client) => client["reviews.setLocalPosting"]({ post: true }));
+    await session(ALL_SCOPES, (client) => client["reviews.setAccount"]({ accountId: "claude-subscription" }));
+    await session(ALL_SCOPES, (client) => client["reviews.setAccount"]({ accountId: local.value.id }));
+    assert.equal(await posting(), false);
+    await session(ALL_SCOPES, (client) => client["reviews.setLocalPosting"]({ post: true }));
+    const server = { url: model.url, kind: "ollama" as const, contextSize: 32_768, lan: false };
+    await session(ALL_SCOPES, (client) => client["providers.save"]({ id: local.value.id, driver: "local", label: "Workstation", model: null, local: { ...server, model: "other-model" } }));
+    assert.equal(await posting(), false);
+    await session(ALL_SCOPES, (client) => client["providers.save"]({ id: local.value.id, driver: "local", label: "Workstation", model: null, local: { ...server, model: "example-model" } }));
+    await session(ALL_SCOPES, (client) => client["reviews.setLocalPosting"]({ post: true }));
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    await until(() => model.chats().length > 0);
+    await session(ALL_SCOPES, (client) => client["reviews.setLocalPosting"]({ post: false }));
+    assert.equal((await ended()).findings.length, 1);
+    assert.equal(github.comments.length, 0);
+    assert.ok(!github.statuses.some((status) => status.state === "failure"));
   } finally {
     await close();
     await model.close();

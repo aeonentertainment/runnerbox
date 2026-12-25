@@ -120,7 +120,9 @@ type Reading = ClaudeReading & { readonly dir: string; readonly commit: string }
 // a turn of it has ended, which only then says whether the account works.
 // `local` for one on a local model, which posts nothing and sets no status.
 // `replaced` once a push replaced it.
-type Run = { review: Review; stopped: boolean; replaced?: boolean; fiber?: Fiber.Fiber<void, unknown>; checked: string | null; auto: boolean; account: string; quiet: boolean; asked: boolean; local: boolean };
+// `posts` unless it's a local model's whose posting the owner hasn't turned on: then it posts
+// nothing and sets no status.
+type Run = { review: Review; stopped: boolean; replaced?: boolean; fiber?: Fiber.Fiber<void, unknown>; checked: string | null; auto: boolean; account: string; quiet: boolean; asked: boolean; local: boolean; posts: boolean };
 
 type StartOptions = {
   readonly merged?: boolean;
@@ -154,7 +156,10 @@ export class ReviewRuns extends Context.Service<
     // account changes. While Claude Code reads as signed out it's one for a sign-in, tried once it's back.
     readonly paused: Effect.Effect<{ readonly problem: PauseProblem; readonly due: boolean; readonly held: AccountPause } | null>;
     // The account reviews run on, null once it's gone, and every account that can review.
-    readonly account: Effect.Effect<{ readonly chosen: ReviewAccount | null; readonly choices: ReadonlyArray<ReviewAccount> }, ReviewError>;
+    // `localPosting` while it's a local model: whether its reviews are posted to GitHub.
+    readonly account: Effect.Effect<{ readonly chosen: ReviewAccount | null; readonly choices: ReadonlyArray<ReviewAccount>; readonly localPosting?: boolean }, ReviewError>;
+    // Turns posting to GitHub on or off for reviews on the chosen account, which must be a local model's.
+    readonly setLocalPosting: (post: boolean) => Effect.Effect<void, ReviewError>;
     // Makes `accountId` the account reviews run on, when its provider can review.
     readonly chooseAccount: (accountId: string) => Effect.Effect<void, ReviewError>;
     // Counts up each time the account reviews run on is chosen.
@@ -269,12 +274,23 @@ const make = Effect.gen(function* () {
         Effect.map((found) => (canReview(found.driver) ? found : null)),
         Effect.catch((error) => (error.reason === "not_found" ? Effect.succeed(null) : Effect.fail(unreadableAccounts()))),
       );
-      return account === null ? { _tag: "Paused" as const, problem: ACCOUNT_GONE } : { _tag: "Ready" as const, account, model };
+      // A local model's reviews post only once the owner turned that on for it, as it runs now, on the
+      // same model server and model; Claude's always may.
+      const posts = account === null ? false : account.local === undefined || (state.posting !== null && state.posting.url === account.local.url && state.posting.model === account.local.model);
+      return account === null ? { _tag: "Paused" as const, problem: ACCOUNT_GONE } : { _tag: "Ready" as const, account, model, posts };
     }),
   );
   type Ready = Extract<Effect.Success<typeof chosen>, { readonly _tag: "Ready" }>["account"];
   // Names a review account by what it runs as, so a pause holds only while it's the same one.
   const accountKey = (account: Ready) => createHash("sha256").update(JSON.stringify([account.id, account.home, account.apiKey])).digest("hex");
+  // Whether a local model's run may post now: the owner's switch is on for its account, as it ran.
+  const postsNow = (run: Run) =>
+    chosen.pipe(
+      Effect.map((now) => now._tag === "Ready" && now.posts && now.account.id === run.review.account?.id && now.account.local?.model === run.review.local?.model),
+      Effect.orElseSucceed(() => false),
+    );
+  // What a local review keeps of the model that ran it: its name, and the address of its machine.
+  const ranOnLocal = (server: { readonly model: string; readonly url: string }) => ({ model: server.model, at: URL.canParse(server.url) ? new URL(server.url).host : server.url });
   // Whether an account can run a review on this machine now.
   const readyOn = (account: Ready) => drivers.get(account.driver).status({ hasKey: account.apiKey !== null, home: account.home, ...(account.local === undefined ? {} : { local: { server: account.local, apiKey: account.apiKey } }) });
 
@@ -289,10 +305,10 @@ const make = Effect.gen(function* () {
   // on a repository that posts, with the owner's switch for it on.
   const STATUS_REFUSED = "GitHub didn't take the status check. The GitHub App needs Commit statuses: Read and write.";
   // A local model's review posts nothing and sets no status.
-  // What a run's review says on a status already set on its head. One queued under Claude whose turn
-  // came on a local model settles it in neutral words, never as its own: that sets no status.
-  const wordOf = (run: Run, review: Review) => (run.local ? LOCAL_SETS_NONE : settledStatus(review));
-  const statusOn = (settings: Effect.Success<typeof reviews.settings>, repo: string, run: Run) => !run.local && settings.post.includes(repo) && settings.rules.status;
+  // What a run's review says on a status already set on its head. One whose turn came on a local
+  // model the owner hasn't turned posting on for settles it in neutral words, never as its own.
+  const wordOf = (run: Run, review: Review) => (run.posts ? settledStatus(review) : LOCAL_SETS_NONE);
+  const statusOn = (settings: Effect.Success<typeof reviews.settings>, repo: string, run: Run) => run.posts && settings.post.includes(repo) && settings.rules.status;
   // A review sets the status in the context of the base it reviewed into, whatever the pull request is into by then.
   const headOf = (run: Run) => ({ repo: run.review.repo, number: run.review.number, sha: run.review.headSha, base: run.review.base, merged: run.review.merged === true });
   // Sets it with `token`, which the run keeps once GitHub took it, so however the review ends its
@@ -486,8 +502,10 @@ const make = Effect.gen(function* () {
   // one write, so whoever reads the review once it says it was posted sees all of it, and who
   // posted it: the App or the owner, and why the owner when it was to be the App.
   const post = Effect.fn("ReviewRuns.post")(function* (run: Run, token: string, lines: ReturnType<typeof commentableLines>) {
+    // A local model's posting is read again now, so turning it off while the review ran holds.
+    if (run.local) run.posts = yield* postsNow(run);
     const settings = yield* reviews.settings;
-    const posted: Partial<Review> = !run.local && settings.post.includes(run.review.repo) ? yield* postComments(run, token, lines, settings.rules).pipe(Effect.orElseSucceed(() => ({ commentProblem: COULD_NOT_POST }))) : {};
+    const posted: Partial<Review> = run.posts && settings.post.includes(run.review.repo) ? yield* postComments(run, token, lines, settings.rules).pipe(Effect.orElseSucceed(() => ({ commentProblem: COULD_NOT_POST }))) : {};
     const checked = run.checked;
     const status = wordOf(run, { ...run.review, ...posted });
     const took = checked === null || status === null ? true : yield* statuses.set(headOf(run), checked, status);
@@ -643,8 +661,9 @@ const make = Effect.gen(function* () {
       // What ran it, recorded when its turn starts: the account, the model, and whether it's a
       // local model's, which may differ from when it was queued.
       run.local = account.local !== undefined;
+      run.posts = now.posts;
       const { local: _was, ...rest } = run.review;
-      const ran: Review = { ...rest, model: account.local?.model ?? model, account: { id: account.id, label: account.label }, ...(account.local === undefined ? {} : { local: { model: account.local.model } }) };
+      const ran: Review = { ...rest, model: account.local?.model ?? model, account: { id: account.id, label: account.label }, ...(account.local === undefined ? {} : { local: ranOnLocal(account.local) }) };
       if (ran.model !== run.review.model || ran.account?.id !== run.review.account?.id || ran.account?.label !== run.review.account?.label || ran.local?.model !== run.review.local?.model) {
         run.review = ran;
         yield* store.put(run.review);
@@ -698,7 +717,8 @@ const make = Effect.gen(function* () {
     const now = yield* chosen;
     const all = yield* accounts.listAll.pipe(Effect.mapError(unreadableAccounts));
     const choices = all.filter((each) => canReview(each.driver)).map(reviewAccount);
-    return { chosen: now._tag === "Paused" ? null : (choices.find((each) => each.id === now.account.id) ?? null), choices };
+    if (now._tag === "Paused") return { chosen: null, choices };
+    return { chosen: choices.find((each) => each.id === now.account.id) ?? null, choices, ...(now.account.local === undefined ? {} : { localPosting: now.posts }) };
   });
   // A pause on the account before is lifted on the next look, when `holding` finds it's another.
   const chooseAccount = Effect.fn("ReviewRuns.chooseAccount")(function* (accountId: string) {
@@ -712,6 +732,11 @@ const make = Effect.gen(function* () {
     yield* holding;
   });
   const choosing = <A, E>(write: Effect.Effect<A, E>) => choiceLock.withPermits(1)(write);
+  const setLocalPosting = Effect.fn("ReviewRuns.setLocalPosting")(function* (post: boolean) {
+    const now = yield* chosen;
+    if (now._tag === "Paused" || now.account.local === undefined) return yield* new ReviewError({ reason: "not_local" });
+    yield* choosing(choiceFile.setPosting(post ? { url: now.account.local.url, model: now.account.local.model } : null));
+  });
 
   const start = Effect.fn("ReviewRuns.start")(function* (repo: string, number: number, options?: StartOptions) {
     const reached = yield* reach;
@@ -767,7 +792,7 @@ const make = Effect.gen(function* () {
           finishedAt: null,
           model: account.local?.model ?? now.model,
           account: { id: account.id, label: account.label },
-          ...(account.local === undefined ? {} : { local: { model: account.local.model } }),
+          ...(account.local === undefined ? {} : { local: ranOnLocal(account.local) }),
           costUsd: null,
           filesRead: 0,
           score: null,
@@ -779,7 +804,7 @@ const make = Effect.gen(function* () {
           ...(pull.state === "merged" ? { merged: true as const } : {}),
         };
         if (options?.charge !== undefined) yield* options.charge(review);
-        const run: Run = { review, stopped: false, checked: null, auto, account: accountKey(account), quiet: held !== null, asked: false, local };
+        const run: Run = { review, stopped: false, checked: null, auto, account: accountKey(account), quiet: held !== null, asked: false, local, posts: now.posts };
         // Marked as worked on before it's written, and held until its work has marked it too, so a
         // read in between never takes a queued review for one a restart cut short.
         yield* store.live(
@@ -845,7 +870,7 @@ const make = Effect.gen(function* () {
         if (poster.by === "owner" && !poster.chosen) return null;
       }
       const key = keyOf(repo, number);
-      const run: Run = { review: seen, stopped: false, checked: null, auto: false, account: "", quiet: false, asked: false, local: false };
+      const run: Run = { review: seen, stopped: false, checked: null, auto: false, account: "", quiet: false, asked: false, local: false, posts: true };
       const held = yield* lock.withPermits(1)(
         Effect.sync(() => {
           if (runs.has(key)) return false;
@@ -919,7 +944,7 @@ const make = Effect.gen(function* () {
     reading(sessionId).pipe(Effect.flatMap((found) => Effect.promise((signal) => listPaths(found.dir, found.commit, glob, signal))), Effect.flatMap(answer));
   const submit = (sessionId: string, review: SubmittedReview) => reading(sessionId).pipe(Effect.map((found) => void (found.submitted = review)));
 
-  return ReviewRuns.of({ read, diff, start, stop, running, busy, paused, account, chooseAccount, choosing, accountChanged: choiceFile.changed, uncounted, repost, readFile, search, listFiles, submit });
+  return ReviewRuns.of({ read, diff, start, stop, running, busy, paused, account, chooseAccount, choosing, setLocalPosting, accountChanged: choiceFile.changed, uncounted, repost, readFile, search, listFiles, submit });
 });
 
 export const layer = Layer.effect(ReviewRuns, make);

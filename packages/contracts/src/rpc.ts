@@ -179,6 +179,7 @@ export const RPC_METHODS = {
   reviewsSetPost: "reviews.setPost",
   reviewsSetModel: "reviews.setModel",
   reviewsSetAccount: "reviews.setAccount",
+  reviewsSetLocalPosting: "reviews.setLocalPosting",
   reviewsSetRules: "reviews.setRules",
   reviewsSetLimits: "reviews.setLimits",
   reviewsRead: "reviews.read",
@@ -431,6 +432,8 @@ export const RunnerboxRpcGroup = RpcGroup.make(
   Rpc.make(RPC_METHODS.reviewsSetModel, { payload: { model: Schema.String.check(Schema.isMaxLength(60)) }, success: ReviewsView, error: ReviewFailure }),
   // The account reviews run on, one whose provider can review. They never run on another.
   Rpc.make(RPC_METHODS.reviewsSetAccount, { payload: { accountId: Schema.String.check(Schema.isMaxLength(60)) }, success: ReviewsView, error: ReviewFailure }),
+  // Whether reviews on the chosen local model are posted to GitHub, with their status.
+  Rpc.make(RPC_METHODS.reviewsSetLocalPosting, { payload: { post: Schema.Boolean }, success: ReviewsView, error: ReviewFailure }),
   Rpc.make(RPC_METHODS.reviewsSetRules, { payload: { rules: ReviewRules }, success: ReviewsView, error: ReviewFailure }),
   // The day's limit on reviews that start unasked, and the most changed lines a review takes. A value out of bounds is refused.
   Rpc.make(RPC_METHODS.reviewsSetLimits, { payload: { limits: ReviewLimits }, success: ReviewsView, error: ReviewFailure }),
@@ -626,6 +629,8 @@ export const RPC_SCOPES = {
   [RPC_METHODS.reviewsSetModel]: ACCESS,
   // So is the account, which is whose plan or machine reviews spend.
   [RPC_METHODS.reviewsSetAccount]: ACCESS,
+  // What's posted under the owner's name on GitHub, as the account is.
+  [RPC_METHODS.reviewsSetLocalPosting]: ACCESS,
   [RPC_METHODS.reviewsSetRules]: REVIEWS_CONFIGURE,
   // How many reviews start unasked (up to 500 a day) is spending, like the model.
   [RPC_METHODS.reviewsSetLimits]: ACCESS,

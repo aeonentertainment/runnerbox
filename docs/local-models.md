@@ -77,12 +77,33 @@ The tool-call parser must match the model, such as `hermes` or `llama3_json`; se
 
 On one 48 GB Mac that was busy with other work, with gemma4:26b-a4b (Q4_K_M) on Ollama 0.40.26 and the fixture history: Test said "Works. First word in 2.5 s, 44.5 tokens a second". The four questions took 89 s to 175 s, most of it waiting on the model between tool calls, which the thread shows as "Working, 25s · 1m 40s in all". It read a failed job's log and named the failing assertion and file; it chained four tools to find the job that failed most and its slowest step on each runner type. It also misread how many jobs a kind runs at once, stated a memory limit no tool gave it, and proposed raising a container's memory limit when the item's own fix, fewer jobs at once, was the better one. Instructions written for small models didn't change that in three tries. Read its answers as a first look, and check what it proposes before you approve it.
 
+## Reviews
+
+Pick a local account under Settings, Reviews, Reviews run on, and pull request reviews run on it, one at a time. The model gets the diff and two tools over the pull request's head commit, `read_file` and `search_code`, read by the server itself, and nothing else.
+
+A review runs in short steps rather than one long conversation, which is what made a small model useful:
+
+1. **Suspects.** Each part of the change, a hunk with 40 lines around it, is asked two narrow questions: what happens the second time, after a retry or a failure halfway; and what happens with input that's empty, malformed or duplicated, or a call that fails.
+2. **Trace.** Each suspect is traced in a conversation of its own, quoting the lines the code runs. The server checks every quote is really in the file near the line it names, and keeps a suspect only when two different quotes hold, one at the suspect's own lines. A trace that doesn't hold is tried once more, then left unsettled.
+3. **Judgement.** The traced suspects, three at a time with their code in view, are judged real or not. Only those judged real are findings.
+
+What to expect, from ten past pull requests reviewed with this method on Gemma 4 26B (Q4), on a 48 GB M-series Mac busy with other work. It's a small sample, all from one owner's repositories:
+
+- Seven of the pull requests had 12 bugs between them that another reviewer had found. Gemma found 3 of the 12. One of the three was a real bug with money at stake, which both Claude models had missed in an earlier test, run with an older review prompt.
+- On the five pull requests all three models read with the current prompts, holding 8 of those bugs, Gemma found 2, Claude Opus 5.5 found 3 and Claude Fable 5.2 found 5.
+- Three were clean. On two it said nothing, and on the third it raised one small point.
+- It reported 8 findings in all. Three were known bugs, and one repeated one of those, which a review now keeps once. The other four aren't confirmed either way.
+- A review took 2 to 15 minutes. One stops asking at 45 minutes, judges what it has traced for at most 4 more, and keeps what it proved.
+
+So it finds some real bugs and misses most, and a local review gives findings and never an all-clear. It never says there's nothing to fix, never sets a passing status, and never makes a pull request safe to merge in the app. Its result says what it found, or that it found nothing and that this isn't an all-clear, then names the files it didn't read, whole or in part, and counts the suspects it couldn't settle. Earlier findings it can't check are kept apart, as not checked again; one closes once none of the code it quoted is left.
+
+It posts nothing to GitHub, comment or status, until you turn on Post to GitHub for it in Settings, Reviews. Then its comment says which model wrote it on your machine, and its status fails while it found something and otherwise says it isn't an all-clear. That status never passes, so a branch rule that requires it blocks every merge. Picking another account, or changing the account's model or address, turns posting off again. It doesn't count toward the daily limit, and a new push replaces a review still running on an older commit.
+
 ## Limits
 
 - Runnerbox checks where a request goes, not what the server does with it. A server on your machine that itself forwards to a cloud, such as LiteLLM or a proxy in front of a hosted API, sends evidence there, and Runnerbox can't tell. Point it only at servers that run the model themselves.
 - Small models are worse at this than Claude or Codex: they call the wrong tool, stop early or misread a log. Test checks one tool call, not judgment.
 - Token counts are estimates until the server reports one, so the loop leaves room. On a model with a small context, long threads hit the limit sooner than on Claude.
 - Images go only to a model whose server says it reads them, or doesn't say.
-- Reviews don't use local models yet. A review runs on the default account only when it's a Claude account, else on the built-in Claude login.
 - A server older than local models knows nothing of them. Going back to one, local accounts aren't listed and threads or monitors pinned to one refuse to run, but a local default becomes the built-in Claude account there, as an unknown default always has, and monitors left on would look on it. Turn monitors off, and make a Claude account the default if you mean to, before going back.
 - It's tested against stand-ins for Ollama's, LM Studio's and llama.cpp's APIs, and its decoders checked against a real Ollama 0.40.26's model listing. No turn has run on a real model in CI.
