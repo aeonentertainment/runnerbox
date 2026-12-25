@@ -1,4 +1,5 @@
-import { registrarSocketPath } from "./protocol.ts";
+import { type } from "arktype";
+import { registrarSocketPath, RunnerVersion } from "./protocol.ts";
 import type { Registrar } from "./registrar.ts";
 import { askServe as ask } from "./serve-socket.ts";
 
@@ -28,6 +29,13 @@ export function serveRegistrar({ org, allowPublicRepos, stateDir }: ServeInstall
       const answer = await ask(path, { op: "remove-dead", org, prefix, before });
       if (!("dead" in answer)) throw new Error("runnerbox serve didn't say which runners it removed");
       return answer.dead;
+    },
+    runnerEnd: async (version) => {
+      const checked = RunnerVersion(version);
+      if (checked instanceof type.errors) throw new Error(`${version} isn't a runner version`);
+      const answer = await ask(path, { op: "runner-end", org, version: checked });
+      if (!("endsAt" in answer)) throw new Error("runnerbox serve didn't say when the runner's jobs end");
+      return answer.endsAt;
     },
   };
 }

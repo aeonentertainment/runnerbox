@@ -27,7 +27,7 @@ export const inboxAtom = Atom.family(({ environmentId, days }: { readonly enviro
     get(inboxWrittenAtom(environmentId));
     const connection = get(connectedAtom(environmentId));
     if (connection === null) return Stream.never;
-    return polledOrFailed(connection.client["inbox.list"]({ days, reviews: true, paused: true }), "60 seconds");
+    return polledOrFailed(connection.client["inbox.list"]({ days, reviews: true, paused: true, runners: true }), "60 seconds");
   }).pipe(latest, Atom.setIdleTTL(KEPT)),
 );
 

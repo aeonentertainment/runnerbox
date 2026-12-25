@@ -102,3 +102,18 @@ export async function removeDeadRunners({ scope, token, prefix, before }: DeadRu
   }
   return removed;
 }
+
+const Deprecation = type({ runtime_deprecates_at: "string | null" });
+export const RUNNER_VERSION = /^\d+(?:\.\d+){1,3}$/;
+
+// When GitHub stops sending jobs to runners of `version` in this scope, from its own schedule, or
+// null when none is set. It needs the same rights as registering runners there. Throws when GitHub
+// can't say, with how long it asked callers to wait when it did.
+export async function runnerEnd({ scope, token, version }: { scope: RunnerScope; token: string; version: string }) {
+  if (!RUNNER_VERSION.test(version)) throw new Error(`${version} isn't a runner version`);
+  const response = await fetch(`${runnersPath(scope)}/deprecations/${version}`, { headers: githubHeaders(token), signal: AbortSignal.timeout(15_000) });
+  if (!response.ok) throw new GitHubRefused(`GitHub returned ${response.status}`, retryAfterMs(response));
+  const body = Deprecation(await response.json());
+  if (body instanceof type.errors) throw new Error("GitHub's answer had no end date");
+  return body.runtime_deprecates_at;
+}

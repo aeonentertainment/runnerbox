@@ -1,5 +1,5 @@
 import { refusePublicScope } from "../github/public-scope.ts";
-import { anyRunnerBusy, mintRegistration, removeDeadRunners, removeRunner, type Removal, type RunnerScope } from "../github/runner-registration.ts";
+import { anyRunnerBusy, mintRegistration, removeDeadRunners, removeRunner, type Removal, runnerEnd, type RunnerScope } from "../github/runner-registration.ts";
 import { readTokenFile } from "../launcher/token-file.ts";
 
 // Everything `up` asks of GitHub about its runners. A token file answers it on the host, or
@@ -15,6 +15,9 @@ export type Registrar = {
   // Removes one kind's runners left by an `up` that stopped without removing them: offline, idle,
   // and registered before this epoch second. Returns their names.
   removeDead: (prefix: string, before: number) => Promise<ReadonlyArray<string>>;
+  // When GitHub stops sending jobs to runners of `version` here, or null when no date is set.
+  // Throws when GitHub can't say.
+  runnerEnd: (version: string) => Promise<string | null>;
 };
 
 type TokenInstall = { scope: RunnerScope; tokenFile: string; allowPublicRepos: boolean };
@@ -30,5 +33,6 @@ export function tokenRegistrar({ scope, tokenFile, allowPublicRepos }: TokenInst
     remove: async (runnerId, signal) => removeRunner({ scope, token: await readTokenFile(tokenFile), runnerId, signal }),
     anyBusy: async (runnerIds) => anyRunnerBusy({ scope, token: await readTokenFile(tokenFile), runnerIds }),
     removeDead: async (prefix, before) => removeDeadRunners({ scope, token: await readTokenFile(tokenFile), prefix, before }),
+    runnerEnd: async (version) => runnerEnd({ scope, token: await readTokenFile(tokenFile), version }),
   };
 }

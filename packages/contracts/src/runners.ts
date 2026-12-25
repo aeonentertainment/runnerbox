@@ -104,6 +104,9 @@ export const KindState = Schema.Struct({
   docker: Schema.optionalKey(Schema.Boolean),
   // The kind's own memory floor, only when it sets one. Missing from an older `up`.
   memoryFloor: Schema.optionalKey(MemoryFloor),
+  // When GitHub stops sending jobs to this kind's runner version, by its own schedule, null when it
+  // has set no date, and when `up` asked. Missing from an older `up`, or before it could ask.
+  runnerEnd: Schema.optionalKey(Schema.Struct({ version: Schema.String, endsAt: Schema.NullOr(Schema.String), checkedAt: Schema.String })),
   slots: Schema.Array(SlotState),
 });
 
@@ -118,6 +121,10 @@ export const InstallState = Schema.Struct({
   stale: Schema.Boolean,
   // The floor every kind without its own waits for. Missing from an older `up`.
   memoryFloor: Schema.optionalKey(MemoryFloor),
+  // The runnerbox release `up` runs. Missing from an older `up`.
+  version: Schema.optionalKey(Schema.String),
+  // The newest GitHub Actions runner release, as `up` last read it. Missing from an older `up`.
+  newestRunner: Schema.optionalKey(Schema.Struct({ version: Schema.String, releasedAt: Schema.String, checkedAt: Schema.String })),
   kinds: Schema.Array(KindState),
 });
 export type InstallState = typeof InstallState.Type;

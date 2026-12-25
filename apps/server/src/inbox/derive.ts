@@ -28,6 +28,7 @@ const QUIET_TITLES: Record<QuietKind, (count: number) => string> = {
   own_code: (count) => `${plural(count, "job")} failing in ${count === 1 ? "its" : "their"} own code`,
   resolved: (count) => `${plural(count, "problem")} already fixed`,
   other_runners: () => "Waits for other machines' runners",
+  runner_newer: (count) => `${plural(count, "machine")} with a newer runner out`,
 };
 
 // `all` is the derived items, with their snooze and settle when the caller has them.
