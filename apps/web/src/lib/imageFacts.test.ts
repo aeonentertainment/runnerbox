@@ -59,9 +59,9 @@ test("a tool is old only when its newest release came more than half a year afte
   assert.equal(oldToolNote({ name: "gh", version: "2.45.0" }), null, "no dates yet, nothing said");
 });
 
-test("a runner is old as soon as a newer one is out, since GitHub stops sending it jobs 30 days later", () => {
+test("a runner is old as soon as a newer one is out, since GitHub stops sending it jobs some weeks later", () => {
   const runner = { name: "runner", version: "2.338.2", releasedAt: "2026-10-20T00:00:00Z", newest: { version: "2.339.1", releasedAt: "2026-12-16T00:00:00Z" } };
-  assert.match(oldToolNote(runner) ?? "", /^runner 2\.338\.2 is behind 2\.339\.1\. GitHub stops sending jobs to a runner 30 days after a newer one comes out/);
+  assert.match(oldToolNote(runner) ?? "", /^runner 2\.338\.2 is behind 2\.339\.1\. GitHub stops sending jobs to a runner some weeks after a newer one comes out/);
   assert.equal(oldToolNote({ ...runner, newest: { ...runner.newest, version: "2.338.2" } }), null, "the newest itself isn't old");
   assert.equal(oldToolNote({ name: "runner", version: "2.338.2" }), null, "no dates yet, nothing said");
   assert.equal(oldToolNote({ ...runner, version: "2.339.1", newest: { version: "2.339.0", releasedAt: "2026-12-10T00:00:00Z" } }), null, "a day-old newest from before an upgrade isn't newer");

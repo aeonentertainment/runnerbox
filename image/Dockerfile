@@ -1,7 +1,8 @@
 # The minimal image one job runs in, thrown away afterwards. Add your project's tools in your own
 # image: start FROM this one, install as root, and end with USER runner.
 # Dependabot updates the FROM line. Update the runner and Node versions and checksums by hand. GitHub
-# stops sending jobs to a runner 30 days after a newer one is published, so the runner can't wait.
+# stops sending jobs to a runner some weeks after a newer one is published, so the runner can't wait:
+# https://docs.github.com/en/actions/reference/runners/self-hosted-runners
 FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 ARG RUNNER_VERSION=2.339.1
 ARG RUNNER_SHA256=54f810059f43463d2caf9d57fec2fc04fab8f57fd207c6d77be57ff7f07ba11f

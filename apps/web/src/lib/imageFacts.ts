@@ -90,10 +90,11 @@ const isNewer = (a: string, b: string) => {
   return false;
 };
 
-// GitHub stops queuing jobs to a runner that hasn't taken a release 30 days after it's published,
-// so the runner can't wait half a year. Its deadline counts from the first newer release, which
-// may be older than the newest, so no date is given.
-const RUNNER_DEADLINE = "GitHub stops sending jobs to a runner 30 days after a newer one comes out.";
+// GitHub stops assigning jobs to a runner some weeks after a newer release, so the runner can't
+// wait half a year. The window has been stated as 30 and as 63 days, and GitHub's API gives each
+// version's own date, so no number is given here:
+// https://docs.github.com/en/actions/reference/runners/self-hosted-runners
+const RUNNER_DEADLINE = "GitHub stops sending jobs to a runner some weeks after a newer one comes out.";
 const MAC_SETUP = "Run `runnerbox host render` and its setup.sh again.";
 
 // Why a tool is old, in a sentence, or null when it isn't or its dates aren't known yet. A Mac's
