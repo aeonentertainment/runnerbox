@@ -1,4 +1,4 @@
-import type { InboxItem, Inbox as InboxView } from "@runnerbox/contracts";
+import type { InboxItem, Inbox as InboxView, SinceDay, SinceFacts } from "@runnerbox/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -22,6 +22,7 @@ import { runnerItems } from "./runnerItems.ts";
 import serverPackage from "../../package.json" with { type: "json" };
 import { releaseRepository } from "../update/releaseRepository.ts";
 import type { InboxInput } from "./rules.ts";
+import { sinceFacts } from "./since.ts";
 
 // What CI needs from the runner owner, across every repo with a job log, with a headline for the
 // home screen, each item's snooze or settle, and the fix a rule proposed for it. See rules.ts for
@@ -37,6 +38,8 @@ export class Inbox extends Context.Service<
     // The items with their snooze and settle, and what they were derived from, for the server's
     // own rules.
     readonly derived: (days: number, reviews?: boolean) => Effect.Effect<{ readonly input: InboxInput; readonly items: InboxItem[] }, StateLogs.LogReadError>;
+    // For Home's one line: what ran since each morning in `days`, newest first.
+    readonly since: (days: ReadonlyArray<SinceDay>) => Effect.Effect<SinceFacts, StateLogs.LogReadError>;
   }
 >()("runnerbox/server/Inbox") {}
 
@@ -86,6 +89,20 @@ const make = Effect.gen(function* () {
     return { input, items: yield* state.attach(all) };
   });
 
+  // The facts for Home's line about each morning's day a client names, from the oldest morning on.
+  const since = Effect.fn("Inbox.since")(function* (days: ReadonlyArray<SinceDay>) {
+    const oldest = Math.min(...days.map((day) => Date.parse(day.from)));
+    const input = {
+      jobs: yield* logs.allJobs(oldest),
+      openPulls: yield* openPulls,
+      login: yield* signedIn.status.pipe(
+        Effect.map((status) => status.account),
+        Effect.orElseSucceed(() => null),
+      ),
+    };
+    return sinceFacts(input, days);
+  });
+
   const list = Effect.fn("Inbox.list")(function* (days: number, withReviews = false, withPaused = false, withRunners = false) {
     const { input, items } = yield* derived(days, withReviews, withPaused, withRunners);
     // Proposals are read only when an item could have a rule's fix.
@@ -95,7 +112,7 @@ const make = Effect.gen(function* () {
     return buildInbox(input, days, withFixes(items, open));
   });
 
-  return Inbox.of({ list, derived });
+  return Inbox.of({ list, derived, since });
 });
 
 export const layer = Layer.effect(Inbox, make);

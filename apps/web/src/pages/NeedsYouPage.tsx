@@ -1,5 +1,6 @@
 import { Waiting } from "../components/Waiting.tsx";
 import { useNavigate, useParams } from "@tanstack/react-router";
+import { SinceLine } from "../components/inbox/SinceLine.tsx";
 import { InboxItemView } from "../components/inbox/InboxItemView.tsx";
 import { CustomSnoozeDialogHost } from "../components/inbox/CustomSnoozeDialog.tsx";
 import { InboxList } from "../components/inbox/InboxList.tsx";
@@ -12,6 +13,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../components/
 import { useActiveEnvironment } from "../hooks/useEnvironment.ts";
 import { useInboxEverywhere } from "../hooks/useInboxEverywhere.ts";
 import { useInboxWrites } from "../hooks/useInboxWrites.ts";
+import { useRange } from "../hooks/useRange.ts";
 import { useKeys } from "../hooks/useKeys.ts";
 import { findRow, type ItemRow } from "../lib/inboxRows.ts";
 import type { RootSearch } from "../lib/search.ts";
@@ -23,6 +25,7 @@ export function NeedsYouPage() {
   const { itemId } = useParams({ strict: false });
   const navigate = useNavigate();
   const { machines, rows, loaded } = useInboxEverywhere();
+  const { days } = useRange();
   const writes = useInboxWrites(machines);
   const activeId = useActiveEnvironment().environment?.environmentId;
   const shown = itemId === undefined ? rows.needsYou[0] : findRow(rows.all, itemId, activeId);
@@ -47,6 +50,10 @@ export function NeedsYouPage() {
       : ["This one is gone", "It may have been fixed, or fallen outside the time range."];
   return (
     <>
+      {/* Above the list and the item; on a phone an opened item has the screen to itself. */}
+      <div className={itemId !== undefined ? "max-lg:hidden" : undefined}>
+        <SinceLine days={days} />
+      </div>
       <ListDetail
         name="home"
         home="/"

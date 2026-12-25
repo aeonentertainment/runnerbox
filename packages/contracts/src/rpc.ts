@@ -14,7 +14,7 @@ import { GitHubError, GitHubStatus } from "./github.ts";
 import { RelayGitHubAccess, RelayGitHubAccessError } from "./relayGitHub.ts";
 import { ConnectPolicy, ConnectPolicyError, ConnectPolicyView } from "./connectPolicy.ts";
 import { ReviewBotError, ReviewBotSetup, ReviewBotSetupRequest, ReviewBotStatus } from "./reviewBot.ts";
-import { Inbox, InboxItemId, InboxStateError, Instant } from "./inbox.ts";
+import { Inbox, InboxItemId, InboxStateError, Instant, SinceDay, SinceFacts } from "./inbox.ts";
 import { MachineHealth } from "./health.ts";
 import { JobResources } from "./resources.ts";
 import { JobTrend, KindUsageReport } from "./usage.ts";
@@ -96,6 +96,7 @@ export const RPC_METHODS = {
   historySubscribeSync: "history.subscribeSync",
   historyCiSummary: "history.ciSummary",
   inboxList: "inbox.list",
+  inboxSince: "inbox.since",
   inboxSettle: "inbox.settle",
   inboxUnsettle: "inbox.unsettle",
   inboxSnooze: "inbox.snooze",
@@ -253,6 +254,8 @@ export const RunnerboxRpcGroup = RpcGroup.make(
   // `reviews` asks for unreviewed_merges and late_finding, and `paused` for reviews_paused too.
   // `runners` asks for runner_behind.
   Rpc.make(RPC_METHODS.inboxList, { payload: { days: Days, reviews: Schema.optionalKey(Schema.Boolean), paused: Schema.optionalKey(Schema.Boolean), runners: Schema.optionalKey(Schema.Boolean) }, success: Inbox, error: ReadError }),
+  // The mornings' days, newest first, at most a week of them.
+  Rpc.make(RPC_METHODS.inboxSince, { payload: { days: Schema.Array(SinceDay).check(Schema.isMinLength(1), Schema.isMaxLength(7)) }, success: SinceFacts, error: ReadError }),
   // Snooze and settle change only what the app shows for an item, never what runs. The next
   // inbox.list carries the item's new state.
   // Older servers answer with nothing.
@@ -509,6 +512,7 @@ export const RPC_SCOPES = {
   [RPC_METHODS.historyWhereRan]: HISTORY,
   // The inbox reads launcher events and samples alongside jobs.
   [RPC_METHODS.inboxList]: ["history:read", "runners:read"],
+  [RPC_METHODS.inboxSince]: ["history:read", "runners:read"],
   // Anyone who may ask the agent about an item may snooze or settle it.
   [RPC_METHODS.inboxSettle]: ["threads:operate"],
   [RPC_METHODS.inboxUnsettle]: ["threads:operate"],

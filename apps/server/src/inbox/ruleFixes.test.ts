@@ -86,7 +86,7 @@ function fakeProposals(slots: number, stored: Proposal[] = []) {
 }
 
 // An inbox that always derives the items above.
-const inbox = Layer.succeed(Inbox, Inbox.of({ list: () => Effect.die("unused"), derived: () => Effect.succeed({ input, items }) }));
+const inbox = Layer.succeed(Inbox, Inbox.of({ list: () => Effect.die("unused"), derived: () => Effect.succeed({ input, items }), since: () => Effect.die("unused") }));
 
 // One of the server's passes. Its own loop also makes one as it starts; passes take turns, so the
 // outcome is the same.

@@ -139,6 +139,33 @@ export type InboxSummary = typeof InboxSummary.Type;
 export const Inbox = Schema.Struct({ summary: InboxSummary, items: Schema.Array(InboxItem), quiet: Schema.Array(QuietGroup) });
 export type Inbox = typeof Inbox.Type;
 
+// What a machine's server can say about the time since the mornings a client names (`inbox.since`),
+// for the one line at the top of Home. The client names each morning's day as two instants in its
+// own time zone, newest first, and words it. Counts are by repository, so a repository two
+// machines both keep is counted once, by the client.
+export const SinceDay = Schema.Struct({ from: Instant, to: Instant });
+export type SinceDay = typeof SinceDay.Type;
+export const SinceWindow = Schema.Struct({
+  // Jobs from `from` until now, counted as the daily totals count them, and of those, how many
+  // passed and failed. A cancelled job is neither.
+  ran: Schema.Int,
+  passed: Schema.Int,
+  failed: Schema.Int,
+  // Failures on the head of this machine's signed-in user's own open pull requests in the
+  // repository, or null when who is signed in, its open pull requests, or a failure's commit
+  // aren't known.
+  yours: Schema.NullOr(Schema.Int),
+  // Whether any job that counts ran from `from` to `to`, so a quiet weekend reaches back to Friday.
+  active: Schema.Boolean,
+});
+export type SinceWindow = typeof SinceWindow.Type;
+export const SinceFacts = Schema.Struct({
+  repos: Schema.Array(Schema.Struct({ repo: Schema.String, windows: Schema.Array(SinceWindow) })),
+  // The GitHub login this server is signed in as, whose pull requests are "yours", or null.
+  signedIn: Schema.NullOr(Schema.String),
+});
+export type SinceFacts = typeof SinceFacts.Type;
+
 // The item for what a review after merging found on one pull request, by which a client tells it
 // apart from an alert that says the same.
 export const lateFindingId = (repo: string, number: number) => `late_finding:${repo}#${number}`;
