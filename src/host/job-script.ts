@@ -171,13 +171,20 @@ anchor_evaluated() {
 # pf sees TCP and UDP, not Unix sockets. Connecting to one needs write access to it, so each socket
 # in the folders every account can write to that isn't the job user's, and that its mode lets others
 # write to, gets an ACL that denies the job user that. Root's too: there, one is some app's service.
-# Root searches, so the job can't stop it, and chmod adds the entry only once. If one stays open,
-# OPEN_SOCKET names it.
+# Root searches, so the job can't stop it, and chmod adds the entry only once. It skips folders the
+# job user can't search, whose sockets it can't reach, and the job user's own, which cleanup empties.
+# If the search fails, SEARCH_FAILED says why; if a socket stays open, OPEN_SOCKET names it.
 close_sockets() {
   local socket
   local sockets=()
   OPEN_SOCKET=""
-  while IFS= read -r -d '' socket; do sockets+=("$socket"); done < <(find /private/tmp /private/var/tmp /Users/Shared -xdev -type s ! -user "$JOB_USER" \\( -perm -0002 -o -perm -0020 \\) -print0 2>/dev/null)
+  SEARCH_FAILED=""
+  find /private/tmp /private/var/tmp /Users/Shared -xdev \\( -type d \\( ! -perm +0011 -o -user "$JOB_USER" \\) -prune \\) \\
+    -o -type s ! -user "$JOB_USER" \\( -perm -0002 -o -perm -0020 \\) -print0 >"$WORK/sockets" 2>"$WORK/search" || true
+  # A file that goes during the search is no failure. One it couldn't walk through is.
+  SEARCH_FAILED="$(grep -m 1 fts_read "$WORK/search" || true)"
+  [ -z "$SEARCH_FAILED" ] || return 1
+  while IFS= read -r -d '' socket; do sockets+=("$socket"); done <"$WORK/sockets"
   [ "\${#sockets[@]}" -gt 0 ] || return 0
   printf '%s\\0' "\${sockets[@]}" | xargs -0 chmod +a "user:$JOB_USER deny write" 2>/dev/null && return 0
   # One failed, or went away: each on its own, carrying on past any that stays open.
@@ -187,11 +194,19 @@ close_sockets() {
   [ -z "$OPEN_SOCKET" ]
 }
 
-# The line the app shows, which it cuts to 200 characters, so the socket comes first.
-socket_open() { echo "quit the app that made $OPEN_SOCKET, $(stat -f %Su "$OPEN_SOCKET" 2>/dev/null)'s: $JOB_USER could connect to it, and it couldn't be closed."; }
+# The line the app shows, which it cuts to 200 characters, so what to do comes first.
+sockets_open() {
+  if [ -n "$SEARCH_FAILED" ]; then
+    echo "couldn't finish looking for sockets $JOB_USER could connect to: $SEARCH_FAILED"
+  else
+    echo "quit the app that made $OPEN_SOCKET, $(stat -f %Su "$OPEN_SOCKET" 2>/dev/null)'s: $JOB_USER could connect to it, and it couldn't be closed."
+  fi
+}
 
 IFS= read -r JIT
 [ -n "$JIT" ] || fail "no registration on stdin."
+# Root's own, for the socket search's results.
+WORK="$(mktemp -d)"
 
 # Fail closed: without the filter a job could reach this machine's own services, the LAN and a tailnet.
 anchor_evaluated || fail "run sudo pfctl -f /etc/pf.conf with Apple's pf.conf, so pf evaluates $PF_ANCHOR, which it doesn't now. Reloading may drop rules a VPN added."
@@ -205,14 +220,20 @@ while sleep 5; do load_filter || true; done 9>&- &
 PORT_LOOP=$!
 
 # Whatever an earlier job left, if this script was killed before it could clean up.
-trap 'kill "$PORT_LOOP" 2>/dev/null; wait "$PORT_LOOP" 2>/dev/null || true; clean' EXIT
+trap 'kill "$PORT_LOOP" 2>/dev/null; wait "$PORT_LOOP" 2>/dev/null || true; clean; rm -rf "$WORK"' EXIT
 clean
 
-close_sockets || fail "$(socket_open)"
-# Sockets the same way, in a loop of their own, so a long search can't hold up the ports.
-while sleep 5; do close_sockets || echo "run-job: $(socket_open)" >&2; done 9>&- &
+close_sockets || fail "$(sockets_open)"
+# Sockets the same way, in a loop of their own, so a long search can't hold up the ports. Each
+# problem is logged once.
+logged=""
+while sleep 5; do
+  close_sockets && continue
+  why="$(sockets_open)"
+  case "$logged" in *"|$why|"*) ;; *) echo "run-job: $why" >&2; logged="$logged|$why|" ;; esac
+done 9>&- &
 SOCKET_LOOP=$!
-trap 'kill "$PORT_LOOP" "$SOCKET_LOOP" 2>/dev/null; wait "$PORT_LOOP" "$SOCKET_LOOP" 2>/dev/null || true; clean' EXIT
+trap 'kill "$PORT_LOOP" "$SOCKET_LOOP" 2>/dev/null; wait "$PORT_LOOP" "$SOCKET_LOOP" 2>/dev/null || true; clean; rm -rf "$WORK"' EXIT
 
 # Without the lock's descriptor, so nothing the job leaves running can hold it.
 as_job_user() { sudo -u "$JOB_USER" -H "$@" 9>&-; }

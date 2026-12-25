@@ -182,7 +182,7 @@ test("run-job refuses while another job holds its job user, and starts once that
 const runJob = (standIns: string, call: string, env: Record<string, string> = {}) => {
   const script = jobScript(config);
   const functions = script.slice(script.indexOf("other_ports() {"), script.indexOf("IFS= read -r JIT"));
-  const vars = "JOB_USER=runnerbox; JOB_UID=600; PF_ANCHOR=com.apple/runnerbox-example; PF_RULES=/dev/null";
+  const vars = "JOB_USER=runnerbox; JOB_UID=600; PF_ANCHOR=com.apple/runnerbox-example; PF_RULES=/dev/null; WORK=$(mktemp -d)";
   return spawnSync("bash", ["-c", `set -euo pipefail; ${vars}\n${functions}\n${standIns}\n${call}`], { encoding: "utf8", env: { ...process.env, ...env } });
 };
 
@@ -215,20 +215,29 @@ test("every socket others may write to in the shared folders is denied to the jo
   await once(server, "listening");
   const bin = join(dir, "bin");
   mkdirSync(bin);
-  writeFileSync(join(bin, "find"), `#!/bin/bash\necho "$*" > ${dir}/find\nfor s in $SOCKETS; do printf '%s\\0' "$s"; done\n`, { mode: 0o755 });
+  writeFileSync(join(bin, "find"), `#!/bin/bash\necho "$*" > ${dir}/find\nfor s in $SOCKETS; do printf '%s\\0' "$s"; done\necho "$FIND_ERROR" >&2\n`, { mode: 0o755 });
   writeFileSync(join(bin, "chmod"), `#!/bin/bash\necho "$*" >> ${dir}/chmod\nfor a; do [ "$a" != ${stuck} ] && [ "$a" != ${dir}/gone.sock ] || exit 1; done\n`, { mode: 0o755 });
-  const close = (sockets: string[]) => {
-    rmSync(join(dir, "chmod"), { force: true });
-    const result = runJob(`stat() { echo owner; }`, "close_sockets || socket_open", { PATH: `${bin}:${process.env.PATH}`, SOCKETS: sockets.join(" ") });
-    return { ...result, chmod: readFileSync(join(dir, "chmod"), "utf8").trim().split("\n") };
+  const close = (sockets: string[], findError = "") => {
+    writeFileSync(join(dir, "chmod"), "");
+    const result = runJob(`stat() { echo owner; }`, "close_sockets || sockets_open", { PATH: `${bin}:${process.env.PATH}`, SOCKETS: sockets.join(" "), FIND_ERROR: findError });
+    return { ...result, chmod: readFileSync(join(dir, "chmod"), "utf8").trim().split("\n").filter(Boolean) };
   };
   const deny = "+a user:runnerbox deny write";
 
   const closed = close([`${dir}/app.sock`, `${dir}/other.sock`]);
   assert.equal(closed.stdout, "");
   assert.deepEqual(closed.chmod, [`${deny} ${dir}/app.sock ${dir}/other.sock`]);
-  // Root searches, root's sockets included, for those whose mode lets others write.
-  assert.equal(readFileSync(join(dir, "find"), "utf8"), "/private/tmp /private/var/tmp /Users/Shared -xdev -type s ! -user runnerbox ( -perm -0002 -o -perm -0020 ) -print0\n");
+  // Root searches, root's sockets included, for those whose mode lets others write, past folders
+  // the job user can't search and its own.
+  assert.equal(
+    readFileSync(join(dir, "find"), "utf8"),
+    "/private/tmp /private/var/tmp /Users/Shared -xdev ( -type d ( ! -perm +0011 -o -user runnerbox ) -prune ) -o -type s ! -user runnerbox ( -perm -0002 -o -perm -0020 ) -print0\n",
+  );
+  // A file gone during the search is no failure. A folder it couldn't walk through stops the job.
+  assert.equal(close([`${dir}/app.sock`], "find: /private/tmp/x: No such file or directory").stdout, "");
+  const cut = close([`${dir}/app.sock`], "find: fts_read: File name too long");
+  assert.equal(cut.stdout, "couldn't finish looking for sockets runnerbox could connect to: find: fts_read: File name too long\n");
+  assert.deepEqual(cut.chmod, []);
 
   // One gone before its ACL went on needs none. One still there is named, after trying the rest.
   const open = close([`${dir}/gone.sock`, stuck, `${dir}/app.sock`]);
