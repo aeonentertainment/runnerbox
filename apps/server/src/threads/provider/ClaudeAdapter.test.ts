@@ -23,6 +23,12 @@ if (key === "sk-ant-hang-0000") {
   require("node:fs").writeFileSync(require("node:path").join(process.env.HOME, "hang.pid"), String(process.pid));
   setInterval(() => {}, 1000);
 }
+// A CLI that stops on SIGTERM, leaving a child in its group that ignores it and holds none of its pipes.
+if (key === "sk-ant-orphan-0000") {
+  const child = require("node:child_process").spawn(process.execPath, ["-e", \`process.on("SIGTERM", () => {}); require("node:fs").writeFileSync(\${JSON.stringify(require("node:path").join(process.env.HOME, "orphan.pid"))}, String(process.pid)); setInterval(() => {}, 1000);\`], { stdio: "ignore" });
+  child.unref();
+  setInterval(() => {}, 1000);
+}
 process.stdin.resume();
 process.stdin.on("end", () => {
   // As Claude Code answers when the account can't be used: the API error's kind on its message, then the result.
@@ -98,11 +104,11 @@ const alive = (pid: number) => {
   }
 };
 
-test("stopping a turn ends claude before it returns, killing it once it has had a moment to stop", async () => {
-  const pidFile = join(dir, "hang.pid");
-  const pid = await withAdapter((adapter) =>
+// Stops a turn as `key`'s stand-in, once it has written `pidFile`, and returns the pid in it.
+const stopOnce = (key: string, pidFile: string) =>
+  withAdapter((adapter) =>
     Effect.gen(function* () {
-      const running = yield* runTurn(adapter, { label: "Claude", model: null, apiKey: "sk-ant-hang-0000", home: null }).pipe(Stream.runDrain, Effect.forkChild);
+      const running = yield* runTurn(adapter, { label: "Claude", model: null, apiKey: key, home: null }).pipe(Stream.runDrain, Effect.forkChild);
       const started = yield* Effect.promise(async () => {
         for (;;) {
           const text = await readFile(pidFile, "utf8").catch(() => "");
@@ -114,12 +120,20 @@ test("stopping a turn ends claude before it returns, killing it once it has had 
       return started;
     }),
   );
-  try {
-    assert.equal(alive(pid), false);
-  } finally {
-    if (alive(pid)) process.kill(pid, "SIGKILL");
-  }
-});
+
+for (const [name, key, file] of [
+  ["claude, killing it once it has had a moment to stop", "sk-ant-hang-0000", "hang.pid"],
+  ["what claude started, though claude itself stops at once", "sk-ant-orphan-0000", "orphan.pid"],
+] as const) {
+  test(`stopping a turn ends ${name}, before the stop returns`, async () => {
+    const pid = await stopOnce(key, join(dir, file));
+    try {
+      assert.equal(alive(pid), false);
+    } finally {
+      if (alive(pid)) process.kill(pid, "SIGKILL");
+    }
+  });
+}
 
 test("a turn's account key reaches claude, and the server's own key never does", async () => {
   const subscription = [...(await turn({ label: "Claude, subscription", model: null, apiKey: null, home: null }))];
