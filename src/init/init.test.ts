@@ -181,7 +181,7 @@ test("a VM made by hand stops init, twice, without anything of it removed, and u
   const { context, events } = await standIn(t, answers, { handMade: true });
   for (let run = 0; run < 2; run++) {
     if (run > 0) answers.push("");
-    await assert.rejects(runInit(steps, context, { print: false }), /init didn't make it, so init changes and removes none of it/);
+    await assert.rejects(runInit(steps, context, { print: false }), (error) => error instanceof InitStop && /init didn't make it, so init changes and removes none of it/.test(error.message) && !/continue from there/.test(error.message));
   }
   assert.ok(!events.some((event) => event.includes("virsh undefine")));
   answers.push("y");

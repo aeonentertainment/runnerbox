@@ -11,8 +11,9 @@ export const Made = type({
   files: "string[]",
   // The VM as init launched create.sh for it. `launched` until create.sh says it found nothing in
   // the way, so a VM that was already here is never init's; then `creating` until create.sh
-  // finished, so one cut short is removed and made again, by these values, whatever vm.json says now.
-  "vm?": { "+": "reject", name: "string", pool: "string", network: "string", address: "string", state: "'launched' | 'creating' | 'made'" },
+  // finished, so one cut short is removed and made again, by these values, whatever vm.json says now;
+  // `resizing` once a new size was agreed to, which removes and remakes it the same way.
+  "vm?": { "+": "reject", name: "string", pool: "string", network: "string", address: "string", state: "'launched' | 'creating' | 'resizing' | 'made'" },
   // The drop-in init wrote, whether the template was init's too, and when init last started the service.
   "service?": { "+": "reject", wroteTemplate: "boolean", startedAt: "string" },
 });

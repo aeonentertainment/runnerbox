@@ -30,6 +30,7 @@ export const createVm: InitStep = {
     const { paths, prompter } = context;
     const half = await ownedVm(paths);
     if (half?.state === "creating") prompter.say(`An earlier run didn't finish making the VM ${half.name}. Init removes what that run made, then makes it again.`);
+    if (half?.state === "resizing") prompter.say(`Init removes the VM ${half.name}, then makes it again at the new size.`);
     prompter.say(`The VM is made by ${join(paths.vmDir, "create.sh")}, as you, with the libvirt group. Read it if you like. It:`);
     for (const line of [
       "checks nothing is left from an earlier VM, and stops if something is",

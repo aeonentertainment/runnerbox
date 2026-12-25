@@ -43,6 +43,8 @@ export async function runInit(steps: ReadonlyArray<InitStep>, context: InitConte
     try {
       await step.run(context);
     } catch (error) {
+      // A stop is a reason, not a fault, and running again won't get past it on its own.
+      if (error instanceof InitStop) throw new InitStop(`"${step.title}" stopped: ${error.message}`);
       throw new Error(`"${step.title}" failed: ${error instanceof Error ? error.message : error}\nRun runnerbox init again to continue from there.`);
     }
   }
