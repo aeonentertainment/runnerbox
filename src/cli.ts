@@ -17,6 +17,7 @@ import { fixesApply, neededRootFixes, rootFixesScript } from "./setup/root-fixes
 import { createLocalProbe, type Probe } from "./setup/probe.ts";
 import { loadLauncherConfig } from "./launcher/launcher-config.ts";
 import { startRunners } from "./launcher/start-runners.ts";
+import { buildImages } from "./image/image-command.ts";
 import { formatSummary } from "./tracking/format-report.ts";
 import { jobStepsOf } from "./tracking/job-steps.ts";
 import { formatOverview } from "./tracking/format-overview.ts";
@@ -71,6 +72,7 @@ const OPTIONS = {
   print: { type: "boolean", default: false },
   needed: { type: "boolean", default: false },
   release: { type: "string" },
+  replace: { type: "boolean", default: false },
   help: { type: "boolean", short: "h", default: false },
   version: { type: "boolean", default: false },
 } as const;
@@ -120,6 +122,10 @@ async function main() {
 
   if (positionals[0] === "up" && positionals.length === 1 && values.config) {
     return startRunners(values.config);
+  }
+
+  if (positionals[0] === "image" && positionals.length === 1 && values.config) {
+    return buildImages({ config: values.config, replace: values.replace, checkout: checkoutDir() });
   }
 
   if (positionals[0] === "setup" && positionals[1] === "check" && positionals.length === 2) {
