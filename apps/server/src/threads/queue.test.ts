@@ -84,7 +84,8 @@ test("Stop doesn't send the waiting question: the stream hands its text back", a
       Effect.gen(function* () {
         const thread = yield* newThread(client);
         yield* client["threads.startTurn"]({ id: thread.id, text: "Why?" });
-        yield* Effect.sleep(50);
+        // Stop has to find the first question with the provider, however slow the machine.
+        while (fake.inputs.length === 0) yield* Effect.sleep(5);
         // Stop is sent only once the stream is open, so the event it publishes can't go out before.
         const subscribed = yield* Deferred.make<void>();
         const watching = yield* client["threads.subscribe"]({ id: thread.id }).pipe(

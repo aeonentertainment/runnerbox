@@ -12,6 +12,7 @@ import * as Stream from "effect/Stream";
 import { startFakeUp } from "../testing/fakeUp.ts";
 import { type FakeStep, makeFakeProvider } from "../testing/FakeProvider.ts";
 import { writeFixtures } from "../testing/fixtures.ts";
+import { forkOnceOpen } from "../testing/forkOnceOpen.ts";
 import { startTestServer } from "../testing/testServer.ts";
 
 type Server = Awaited<ReturnType<typeof startTestServer>>;
@@ -48,8 +49,7 @@ const withClient = <A, E>(server: Server, token: string, use: (client: Client) =
 const askInThread = (client: Client) =>
   Effect.gen(function* () {
     const thread = yield* client["threads.create"]({ subject: { _tag: "inbox", itemId: ITEM }, days: 14 });
-    const done = yield* client["threads.subscribe"]({ id: thread.id }).pipe(Stream.drop(1), Stream.takeUntil((event) => event._tag === "TurnEnded"), Stream.runDrain, Effect.forkChild);
-    yield* Effect.sleep(50);
+    const done = yield* forkOnceOpen(client["threads.subscribe"]({ id: thread.id }), (events) => events.pipe(Stream.drop(1), Stream.takeUntil((event) => event._tag === "TurnEnded"), Stream.runDrain));
     yield* client["threads.startTurn"]({ id: thread.id, text: "Fix it." });
     yield* Fiber.join(done);
     return thread.id;
@@ -207,8 +207,7 @@ test("the agent's three open proposals don't hold back the owner's revert, and a
         const id = yield* askInThread(client);
         const first = (yield* client["proposals.list"]()).proposals[0]!;
         yield* client["proposals.approve"]({ id: first.id, hash: first.hash, when: "now" });
-        const done = yield* client["threads.subscribe"]({ id }).pipe(Stream.drop(1), Stream.takeUntil((event) => event._tag === "TurnEnded"), Stream.runDrain, Effect.forkChild);
-        yield* Effect.sleep(50);
+        const done = yield* forkOnceOpen(client["threads.subscribe"]({ id }), (events) => events.pipe(Stream.drop(1), Stream.takeUntil((event) => event._tag === "TurnEnded"), Stream.runDrain));
         yield* client["threads.startTurn"]({ id, text: "More." });
         yield* Fiber.join(done);
         return yield* client["proposals.revert"]({ id: first.id });

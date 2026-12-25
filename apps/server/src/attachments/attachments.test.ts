@@ -8,6 +8,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";
 import { type FakeStep, makeFakeProvider } from "../testing/FakeProvider.ts";
+import { forkOnceOpen } from "../testing/forkOnceOpen.ts";
 import { startTestServer } from "../testing/testServer.ts";
 
 type Server = Awaited<ReturnType<typeof startTestServer>>;
@@ -52,8 +53,7 @@ const untilTurnEnds = (events: Stream.Stream<ThreadEvent, unknown>) =>
   events.pipe(Stream.takeUntil((event) => event._tag === "TurnEnded"), Stream.runCollect, Effect.map((chunk) => [...chunk]));
 const ask = (client: Client, id: string, text: string, attachments?: ReadonlyArray<string>) =>
   Effect.gen(function* () {
-    const listening = yield* untilTurnEnds(client["threads.subscribe"]({ id }).pipe(Stream.drop(1))).pipe(Effect.forkChild);
-    yield* Effect.sleep(50);
+    const listening = yield* forkOnceOpen(client["threads.subscribe"]({ id }), (events) => untilTurnEnds(events.pipe(Stream.drop(1))));
     yield* client["threads.startTurn"]({ id, text, ...(attachments ? { attachments } : {}) });
     yield* Fiber.join(listening);
   });
@@ -163,8 +163,7 @@ test("deleting a thread removes its log and files and ends its streams, but not 
         yield* Effect.sleep(50);
         const busy = yield* Effect.flip(client["threads.delete"]({ id: thread.id }));
         yield* client["threads.interrupt"]({ id: thread.id });
-        const watching = yield* client["threads.subscribe"]({ id: thread.id }).pipe(Stream.runCollect, Effect.forkChild);
-        yield* Effect.sleep(50);
+        const watching = yield* forkOnceOpen(client["threads.subscribe"]({ id: thread.id }), Stream.runCollect);
         yield* client["threads.delete"]({ id: thread.id });
         const ended = [...(yield* Fiber.join(watching))].map((event) => event._tag);
         const listed = yield* client["threads.list"]({});
