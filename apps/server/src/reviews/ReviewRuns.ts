@@ -283,10 +283,10 @@ const make = Effect.gen(function* () {
   type Ready = Extract<Effect.Success<typeof chosen>, { readonly _tag: "Ready" }>["account"];
   // Names a review account by what it runs as, so a pause holds only while it's the same one.
   const accountKey = (account: Ready) => createHash("sha256").update(JSON.stringify([account.id, account.home, account.apiKey])).digest("hex");
-  // Whether a local model's run may post now: the owner's switch is on for its account, as it ran.
-  const postsNow = (run: Run) =>
+  // Whether a local model's review may post now: the owner's switch is on for its account, as it ran.
+  const postsNow = (review: Review) =>
     chosen.pipe(
-      Effect.map((now) => now._tag === "Ready" && now.posts && now.account.id === run.review.account?.id && now.account.local?.model === run.review.local?.model),
+      Effect.map((now) => now._tag === "Ready" && now.posts && now.account.id === review.account?.id && now.account.local?.model === review.local?.model),
       Effect.orElseSucceed(() => false),
     );
   // What a local review keeps of the model that ran it: its name, and the address of its machine.
@@ -323,6 +323,7 @@ const make = Effect.gen(function* () {
   const WAITS_FOR_RELAY = "Not posted yet: the summary on this pull request is the App's, and the linked relay gave no bot pass. It's posted as the App once one comes, or under the owner's name if the relay's GitHub access is turned off.";
   const NEWER_RECORD = "Not posted: this machine's record of the pull request's summary was written by a newer RunnerBox, so this one can't tell which comment is the summary and posts no comments. Update RunnerBox.";
   const POSTING_OFF = "Not posted: posting on GitHub was turned off for this repository while this review waited for a bot pass.";
+  const LOCAL_POSTING_OFF = "Not posted: posting on GitHub was turned off for this local model's reviews while this review waited for a bot pass.";
   // A merged pull request's waiting comment has no pass of its own to end it, as an open one's does
   // when it closes, so it stops waiting once GitHub no longer has the pull request, or after a week.
   const PULL_GONE = "Not posted: GitHub no longer has this pull request, or the App can no longer see it.";
@@ -503,7 +504,7 @@ const make = Effect.gen(function* () {
   // posted it: the App or the owner, and why the owner when it was to be the App.
   const post = Effect.fn("ReviewRuns.post")(function* (run: Run, token: string, lines: ReturnType<typeof commentableLines>) {
     // A local model's posting is read again now, so turning it off while the review ran holds.
-    if (run.local) run.posts = yield* postsNow(run);
+    if (run.local) run.posts = yield* postsNow(run.review);
     const settings = yield* reviews.settings;
     const posted: Partial<Review> = run.posts && settings.post.includes(run.review.repo) ? yield* postComments(run, token, lines, settings.rules).pipe(Effect.orElseSucceed(() => ({ commentProblem: COULD_NOT_POST }))) : {};
     const checked = run.checked;
@@ -850,7 +851,8 @@ const make = Effect.gen(function* () {
   // start and post beside it, and reads the newest review again once it holds it, so one that ended
   // while a pass was asked for isn't overwritten. Its findings go on their lines when the pull
   // request's diff still shows them. One that still can't be posted keeps waiting, and the next pass
-  // tries again. One on a repository whose posting was turned off since stops waiting and says so,
+  // tries again. One on a repository whose posting was turned off since, or a local model's whose
+  // switch was, stops waiting and says so,
   // as does a merged pull request's once GitHub no longer has it or it has waited a week.
   const repost = (repo: string, number: number) =>
     Effect.gen(function* () {
@@ -860,9 +862,11 @@ const make = Effect.gen(function* () {
       const reached = yield* reach;
       if (reached === null) return null;
       const on = settings.post.includes(repo);
+      // A local model's review posts only while the owner's switch is still on for what ran it.
+      const localOn = seen.local === undefined || (yield* postsNow(seen));
       const now = yield* Clock.currentTimeMillis;
       const stale = seen.merged === true && now - Date.parse(seen.finishedAt ?? seen.startedAt) > MERGED_WAIT_MS;
-      const stopWith = !on ? POSTING_OFF : stale ? WAITED_A_WEEK : null;
+      const stopWith = !on ? POSTING_OFF : !localOn ? LOCAL_POSTING_OFF : stale ? WAITED_A_WEEK : null;
       // Still no pass, and nothing the owner changed: it keeps waiting. Asked before the place is
       // held, since it may wait on the relay.
       if (stopWith === null) {

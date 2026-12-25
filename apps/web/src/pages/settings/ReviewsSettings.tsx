@@ -93,7 +93,7 @@ export function ReviewsSettings() {
                           ))}
                         </SelectPopup>
                       </Select>
-                      {!local && view.models !== undefined && view.model !== undefined ? <ModelSelect view={view} disabled={!canPickModel} onPick={(value) => act(setModel(value))} /> : null}
+                      {chosen !== null && !local && view.models !== undefined && view.model !== undefined ? <ModelSelect view={view} disabled={!canPickModel} onPick={(value) => act(setModel(value))} /> : null}
                     </div>
                   }
                 />

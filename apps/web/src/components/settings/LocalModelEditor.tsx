@@ -19,6 +19,7 @@ const MAX_CONTEXT = 1_048_576;
 type Busy = "find" | "connect" | "test" | "save" | null;
 // The same address however it's typed: `HTTP://Studio.local:80/` is `http://studio.local`.
 const originOf = (text: string) => (URL.canParse(text.trim()) ? new URL(text.trim()).origin : text.trim());
+// The label an account gets for its model, which follows the model until the owner edits it.
 const labelFor = (server: { readonly label: string } | null, model: string) => `${server?.label ?? "Local"}, ${model}`;
 // Why a model can't be picked, in the list's words.
 const whyNot = (model: LocalModel) => (model.tools === "no" ? "Can't use tools, so it can't work here." : model.unusable);
@@ -98,7 +99,7 @@ export function LocalModelEditor({ provider, account, actions, environmentId, on
     const first = keep ?? bestModel(next.models, next.machineMemoryBytes === undefined ? null : { name: machineName, memory: next.machineMemoryBytes, ci: next.ciMemoryBytes ?? 0 });
     setModel(first?.id ?? null);
     if (first && !keep) setContextSize(String(first.contextRuns));
-    if (first && account === null) setLabel(labelFor(next, first.id));
+    if (first && (label === "" || label === labelFor(next, model ?? ""))) setLabel(labelFor(next, first.id));
   };
   const find = () =>
     run("find", () => runtime.run(environmentId, (client) => client["local.discover"]()), (result) => {
@@ -254,7 +255,7 @@ export function LocalModelEditor({ provider, account, actions, environmentId, on
                     setModel(each.id);
                     setContextSize(String(each.contextRuns));
                     setTested(null);
-                    if (account === null) setLabel(labelFor(server, each.id));
+                    if (label === "" || label === labelFor(server, model ?? "")) setLabel(labelFor(server, each.id));
                   }}
                   className={cn("flex w-full items-start gap-2 rounded-sm px-1 py-1.5 text-left hover:bg-muted/25 disabled:cursor-not-allowed disabled:hover:bg-transparent", model === each.id && "bg-foreground/[0.06]")}
                 >
