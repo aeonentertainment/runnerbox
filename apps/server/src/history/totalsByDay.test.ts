@@ -43,8 +43,8 @@ test("a day adds up its jobs and reviews, and a day with nothing on it is still 
     ],
   });
   assert.deepEqual(days, [
-    { day: "2026-06-13", jobs: 0, passed: 0, failed: 0, typicalWaitMs: null, ownMachinesMs: 0, githubMachinesMs: 0, reviews: 0, reviewsWithFindings: 0, typicalReviewMs: null, reviewCostUsd: 0 },
-    { day: "2026-06-14", jobs: 3, passed: 1, failed: 1, typicalWaitMs: 20_000, ownMachinesMs: 90_000, githubMachinesMs: 120_000, reviews: 2, reviewsWithFindings: 1, typicalReviewMs: 120_000, reviewCostUsd: 0.875 },
-    { day: "2026-06-15", jobs: 0, passed: 0, failed: 0, typicalWaitMs: null, ownMachinesMs: 0, githubMachinesMs: 0, reviews: 0, reviewsWithFindings: 0, typicalReviewMs: null, reviewCostUsd: 0 },
+    { day: "2026-06-13", jobs: 0, passed: 0, failed: 0, typicalWaitMs: null, ownMachinesMs: 0, githubMachinesMs: 0, githubPricedUsd: 0, githubUnpricedMs: 0, reviews: 0, reviewsWithFindings: 0, typicalReviewMs: null, reviewCostUsd: 0 },
+    { day: "2026-06-14", jobs: 3, passed: 1, failed: 1, typicalWaitMs: 20_000, ownMachinesMs: 90_000, githubMachinesMs: 120_000, githubPricedUsd: 0.01, githubUnpricedMs: 0, reviews: 2, reviewsWithFindings: 1, typicalReviewMs: 120_000, reviewCostUsd: 0.875 },
+    { day: "2026-06-15", jobs: 0, passed: 0, failed: 0, typicalWaitMs: null, ownMachinesMs: 0, githubMachinesMs: 0, githubPricedUsd: 0, githubUnpricedMs: 0, reviews: 0, reviewsWithFindings: 0, typicalReviewMs: null, reviewCostUsd: 0 },
   ]);
 });

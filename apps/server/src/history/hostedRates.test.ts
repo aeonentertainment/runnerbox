@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { estimateCost } from "./hostedRates.ts";
+import { estimateCost, hostedRate } from "./hostedRates.ts";
 
 const MINUTE = 60_000;
 
@@ -14,4 +14,11 @@ test("a host install is priced as macOS, and a kind with no CPU limit or more CP
   assert.equal(estimateCost([10 * MINUTE], { runsIn: "host", cpus: null })?.usd, 0.62);
   assert.equal(estimateCost([MINUTE], { runsIn: "container", cpus: null }), null);
   assert.equal(estimateCost([MINUTE], { runsIn: "container", cpus: 128 }), null);
+});
+
+test("GitHub's own runners are priced only where the table has them: standard Linux x64 and macOS", () => {
+  assert.equal(hostedRate(["ubuntu-latest"]), 0.006);
+  assert.equal(hostedRate(["ubuntu-24.04"]), 0.006);
+  assert.equal(hostedRate(["macos-15"]), 0.062);
+  for (const labels of [["windows-latest"], ["ubuntu-24.04-arm"], ["macos-15-xlarge"], ["ubuntu-latest-16-cores"], ["ubuntu-latest", "gpu"]]) assert.equal(hostedRate(labels), null, labels.join(","));
 });

@@ -132,6 +132,10 @@ export const DayTotals = Schema.Struct({
   typicalWaitMs: NullableNumber,
   ownMachinesMs: Schema.Number,
   githubMachinesMs: Schema.Number,
+  // What GitHub's own runners' time would cost at its prices, where its price table has the runner,
+  // and the time it doesn't. Missing from a server older than the estimate.
+  githubPricedUsd: Schema.optionalKey(Schema.Number),
+  githubUnpricedMs: Schema.optionalKey(Schema.Number),
   // Reviews that finished, and how many of them found something to fix.
   reviews: Schema.Number,
   reviewsWithFindings: Schema.Number,

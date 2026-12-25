@@ -1,7 +1,12 @@
 import { Waiting } from "../components/Waiting.tsx";
 import { useAtomValue } from "@effect/atom-react";
+import { Link } from "@tanstack/react-router";
 import { useState } from "react";
+import type { RootSearch } from "../lib/search.ts";
 import { NoHistory } from "../components/NoHistory.tsx";
+import { FlakyJobs } from "../components/speed/FlakyJobs.tsx";
+import { flakyJobs } from "../components/speed/flakyJobs.ts";
+import { YourCi } from "../components/speed/YourCi.tsx";
 import { useHistoryReading } from "../hooks/useHistoryReading.ts";
 import { PageBar } from "../components/PageBar.tsx";
 import { PageBody } from "../components/PageBody.tsx";
@@ -132,6 +137,11 @@ export function SpeedPage() {
   const reviews = allSpend.reviews > 0 || allSpend.usd > 0 ? { ...allSpend, repo: repo && repoTotals.some((answer) => answer.data) && repoSpend.usd !== allSpend.usd ? { name: repo, ...repoSpend } : null } : null;
   // The repository the answers are for, once they're all in; until then, the page holds its shape.
   const shownRepo = ready ? repo : undefined;
+  // With no runner of their own recorded and no time on one, the page leads with their CI on
+  // GitHub's runners, and the sections about their machines give way to what job history says.
+  const own = kinds.length > 0 || (facts?.ownMachinesMs ?? 0) > 0;
+  // The daily totals' own fields, which an older server's inbox summary doesn't have.
+  const day = facts !== undefined && "githubMachinesMs" in facts && "day" in facts ? facts : null;
   return (
     <>
       {bar}
@@ -143,21 +153,29 @@ export function SpeedPage() {
             150 ms, so a fast reload never shows. */}
         <div className={`flex flex-col gap-10 transition-opacity ${reloading ? "opacity-40 delay-150" : ""}`}>
           <div className="flex flex-col gap-7">
-            {shownRepo ? <Savings usd={priced.length > 0 ? priced.reduce((total, usd) => total + usd, 0) : null} pricesReadOn={reports[0]?.pricesReadOn ?? null} days={days} reviewUsd={reviews?.usd ?? null} /> : <SavingsGhost />}
-            {shownRepo ? <Facts ownMs={facts?.ownMachinesMs ?? null} githubMs={facts?.githubMachinesMs ?? null} typicalJobMs={overview.data?.p50Ms ?? null} typicalWaitMs={facts?.typicalWaitMs ?? null} /> : <FactsGhost />}
-          </div>
-          <Section title="Health, machine by machine" note={`last ${HEALTH_DAYS} days`}>
-            {shownRepo ? (
-              <HealthRows
-                length={HEALTH_DAYS}
-                machines={health.flatMap((answer) =>
-                  shown(answer.environment.environmentId) ? [{ environmentId: answer.environment.environmentId, label: answer.environment.label, health: answer.data, isError: answer.isError }] : [],
-                )}
-              />
+            {!shownRepo ? (
+              <SavingsGhost />
+            ) : own ? (
+              <Savings usd={priced.length > 0 ? priced.reduce((total, usd) => total + usd, 0) : null} pricesReadOn={reports[0]?.pricesReadOn ?? null} days={days} reviewUsd={reviews?.usd ?? null} />
             ) : (
-              <HealthGhost />
+              <YourCi githubMs={facts?.githubMachinesMs ?? 0} pricedUsd={day?.githubPricedUsd ?? null} unpricedMs={day?.githubUnpricedMs ?? 0} days={days} />
             )}
-          </Section>
+            {shownRepo ? <Facts own={own} jobs={facts?.jobs ?? null} failed={day?.failed ?? null} ownMs={facts?.ownMachinesMs ?? null} githubMs={facts?.githubMachinesMs ?? null} typicalJobMs={overview.data?.p50Ms ?? null} typicalWaitMs={facts?.typicalWaitMs ?? null} /> : <FactsGhost />}
+          </div>
+          {own ? (
+            <Section title="Health, machine by machine" note={`last ${HEALTH_DAYS} days`}>
+              {shownRepo ? (
+                <HealthRows
+                  length={HEALTH_DAYS}
+                  machines={health.flatMap((answer) =>
+                    shown(answer.environment.environmentId) ? [{ environmentId: answer.environment.environmentId, label: answer.environment.label, health: answer.data, isError: answer.isError }] : [],
+                  )}
+                />
+              ) : (
+                <HealthGhost />
+              )}
+            </Section>
+          ) : null}
           <Section title="Where the time goes" note={shownRepo && trends && trends.length > 0 ? `${hours(trends.reduce((total, trend) => total + trend.runnerMs, 0))} on ${trends.length} jobs` : undefined}>
             {shownRepo ? (
               <div className="grid gap-x-10 gap-y-6 min-[900px]:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
@@ -168,6 +186,11 @@ export function SpeedPage() {
               <TimeGhost />
             )}
           </Section>
+          {shownRepo && !own ? (
+            <Section title="What looks flaky" note="failed, then passed on a retry">
+              <FlakyJobs jobs={flakyJobs(runs.data ?? [])} />
+            </Section>
+          ) : null}
           <Section title="When jobs wait for a runner" note="typical wait, by weekday and hour">
             {!shownRepo ? (
               <WaitGhost />
@@ -188,6 +211,11 @@ export function SpeedPage() {
             <Section title="What it costs" note={rangeWords(days)}>
               <Costs machines={answered.map(({ report, ...machine }) => ({ ...machine, kinds: report.kinds }))} pricesReadOn={reports[0].pricesReadOn} reviews={reviews} />
             </Section>
+          ) : null}
+          {shownRepo && !own ? (
+            <Link to="/runners/setup" search={(previous: RootSearch) => previous} className="self-start text-muted-foreground underline-offset-4 hover:text-foreground hover:underline">
+              Run these on a machine you own
+            </Link>
           ) : null}
           {repo ? (
             <details>
