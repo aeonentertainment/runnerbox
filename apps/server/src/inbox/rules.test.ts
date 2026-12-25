@@ -387,7 +387,9 @@ test("a failure in the code of the signed-in user's own pull request needs them,
     job({ conclusion: "failure", headSha: theirs, branch: "fix/other", attempt: 2, at: NOW - minutes(20) }),
   ];
   const passed = job({ headSha: "f".repeat(40), branch: "fix/other", at: NOW - minutes(2) });
-  for (const extra of [later, [...later, passed]]) {
+  // A fork's branch of the same name passing on another commit doesn't clear the owner's head.
+  const fork = job({ headSha: "a".repeat(40), branch: "feat/gate", at: NOW - minutes(1) });
+  for (const extra of [later, [...later, passed], [fork]]) {
     const mine = deriveInbox(input({ jobs: [...jobs, ...extra], events, openPulls, login: "octocat" })).find((item) => item.verdict === "code")!;
     assert.equal(mine.group, "needs_you");
     assert.equal(mine.cost?.text, "Blocking your pull request #41");

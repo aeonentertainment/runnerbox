@@ -45,8 +45,10 @@ export function failureItems(input: InboxInput): InboxItem[] {
         !sameUnit(other, job),
     );
   const headsOf = (some: readonly Unit[]) => new Set(some.map((each) => latestOf(each).headSha).filter(present));
-  // A failure in the code still failing on the owner's own open pull request.
-  const owned = (unit: Unit) => unit.verdict === "code" && !fixed(latestOf(unit)) && ownBlocked(latestOf(unit).repo, headsOf([unit]), input) !== null;
+  // A failure in the code on the head of the owner's own open pull request. That head still fails
+  // whatever passed on another commit, a fork's branch of the same name included: only that
+  // commit's own runs could clear it, and a pass there makes the failure flaky, not the code's.
+  const owned = (unit: Unit) => unit.verdict === "code" && ownBlocked(latestOf(unit).repo, headsOf([unit]), input) !== null;
   const groups = Map.groupBy(units, (unit) => `${jobKey(latestOf(unit))}\0${unit.verdict}`);
   return [...groups.values()].map((group) => {
     const newestFirst = group.toSorted((a, b) => Date.parse(at(latestOf(b))) - Date.parse(at(latestOf(a))));
@@ -58,7 +60,7 @@ export function failureItems(input: InboxInput): InboxItem[] {
     const check = `the ${jobName(job)} check`;
     const failedAttempt = unit.attempts.findLast(isFailure) ?? job;
     const runs = new Set(input.jobs.filter((other) => jobKey(other) === jobKey(job)).map((other) => other.runId)).size;
-    const isFixed = fixed(job);
+    const isFixed = own.length === 0 && fixed(job);
     const later = isFixed ? " A later run on this branch passed." : "";
     const howOften = `${capitalize(check)} failed ${group.length === 1 ? "once" : `${group.length} times`} in ${plural(runs, "run")}.`;
     const evidence = { ...evidenceFor(failedAttempt, unit.attempts, input.jobs, input), reasons: unit.reasons };

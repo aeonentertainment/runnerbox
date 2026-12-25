@@ -32,9 +32,9 @@ export function failingTail(log: JobLog): FailingTail | null {
 }
 
 // A source file and line printed in a stack trace, "src/queue.test.ts:42", past the runner's
-// checkout folder: Node, Vitest and Jest's frames, Go's `queue_test.go:42:`, and Python's
-// `File "tests/test_queue.py", line 42`. Dependencies' and the runtime's own frames aren't the change's.
-const PLACE = /(?:file:\/\/)?((?:[\w.@~-]*\/)*[\w.@~-]+\.(?:[cm]?[jt]sx?|go|rs|rb|java|kt|swift|cs|php|exs?)):(\d+)/;
+// checkout folder: Node, Vitest and Jest's frames, Go's `queue_test.go:42:`, pytest's
+// `tests/test_queue.py:42: AssertionError` and Python's `File "tests/test_queue.py", line 42`. Dependencies' and the runtime's own frames aren't the change's.
+const PLACE = /(?:file:\/\/)?((?:[\w.@~-]*\/)*[\w.@~-]+\.(?:[cm]?[jt]sx?|go|py|rs|rb|java|kt|swift|cs|php|exs?)):(\d+)/;
 const PYTHON = /File "([^"]+\.py)", line (\d+)/;
 const CHECKOUT = /^.*?\/_?work\/[^/]+\/[^/]+\//;
 const LIBRARY = /node_modules\/|site-packages\/|\/lib\/python|node:internal\/|<frozen /;
@@ -55,6 +55,18 @@ export function failingPlace(lines: ReadonlyArray<string>) {
   return null;
 }
 
+// The line a runner starts another test's report with: node:test's, Vitest's and Jest's marks,
+// Go's `--- FAIL:`, and pytest's `____ test_name ____`.
+const NEXT_TEST = /^\s*(?:[✖×✕✔✓●]\s|--- (?:FAIL|PASS):|(?:FAIL|PASS)\s|_{3,}\s.*\s_{3,}$)/;
+
+// The named test's own lines: from its heading to the next test's, so a place found in them is its.
+const ownLines = (tail: FailingTail) => {
+  const from = tail.lines.findIndex((line) => line.number === tail.marked);
+  const rest = tail.lines.slice(from + 1).map((line) => line.text);
+  const end = rest.findIndex((text) => NEXT_TEST.test(text));
+  return end < 0 ? rest : rest.slice(0, end);
+};
+
 // A fence longer than any run of backticks inside it, so no line can close it.
 const fenceFor = (lines: ReadonlyArray<string>) => "`".repeat(Math.max(3, ...lines.map((line) => Math.max(0, ...[...line.matchAll(/`+/g)].map((run) => run[0].length + 1)))));
 const COMMIT = /^[0-9a-f]{7,40}$/;
@@ -66,8 +78,8 @@ const COMMIT = /^[0-9a-f]{7,40}$/;
 export function fixPrompt(run: Pick<JobRun, "repo" | "workflow" | "job" | "branch" | "headSha">, log: JobLog | null) {
   const tail = log ? failingTail(log) : null;
   const failure = log?.failure ?? null;
-  // From the test's own line on, else the whole tail, since the job's last error ends it.
-  const place = tail ? failingPlace(tail.lines.filter((line) => !tail.named || tail.marked === null || line.number >= tail.marked).map((line) => line.text)) : null;
+  // Only within the named test's own lines: no place is better than another test's.
+  const place = tail?.named ? failingPlace(ownLines(tail)) : null;
   const data = [
     `check: ${jobName(run)}`,
     run.branch ? `branch: ${run.branch}` : null,

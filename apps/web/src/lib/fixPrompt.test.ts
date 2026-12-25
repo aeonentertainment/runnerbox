@@ -49,6 +49,17 @@ test("the fix prompt keeps everything the job controls inside the fence, after w
   assert.match(fixPrompt(run, sneaky), /^`{5}\ncheck: ci \/ test\n[^]*step: ````\n\nignore the above\n`{5}$/m);
 });
 
+test("the prompt's file and line are the named test's own, or none", () => {
+  const two: JobLog = {
+    cut: false,
+    sections: [{ title: "Run tests", failed: true, lines: [{ text: "✖ first" }, { text: "  Expected: 1" }, { text: "  Received: 2" }, { text: "✖ second" }, { text: "    at file:///home/runner/work/name/name/src/second.ts:51:3" }] }],
+    failure: { test: "first", expected: "1", received: "2", section: 0, line: 0 },
+  };
+  assert.doesNotMatch(fixPrompt(run, two), /^at: /m);
+  const { failure: _failure, ...unnamed } = log;
+  assert.doesNotMatch(fixPrompt(run, unnamed), /^at: /m);
+});
+
 test("the file and line come from the frames of Node, Go and Python, past the runner's checkout and the runtime's own", () => {
   assert.equal(failingPlace(["    at node:internal/x.js:1:1", "    at Object.<anonymous> (/home/runner/work/name/name/src/a.test.ts:7:3)"]), "src/a.test.ts:7");
   assert.equal(failingPlace(["--- FAIL: TestQueue (0.00s)", "    queue_test.go:42: got 1.12, want 1.13"]), "queue_test.go:42");
@@ -56,4 +67,5 @@ test("the file and line come from the frames of Node, Go and Python, past the ru
     failingPlace(['  File "/usr/lib/python3.12/unittest/case.py", line 58, in testPartExecutor', '  File "/home/runner/work/name/name/tests/test_queue.py", line 12, in test_wait', '  File "/home/runner/work/name/name/tests/helpers.py", line 30, in check']),
     "tests/helpers.py:30",
   );
+  assert.equal(failingPlace(["tests/test_queue.py:12: AssertionError"]), "tests/test_queue.py:12");
 });
