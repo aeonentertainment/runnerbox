@@ -83,6 +83,12 @@ const monthYear = (iso: string) => new Date(iso).toLocaleDateString(undefined, {
 export function oldToolNote(tool: ImageTool) {
   const { version, releasedAt, newest } = tool;
   if (!version || !releasedAt || !newest || newest.version === version) return null;
+  // GitHub stops queuing jobs to a runner that hasn't taken a release 30 days after it's published,
+  // so the runner can't wait half a year. Its deadline counts from the first newer release, which
+  // may be older than the newest, so no date is given.
+  if (tool.name === "runner") {
+    return `runner ${version} is behind ${newest.version}. GitHub stops sending jobs to a runner 30 days after a newer one comes out, so rebuild runnerbox-base from a runnerbox release that has it, then the images built on it, or bump RUNNER_VERSION wherever your Dockerfile pins it.`;
+  }
   if (Date.parse(newest.releasedAt) - Date.parse(releasedAt) <= OLD_AFTER_MS) return null;
   return `${tool.name} ${version} is from ${monthYear(releasedAt)}, and the newest is ${newest.version}, from ${monthYear(newest.releasedAt)}. If your Dockerfile pins it, bump it there.`;
 }
