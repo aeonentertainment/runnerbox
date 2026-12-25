@@ -80,11 +80,12 @@ const results = await Promise.all([
 results.push(await jobVms.run(runner, 1, "busybox", (vm) => inVm(vm, first, second)));
 
 // The real command, with busybox in place of a runner. Its shell reads stdin, where the registration
-// would go, so this line runs inside the container and calls the hook as the runner would.
+// would go, so this line runs inside the container and calls the hook as the runner would. No runner
+// worker started it here, so a refused job is held, never let through, until the timeout ends it.
 const hookCheck =
   'hook=$ACTIONS_RUNNER_HOOK_JOB_STARTED; ref=owner/name/.github/workflows/ci.yml; ' +
   'GITHUB_WORKFLOW_REF=$ref@refs/heads/main sh "$hook" && echo "ok: the hook lets a listed workflow run" && ' +
-  '! GITHUB_WORKFLOW_REF=$ref@refs/pull/7/merge sh "$hook" >/dev/null && echo "ok: the hook fails a pull request" && ' +
+  'GITHUB_WORKFLOW_REF=$ref@refs/pull/7/merge timeout 10 sh "$hook" | grep -q "is held" && echo "ok: the hook refuses a pull request" && ' +
   '! touch "$hook" 2>/dev/null && echo "ok: the job can\'t change the hook"';
 results.push(
   await jobVms.run(runner, 2, "busybox", (vm) =>
