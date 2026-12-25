@@ -20,9 +20,6 @@ export function addTotals(rows: ReadonlyArray<DayTotals>, day = rows[0]?.day ?? 
     typicalWaitMs: weighted(rows.map((row) => ({ value: row.typicalWaitMs, weight: row.jobs }))),
     ownMachinesMs: sum((row) => row.ownMachinesMs),
     githubMachinesMs: sum((row) => row.githubMachinesMs),
-    // Only when every row has the estimate, so an older machine's days never read as free.
-    ...(rows.every((row) => row.githubPricedUsd !== undefined) ? { githubPricedUsd: sum((row) => row.githubPricedUsd ?? 0) } : {}),
-    ...(rows.every((row) => row.githubUnpricedMs !== undefined) ? { githubUnpricedMs: sum((row) => row.githubUnpricedMs ?? 0) } : {}),
     reviews: sum((row) => row.reviews),
     reviewsWithFindings: sum((row) => row.reviewsWithFindings),
     typicalReviewMs: weighted(rows.map((row) => ({ value: row.typicalReviewMs, weight: row.reviews }))),

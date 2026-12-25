@@ -72,11 +72,13 @@ export type Capabilities = {
   readonly flakyTests: boolean;
   // `history.subscribeSync`: the server reads job history from GitHub itself, and says so.
   readonly historySync: boolean;
+  // `history.ciSummary`: one repository's CI over a range, by `runnerbox report`'s rules.
+  readonly ciSummary: boolean;
   // `runners.setupCheck`: whether the machine is ready to host runnerbox's VM, and what fixes it. Owner only.
   readonly machineSetup: boolean;
 };
 
-export const NO_CAPABILITIES: Capabilities = { threads: false, models: false, attachments: false, references: false, queue: false, deleteThread: false, providers: false, jobResources: false, waitingJobs: false, serverUpdate: false, speed: false, checkRelease: false, restartRunners: false, reviews: false, reviewRuns: false, github: false, moveCi: false, moveCiSwitch: false, whereRan: false, moveCiPush: false, reviewsPush: false, githubPush: false, chat: false, reviewBot: false, reviewPosting: false, reviewRules: false, reviewInsights: false, jobLog: false, jobFailure: false, reviewDiff: false, reviewMemory: false, reviewReword: false, rerun: false, alerts: false, flakyTests: false, machineSetup: false, historySync: false };
+export const NO_CAPABILITIES: Capabilities = { threads: false, models: false, attachments: false, references: false, queue: false, deleteThread: false, providers: false, jobResources: false, waitingJobs: false, serverUpdate: false, speed: false, checkRelease: false, restartRunners: false, reviews: false, reviewRuns: false, github: false, moveCi: false, moveCiSwitch: false, whereRan: false, moveCiPush: false, reviewsPush: false, githubPush: false, chat: false, reviewBot: false, reviewPosting: false, reviewRules: false, reviewInsights: false, jobLog: false, jobFailure: false, reviewDiff: false, reviewMemory: false, reviewReword: false, rerun: false, alerts: false, flakyTests: false, machineSetup: false, historySync: false, ciSummary: false };
 
 // A control is offered when the server answers its method and the session may call it, so a
 // read-only session sees none it would only be refused. `scopes` left out asks what the server
@@ -126,5 +128,6 @@ export function capabilitiesOf(methods: ReadonlyArray<string> | null, scopes: Re
     alerts: has(RPC_METHODS.alertsStatus),
     machineSetup: has(RPC_METHODS.runnersSetupCheck),
     historySync: has(RPC_METHODS.historySubscribeSync),
+    ciSummary: has(RPC_METHODS.historyCiSummary),
   };
 }

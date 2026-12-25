@@ -97,7 +97,7 @@ test("serve reads a repository again once its read is an hour old, with the run'
     await until(() => Date.now() - Date.parse(views.at(-1)?.repos[0]?.readAt ?? "0") < 60_000, "the read in the view");
     const { readAt: _readAt, writtenAt, readBackTo, ...rest } = views.at(-1)?.repos[0] ?? { readAt: null, writtenAt: null, readBackTo: null };
     assert.ok(Date.now() - Date.parse(writtenAt ?? "0") < 60_000, "the job's write shows");
-    assert.deepEqual(rest, { repo: "owner/name", reading: false, added: null, complete: true, problem: null, isPrivate: false });
+    assert.deepEqual(rest, { repo: "owner/name", reading: false, added: null, complete: true, problem: null });
     assert.ok(Date.parse(readBackTo ?? "") < Date.now() - 7 * 24 * HOUR, "the new read joins the last one");
     assert.equal(views.at(-1)?.canRead, true);
   } finally {

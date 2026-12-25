@@ -1,3 +1,4 @@
+import { ranOnGitHub } from "./whoRan.ts";
 import type { JobTrend } from "@runnerbox/contracts";
 import type { JobRecord } from "runnerbox/src/tracking/job-record.ts";
 import { runnerType } from "runnerbox/src/tracking/report.ts";
@@ -47,7 +48,7 @@ export function jobTrends(jobs: readonly JobRecord[], now: number, days: number)
           workflow: first.workflow,
           job: first.job,
           runnerType: runnerType(first),
-          hosted: !first.labels.includes("self-hosted"),
+          hosted: ranOnGitHub(first),
           runs: recent.length,
           runnerMs: recent.reduce((sum, job) => sum + (durationMs(job) ?? 0), 0),
           typicalMs,

@@ -1,5 +1,5 @@
 import { formatDuration } from "../../lib/format.ts";
-import { hours } from "./words.ts";
+import { hours, share } from "./words.ts";
 
 type Props = {
   // With no machine of their own, jobs and failures take the place of where the time went, which
@@ -26,8 +26,8 @@ export function Facts({ own, jobs, failed, ownMs, githubMs, typicalJobMs, typica
   );
   return (
     <div className="grid grid-cols-2 gap-x-8 gap-y-4 min-[720px]:grid-cols-4">
-      {own ? fact("On your machines", ownMs === null ? "-" : hours(ownMs), ownMs !== null && allMs > 0 ? `${Math.round((ownMs / allMs) * 100)}% of all job time` : undefined) : fact("Jobs", jobs === null ? "-" : jobs.toLocaleString())}
-      {own ? fact("On GitHub's", githubMs === null ? "-" : hours(githubMs)) : fact("Failed", failed === null ? "-" : failed.toLocaleString(), jobs ? `${Math.round(((failed ?? 0) / jobs) * 100)}% of jobs` : undefined)}
+      {own ? fact("On your machines", ownMs === null ? "-" : hours(ownMs), ownMs !== null && allMs > 0 ? `${share(ownMs, allMs)} of all job time` : undefined) : fact("Jobs", jobs === null ? "-" : jobs.toLocaleString())}
+      {own ? fact("On GitHub's", githubMs === null ? "-" : hours(githubMs)) : fact("Failed", failed === null ? "-" : failed.toLocaleString(), jobs ? `${share(failed ?? 0, jobs)} of jobs` : undefined)}
       {fact("Typical job", formatDuration(typicalJobMs))}
       {fact("Typical wait", formatDuration(typicalWaitMs), "for a runner")}
     </div>

@@ -5,7 +5,6 @@ import { useState } from "react";
 import type { RootSearch } from "../lib/search.ts";
 import { NoHistory } from "../components/NoHistory.tsx";
 import { FlakyJobs } from "../components/speed/FlakyJobs.tsx";
-import { flakyJobs } from "../components/speed/flakyJobs.ts";
 import { YourCi } from "../components/speed/YourCi.tsx";
 import { useHistoryReading } from "../hooks/useHistoryReading.ts";
 import { PageBar } from "../components/PageBar.tsx";
@@ -35,7 +34,7 @@ import { useServerCapabilityState } from "../hooks/useServerCapabilities.ts";
 import { addTotals, rangeDays } from "../lib/addTotals.ts";
 import { answerOf } from "../lib/answer.ts";
 import { dailyTotalsEverywhereAtom } from "../state/history.ts";
-import { healthEverywhereAtom, jobTrendsAtom, kindUsageEverywhereAtom, overviewAtom } from "../state/speed.ts";
+import { ciSummaryEverywhereAtom, healthEverywhereAtom, jobTrendsAtom, kindUsageEverywhereAtom, overviewAtom } from "../state/speed.ts";
 
 // Health always looks back a month, whatever the range: a laptop's week of nights and weekends
 // only reads as a pattern over several.
@@ -56,6 +55,7 @@ export function SpeedPage() {
   const [picked, setPicked] = useState<string | null>(null);
   const environmentId = environment?.environmentId ?? "";
   const usage = useAtomValue(kindUsageEverywhereAtom(days));
+  const summaries = useAtomValue(ciSummaryEverywhereAtom({ repo, days }));
   const health = useAtomValue(healthEverywhereAtom(HEALTH_DAYS));
   // Each machine runs its own reviews on its own Claude account, so their cost adds up across machines.
   const totals = useAtomValue(dailyTotalsEverywhereAtom({ days, repo: null }));
@@ -115,7 +115,10 @@ export function SpeedPage() {
   const active = usage.find((answer) => answer.environment.environmentId === environment?.environmentId);
   // The active machine's answers come once, then the page updates in place; other machines fill in
   // as they answer, and one that's offline never holds the page back.
-  const ready = (active === undefined || settled(active)) && (trends !== undefined || trendsQuery.isError) && settled(runs) && settled(overview) && settled(inbox);
+  // Every machine's summary has answered, or failed, or its server is too old for one, so the
+  // layout is decided once and can't flip as they come in.
+  const summariesIn = summaries.every((answer) => !shown(answer.environment.environmentId) || settled(answer) || !capabilities.ciSummary);
+  const ready = (active === undefined || settled(active)) && (trends !== undefined || trendsQuery.isError) && settled(runs) && settled(overview) && settled(inbox) && summariesIn;
   const reloading = trendsQuery.isPlaceholderData || overview.isPlaceholderData;
   const pickedTrend = trends?.find((trend) => trendKey(trend) === picked) ?? trends?.[0];
   const grid = waitGrid(runs.data ?? []);
@@ -137,17 +140,22 @@ export function SpeedPage() {
   const reviews = allSpend.reviews > 0 || allSpend.usd > 0 ? { ...allSpend, repo: repo && repoTotals.some((answer) => answer.data) && repoSpend.usd !== allSpend.usd ? { name: repo, ...repoSpend } : null } : null;
   // The repository the answers are for, once they're all in; until then, the page holds its shape.
   const shownRepo = ready ? repo : undefined;
-  // With no runner of their own recorded and no time on one, the page leads with their CI on
-  // GitHub's runners, and the sections about their machines give way to what job history says.
-  const own = kinds.length > 0 || (facts?.ownMachinesMs ?? 0) > 0;
-  // The daily totals' own fields, which an older server's inbox summary doesn't have.
-  const day = facts !== undefined && "githubMachinesMs" in facts && "day" in facts ? facts : null;
+  // The active machine's summary of the repository, by `runnerbox report`'s rules, which the page's
+  // numbers come from. Job history is the same on every machine that syncs it.
+  const ci = summaries.find((answer) => answer.environment.environmentId === environmentId)?.data;
+  // The machine layout only when a runnerbox runner took one of the repository's jobs in the range,
+  // or `up` runs on a machine now. Otherwise the page leads with their CI and the sections about
+  // their machines give way to what job history says. A server too old for summaries keeps the
+  // machine layout.
+  const own = ci === undefined ? true : summaries.some((answer) => shown(answer.environment.environmentId) && (answer.data?.ownMachine || answer.data?.upRunning));
+  const rangeStart = Date.now() - days * 86_400_000;
+  const readBackTo = ci?.readBackTo && Date.parse(ci.readBackTo) > rangeStart + 3_600_000 ? ci.readBackTo : null;
   return (
     <>
       {bar}
       <PageBody width="wide">
-        {/* While the repository is read, or what's stored falls short, the totals are so far, and the page says so. */}
-        {reading.line !== null && (reading.reading || reading.partial) ? <p className="-mb-6 text-muted-foreground">{reading.line}</p> : null}
+        {/* While the repository is read, or what's stored doesn't reach back the range, the numbers are so far, and the page says so. */}
+        {reading.reading && reading.line !== null ? <p className="-mb-6 text-muted-foreground">{reading.line}</p> : readBackTo ? <p className="-mb-6 text-muted-foreground">History here reaches back to {new Date(readBackTo).toLocaleDateString([], { month: "short", day: "numeric" })}, so these numbers start there.</p> : null}
         {/* The sections draw at once and their insides fill in together, so the page keeps its
             shape as answers arrive. While a new range loads, the last answer stays and dims after
             150 ms, so a fast reload never shows. */}
@@ -158,9 +166,15 @@ export function SpeedPage() {
             ) : own ? (
               <Savings usd={priced.length > 0 ? priced.reduce((total, usd) => total + usd, 0) : null} pricesReadOn={reports[0]?.pricesReadOn ?? null} days={days} reviewUsd={reviews?.usd ?? null} />
             ) : (
-              <YourCi githubMs={facts?.githubMachinesMs ?? 0} pricedUsd={day?.githubPricedUsd ?? null} unpricedMs={day?.githubUnpricedMs ?? 0} isPrivate={reading.isPrivate} days={days} />
+              ci ? <YourCi summary={ci} days={days} /> : <SavingsGhost />
             )}
-            {shownRepo ? <Facts own={own} jobs={facts?.jobs ?? null} failed={day?.failed ?? null} ownMs={facts?.ownMachinesMs ?? null} githubMs={facts?.githubMachinesMs ?? null} typicalJobMs={overview.data?.p50Ms ?? null} typicalWaitMs={facts?.typicalWaitMs ?? null} /> : <FactsGhost />}
+            {!shownRepo ? (
+              <FactsGhost />
+            ) : ci ? (
+              <Facts own={own} jobs={ci.jobs} failed={ci.failed} ownMs={ci.totalMs - ci.githubMs} githubMs={ci.githubMs} typicalJobMs={ci.typicalJobMs} typicalWaitMs={ci.typicalWaitMs} />
+            ) : (
+              <Facts own={own} jobs={facts?.jobs ?? null} failed={null} ownMs={facts?.ownMachinesMs ?? null} githubMs={facts?.githubMachinesMs ?? null} typicalJobMs={overview.data?.p50Ms ?? null} typicalWaitMs={facts?.typicalWaitMs ?? null} />
+            )}
           </div>
           {own ? (
             <Section title="Health, machine by machine" note={`last ${HEALTH_DAYS} days`}>
@@ -186,9 +200,9 @@ export function SpeedPage() {
               <TimeGhost />
             )}
           </Section>
-          {shownRepo && !own ? (
+          {shownRepo && !own && ci ? (
             <Section title="What looks flaky" note="failed, then passed on a retry">
-              <FlakyJobs jobs={flakyJobs(runs.data ?? [])} />
+              <FlakyJobs jobs={ci?.passedOnRetry ?? []} />
             </Section>
           ) : null}
           <Section title="When jobs wait for a runner" note="typical wait, by weekday and hour">

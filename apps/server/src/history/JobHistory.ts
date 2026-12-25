@@ -1,4 +1,4 @@
-import type { GroupBy, JobResources, JobRun, JobSummary, JobTrend, KindUsageReport, Overview, RepoRuns, StepComparison, WeeklySummary } from "@runnerbox/contracts";
+import type { CiSummary, GroupBy, JobResources, JobRun, JobSummary, JobTrend, KindUsageReport, Overview, RepoRuns, StepComparison, WeeklySummary } from "@runnerbox/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -17,6 +17,10 @@ import { machineFit } from "./machineFit.ts";
 import { toJobRun } from "./jobRun.ts";
 import { machineLookup } from "./machineLookup.ts";
 import { whereRan } from "./whereRan.ts";
+import { ciSummary } from "./ciSummary.ts";
+import { join } from "node:path";
+import { readMark } from "runnerbox/src/tracking/sync-lock.ts";
+import * as ServerPaths from "../config/ServerPaths.ts";
 import * as StateLogs from "./StateLogs.ts";
 
 const DAY_MS = 24 * 60 * 60_000;
@@ -41,11 +45,13 @@ export class JobHistory extends Context.Service<
     readonly kindUsage: (days: number) => Effect.Effect<KindUsageReport, StateLogs.LogReadError>;
     readonly jobTrends: (input: Window) => Effect.Effect<ReadonlyArray<JobTrend>, StateLogs.LogReadError>;
     readonly whereRan: (days: number) => Effect.Effect<ReadonlyArray<RepoRuns>, StateLogs.LogReadError>;
+    readonly ciSummary: (input: Window) => Effect.Effect<CiSummary, StateLogs.LogReadError>;
   }
 >()("runnerbox/server/JobHistory") {}
 
 const make = Effect.gen(function* () {
   const logs = yield* StateLogs.StateLogs;
+  const { stateDir } = yield* ServerPaths.ServerPaths;
   const runnerState = yield* RunnerState.RunnerState;
   const since = (days: number) => Clock.currentTimeMillis.pipe(Effect.map((now) => now - days * DAY_MS));
   const inWorkflow = (workflow: string | undefined) => (record: { workflow: string | null }) =>
@@ -150,11 +156,19 @@ const make = Effect.gen(function* () {
     return jobTrends(yield* logs.jobs(repo, now - 2 * days * DAY_MS), now, days);
   });
 
+  // The rolling window `report` reads, for the one repository, with how far its log was read in full
+  // and whether `up` runs here now.
+  const summary = Effect.fn("JobHistory.ciSummary")(function* ({ repo, days }: Window) {
+    const mark = yield* Effect.promise(() => readMark(join(stateDir, `${repo.replace("/", "__")}.ndjson`)));
+    const installs = yield* runnerState.current.pipe(Effect.orElseSucceed(() => []));
+    return { ...ciSummary(yield* logs.jobs(repo, yield* since(days))), upRunning: installs.some((install) => !install.stale), readBackTo: mark?.since ?? null, isPrivate: mark?.private ?? null };
+  });
+
   const ran = Effect.fn("JobHistory.whereRan")(function* (days: number) {
     return whereRan(yield* logs.allJobs(yield* since(days)));
   });
 
-  return JobHistory.of({ repos: logs.repos, overview, jobSummaries, stepComparison, runs, weeklySummary, jobResources: resources, kindUsage: usage, jobTrends: trends, whereRan: ran });
+  return JobHistory.of({ repos: logs.repos, overview, jobSummaries, stepComparison, runs, weeklySummary, jobResources: resources, kindUsage: usage, jobTrends: trends, whereRan: ran, ciSummary: summary });
 });
 
 export const layer = Layer.effect(JobHistory, make);

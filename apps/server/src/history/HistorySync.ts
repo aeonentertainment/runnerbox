@@ -239,7 +239,7 @@ const make = Effect.gen(function* () {
         const path = logPath(stateDir, repo);
         const [holder, mark, log] = await Promise.all([lockHolder(path, now), readMark(path), stat(path).catch(() => null)]);
         const added = reading.get(repo);
-        return { repo, reading: added !== undefined || holder !== null, added: added ?? null, writtenAt: log === null ? null : log.mtime.toISOString(), readAt: mark?.through ?? null, readBackTo: mark?.since ?? null, complete: reachesBack(mark, now), problem: problems.get(repo)?.problem ?? null, isPrivate: mark?.private ?? null };
+        return { repo, reading: added !== undefined || holder !== null, added: added ?? null, writtenAt: log === null ? null : log.mtime.toISOString(), readAt: mark?.through ?? null, readBackTo: mark?.since ?? null, complete: reachesBack(mark, now), problem: problems.get(repo)?.problem ?? null };
       }),
     );
     return { canRead, pausedUntil: pausedUntil !== null && now < pausedUntil ? new Date(pausedUntil).toISOString() : null, repos: each } satisfies HistorySyncView;
