@@ -1,5 +1,6 @@
 import { DESCRIPTOR_PATH, PairRequest, SERVER_PROOF_NONCE } from "@runnerbox/contracts";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as HttpRouter from "effect/http/HttpRouter";
@@ -61,6 +62,27 @@ const pair = (entry: AuthStore.Entry) => HttpRouter.add(
     }),
   ),
 );
+
+// Throws a pairing code away unspent: a page already paired with this server does it with the code
+// the link that opened it carried. Knowing a code already lets anyone pair with it, so this needs
+// nothing more. On the listener apps use only.
+const cancelPairing = HttpRouter.add(
+  "POST",
+  "/api/auth/cancel-pairing",
+  Effect.gen(function* () {
+    const store = yield* AuthStore.AuthStore;
+    const { code } = yield* HttpServerRequest.schemaBodyJson(CancelPairing);
+    yield* store.cancelPairingCode(code);
+    return HttpServerResponse.empty({ status: 204, headers: noStore });
+  }).pipe(
+    Effect.catchTags({
+      SchemaError: () => Effect.succeed(fail(400, "invalid_request")),
+      HttpServerError: () => Effect.succeed(fail(400, "invalid_request")),
+      AuthStoreError: () => Effect.succeed(fail(500, "store_failed")),
+    }),
+  ),
+);
+const CancelPairing = Schema.Struct({ code: Schema.String.check(Schema.isMaxLength(128)) });
 
 // A browser can't set headers on a WebSocket, so the client trades its token for a ticket that
 // goes in the socket URL. It lasts seconds and opens one socket, so the token stays out of URLs.
@@ -131,4 +153,4 @@ const botCreated = HttpRouter.add(
 const cors = HttpRouter.cors({ allowedHeaders: ["authorization", "content-type", "dpop"], maxAge: 600 });
 
 // The bot's setup page and redirect are answered only on the listener apps use, never the tunnel's.
-export const layer = (entry: AuthStore.Entry) => Layer.mergeAll(descriptor, pair(entry), wsTicket(entry), cors, ...(entry === "local" ? [botSetup, botCreated] : []));
+export const layer = (entry: AuthStore.Entry) => Layer.mergeAll(descriptor, pair(entry), wsTicket(entry), cors, ...(entry === "local" ? [cancelPairing, botSetup, botCreated] : []));

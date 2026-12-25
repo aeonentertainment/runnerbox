@@ -16,6 +16,7 @@ type Command = {
 export const COMMANDS: readonly Command[] = [
   { group: "See your CI", name: "report", args: "[owner/name]", what: "What's slow, flaky and waiting for a runner, read from GitHub", example: "runnerbox report owner/name" },
   { group: "See your CI", name: "summary", args: "[owner/name]", what: "A week of it as Markdown, from what report has read", example: "runnerbox summary owner/name --redact > week.md" },
+  { group: "Open the app", name: "open", args: "[owner/name]", what: "The app in your browser, paired, filling with the repository's history", example: "runnerbox open owner/name" },
   { group: "Open the app", name: "serve", args: "", what: "This machine's history and runners, for the app and agents", example: "runnerbox serve" },
   { group: "Open the app", name: "pair", args: "", what: "A one-time code, good for 15 minutes, that pairs an app", example: "runnerbox pair" },
   { group: "Open the app", name: "link", args: "--relay <url>", what: "Reach this machine from anywhere, through Runnerbox Connect", example: "runnerbox link --relay https://relay.example.com" },
@@ -33,7 +34,7 @@ export const COMMANDS: readonly Command[] = [
 // Each group with the command a newcomer most likely wants from it, as its one example.
 const GROUPS: readonly { group: Group; example: string | null }[] = [
   { group: "See your CI", example: "runnerbox report owner/name" },
-  { group: "Open the app", example: "runnerbox serve" },
+  { group: "Open the app", example: "runnerbox open" },
   { group: "Run jobs on your machine", example: "runnerbox setup check" },
   { group: "The rest", example: null },
 ];

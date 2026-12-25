@@ -8,7 +8,7 @@ The app shows what CI needs from you, every run and why it failed, speed and cos
 
 - **macOS:** open the dmg and drag runnerbox to Applications.
 - **Linux:** the AppImage hasn't been tried on Linux yet, and on Ubuntu 24.04 and later it's expected to stop with an error about the SUID sandbox helper. [The fix](#the-appimage-on-ubuntu) keeps the sandbox.
-- **Browser, on the same machine:** `runnerbox.js` carries the app, and `serve` answers it at http://127.0.0.1:4517. Pair it with a code from `runnerbox pair`, or open the link `runnerbox pair --address http://127.0.0.1:4517 --app http://127.0.0.1:4517` prints, which pairs by itself.
+- **Browser, on the same machine:** `node runnerbox.js open` inside a clone, or `open owner/name`, opens the app in your browser, paired, and reads the repository's last 7 days from GitHub while you watch. It uses the running `serve`, or starts one until Ctrl-C. Underneath, `runnerbox.js` carries the app, and `serve` answers it at http://127.0.0.1:4517. Pair it with a code from `runnerbox pair`, or open the link `runnerbox pair --address http://127.0.0.1:4517 --app http://127.0.0.1:4517` prints, which pairs by itself.
 - **Browser, elsewhere:** host the web app from a release yourself: [web-setup.md](web-setup.md).
 
 ## Connect it to a machine

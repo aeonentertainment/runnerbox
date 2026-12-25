@@ -224,7 +224,10 @@ const make = Effect.gen(function* () {
           }),
         ),
     );
-    const shown = [...new Set([...repos, ...reading.keys(), ...locked])].toSorted();
+    // With every log on disk too, so a read another process made, or one this server hasn't looked
+    // at yet, shows from its first job.
+    const onDisk = (yield* chosen(false)).repos;
+    const shown = [...new Set([...repos, ...onDisk, ...reading.keys(), ...locked])].toSorted();
     const each = yield* Effect.forEach(shown, (repo) =>
       Effect.promise(async (): Promise<RepoSync> => {
         const path = logPath(stateDir, repo);

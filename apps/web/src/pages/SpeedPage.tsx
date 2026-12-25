@@ -2,6 +2,7 @@ import { Waiting } from "../components/Waiting.tsx";
 import { useAtomValue } from "@effect/atom-react";
 import { useState } from "react";
 import { NoHistory } from "../components/NoHistory.tsx";
+import { useHistoryReading } from "../hooks/useHistoryReading.ts";
 import { PageBar } from "../components/PageBar.tsx";
 import { PageBody } from "../components/PageBody.tsx";
 import { RangeMenu } from "../components/RangeMenu.tsx";
@@ -59,6 +60,7 @@ export function SpeedPage() {
   const trendsQuery = useKept(answerOf(useAtomValue(jobTrendsAtom({ environmentId, repo, days }))), environmentId);
   // The same runs atom Runs reads.
   const runs = useRuns(repo, days);
+  const reading = useHistoryReading(repo);
   const overview = useKept(answerOf(useAtomValue(overviewAtom({ environmentId, days }))), environmentId);
   const inbox = useInbox();
   const bar = (
@@ -134,6 +136,8 @@ export function SpeedPage() {
     <>
       {bar}
       <PageBody width="wide">
+        {/* While the repository is read, or what's stored falls short, the totals are so far, and the page says so. */}
+        {reading.line !== null && (reading.reading || reading.partial) ? <p className="-mb-6 text-muted-foreground">{reading.line}</p> : null}
         {/* The sections draw at once and their insides fill in together, so the page keeps its
             shape as answers arrive. While a new range loads, the last answer stays and dims after
             150 ms, so a fast reload never shows. */}

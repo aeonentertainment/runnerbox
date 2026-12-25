@@ -52,6 +52,8 @@ const refuse = (status: number, line: string) => HttpServerResponse.text(line, {
 // What a GET for `pathname` answers from `files`: a file by its exact name, the page for any path
 // without a file extension (the app's own routes), or nothing.
 export function appResponse(files: ReadonlyMap<string, Uint8Array>, pathname: string) {
+  // The server's own paths answer for themselves; one they don't have is no app route.
+  if (pathname.startsWith("/api/") || pathname.startsWith("/.well-known/")) return refuse(404, "Not found.");
   if (pathname === "/config.json") return HttpServerResponse.jsonUnsafe({ self: true }, { headers: { ...SHARED, "cache-control": "no-store" } });
   const name = pathname.slice(1);
   const file = files.get(name);

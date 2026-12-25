@@ -8,7 +8,7 @@ export function NoHistory() {
     <p className="text-muted-foreground">
       {line ?? (
         <>
-          No job history on this machine yet. Run <code className="bg-surface px-1 text-foreground">runnerbox report --repo owner/name</code> there to sync one.
+          No job history on this machine yet. Run <code className="bg-surface px-1 text-foreground">runnerbox open owner/name</code> there to read one.
         </>
       )}
     </p>

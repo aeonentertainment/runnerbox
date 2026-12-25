@@ -146,6 +146,11 @@ export class AuthStore extends Context.Service<
       // Refuses a code that isn't bound to a key, leaving it unspent for its owner.
       readonly keyBoundOnly?: boolean;
     }) => Effect.Effect<{ readonly token: string; readonly session: Session }, AuthStoreError | PairingRejected>;
+    // Whoever holds a code may throw it away unspent, as a page already paired does with the link
+    // that brought it there; knowing the code, it could as well have paired.
+    readonly cancelPairingCode: (code: string) => Effect.Effect<void, AuthStoreError>;
+    // Whether a code still waits to be used: not spent, thrown away or expired.
+    readonly pairingCodeWaiting: (code: string) => Effect.Effect<boolean, AuthStoreError>;
     // `ttlMs` makes the token expire on its own, for one that should be revoked but might not be.
     readonly mintMcpToken: (label: string, options?: { readonly ttlMs?: number }) => Effect.Effect<{ readonly token: string; readonly session: Session }, AuthStoreError>;
     readonly authenticate: (
@@ -271,6 +276,20 @@ const make = Effect.gen(function* () {
       return Effect.succeed([{ ...file, codes: [...file.codes, stored] }, { code, scopes: stored.scopes, expiresAt }] as const);
     });
   });
+
+  const cancelPairingCode = (code: string) => {
+    const codeHash = sha256(normalizeCode(code));
+    return update((file) => Effect.succeed([{ ...file, codes: file.codes.filter((stored) => stored.codeHash !== codeHash) }, undefined] as const));
+  };
+
+  const pairingCodeWaiting = (code: string) => {
+    const codeHash = sha256(normalizeCode(code));
+    return Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      const file = yield* readLive;
+      return file.codes.some((stored) => stored.codeHash === codeHash && Date.parse(stored.expiresAt) > now);
+    });
+  };
 
   const delegatePairingCode = Effect.fn("AuthStore.delegatePairingCode")(function* (
     session: Session,
@@ -470,7 +489,7 @@ const make = Effect.gen(function* () {
     );
   }).pipe(Effect.withSpan("AuthStore.keepOpenSessions"));
 
-  return AuthStore.of({ createPairingCode, delegatePairingCode, pair, mintMcpToken, authenticate, consumeOnce, issueTicket, redeemTicket, list, revoke, revokeMember, endConnect, revoked, keepOpenSessions });
+  return AuthStore.of({ createPairingCode, cancelPairingCode, pairingCodeWaiting, delegatePairingCode, pair, mintMcpToken, authenticate, consumeOnce, issueTicket, redeemTicket, list, revoke, revokeMember, endConnect, revoked, keepOpenSessions });
 });
 
 export const layer = Layer.effect(AuthStore, make);
