@@ -18,17 +18,18 @@ v runner /home/runner/bin/Runner.Listener --version
 
 const TOOLS = ["node", "gh", "git", "docker", "python", "aws", "runner"] as const;
 
-export type Tool = { name: string; version: string | null };
+// `pinned` is only on a host install's runner: the version this build of runnerbox installs.
+export type Tool = { name: string; version: string | null; pinned?: string };
 
 // One SSH command: when the image was built, then the probe in a throwaway container with no
-// network, mounts, registration or token, so the image can only report on itself. Killing SSH
+// network, mounts, registration or token, so the image can only report on itself. It never pulls. Killing SSH
 // doesn't stop a container, so the probe is killed inside it before SSH's 20 seconds run out, and
 // its fixed name means a leftover is removed before the next one starts.
 export const probeCommand = (install: string, kind: string, tag: string) => {
   const name = shellQuote(`${install}-${kind}-probe`);
   return [
     `docker rm -f ${name} >/dev/null 2>&1; docker image inspect -f '{{.Created}}' ${shellQuote(tag)}`,
-    `docker run --rm --name ${name} --network none --memory 256m --pids-limit 64 --entrypoint timeout ${shellQuote(tag)} -k 2 12 /bin/sh -c ${shellQuote(PROBE_SCRIPT)}`,
+    `docker run --rm --pull never --name ${name} --network none --memory 256m --pids-limit 64 --entrypoint timeout ${shellQuote(tag)} -k 2 12 /bin/sh -c ${shellQuote(PROBE_SCRIPT)}`,
   ].join(" && ");
 };
 

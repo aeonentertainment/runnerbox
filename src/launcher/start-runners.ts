@@ -292,7 +292,7 @@ export async function startRunners(configPath: string) {
   } else {
     // sudo -n fails instead of asking for a password, which setup.sh's rule makes unnecessary.
     const { runJob, runnerArchive } = installPaths(config);
-    const unpacked = await installedRunner(runnerArchive, { version: RUNNER_RELEASE.version, sha256: RUNNER_RELEASE.darwin.sha256 });
+    const unpacked = await installedRunner(runnerArchive, { version: RUNNER_RELEASE.version, ...RUNNER_RELEASE.darwin });
     for (const kind of config.runners) slotState.installed(kind.name, [unpacked]);
     await Promise.all(
       config.runners.map((runner, index) =>
@@ -312,7 +312,7 @@ type SharedBuild = ReturnType<typeof createSharedBuilds>;
 type ImageState = {
   image: (current: string | null, building: string | null) => void;
   built: (ok: boolean) => void;
-  probed: (tag: string, facts: { builtAt: string | null; tools: Tool[] }) => void;
+  probed: (tag: string, facts: { builtAt: string | null; tools: Tool[] | null }) => void;
 };
 
 // Returns the image a runner type's new containers should use, and a prune that removes old tags
@@ -337,12 +337,17 @@ async function keepImage(
   if (typeof image === "string") {
     onImage(image, null);
     // A prebuilt image is probed as a built one is, and again whenever its name points at another
-    // image, as when runnerbox-base is rebuilt in the VM. It's only looked at once it's there, so
-    // the probe never pulls it.
+    // image, as when runnerbox-base is rebuilt in the VM. It's only looked at once it's there, and
+    // what was found in it is forgotten once it's gone.
     let probedId = "";
     const probePrebuilt = async () => {
       const id = (await inBuilder(() => readFromVm({ vm, command: `docker image inspect -f '{{.Id}}' ${shellQuote(image)} 2>/dev/null || true` }))).trim();
-      if (id === "" || id === probedId) return;
+      if (id === probedId) return;
+      if (id === "") {
+        probedId = "";
+        state.probed(image, { builtAt: null, tools: null });
+        return;
+      }
       const output = await inBuilder(() => readFromVm({ vm, command: probeCommand(config.name, runner.name, image) }));
       probedId = id;
       state.probed(image, parseProbe(output));

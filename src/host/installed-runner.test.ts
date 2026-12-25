@@ -11,10 +11,12 @@ test("a host install's runner is the pinned version only when its archive is the
   try {
     const archive = join(dir, "actions-runner.tar.gz");
     await writeFile(archive, "runner");
-    const pinned = { version: "2.339.1", sha256: createHash("sha256").update("runner").digest("hex") };
-    assert.deepEqual(await installedRunner(archive, pinned), { name: "runner", version: "2.339.1" });
-    assert.deepEqual(await installedRunner(archive, { ...pinned, sha256: "0".repeat(64) }), { name: "runner", version: null }, "an archive from an older setup");
-    assert.deepEqual(await installedRunner(join(dir, "missing.tar.gz"), pinned), { name: "runner", version: null });
+    const sha256 = createHash("sha256").update("runner").digest("hex");
+    const release = { version: "2.339.1", sha256, earlier: {} };
+    assert.deepEqual(await installedRunner(archive, release), { name: "runner", version: "2.339.1", pinned: "2.339.1" });
+    assert.deepEqual(await installedRunner(archive, { version: "2.339.1", sha256: "0".repeat(64), earlier: { "2.338.2": sha256 } }), { name: "runner", version: "2.338.2", pinned: "2.339.1" }, "an earlier pin's archive");
+    assert.deepEqual(await installedRunner(archive, { ...release, sha256: "0".repeat(64) }), { name: "runner", version: null, pinned: "2.339.1" }, "an archive no pin knows");
+    assert.deepEqual(await installedRunner(join(dir, "missing.tar.gz"), release), { name: "runner", version: null, pinned: "2.339.1" });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

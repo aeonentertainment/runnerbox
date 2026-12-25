@@ -45,7 +45,7 @@ export const SlotStateFile = type({
     "buildFailedAt?": "string | null",
     "rebuildDays?": "number | null",
     "builtAt?": "string | null",
-    "tools?": type({ name: "string", version: "string | null" }).array().or("null"),
+    "tools?": type({ name: "string", version: "string | null", "pinned?": "string" }).array().or("null"),
     // Where its jobs run, which says whether they're sampled: only containers in the install's VM
     // are. A file from an older `up` doesn't say.
     "runsIn?": "'container' | 'job_vm' | 'host'",
@@ -155,7 +155,7 @@ export function createSlotState(path: string, install: string, kinds: readonly K
       void flush();
     },
     // What the probe found in `image`, if it's still the current one.
-    probed(kindName: string, image: string, facts: { builtAt: string | null; tools: Tool[] }) {
+    probed(kindName: string, image: string, facts: { builtAt: string | null; tools: Tool[] | null }) {
       const kind = kindNamed(kindName);
       if (!kind || kind.image !== image) return;
       Object.assign(kind, facts);

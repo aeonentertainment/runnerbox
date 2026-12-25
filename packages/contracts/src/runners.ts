@@ -77,6 +77,8 @@ export const SlotState = Schema.Struct({
 export const ImageTool = Schema.Struct({
   name: Schema.String,
   version: Schema.NullOr(Schema.String),
+  // Only on a host install's runner: the version that machine's runnerbox installs.
+  pinned: Schema.optionalKey(Schema.String),
   releasedAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
   newest: Schema.optionalKey(Schema.NullOr(Schema.Struct({ version: Schema.String, releasedAt: Schema.String }))),
 });

@@ -44,5 +44,5 @@ test("output the image garbled gives nulls, never a long or made-up value", () =
 test("a probe is killed inside its container, and replaces any probe left running", () => {
   const command = probeCommand("example", "linux", "app-ci:aaaaaaaaaaaa");
   assert.match(command, /^docker rm -f 'example-linux-probe' >\/dev\/null 2>&1; /);
-  assert.match(command, /docker run --rm --name 'example-linux-probe' --network none .*--entrypoint timeout 'app-ci:aaaaaaaaaaaa' -k 2 12 \/bin\/sh -c /);
+  assert.match(command, /docker run --rm --pull never --name 'example-linux-probe' --network none .*--entrypoint timeout 'app-ci:aaaaaaaaaaaa' -k 2 12 \/bin\/sh -c /);
 });
