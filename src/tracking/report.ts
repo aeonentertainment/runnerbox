@@ -82,7 +82,7 @@ export function summarizeJobs(records: readonly JobRecord[], { by = "labels", ma
   // A job skipped by its `if:` was never meant to run, so it says nothing about runners.
   const considered = records.filter((record) => record.conclusion !== "skipped");
   const groups = Map.groupBy(considered, (record) => `${record.workflow}\0${record.job}\0${runnerGroup(record, by)}`);
-  const retried = failuresThatPassedOnRetry(considered);
+  const retried = failuresThatPassedOnRetry(considered, by);
 
   return [...groups.values()]
     .map((group) => {
@@ -116,12 +116,16 @@ export function summarizeJobs(records: readonly JobRecord[], { by = "labels", ma
     .toSorted((a, b) => b.totalMs - a.totalMs);
 }
 
-// Job IDs that failed on a machine and then passed on a later attempt of the same run.
-function failuresThatPassedOnRetry(records: readonly JobRecord[]) {
-  const sameJob = Map.groupBy(records, (record) => `${record.runId}\0${record.workflow}\0${record.job}`);
+// Job IDs that failed on a machine and then passed on a later attempt of the same run, matched
+// within the group a row shows, so a matrix job that passed on macOS doesn't vouch for Linux.
+function failuresThatPassedOnRetry(records: readonly JobRecord[], by: GroupBy) {
+  const sameJob = Map.groupBy(records, (record) => `${record.runId}\0${record.workflow}\0${record.job}\0${runnerGroup(record, by)}`);
   const retried = new Set<number>();
 
   for (const attempts of sameJob.values()) {
+    // Two jobs of one name in one attempt, as matrix jobs whose names leave the matrix out, can't
+    // be told apart, so neither is said to have recovered.
+    if (new Set(attempts.map((record) => record.attempt)).size < attempts.length) continue;
     const lastPass = Math.max(
       0,
       ...attempts.filter((record) => record.conclusion === "success").map((record) => record.attempt),

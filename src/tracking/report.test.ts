@@ -97,6 +97,26 @@ test("a failure counts as passed on retry only if a later attempt of that run pa
   assert.equal(summary?.passedOnRetry, 1);
 });
 
+test("a retry that passed vouches only for its own runner type, and same-named jobs one attempt can't tell apart recover nowhere", () => {
+  const linux = { labels: ["ubuntu-latest"] };
+  const macos = { labels: ["macos-14"] };
+  const matrix = summarizeJobs([
+    record({ ...linux, runId: 1, attempt: 1, conclusion: "failure" }),
+    record({ ...macos, runId: 1, attempt: 1, conclusion: "failure" }),
+    record({ ...linux, runId: 1, attempt: 2, conclusion: "failure" }),
+    record({ ...macos, runId: 1, attempt: 2, conclusion: "success" }),
+  ]);
+  assert.deepEqual(matrix.map((row) => [row.runnerType, row.passedOnRetry]).toSorted(), [["macos-14", 1], ["ubuntu-latest", 0]]);
+
+  const [alike] = summarizeJobs([
+    record({ runId: 2, attempt: 1, conclusion: "failure" }),
+    record({ runId: 2, attempt: 1, conclusion: "failure" }),
+    record({ runId: 2, attempt: 2, conclusion: "failure" }),
+    record({ runId: 2, attempt: 2, conclusion: "success" }),
+  ]);
+  assert.equal(alike?.passedOnRetry, 0);
+});
+
 test("a timeout counts as a failure, and same-named jobs in other workflows stay separate", () => {
   const summaries = summarizeJobs([
     record({ workflow: "ci", runId: 1, attempt: 1, conclusion: "timed_out" }),
