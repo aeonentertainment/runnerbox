@@ -2,6 +2,7 @@ import { LocalModelError, type LocalModel } from "@runnerbox/contracts";
 import * as Schema from "effect/Schema";
 import { type Chat, type ChatMessage, ContextOverflow, isOverflow, type ToolCall } from "./chat.ts";
 import { type Endpoint, GENERATION, getJson, LISTING, lines, send } from "./http.ts";
+import { type KvCache, kvCache } from "./kvCache.ts";
 import { contextRuns, unusable } from "./models.ts";
 
 // Ollama, spoken to natively: its OpenAI-compatible endpoint can't set the context, and Ollama
@@ -63,24 +64,8 @@ export async function isOllama(endpoint: Endpoint, signal?: AbortSignal) {
   return json !== null && decodeTags(json)._tag === "Some";
 }
 
-type Shown = { readonly tools: LocalModel["tools"]; readonly contextMax: number | null; readonly remote: boolean; readonly thinks: boolean; readonly vision: LocalModel["tools"]; readonly kvBytesPerToken: number | null };
+type Shown = { readonly tools: LocalModel["tools"]; readonly contextMax: number | null; readonly remote: boolean; readonly thinks: boolean; readonly vision: LocalModel["tools"]; readonly kv: KvCache | null };
 
-// A token of context holds a key and a value for each layer and key-value head, at 2 bytes each,
-// as Ollama's default f16 cache does. Rough: some models share or window their cache.
-function kvBytesPerToken(info: Readonly<Record<string, unknown>>) {
-  const value = (suffix: string) => {
-    const found = Object.entries(info).find(([key]) => key.endsWith(suffix) && key.split(".").length === suffix.split(".").length);
-    return typeof found?.[1] === "number" ? found[1] : null;
-  };
-  const layers = value(".block_count");
-  const heads = value(".attention.head_count_kv") ?? value(".attention.head_count");
-  const keys = value(".attention.key_length");
-  const values = value(".attention.value_length");
-  const width = value(".embedding_length");
-  const headCount = value(".attention.head_count");
-  const perHead = keys !== null && values !== null ? keys + values : width !== null && headCount ? (2 * width) / headCount : null;
-  return layers === null || heads === null || perHead === null ? null : layers * heads * perHead * 2;
-}
 async function show(endpoint: Endpoint, name: string, signal?: AbortSignal): Promise<Shown | null> {
   const json = await getJson(endpoint, "POST", "/api/show", { model: name }, LISTING, signal);
   if (json === null) return null;
@@ -97,7 +82,7 @@ async function show(endpoint: Endpoint, name: string, signal?: AbortSignal): Pro
     remote: remote({ name, ...shown.value }),
     thinks: capabilities?.includes("thinking") ?? false,
     vision: can("vision"),
-    kvBytesPerToken: kvBytesPerToken(model_info ?? {}),
+    kv: kvCache(model_info ?? {}),
   };
 }
 
@@ -134,7 +119,7 @@ export async function ollamaModels(endpoint: Endpoint, signal?: AbortSignal): Pr
       contextRuns: contextRuns(contextMax, null),
       tools,
       unusable: unusable(model.name, tools, contextRuns(contextMax, null)),
-      ...(shown?.kvBytesPerToken == null ? {} : { kvBytesPerToken: shown.kvBytesPerToken }),
+      ...(shown?.kv == null ? {} : { kvBytesPerToken: shown.kv.perToken, kvFixedBytes: shown.kv.fixed }),
     });
   }
   return { models, hidden };

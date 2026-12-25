@@ -42,9 +42,11 @@ export const LocalModel = Schema.Struct({
   contextRuns: Schema.Int,
   tools: Schema.Literals(["yes", "no", "unknown"]),
   unusable: Schema.NullOr(Schema.String),
-  // What each token of context holds in memory, where the server's metadata says (Ollama's layer
-  // and head counts), for a rough "will it fit".
+  // What the context cache holds in memory, where the server's metadata says (Ollama's layer and
+  // head counts), for a rough "will it fit": per token of context, and a fixed part for the layers
+  // that keep only a sliding window.
   kvBytesPerToken: Schema.optionalKey(Schema.Number),
+  kvFixedBytes: Schema.optionalKey(Schema.Number),
 });
 export type LocalModel = typeof LocalModel.Type;
 

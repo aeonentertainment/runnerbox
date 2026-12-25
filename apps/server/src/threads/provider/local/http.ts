@@ -20,6 +20,8 @@ export const LISTING: Limits = { firstByteMs: 15_000, idleMs: 15_000, totalMs: 3
 export const GENERATION: Limits = { firstByteMs: 300_000, idleMs: 120_000, totalMs: 600_000, maxBytes: 4 * 1024 * 1024 };
 
 const failure = (reason: LocalModelError["reason"], detail: string) => new LocalModelError({ reason, detail });
+// A server that restarts drops what it was answering, at the start of a turn or partway through.
+export const restarted = (url: string) => `${url} closed the connection before it answered. If it just restarted, ask again.`;
 
 // The server's own words about a failed request, from the usual JSON error shapes, kept short,
 // with the account's key taken out wherever the server echoed it.
@@ -93,6 +95,7 @@ export async function send(endpoint: Endpoint, method: "GET" | "POST", path: Api
     if (error instanceof LocalModelError) throw error;
     const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
     if (code === "ECONNREFUSED") throw failure("unreachable", `Nothing answers at ${target.url}.`);
+    if (code === "ECONNRESET" || code === "EPIPE") throw failure("bad_response", restarted(target.url));
     if (code.startsWith("ERR_TLS") || code.includes("CERT") || code === "DEPTH_ZERO_SELF_SIGNED_CERT") throw failure("unreachable", `${target.url}'s certificate isn't one this machine trusts.`);
     throw failure("unreachable", `Couldn't reach ${target.url}${code === "" ? "" : ` (${code})`}.`);
   };

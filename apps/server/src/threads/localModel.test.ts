@@ -328,3 +328,10 @@ test("a local default that's gone is never replaced by Claude: a turn that needs
     await server.close();
   }
 });
+
+test("a server that drops the connection as a turn starts says it may have restarted, not that it isn't running", () =>
+  withLocal({ dialect: "ollama", dropOn: "/api/show" }, async (server, fake) => {
+    const account = await withClient(server, (client) => saveLocal(client, fake, "ollama"));
+    assert.equal(account.status.available, false);
+    assert.match(String(account.status.fix), /closed the connection before it answered\. If it just restarted, ask again\./);
+  }));

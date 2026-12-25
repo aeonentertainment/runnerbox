@@ -26,7 +26,9 @@ export function foldThread(view: ThreadView, event: ThreadEvent): ThreadView {
       return { ...view, items: [...view.items, event], running: true };
     case "AgentText":
       return { ...view, items: [...view.items, event], partial: null };
+    // Blank text a model sent before calling a tool isn't an answer being written.
     case "ToolCall":
+      return { ...view, items: [...view.items, event], partial: view.partial !== null && view.partial.text.trim() === "" ? null : view.partial };
     case "ReproduceStarted":
     case "ReproduceCommand":
     case "ReproduceEnded":

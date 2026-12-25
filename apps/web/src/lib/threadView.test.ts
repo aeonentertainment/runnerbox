@@ -21,6 +21,11 @@ test("streamed text builds up, then the logged text replaces it, and the turn's 
   assert.deepEqual([ended.running, ended.items.map((item) => item._tag)], [false, ["UserMessage", "AgentText", "TurnEnded"]]);
 });
 
+test("blank lines a model sends before calling a tool aren't kept as an answer being written", () => {
+  const blank = [{ _tag: "AgentTextDelta", turnId: "a", text: "\n\n" }, { _tag: "ToolCall", seq: 2, turnId: "a", name: "ci_inbox", input: "{}", at }] satisfies ThreadEvent[];
+  assert.equal(blank.reduce(foldThread, EMPTY_VIEW).partial, null);
+});
+
 test("a snapshot taken mid-turn resumes from the text already streamed", () => {
   const view = foldThread(EMPTY_VIEW, { _tag: "Snapshot", detail: { thread: { ...thread, running: true }, items: [] }, partial: { turnId: "a", text: "Look" } });
   assert.equal(foldThread(view, { _tag: "AgentTextDelta", turnId: "a", text: "ing" }).partial?.text, "Looking");

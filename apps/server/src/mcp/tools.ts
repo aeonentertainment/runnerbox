@@ -79,7 +79,7 @@ export const RunnerboxToolkit = Toolkit.make(
   Tool.make("install_settings", {
       ...shared,
       description:
-        "The numbers a proposed change may set on one install, with each one's value now and the bounds up enforces: a kind's slots (`runners.<kind>.slots`), memory floors in MiB, and a kind's memory limits (sizes such as 3600m) and CPUs. Only installs whose config turns proposals on answer. `install` is a name from runner_state.",
+        "The numbers a proposed change may set on one install, with each one's value now and the bounds up enforces: a kind's slots (`runners.<kind>.slots`), memory floors in MiB, and a kind's memory limits, as Docker memory sizes, and CPUs. Only installs whose config turns proposals on answer. `install` is a name from runner_state.",
       parameters: Schema.Struct({ install: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._-]*$/)) }),
       success: InstallSettings,
     }).annotateMerge(READ_ONLY),
@@ -112,5 +112,5 @@ export const RunnerboxToolkit = Toolkit.make(
     description: "Who uses this machine's CPU now, in cores, read over two seconds: each VM (the CI VM runs the jobs), system service and the owner's own services, the busiest first, then everything else. Use it to say why a machine runs hot or slow.",
     success: Schema.Array(CpuUser),
   }).annotateMerge(READ_ONLY),
-  Tool.make("runner_state", { ...shared, description: "What each slot of each running `up` is doing now, and each kind's image. `stale` means `up` stopped updating it.", success: Schema.Array(InstallState) }).annotateMerge(READ_ONLY),
+  Tool.make("runner_state", { ...shared, description: "What each slot of each running `up` is doing now, and each kind's image. A kind's `slots` has one entry per slot, so a kind runs as many jobs at once as it has entries; `slot` is a slot's number, not a count. `stale` means `up` stopped updating it.", success: Schema.Array(InstallState) }).annotateMerge(READ_ONLY),
 );

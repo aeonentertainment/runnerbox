@@ -20,6 +20,7 @@ test("whether it fits is said, roughly, by the machine's name and beside CI, onl
   assert.equal(fitWords(model("mid", 13.8e9), 32_768, host(48, 16)), "fits in example's 48 GB beside 16 GB for CI");
   assert.equal(fitWords(model("big", 40e9), 32_768, host(48, 16)), "needs about 39 GB, example has 32 GB CI leaves free: it may be slow or fail");
   assert.equal(fitWords(model("mid", 13.8e9), 32_768, null), null);
+  assert.equal(fitWords((({ kvBytesPerToken: _, ...rest }) => rest)(model("mid", 13.8e9)), 32_768, host(48)), null, "a server that doesn't say what its layers hold: nothing about fit");
   assert.equal(modelFacts(model("mid", 13.8e9, { parameters: "20.9B" }), host(48)), "13.8 GB · 20.9B · 32k context, up to 131k · fits in example's 48 GB");
   assert.equal(modelFacts(model("mid", 13.8e9), host(48), 131_072), "13.8 GB · 131k context · fits in example's 48 GB", "the line follows the Context setting");
 });
