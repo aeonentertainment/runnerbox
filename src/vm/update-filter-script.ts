@@ -26,11 +26,24 @@ rules() {
   awk -v ours="$1" '/<rule /{ inside = 1; r = "" } inside { r = r $0 } inside && (/<\\/rule>/ || /<rule [^>]*\\/>/) { inside = 0; if (!(ours && r ~ /comment=.runnerbox/)) print r }' |
     sed -E "s/>[[:space:]]+</></g; s/[[:space:]]+/ /g; s/ comment='[^']*'//g; s/^ //; s/ \$//" | sort -u
 }
-# The rules that aren't an owner's, defined for a moment so libvirt prints them as it prints $FILTER.
-virsh nwfilter-undefine "$FILTER-known" >/dev/null 2>&1 || true
-virsh nwfilter-define known.xml >/dev/null || fail "Couldn't define known.xml for a moment."
-known="$(virsh nwfilter-dumpxml "$FILTER-known")" || fail "Couldn't read back $FILTER-known."
-virsh nwfilter-undefine "$FILTER-known" >/dev/null || true
+# The rules that aren't an owner's, defined for a moment so libvirt prints them as it prints $FILTER,
+# under a name of this run's own that no filter has, which is removed again however the run ends.
+probe="$FILTER-known-$$-$RANDOM"
+virsh nwfilter-dumpxml "$probe" >/dev/null 2>&1 && fail "A filter $probe already exists, so nothing was changed. Run this again."
+probe_xml="$(mktemp)"
+updated=""
+defined=0
+cleanup() {
+  if [ "$defined" = 1 ]; then virsh nwfilter-undefine "$probe" >/dev/null 2>&1 || true; fi
+  rm -f "$probe_xml" "$updated"
+}
+trap cleanup EXIT
+sed "1s|^<filter name='$FILTER-known'|<filter name='$probe'|" known.xml > "$probe_xml"
+[ "$(head -n 1 "$probe_xml" | cut -d"'" -f2)" = "$probe" ] || fail "known.xml next to this isn't $FILTER's. Render the VM again."
+defined=1
+virsh nwfilter-define "$probe_xml" >/dev/null || fail "Couldn't define the known rules for a moment."
+known="$(virsh nwfilter-dumpxml "$probe")" || fail "Couldn't read back the known rules."
+virsh nwfilter-undefine "$probe" >/dev/null && defined=0
 # The filters each refers to, by name: an owner may add their own.
 refs() { { grep -o "<filterref filter='[^']*'" || true; } | sed 's/$/>/' | sort -u; }
 extra="$(comm -23 <(refs <<<"$current") <(refs < filter.xml); comm -23 <(rules 1 <<<"$current") <(rules 0 <<<"$known"))"
@@ -40,7 +53,6 @@ List any address they drop in blockedRanges in the VM's config and render again,
 uuid="$(sed -n 's|.*<uuid>\\(.*\\)</uuid>.*|\\1|p' <<<"$current")"
 [ -n "$uuid" ] || fail "Couldn't read $FILTER's UUID."
 updated="$(mktemp)"
-trap 'rm -f "$updated"' EXIT
 { head -n 1 filter.xml; echo "  <uuid>$uuid</uuid>"; tail -n +2 filter.xml; } > "$updated"
 virsh nwfilter-define "$updated"
 echo "$FILTER has the rules in filter.xml. The VM uses them now."

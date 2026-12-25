@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { spawn, spawnSync } from "node:child_process";
+import { chmod, mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -55,7 +55,7 @@ test("update-filter.sh redefines the VM's filter from filter.xml under its UUID,
     join(dir, "virsh"),
     `#!/bin/bash
 case "$1" in
-  nwfilter-dumpxml) if [ "$2" = "$HAVE" ]; then printf '%s\\n' "$CURRENT"; else cat "${dir}/store/$2"; fi ;;
+  nwfilter-dumpxml) if [ "$2" = "$HAVE" ]; then printf '%s\\n' "$CURRENT"; elif [ -n "\${FAIL_READ:-}" ] && [ -f "${dir}/store/$2" ]; then exit 1; elif [ -n "\${SLOW_READ:-}" ] && [ -f "${dir}/store/$2" ]; then touch "${dir}/reading"; sleep 10; else cat "${dir}/store/$2"; fi ;;
   nwfilter-define) name="$(sed -n "s/^<filter name='\\([^']*\\)'.*/\\1/p" "$2")"; if [ "$name" = "$HAVE" ]; then cat "$2"; else cp "$2" "${dir}/store/$name"; fi ;;
   nwfilter-undefine) rm -f "${dir}/store/$2" ;;
   *) exit 1 ;;
@@ -69,8 +69,12 @@ esac
     "  <rule action='accept' direction='out' priority='90'><udp srcportstart='68' dstportstart='67'/></rule>",
     "  <rule action='drop' direction='out' priority='200'><all dstipaddr='198.51.100.9' dstipmask='32' comment='runnerbox blockedRanges'/></rule>",
   ];
-  const run = (have: string, current: string) =>
-    spawnSync("bash", [join(dir, "update-filter.sh")], { encoding: "utf8", env: { PATH: `${dir}:/usr/bin:/bin`, HAVE: have, CURRENT: current } });
+  const run = (have: string, current: string, failRead = false) =>
+    spawnSync("bash", [join(dir, "update-filter.sh")], { encoding: "utf8", env: { PATH: `${dir}:/usr/bin:/bin`, HAVE: have, CURRENT: current, ...(failRead ? { FAIL_READ: "1" } : {}) } });
+  // Someone's own filter that happens to have the name the known rules once used.
+  const theirs = "<filter name='runnerbox-isolated-known' chain='root'><!-- someone's own --></filter>\n";
+  await writeFile(join(dir, "store", "runnerbox-isolated-known"), theirs);
+  const left = async () => ({ theirs: await readFile(join(dir, "store", "runnerbox-isolated-known"), "utf8"), filters: await readdir(join(dir, "store")) });
 
   const updated = run(filterName(config.name), multiline(earlier));
   assert.equal(updated.status, 0, updated.stderr);
@@ -91,6 +95,23 @@ esac
   const referred = run(filterName(config.name), multiline(earlier).replace("</filter>", "  <filterref filter='owner-extra'/>\n</filter>"));
   assert.equal(referred.status, 1);
   assert.match(referred.stderr, /would delete:\n<filterref filter='owner-extra'>\nList any address/);
+
+  // The known rules are read under a name of the run's own, removed again whatever happens, so a
+  // filter of any other name is never touched.
+  assert.deepEqual(await left(), { theirs, filters: ["runnerbox-isolated-known"] });
+  const unread = run(filterName(config.name), multiline(earlier), true);
+  assert.equal(unread.status, 1);
+  assert.match(unread.stderr, /Couldn't read back the known rules/);
+  assert.deepEqual(await left(), { theirs, filters: ["runnerbox-isolated-known"] }, "a failed run leaves nothing of its own behind");
+
+  // Interrupted while it reads the known rules back, as by Ctrl-C.
+  const interrupted = spawn("bash", [join(dir, "update-filter.sh")], { detached: true, env: { PATH: `${dir}:/usr/bin:/bin`, HAVE: filterName(config.name), CURRENT: multiline(earlier), SLOW_READ: "1" } });
+  const ended = new Promise((resolve) => interrupted.on("exit", resolve));
+  for (let tries = 0; !(await readdir(dir)).includes("reading") && tries < 100; tries++) await new Promise((resolve) => setTimeout(resolve, 50));
+  // Ctrl-C reaches the whole process group, virsh included.
+  process.kill(-(interrupted.pid ?? 0), "SIGINT");
+  await ended;
+  assert.deepEqual(await left(), { theirs, filters: ["runnerbox-isolated-known"] }, "an interrupted run leaves nothing of its own behind");
 
   const missing = run("other-isolated", "");
   assert.equal(missing.status, 1);
