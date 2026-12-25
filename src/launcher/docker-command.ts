@@ -36,11 +36,12 @@ const VM_RESOLVER = "/run/systemd/resolve/resolv.conf";
 // A kind with Docker gets its own copy of the VM's resolver, which its job may change, as a VPN step
 // does. On a network of its own the container's resolver would be Docker's 127.0.0.11, which the
 // job's own daemon can't pass on, so its containers would get 8.8.8.8 (nestybox/sysbox#1063).
-// `make` is shell ending in `&& `. On a VM without the file it stops there and says so.
+// `make` is shell ending in `&& `. On a VM without the file it stops there and says so. `cp -f`,
+// because a job's root, through sysbox, can give its copy an owner and mode the VM user can't write.
 export function resolverCopy(container: string) {
   const copy = `.runnerbox/${container}.resolv.conf`;
   return {
-    make: `mkdir -p .runnerbox && { [ -f ${VM_RESOLVER} ] || { echo "runnerbox: this VM has no ${VM_RESOLVER}, which a kind with Docker needs." >&2; exit 1; }; } && cp ${VM_RESOLVER} ${shellQuote(copy)} && `,
+    make: `mkdir -p .runnerbox && { [ -f ${VM_RESOLVER} ] || { echo "runnerbox: this VM has no ${VM_RESOLVER}, which a kind with Docker needs." >&2; exit 1; }; } && cp -f ${VM_RESOLVER} ${shellQuote(copy)} && `,
     mount: `-v "$HOME/${copy}:/etc/resolv.conf"`,
   };
 }
