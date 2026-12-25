@@ -2,7 +2,10 @@
 
 **See what's slow and flaky in your GitHub Actions. Then run it on a machine you own.**
 
-![Speed and cost in the runnerbox app: what CI cost, where the time goes, and when jobs wait for a runner](docs/images/speed.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/report-dark.svg">
+  <img alt="runnerbox report reads a week of a repository's CI, then says which job used the most runner time, which looks flaky and which waits longest for a runner, above a table of the jobs that used the most runner time" src="docs/images/report-light.svg">
+</picture>
 
 ```bash
 curl -fsSLO https://github.com/aeonentertainment/runnerbox/releases/download/v0.2.0-nightly.20261223.74/runnerbox.js
@@ -10,6 +13,8 @@ node runnerbox.js report --repo owner/name
 ```
 
 That reads your repository's Actions history with your `gh` login and answers: which job is slow, which failures passed on retry, and how long jobs wait for a runner. It only reads, and nothing is sent anywhere but GitHub. [More about the report](docs/report.md).
+
+![Speed and cost in the runnerbox app: what CI cost, where the time goes, and when jobs wait for a runner](docs/images/speed.png)
 
 ## What it does
 

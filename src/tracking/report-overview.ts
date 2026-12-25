@@ -19,6 +19,8 @@ const TOP_ROWS = 10;
 const WAIT_WORTH_SAYING_MS = 30_000;
 // Jobs with fewer measured waits than this aren't compared: their slowest tenth would be one or two.
 const WAIT_MIN = 10;
+// How many times its typical wait a job's slow waits (P90) must be to be mentioned.
+const SOMETIMES_TIMES = 3;
 
 // Seconds while they still matter, then hours and minutes.
 const formatRunnerTime = (ms: number) => {
@@ -91,11 +93,10 @@ function verdict(summaries: readonly JobSummary[], totalMs: number, name: (row: 
     .toSorted((a, b) => (b.queueP50Ms ?? 0) - (a.queueP50Ms ?? 0));
   const [longest] = waiting;
   if (longest?.queueP50Ms != null) {
-    // With at least 10 waits, the nearest-rank P90 is a wait that 1 in 10 or more reached.
-    sentences.push([
-      name(longest),
-      ` waits longest for a runner of the jobs with ${WAIT_MIN} or more measured waits: typically ${formatDuration(longest.queueP50Ms)} over its ${longest.waits}${longest.queueP90Ms === null ? "" : `, and at least 1 in 10 waited ${formatDuration(longest.queueP90Ms)} or more`}.`,
-    ]);
+    // Its slow waits get a word only when they're far longer than typical; the table has the rest.
+    // With at least 10 waits, the nearest-rank P90 is one that 1 in 10 or more reached.
+    const sometimes = longest.queueP90Ms !== null && longest.queueP90Ms >= SOMETIMES_TIMES * longest.queueP50Ms ? `, and sometimes ${formatDuration(longest.queueP90Ms)}` : "";
+    sentences.push([name(longest), ` waits longest for a runner: typically ${formatDuration(longest.queueP50Ms)} over its ${longest.waits} runs${sometimes}.`]);
   }
   return sentences;
 }

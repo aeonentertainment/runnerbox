@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="340" viewBox="0 0 880 340" role="img" aria-label="runnerbox report owner/name: a verdict on a week of CI, then the jobs that used the most runner time">
+<title>runnerbox report owner/name: a verdict on a week of CI, then the jobs that used the most runner time</title>
+<style>
+text{font:14px ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;fill:#1f2328;white-space:pre}
+.b{font-weight:700}.d{opacity:.55}
+g{visibility:hidden}
+.last{visibility:visible;animation:off 6278ms}
+@keyframes on{0%,100%{visibility:visible}}
+@keyframes off{0%,100%{visibility:hidden}}
+.f0{animation:on 700ms 0ms}.f1{animation:on 209ms 700ms}.f2{animation:on 119ms 909ms}.f3{animation:on 127ms 1028ms}.f4{animation:on 137ms 1155ms}.f5{animation:on 135ms 1292ms}.f6{animation:on 101ms 1427ms}.f7{animation:on 136ms 1528ms}.f8{animation:on 117ms 1664ms}.f9{animation:on 121ms 1781ms}.f10{animation:on 124ms 1902ms}.f11{animation:on 126ms 2026ms}.f12{animation:on 126ms 2152ms}.f13{animation:on 125ms 2278ms}.f14{animation:on 125ms 2403ms}.f15{animation:on 146ms 2528ms}.f16{animation:on 106ms 2674ms}.f17{animation:on 122ms 2780ms}.f18{animation:on 134ms 2902ms}.f19{animation:on 132ms 3036ms}.f20{animation:on 109ms 3168ms}.f21{animation:on 132ms 3277ms}.f22{animation:on 128ms 3409ms}.f23{animation:on 117ms 3537ms}.f24{animation:on 128ms 3654ms}.f25{animation:on 122ms 3782ms}.f26{animation:on 123ms 3904ms}.f27{animation:on 124ms 4027ms}.f28{animation:on 131ms 4151ms}.f29{animation:on 124ms 4282ms}.f30{animation:on 123ms 4406ms}.f31{animation:on 123ms 4529ms}.f32{animation:on 126ms 4652ms}.f33{animation:on 125ms 4778ms}.f34{animation:on 124ms 4903ms}.f35{animation:on 124ms 5027ms}.f36{animation:on 138ms 5151ms}.f37{animation:on 115ms 5289ms}.f38{animation:on 124ms 5404ms}.f39{animation:on 123ms 5528ms}.f40{animation:on 124ms 5651ms}.f41{animation:on 124ms 5775ms}.f42{animation:on 128ms 5899ms}.f43{animation:on 124ms 6027ms}.f44{animation:on 127ms 6151ms}
+@media (prefers-reduced-motion:reduce){g{animation:none!important}}
+</style>
+<rect width="100%" height="100%" fill="#f6f8fa"/>
+<g class="f0"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text></g>
+<g class="f1"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name...</text></g>
+<g class="f2"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 1 of ~43 jobs</text></g>
+<g class="f3"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 6 of ~129 jobs</text></g>
+<g class="f4"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 11 of ~158 jobs</text></g>
+<g class="f5"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 16 of ~172 jobs</text></g>
+<g class="f6"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 17 of ~146 jobs</text></g>
+<g class="f7"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 22 of ~158 jobs</text></g>
+<g class="f8"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 28 of ~172 jobs</text></g>
+<g class="f9"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 33 of ~177 jobs</text></g>
+<g class="f10"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 34 of ~162 jobs</text></g>
+<g class="f11"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 39 of ~168 jobs</text></g>
+<g class="f12"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 44 of ~172 jobs</text></g>
+<g class="f13"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 49 of ~176 jobs</text></g>
+<g class="f14"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 50 of ~165 jobs</text></g>
+<g class="f15"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 55 of ~169 jobs</text></g>
+<g class="f16"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 60 of ~172 jobs</text></g>
+<g class="f17"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 66 of ~177 jobs</text></g>
+<g class="f18"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 67 of ~169 jobs</text></g>
+<g class="f19"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 72 of ~172 jobs</text></g>
+<g class="f20"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 77 of ~174 jobs</text></g>
+<g class="f21"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 82 of ~176 jobs</text></g>
+<g class="f22"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 83 of ~170 jobs</text></g>
+<g class="f23"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 89 of ~174 jobs</text></g>
+<g class="f24"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 94 of ~176 jobs</text></g>
+<g class="f25"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 99 of ~177 jobs</text></g>
+<g class="f26"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 100 of ~172 jobs</text></g>
+<g class="f27"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 105 of ~174 jobs</text></g>
+<g class="f28"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 111 of ~177 jobs</text></g>
+<g class="f29"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 116 of ~178 jobs</text></g>
+<g class="f30"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 117 of ~173 jobs</text></g>
+<g class="f31"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 122 of ~175 jobs</text></g>
+<g class="f32"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 127 of ~176 jobs</text></g>
+<g class="f33"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 132 of ~177 jobs</text></g>
+<g class="f34"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 133 of ~173 jobs</text></g>
+<g class="f35"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 138 of ~175 jobs</text></g>
+<g class="f36"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 143 of ~176 jobs</text></g>
+<g class="f37"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 148 of ~177 jobs</text></g>
+<g class="f38"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 149 of ~173 jobs</text></g>
+<g class="f39"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 155 of ~175 jobs</text></g>
+<g class="f40"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 160 of ~176 jobs</text></g>
+<g class="f41"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 165 of ~177 jobs</text></g>
+<g class="f42"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 166 of ~174 jobs</text></g>
+<g class="f43"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 171 of ~175 jobs</text></g>
+<g class="f44"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Reading 7 days of owner/name: 176 of ~176 jobs</text></g>
+<g class="last"><text x="20" y="35"><tspan class="d">$</tspan> runnerbox report owner/name</text><text x="20" y="55">Read 7 days of owner/name: 176 jobs, 176 new, in 6s.</text><text x="20" y="75"><tspan class="b">e2e</tspan> used the most runner time: 2h 13m, 32% of 7h 00m in the last 7 days.</text><text x="20" y="95"><tspan class="b">test (node 22)</tspan> looks flaky: 4 of the 36 times it ran, it failed and a later retry of the same</text><text x="20" y="115">commit passed. One other job did too.</text><text x="20" y="135"><tspan class="b">deploy</tspan> waits longest for a runner: typically 1m 13s over its 11 runs, and sometimes 7m 59s.</text><text x="20" y="155"></text><text x="20" y="175"><tspan class="d">                               passed</tspan></text><text x="20" y="195"><tspan class="d">job             ran  failed  on retry  typical    slow    wait  share</tspan></text><text x="20" y="215">e2e              32       0         0   3m 58s  4m 38s      7s    32%</text><text x="20" y="235">build            32       2         0   3m 12s  3m 37s      6s    25%</text><text x="20" y="255">test (node 22)   36       4         4   2m 17s  2m 27s      5s    19%</text><text x="20" y="275">test (node 24)   33       1         1   2m 08s  2m 23s      6s    17%</text><text x="20" y="295">deploy           11       0         0   1m 36s  1m 43s  1m 13s     4%</text><text x="20" y="315">lint             32       0         0      31s     34s      5s     4%</text></g>
+</svg>
