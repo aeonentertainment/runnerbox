@@ -5,8 +5,8 @@ import type { Overview, Sentence } from "./report-overview.ts";
 // The report's verdict and table fit this many columns, a narrow terminal's width.
 const WIDTH = 100;
 // The runner column gives way to the job's name past this.
-const RUNNER_WIDTH = 24;
-const JOB_MIN_WIDTH = 16;
+const RUNNER_WIDTH = 16;
+const JOB_MIN_WIDTH = 24;
 
 const pad = (text: string, width: number, right: boolean) => {
   const gap = " ".repeat(Math.max(0, width - displayWidth(text)));

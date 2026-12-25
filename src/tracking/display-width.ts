@@ -24,19 +24,29 @@ export function truncateMiddle(text: string, width: number) {
 }
 
 // Fits a column's names to `width`. Names that would be cut to the same text keep the part where
-// they differ instead of their ends, so no two rows read alike.
+// they differ instead of their ends, and then, if any still read alike, only that part.
 export function fitColumn(names: readonly string[], width: number) {
-  const fitted = names.map((name) => truncateMiddle(name, width));
-  for (const indices of Map.groupBy(fitted.keys(), (index) => fitted[index]!).values()) {
-    if (new Set(indices.map((index) => names[index])).size < 2) continue;
-    for (const index of indices) {
+  let fitted = names.map((name) => truncateMiddle(name, width));
+  for (const keepHead of [true, false]) {
+    const alike = alikeIndices(names, fitted);
+    if (alike.size === 0) break;
+    fitted = fitted.map((cut, index) => {
+      if (!alike.has(index)) return cut;
       const chars = [...names[index]!];
-      const others = indices.filter((other) => names[other] !== names[index]).map((other) => [...names[other]!]);
-      const differs = Math.min(...others.map((other) => firstDifference(chars, other)));
-      fitted[index] = around(chars, differs, width);
-    }
+      const differs = Math.min(...names.filter((other, at) => at !== index && fitted[at] === cut && other !== names[index]).map((other) => firstDifference(chars, [...other])));
+      return around(chars, differs, width, keepHead);
+    });
   }
   return fitted;
+}
+
+// Rows whose cut text matches another row's while their names differ.
+function alikeIndices(names: readonly string[], fitted: readonly string[]) {
+  const alike = new Set<number>();
+  for (const indices of Map.groupBy(fitted.keys(), (index) => fitted[index]!).values()) {
+    if (new Set(indices.map((index) => names[index])).size > 1) for (const index of indices) alike.add(index);
+  }
+  return alike;
 }
 
 function firstDifference(a: readonly string[], b: readonly string[]) {
@@ -45,10 +55,10 @@ function firstDifference(a: readonly string[], b: readonly string[]) {
   return index;
 }
 
-// A third of the start, then the text from just before `at`, cut with … where it skips.
-function around(chars: readonly string[], at: number, width: number) {
-  const head = fit(chars, Math.floor((width - 2) / 3));
-  const from = Math.max([...head].length, at - 3);
+// A third of the start, or none, then the text from `at`, where it differs, cut with … where it skips.
+function around(chars: readonly string[], at: number, width: number, keepHead: boolean) {
+  const head = keepHead ? fit(chars, Math.floor((width - 2) / 3)) : "";
+  const from = Math.max([...head].length, at);
   const rest = chars.slice(from);
   const room = width - displayWidth(head) - 1;
   if (displayWidth(rest.join("")) <= room) return `${head}…${rest.join("")}`;

@@ -34,7 +34,7 @@ import { compareSteps, groupWorkflow, summarizeJobs } from "./tracking/report.ts
 import { overviewOf } from "./tracking/report-overview.ts";
 import { syncForReport } from "./tracking/sync-for-report.ts";
 import { DAY_MS } from "./tracking/sync-jobs.ts";
-import { plural } from "./tracking/sync-progress.ts";
+import { plural, readSoFar } from "./tracking/sync-progress.ts";
 import { renderVm } from "./vm/render-vm.ts";
 import { loadVmConfig } from "./vm/vm-config.ts";
 
@@ -76,8 +76,11 @@ Report options:
   --wide               Every column, the median and P90 of each, per runner type
   --markdown           The same report as Markdown, to paste into an issue
   --redact             Hash every name, as summary does
+  --full               On a terminal, read everything before reporting, not only the first 30s
   --offline            Report from the local log without calling GitHub
   --help               Show this message`;
+
+const FIRST_ANSWER_MS = 30_000;
 
 // The checkout this runs from: two levels above src/cli.ts.
 const checkoutDir = () => fileURLToPath(new URL("..", import.meta.url));
@@ -104,6 +107,7 @@ async function main() {
       all: { type: "boolean", default: false },
       wide: { type: "boolean", default: false },
       markdown: { type: "boolean", default: false },
+      full: { type: "boolean", default: false },
       json: { type: "boolean", default: false },
       print: { type: "boolean", default: false },
       needed: { type: "boolean", default: false },
@@ -205,7 +209,10 @@ async function main() {
   const lastDays = `the last ${plural(Number(days), "day")}`;
 
   // A summary reads only what's already recorded, so it can run from a timer without a token.
-  const sync = !offline && command === "report" ? await syncForReport({ repo, days: Number(days), since, until, store }) : null;
+  // On a terminal the first answer comes within 30 seconds, from the newest jobs; a timer, script or
+  // CI, with no terminal, reads everything.
+  const budgetMs = process.stdout.isTTY === true && !values.full ? FIRST_ANSWER_MS : null;
+  const sync = !offline && command === "report" ? await syncForReport({ repo, days: Number(days), since, until, store, budgetMs }) : null;
   // The note on what a sync that stopped early read goes last, under the report it qualifies, and on
   // stdout with it, so a report saved to a file still says it's partial.
   const printNote = () => sync?.note && console.log(`\n${sync.note}`);
@@ -253,8 +260,9 @@ async function main() {
       console.log(formatSummary(shown));
       return printNote();
     }
-    // A sync that stopped early read only part of the window, and the verdict mustn't speak for all of it.
-    const window = sync?.complete === false ? `the part of ${lastDays} read so far` : lastDays;
+    // The verdict speaks for the whole window only after a read of all of it. A read that stopped
+    // early covers what it read without a gap, and an offline log the jobs it holds.
+    const window = sync?.complete === true ? lastDays : readSoFar(sync ? sync.readSince : (records[0]?.createdAt ?? null));
     const overview = overviewOf(shown, { window, all: values.all });
     // Colour only on a terminal, and never when NO_COLOR is set to anything.
     const color = process.stdout.isTTY === true && !process.env.NO_COLOR;
