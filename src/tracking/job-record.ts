@@ -13,6 +13,9 @@ export const JobRecord = type({
   branch: "string | null",
   // The commit the job ran on. Optional so lines written before it was recorded still read.
   "headSha?": "string",
+  // How many jobs GitHub listed for this attempt, so a sync cut short can tell the attempt isn't all
+  // recorded. Lines written before it have none and count as a complete attempt.
+  "attemptJobs?": "number",
   conclusion: "string | null",
   // Null means no machine ever picked the job up, even if GitHub reports start and end times.
   runner: "string | null",
@@ -47,7 +50,7 @@ export function distinctJobs(records: readonly JobRecord[]) {
   return [...byIdentity.values()];
 }
 
-export function toJobRecord(repo: string, job: GitHubJob): JobRecord {
+export function toJobRecord(repo: string, job: GitHubJob, attemptJobs: number): JobRecord {
   return {
     v: 1,
     repo,
@@ -58,6 +61,7 @@ export function toJobRecord(repo: string, job: GitHubJob): JobRecord {
     attempt: job.run_attempt,
     branch: job.head_branch,
     ...(job.head_sha ? { headSha: job.head_sha } : {}),
+    attemptJobs,
     conclusion: job.conclusion,
     runner: job.runner_name || null,
     labels: job.labels,
