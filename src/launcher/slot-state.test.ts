@@ -114,3 +114,21 @@ test("the file holds the install's memory floor, and a kind's own only where it 
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("a base's status is kept for the app, its time moving only when the status does", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "slot-state-"));
+  let clock = 0;
+  try {
+    const state = createSlotState(join(dir, "example", "state.json"), "example", [{ name: "linux", label: "example-linux", slots: 1 }], () => clock);
+    state.base("runnerbox-base", "building");
+    clock = 60_000;
+    state.base("runnerbox-base", "building");
+    await state.flush();
+    assert.deepEqual((await readSlotStates(dir))[0]?.bases, [{ name: "runnerbox-base", status: "building", since: new Date(0).toISOString() }]);
+    state.base("runnerbox-base", "current");
+    await state.flush();
+    assert.deepEqual((await readSlotStates(dir))[0]?.bases, [{ name: "runnerbox-base", status: "current", since: new Date(60_000).toISOString() }]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

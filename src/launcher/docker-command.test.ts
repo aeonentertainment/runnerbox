@@ -29,7 +29,7 @@ test("the command applies every limit and env var, and only removes this install
       "docker network create --label 'runnerbox.slots=example' 'example-linux-slot2' >/dev/null; } && " +
       "exec docker run --rm -i --name 'example-linux-slot2' --network 'example-linux-slot2' " +
       "--memory '3600m' --memory-reservation '1500m' --memory-swap '5g' --cpus 4 --pids-limit 4096 " +
-      "--shm-size '1g' -e 'EXAMPLE_MAX_WORKERS=2' 'runnerbox-base'",
+      "--shm-size '1g' -e 'EXAMPLE_MAX_WORKERS=2' --pull never 'runnerbox-base'",
   );
 });
 
@@ -73,11 +73,15 @@ test("env values reach docker literally, whatever they contain", async () => {
   assert.ok(output.split("\n").includes(`VALUE=${value}`));
 });
 
-test("an image built from a context is never pulled", async () => {
+test("an image built in the VM, a context's or runnerbox-base by any tag, is never pulled; a registry's is", async () => {
   const config = await example();
   const built = { ...runner(config), image: { name: "app", context: "/ci-image" } } as const;
   assert.match(dockerRunCommand(config.name, built, 1, "app:abc"), / --pull never 'app:abc'$/);
-  assert.doesNotMatch(dockerRunCommand(config.name, runner(config), 1, "runnerbox-base"), /--pull/);
+  for (const image of ["runnerbox-base", "runnerbox-base:0123456789ab"]) {
+    assert.match(dockerRunCommand(config.name, { ...runner(config), image }, 1, image), / --pull never /);
+  }
+  const pulled = { ...runner(config), image: "ghcr.io/example/ci:1" };
+  assert.doesNotMatch(dockerRunCommand(config.name, pulled, 1, "ghcr.io/example/ci:1"), /--pull/);
 });
 
 test("a docker kind runs under sysbox, never privileged, and other kinds are unchanged", async () => {

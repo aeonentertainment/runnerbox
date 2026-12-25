@@ -121,6 +121,11 @@ export const InstallState = Schema.Struct({
   stale: Schema.Boolean,
   // The floor every kind without its own waits for. Missing from an older `up`.
   memoryFloor: Schema.optionalKey(MemoryFloor),
+  // runnerbox-base, which `up` keeps built from its own release, and the images on it the kinds use:
+  // current, building, waiting for memory, failed (the last one stays), an image of that name `up`
+  // didn't build, one another install on the VM keeps, or one `up` doesn't keep yet. Missing from
+  // an older `up` and from a host install.
+  bases: Schema.optionalKey(Schema.Array(Schema.Struct({ name: Schema.String, status: Schema.Literals(["current", "building", "waiting", "failed", "not_ours", "other_install", "not_kept"]), since: Schema.String }))),
   // The runnerbox release `up` runs. Missing from an older `up`.
   version: Schema.optionalKey(Schema.String),
   // The newest GitHub Actions runner release, as `up` last read it. Missing from an older `up`.

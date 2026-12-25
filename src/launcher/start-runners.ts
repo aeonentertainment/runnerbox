@@ -10,6 +10,7 @@ import { buildInVm } from "../image/build-in-vm.ts";
 import { hashContext } from "../image/context-hash.ts";
 import { lastGoodTag, recordedByAny } from "../image/last-good-tag.ts";
 import { createImageKeeper } from "../image/image-keeper.ts";
+import { BASE_NAME, withBase } from "../image/base-images.ts";
 import { registrarFor } from "../registrar/registrar-for.ts";
 import { serveDemand } from "../registrar/serve-demand.ts";
 import { createSharedBuilds } from "../image/shared-builds.ts";
@@ -34,6 +35,7 @@ import { containerName, dockerRunCommand, shellQuote } from "./docker-command.ts
 import { pruneSlotNetworksCommand } from "./docker-network.ts";
 import { every } from "./every.ts";
 import { startRunnerDates } from "./runner-dates.ts";
+import { type Bases, imagesOf, startBases } from "./start-bases.ts";
 import { holdInstallLock } from "./install-lock.ts";
 import { followRunnerOutput } from "./follow-runner.ts";
 import { loadLauncherConfig, type MemoryFloor, type RunnerType, type VmInstall } from "./launcher-config.ts";
@@ -76,6 +78,8 @@ const hostAvailableMiB = async () =>
 // stderr to, or "inherit" for `up`'s own.
 type Job = {
   image: () => string;
+  // Why this kind's slots can't register yet, as a base it needs not being in the VM, or null.
+  waitFor?: () => Promise<string | null>;
   run: (slot: number, registration: string, image: string, stderr: number | "inherit") => Promise<number | null>;
 };
 
@@ -244,7 +248,11 @@ export async function startRunners(configPath: string) {
         },
         image: job.image,
         roomForJob: () => roomForJob(floor),
-        joinLine: () => joinLine(floor),
+        // Registering waits in the memory line, so a kind waiting for its base waits there too.
+        joinLine: () => {
+          const turn = joinLine(floor);
+          return { room: async () => (await job.waitFor?.()) ?? (await turn.room()), leave: turn.leave };
+        },
         release: (runnerId, signal) => registrarAt(index).remove(runnerId, signal),
         every,
         wait: async (ms) => void (await wait(ms)),
@@ -289,6 +297,7 @@ export async function startRunners(configPath: string) {
       (name) => name && console.log(`The VM's network filter ${name} is older than this release's. Run \`runnerbox vm render\` again and then its update-filter.sh.`),
       (error: unknown) => console.log(`couldn't check the VM's network filter: ${message(error)}`),
     );
+    const bases = await startBases({ config, kinds, inBuilder, roomForJob: () => roomForJob(installFloor, "a base image build"), record, slotState });
     await Promise.all(
       kinds.map(async (runner, index) => {
         const recordForType: RecordEvent = (event) => record({ ...event, runnerType: runner.name });
@@ -297,12 +306,15 @@ export async function startRunners(configPath: string) {
           built: (ok) => slotState.built(runner.name, ok),
           probed: (tag, facts) => slotState.probed(runner.name, tag, facts),
         };
-        const image = await keepImage(config, runner, () => roomForJob(installFloor, "an image build"), recordForType, () => stopping, imageState, inBuilder, sharedBuild, { currentTags, imageTurns });
+        // A kind on runnerbox-base waits while it isn't in the VM, building or registering nothing.
+        const waitFor = () => bases.waitFor(runner);
+        const image = await keepImage(config, runner, async () => (await waitFor()) ?? (await roomForJob(installFloor, "an image build")), recordForType, () => stopping, imageState, inBuilder, sharedBuild, { currentTags, imageTurns, bases });
         // Draining before this kind's image was ever ready, so it has no slots to wait for.
         if (!image) return;
         images.set(runner.name, image.current);
         await startSlots(runner, index, {
           image: image.current,
+          waitFor,
           run: async (slot, secret, tag, stderr) => {
             const command = dockerRunCommand(config.name, runner, slot, tag);
             // The job's name comes from a separate reader of the container's log, which ends with the run.
@@ -357,7 +369,7 @@ async function keepImage(
   // Gives a task the VM to itself. With job VMs, a disk copy shuts it down between tasks.
   inBuilder: InTurn,
   sharedBuild: SharedBuild,
-  { currentTags, imageTurns }: { currentTags: Map<string, () => string | null>; imageTurns: InTurn },
+  { currentTags, imageTurns, bases }: { currentTags: Map<string, () => string | null>; imageTurns: InTurn; bases: Bases },
 ) {
   const { vm } = config;
   const { image } = runner;
@@ -365,8 +377,10 @@ async function keepImage(
   const report = (error: unknown) => console.log(`${runner.name} image: ${message(error)}`);
   if (typeof image === "string") {
     onImage(image, null);
+    // One of runnerbox's bases is used by its hashed tag, so a new base replaces waiting runners.
+    const current = () => bases.tagFor(image) ?? image;
     // Another kind's context may have built this same tag, and mustn't remove it while this kind uses it.
-    currentTags.set(runner.name, () => image);
+    currentTags.set(runner.name, current);
     // A prebuilt image is probed as a built one is, and again whenever its name points at another
     // image, as when runnerbox-base is rebuilt in the VM. It's only looked at once it's there, and
     // what was found in it is forgotten once it's gone.
@@ -386,14 +400,15 @@ async function keepImage(
     const refresh = () => probePrebuilt().catch(report);
     void refresh();
     every(IMAGE_CHECK_MS, refresh);
-    return { current: () => image, prune: async () => {} };
+    return { current, prune: async () => {} };
   }
 
   // Where each kind records the tag its new containers last used.
   const tagFile = (kind: string) => join(stateDir(), config.name, "images", `${kind}.tag`);
   const inVm = (command: string) => inBuilder(() => readFromVm({ vm, command })).then((output) => output.trim() === "yes");
   const keeper = createImageKeeper(image.name, {
-    contextHash: async () => withRebuildPeriod(await hashContext(image.context), image.rebuildDays, Date.now()),
+    // A context on runnerbox's bases takes their hashes in, so it rebuilds on a new one.
+    contextHash: async () => withBase(withRebuildPeriod(await hashContext(image.context), image.rebuildDays, Date.now()), (await imagesOf(runner)).includes(BASE_NAME) ? bases.hash() : null),
     existsInVm: (tag) => inVm(`docker image inspect ${shellQuote(tag)} >/dev/null 2>&1 && echo yes || echo no`),
     lastGood: lastGoodTag(tagFile(runner.name), image.name),
     build: async (tag) => {

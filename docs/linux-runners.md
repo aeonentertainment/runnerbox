@@ -33,19 +33,28 @@ Copy [`runnerbox.vm.example.json`](../runnerbox.vm.example.json) to start. `rend
 
 ## Start the runners
 
-`runnerbox up` keeps runners waiting in a libvirt VM on the same machine, set up with Docker and your image. Each one gets a registration that works for one job, then a fresh container.
+`runnerbox up` keeps runners waiting in a libvirt VM on the same machine, set up with Docker. Each one gets a registration that works for one job, then a fresh container.
+
+```bash
+# On the host, never inside the VM.
+node runnerbox.js up --config /path/to/config.json
+```
+
+`up` builds `runnerbox-base` in the VM itself, from the files that came with its release, whenever a kind uses it: by name, or in its Dockerfile's `FROM`. When an update to runnerbox brings new ones, such as a newer GitHub Actions runner, `up` builds it again once it restarts on the new release: jobs already running finish on the old image, runners waiting for a job move onto the new one, and kinds built `FROM` it rebuild after it. GitHub stops sending jobs to a runner some weeks after a newer one comes out, on a date it sets for each version, so keeping runnerbox updated is what keeps your jobs coming. A build waits for memory as any other does, and one that fails leaves the last good image in place and is tried again within 5 minutes. While no base is in the VM, kinds that start from it wait for it, and kinds that don't carry on.
+
+The base `up` built is `runnerbox-base:<hash>`, labelled with that hash and its install, and `runnerbox-base` is the same image. Any other image of that name, such as one you built by hand before, is left alone, and `up` says so in its log and the app. To hand it over, run `docker image rm runnerbox-base` in the VM; `up` builds its own within 5 minutes, and new runners of kinds that use it wait until it has. Running containers keep the image they started from. Only one install on a VM keeps the base; another leaves it to the first.
+
+`runnerbox-base-docker` and `runnerbox-dev` aren't kept current yet: after runnerbox-base updates, rebuild them in the VM yourself, as the app reminds you:
 
 ```bash
 # In the VM, reached from the host with the key and the host key create.sh pinned:
 #   ssh -i ~/.config/runnerbox/vm_key -o UserKnownHostsFile=~/.local/share/runnerbox/vm/known_hosts ci@192.168.122.10
 # Docker fetches each build context from this repository; use your release's tag in place of main.
-docker build -t runnerbox-base https://github.com/aeonentertainment/runnerbox.git#main:image
 docker build -t runnerbox-base-docker https://github.com/aeonentertainment/runnerbox.git#main:image/docker   # for kinds with "docker": true
 docker build -t runnerbox-dev https://github.com/aeonentertainment/runnerbox.git#main:image/dev   # optional: one image for most repos
-
-# On the host, never inside the VM.
-node runnerbox.js up --config /path/to/config.json
 ```
+
+An image you push to a registry and name in a kind is yours, and the app warns when its runner falls behind.
 
 `runnerbox-dev` adds what most projects' jobs use to the base: Node with pnpm, bun and EAS, Python with uv, Rust and cmake, Playwright's system libraries (not its browsers), gh and the AWS CLI. With it, one kind can serve every repository, and only a project with heavier needs builds its own image `FROM` it.
 

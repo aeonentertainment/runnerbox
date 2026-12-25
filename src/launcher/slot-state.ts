@@ -26,6 +26,9 @@ const Slot = type({
 const Floor = type({ hostMiB: "number", vmMiB: "number" });
 type Floor = typeof Floor.infer;
 
+// One of runnerbox's base images, as `up` last found it in the VM.
+const BaseState = type({ name: "string", status: "'current' | 'building' | 'waiting' | 'failed' | 'not_ours' | 'other_install' | 'not_kept'", since: "string" });
+
 export const SlotStateFile = type({
   v: "1",
   install: "string",
@@ -36,6 +39,8 @@ export const SlotStateFile = type({
   // The install's floor, which every kind without its own waits for. A file from an older `up`
   // doesn't say.
   "memoryFloor?": Floor,
+  // runnerbox-base, and the images on it the kinds use. A file from an older `up`, or a host install, has none.
+  "bases?": BaseState.array(),
   // The runnerbox release this `up` runs. A file from an older `up` doesn't say.
   "version?": "string",
   // The newest GitHub Actions runner release, as `up` last read it. A file from an older `up` doesn't say.
@@ -168,6 +173,15 @@ export function createSlotState(path: string, install: string, kinds: readonly K
       const kind = kindNamed(kindName);
       if (!kind || kind.image !== image) return;
       Object.assign(kind, facts);
+      void flush();
+    },
+    // Where one of runnerbox's bases stands. `since` changes only with the status.
+    base(name: string, status: typeof BaseState.infer.status) {
+      const bases = (state.bases ??= []);
+      const entry = bases.find((each) => each.name === name);
+      if (entry?.status === status) return;
+      if (entry) Object.assign(entry, { status, since: iso() });
+      else bases.push({ name, status, since: iso() });
       void flush();
     },
     // The runner version a kind's image or host install has, as its tools say, or null.

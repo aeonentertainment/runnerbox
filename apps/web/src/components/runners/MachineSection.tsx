@@ -1,4 +1,5 @@
 import type { RunningJob } from "@runnerbox/contracts";
+import { baseNotes } from "../../lib/baseNotes.ts";
 import { busyShare } from "../../lib/laneHour.ts";
 import { machineTrouble } from "../../lib/machineTrouble.ts";
 import type { RunnerMachine } from "../../state/runnerMachines.ts";
@@ -11,7 +12,7 @@ import { SectionTitle } from "./SectionTitle.tsx";
 const TONE = { bad: "text-destructive", waiting: "text-warning", quiet: "text-muted-foreground" } as const;
 
 // One machine's last hour: its runners as lanes over its free memory, or why it's stopped, then
-// each kind's image. `running` is what GitHub says its runners run. `onPick` narrows the page to it.
+// each kind's image, under a line for any of runnerbox's base images that isn't current. `running` is what GitHub says its runners run. `onPick` narrows the page to it.
 export function MachineSection({ machine, running, onPick }: { machine: RunnerMachine; running: ReadonlyArray<RunningJob>; onPick: (() => void) | null }) {
   const { install, now } = machine;
   const trouble = install ? machineTrouble(install, machine.connection) : null;
@@ -34,6 +35,11 @@ export function MachineSection({ machine, running, onPick }: { machine: RunnerMa
             {machine.memory ? <FreeMemoryChart memory={machine.memory} now={now} /> : null}
           </RunnerLanes>
           {install.memory._tag === "none" ? <p className="text-muted-foreground text-xs">{install.memory.why}</p> : null}
+          {baseNotes(machine.live?.bases ?? []).map((note) => (
+            <p key={note.name} className={`text-xs ${note.tone === "warning" ? "text-warning" : "text-muted-foreground"}`}>
+              {note.text}
+            </p>
+          ))}
           <div className="grid gap-x-10 text-xs md:grid-cols-[repeat(auto-fit,minmax(16rem,1fr))]">
             {machine.live?.kinds.map((kind, _, kinds) => (
               <ImageFacts key={kind.name} kind={kind} now={now} typicalBuildMs={machine.typicalBuildMs(kind.name)} named={kinds.length > 1} />

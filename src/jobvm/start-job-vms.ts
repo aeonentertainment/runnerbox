@@ -12,6 +12,7 @@ import { recover } from "./recover.ts";
 import { runJobVm } from "./run-job-vm.ts";
 import { tearDown } from "./tear-down.ts";
 import { virsh } from "./virsh.ts";
+import { isBaseReference } from "../image/base-images.ts";
 
 // Sets up an install whose jobs each run in their own VM, with their disks in a pool of the
 // install's own. `inBuilder` gives a task the builder to itself, and `run` takes one slot through
@@ -58,8 +59,9 @@ export async function startJobVms(config: VmInstall, jobVms: NonNullable<VmInsta
             () => true,
             (error: unknown) => (console.log(`${domain}: this slot runs nothing until it's clear: ${error instanceof Error ? error.message : error}`), false),
           ),
-        // Only an image built from a context has to be in the copy. Docker pulls any other.
-        hold: () => golden.hold(typeof runner.image === "string" ? undefined : image),
+        // An image built in the builder, a context's or runnerbox-base's own tag, has to be in the
+        // copy. Docker pulls any other.
+        hold: () => golden.hold(typeof runner.image === "string" && image === runner.image && !isBaseReference(image) ? undefined : image),
         // Sysbox starts after Docker, and a job that beats it fails at once.
         answers: () => readFromVm({ vm, command: `docker info >/dev/null${runner.docker ? " && systemctl is-active --quiet sysbox" : ""}` }),
         ...clock,

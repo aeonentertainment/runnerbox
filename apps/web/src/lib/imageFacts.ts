@@ -108,7 +108,7 @@ export function oldToolNote(tool: ImageTool) {
   if (tool.name === "runner") {
     const steps =
       pinned === undefined
-        ? "Rebuild runnerbox-base from a runnerbox release that has it, then the images built on it, or bump RUNNER_VERSION wherever your Dockerfile pins it."
+        ? "Update runnerbox to a release that has it, and it rebuilds runnerbox-base and the images built on it. An image you build some other way, or whose Dockerfile pins RUNNER_VERSION, needs that done by hand."
         : `Update runnerbox to a release that has it. ${MAC_SETUP}`;
     return `runner ${version} is behind ${newest.version}. ${RUNNER_DEADLINE} ${steps}`;
   }

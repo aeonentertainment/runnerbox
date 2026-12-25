@@ -1,8 +1,8 @@
 # runnerbox-base plus the tools most projects' jobs reach for, so one image serves every repo a
 # machine runs CI for: Node with pnpm, bun and EAS, Python with uv, Rust and cmake, Playwright's system
 # libraries, gh and the AWS CLI. Projects with heavier needs start FROM this or the base instead.
-# Browsers aren't included, since each project pins its own Playwright. Build it after the base:
-#   docker build -t runnerbox-dev image/dev
+# Browsers aren't included, since each project pins its own Playwright. `up` builds it after the
+# base when a kind uses it.
 # Update versions and checksums by hand; each checksum is the one its project publishes.
 ARG BASE=runnerbox-base
 FROM ${BASE}

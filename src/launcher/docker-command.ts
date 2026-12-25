@@ -1,6 +1,7 @@
 import { jobStartedHook } from "../host/job-started-hook.ts";
 import { slotNetworkCommand } from "./docker-network.ts";
 import type { RunnerType } from "./launcher-config.ts";
+import { isBaseReference } from "../image/base-images.ts";
 
 export function shellQuote(value: string) {
   return `'${value.replaceAll("'", `'\\''`)}'`;
@@ -69,7 +70,8 @@ export function dockerRunCommand(installName: string, runner: RunnerType, slot: 
     ...(allowedWorkflows
       ? [`-e ACTIONS_RUNNER_HOOK_JOB_STARTED=${HOOK_IN_CONTAINER} -v "$HOME/${hook}:${HOOK_IN_CONTAINER}:ro"`]
       : []),
-    ...(typeof source === "string" ? [] : ["--pull never"]),
+    // An image built in the VM, a context's or runnerbox-base, is never pulled.
+    ...(typeof source === "string" && image === source && !isBaseReference(image) ? [] : ["--pull never"]),
     shellQuote(image),
   ].join(" ");
 }

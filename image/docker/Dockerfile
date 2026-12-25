@@ -1,7 +1,6 @@
 # runnerbox-base plus a Docker Engine that runs inside the job's own container, for runner kinds
 # with "docker": true. Those run under the sysbox runtime, so this daemon needs no privileges on
-# the VM and is gone with the container. Build it after the base image:
-#   docker build -t runnerbox-base-docker image/docker
+# the VM and is gone with the container. `up` builds it after the base when a kind uses it.
 ARG BASE=runnerbox-base
 FROM ${BASE}
 USER root

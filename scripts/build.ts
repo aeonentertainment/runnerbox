@@ -4,10 +4,12 @@
 // Without it, as from a checkout, the server knows no repository and can't update itself. The
 // public keys in release-keys.json are written in too: with any, the server installs only releases
 // signed by one of them. So is the web app, from apps/web/dist, which `pnpm build` builds first and
-// `serve` answers at `/`, as one brotli stream (apps/server/src/web/appArchive.ts).
+// `serve` answers at `/`, as one brotli stream (apps/server/src/web/appArchive.ts), and so are
+// runnerbox-base's files under image/, which `up` builds in the VM.
 import { build } from "esbuild";
 import rootPackage from "../package.json" with { type: "json" };
 import { packApp, readAppDir } from "../apps/server/src/web/appArchive.ts";
+import { readBaseFiles } from "../src/image/base-images.ts";
 import { readReleaseKeys } from "./release-keys.ts";
 
 const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -46,6 +48,8 @@ await build({
   define: {
     RUNNERBOX_RELEASE_KEYS: JSON.stringify(readReleaseKeys()),
     RUNNERBOX_WEB_APP: JSON.stringify(archive),
+    // The base image's files, so `up` from a release keeps the VM's runnerbox-base built from them.
+    RUNNERBOX_BASE_FILES: JSON.stringify(await readBaseFiles("image")),
     ...(repository === "" ? {} : { RUNNERBOX_RELEASE_REPO: JSON.stringify(repository) }),
   },
 });
