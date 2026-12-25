@@ -9,7 +9,7 @@
   "packageManager": "pnpm@10.28.1",
   "scripts": {
     "runnerbox": "node src/main.ts",
-    "build": "node scripts/build.ts && node scripts/bundle-check.ts",
+    "build": "node scripts/build.ts && node scripts/bundle-check.ts && node scripts/npm-package.ts",
     "test": "node --test \"src/**/*.test.ts\" \"scripts/**/*.test.ts\" && pnpm -r test",
     "typecheck": "tsc && pnpm -r typecheck",
     "leak-check": "node scripts/leak-check.ts",
