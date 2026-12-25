@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { type } from "arktype";
 import { REPO_NAME } from "../github/github-client.ts";
-import { Ipv4 } from "../vm/vm-config.ts";
+import { BlockedRange, Ipv4 } from "../vm/vm-config.ts";
 import { jobPoolName } from "../jobvm/job-pool.ts";
 
 // No whitespace, because SSH splits its known-hosts option on spaces.
@@ -98,6 +98,8 @@ export const VmInstall = type({
     network: "/^[\\w.-]+$/",
     gateway: Ipv4,
     addresses: Ipv4.array().atLeastLength(1),
+    // More addresses the job VMs' filter drops, as for the builder's in its own config.
+    "blockedRanges?": BlockedRange.array(),
   },
   runners: RunnerType.array().atLeastLength(1),
   // Shares `slots` across the kinds by demand, each kind's own `slots` becoming its most. Each kind

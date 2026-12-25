@@ -2,14 +2,19 @@
 // threat model claims: each has its own address, can't reach the host, the builder or another job
 // VM, and starts without what an earlier job left behind. Before that, it starts two slots in the
 // builder as a shared VM runs them, and checks they can't reach each other. Then it starts a job's
-// container the way `up` does and checks the workflow hook Docker mounts in it. CI runs it as root, which libvirt needs:
+// container the way `up` does and checks the workflow hook Docker mounts in it. It also checks how
+// `up` brings older filters up to date. CI runs it as root, which libvirt needs:
 //   node scripts/job-vm-check.ts <ssh key file> <known_hosts file>
 import { startJobVms } from "../src/jobvm/start-job-vms.ts";
+import { virsh } from "../src/jobvm/virsh.ts";
 import { dockerRunCommand, shellQuote } from "../src/launcher/docker-command.ts";
 import { pruneSlotNetworksCommand } from "../src/launcher/docker-network.ts";
 import { VmInstall } from "../src/launcher/launcher-config.ts";
 import { execCommand, networkOffCommand, removeCommand, reproduceRunCommand } from "../src/reproduce/container-command.ts";
+import { FILTER_MARK, jobFilterName, jobFilterXml, networkFilterXml } from "../src/vm/network-filter.ts";
 import { readFromVm, runInVm, type Vm } from "../src/vm/run-in-vm.ts";
+import { staleVmFilter } from "../src/vm/stale-filter.ts";
+import { unknownRules } from "../src/vm/unknown-rules.ts";
 
 const [keyFile, knownHostsFile] = process.argv.slice(2);
 const GATEWAY = "192.168.122.1";
@@ -112,8 +117,35 @@ const neighbours = async () => {
 };
 const sharedVm = await neighbours();
 
+// An install an earlier release made has a job filter without this release's rules. `up` redefines
+// it under the same UUID. The builder's filter, from this release's create.sh, reads as current, and
+// an older one pinned to another address is named.
+const uuidOf = async (filter: string) => /<uuid>([0-9a-f-]+)<\/uuid>/.exec(await virsh(["nwfilter-dumpxml", filter]))?.[1];
+const unmarked = (xml: string) => xml.replace(/ comment='[^']*'/, "");
+await virsh(["nwfilter-define"], unmarked(jobFilterXml(config.name, GATEWAY)));
+const oldUuid = await uuidOf(jobFilterName(config.name));
+await virsh(["nwfilter-define"], unmarked(networkFilterXml({ name: "check-old", network: { name: "default", gateway: GATEWAY, address: "192.168.122.99" } })));
+const filterChecks = [
+  [(await staleVmFilter(BUILDER, virsh)) === null, "the builder's filter reads as current"],
+  [(await staleVmFilter("192.168.122.99", virsh)) === "check-old-isolated", "an older VM filter is named"],
+] as const;
+await virsh(["nwfilter-undefine", "check-old-isolated"]);
+
 const jobVms = await startJobVms(config, config.jobVms, () => false);
 if (!jobVms) throw new Error("job VMs never started");
+const jobFilter = await virsh(["nwfilter-dumpxml", jobFilterName(config.name)]);
+// Through real libvirt: a rule an owner added is the one rule found, and nothing runnerbox wrote is.
+const wanted = jobFilterXml(config.name, GATEWAY);
+const reject = "  <rule action='reject' direction='out' priority='150'><tcp dstportstart='5432'/></rule>";
+await virsh(["nwfilter-define"], wanted.replace(`name='${jobFilterName(config.name)}'`, "name='check-reject'").replace("</filter>", `${reject}\n</filter>`));
+const found = await unknownRules(await virsh(["nwfilter-dumpxml", "check-reject"]), wanted, "check-reject-known", virsh);
+await virsh(["nwfilter-undefine", "check-reject"]);
+const updated = [
+  ...filterChecks,
+  [found.length === 1 && found[0]?.includes("action='reject'") === true, `a rule an owner added is found, and only it (${found.join(" ")})`],
+  [jobFilter.includes(`comment='${FILTER_MARK}'`) && (await uuidOf(jobFilterName(config.name))) === oldUuid, "the job filter has this release's rules, under its old UUID"],
+] as const;
+for (const [ok, check] of updated) console.log(`${ok ? "ok" : "FAILED"}: ${check}`);
 
 // Fails unless it runs in a VM at `own` that an earlier job never wrote to. The marker is written
 // as root through Docker, the way a job that escaped its container could.
@@ -172,4 +204,4 @@ results.push(
 );
 
 console.log(`job VM checks exited ${results.join(", ")}`);
-process.exit(results.every((code) => code === 0) ? 0 : 1);
+process.exit(results.every((code) => code === 0) && updated.every(([ok]) => ok) ? 0 : 1);

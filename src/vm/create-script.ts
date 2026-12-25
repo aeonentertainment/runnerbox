@@ -47,9 +47,12 @@ virsh net-info "$NETWORK" | grep -E '^Active: +yes' >/dev/null \
   || fail "Network $NETWORK isn't running. Start it with virsh net-start and net-autostart."
 virsh pool-info "$POOL" | grep -E '^State: +running' >/dev/null \
   || fail "Storage pool $POOL isn't running. Start it with virsh pool-start and pool-autostart."
-# Without this, traffic between guests on the bridge skips the filter's IP rules.
+# Without this, traffic between guests on the bridge skips the filter's IP rules. It can be on for
+# every bridge, or for this network's alone.
+BRIDGE="$(virsh net-info "$NETWORK" | awk '/^Bridge:/ { print $2 }')"
 [ "$(sysctl -n net.bridge.bridge-nf-call-iptables 2>/dev/null)" = 1 ] \
-  || fail "Run: sudo modprobe br_netfilter && sudo sysctl -w net.bridge.bridge-nf-call-iptables=1, and persist both."
+  || { [ -e /sys/module/br_netfilter ] && [ "$(cat "/sys/class/net/$BRIDGE/bridge/nf_call_iptables" 2>/dev/null)" = 1 ]; } \
+  || fail "Run: sudo modprobe br_netfilter && sudo sysctl -w net.bridge.bridge-nf-call-iptables=1, and persist both, or set /sys/class/net/$BRIDGE/bridge/nf_call_iptables to 1."
 leftovers=()
 virsh dominfo "$NAME" >/dev/null 2>&1 && leftovers+=("VM $NAME")
 virsh nwfilter-dumpxml "$FILTER" >/dev/null 2>&1 && leftovers+=("filter $FILTER")
@@ -89,7 +92,7 @@ virt-install --name "$NAME" --memory ${memoryMiB} --vcpus ${cpus} --cpu host-pas
   --graphics none --noautoconsole --autostart
 
 # The first login pins the VM's host key. It's a fresh VM on a private bridge only this host reaches.
-SSH=(ssh -i "$SSH_KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=5 -o UserKnownHostsFile=known_hosts)
+SSH=(ssh -a -x -i "$SSH_KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=5 -o UserKnownHostsFile=known_hosts)
 rm -f known_hosts
 reachable=
 for _ in $(seq 60); do

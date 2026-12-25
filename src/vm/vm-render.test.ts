@@ -27,7 +27,17 @@ test("the filter lets DHCP and DNS through before it drops private ranges, and a
   assert.ok(index("dstportstart='67'") < index("dstipaddr='10.0.0.0'"));
   assert.ok(index("dstipaddr='192.168.122.1' dstportstart='53'") < index("dstipaddr='192.168.0.0'"));
   assert.ok(index("dstipaddr='169.254.0.0'") < index("priority='500'><all/>"));
-  assert.match(rules.at(-3) ?? "", /action='drop' direction='inout' priority='1000'/);
+  assert.match(rules.at(-4) ?? "", /action='drop' direction='inout' priority='1000'><all comment=/);
+});
+
+test("the filter passes only IPv4 and ARP frames, and DHCP only to and from the gateway", () => {
+  const rules = networkFilterXml(config).split("\n");
+  assert.ok(rules.includes("  <rule action='accept' direction='inout' priority='-650'><mac protocolid='ipv4'/></rule>"));
+  assert.ok(rules.includes("  <rule action='accept' direction='inout' priority='-500'><mac protocolid='arp'/></rule>"));
+  // No protocol: every other kind of frame, a VLAN-tagged one included, after the rules for those two.
+  assert.equal(rules.at(-3), "  <rule action='drop' direction='inout' priority='1000'/>");
+  const dhcp = rules.filter((rule) => rule.includes("portstart='67'"));
+  assert.deepEqual(dhcp.map((rule) => rule.match(/(?:dst|src)ipaddr='([\d.]+)'/)?.[1]), [config.network.gateway, "255.255.255.255", config.network.gateway]);
 });
 
 test("the docker group is added after install, and swap only when asked for", () => {

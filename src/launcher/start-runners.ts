@@ -17,6 +17,7 @@ import { withRebuildPeriod } from "../image/rebuild-period.ts";
 import { parseProbe, probeCommand, type Tool } from "../image/tool-probe.ts";
 import { createTurns, type InTurn } from "../jobvm/in-turn.ts";
 import { startJobVms } from "../jobvm/start-job-vms.ts";
+import { virsh } from "../jobvm/virsh.ts";
 import type { LauncherEvent } from "../tracking/launcher-event.ts";
 import { startChanges } from "../changes/start-changes.ts";
 import { listenForControl } from "../control/socket.ts";
@@ -26,7 +27,9 @@ import { readThermal } from "../tracking/host-thermal.ts";
 import { createRotatingLog } from "../tracking/rotating-log.ts";
 import { createSampler, VM_SAMPLE_COMMAND } from "../tracking/sampler.ts";
 import { stateDir } from "../tracking/state-dir.ts";
+import { checkBridgeFilter } from "../vm/bridge-filter.ts";
 import { readFromVm, runInVm, type Vm } from "../vm/run-in-vm.ts";
+import { staleVmFilter } from "../vm/stale-filter.ts";
 import { containerName, dockerRunCommand, shellQuote } from "./docker-command.ts";
 import { pruneSlotNetworksCommand } from "./docker-network.ts";
 import { every } from "./every.ts";
@@ -76,6 +79,9 @@ type Job = {
 };
 
 type RecordEvent = (event: LauncherEvent & { runnerType?: string }) => void;
+
+// The VM's address, from its login, which is user@address.
+const vmAddress = (vm: Vm) => vm.host.slice(vm.host.indexOf("@") + 1);
 
 export async function startRunners(configPath: string) {
   const config = await loadLauncherConfig(configPath);
@@ -221,7 +227,12 @@ export async function startRunners(configPath: string) {
       runner.slots,
       {
         // Checked before every registration, because a repository can be made public while this runs.
-        mint: (runnerName) => registrarAt(index).mint(runnerName, runner.label),
+        // A VM install's filter does nothing unless the host passes bridged traffic to iptables.
+        mint: async (runnerName) => {
+          // A job VM's bridge, when jobs run in their own VMs; the builder's could be another.
+          if ("vm" in config) await checkBridgeFilter(config.jobVms?.addresses[0] ?? vmAddress(config.vm));
+          return registrarAt(index).mint(runnerName, runner.label);
+        },
         ...(pool ? { pool: { admit: (slot: number) => pool.admit(runner.name, slot), leave: (slot: number) => pool.leave(runner.name, slot), surplus: (slot: number) => pool.surplus(runner.name, slot), kept: (slot: number) => pool.kept(runner.name, slot) } } : {}),
         runContainer: async (slot, registration, image) => {
           const path = join(stateDir(), config.name, "stderr", `${runner.name}-${slot}`);
@@ -270,6 +281,11 @@ export async function startRunners(configPath: string) {
     // every kind adopts and removes tags in this VM.
     const currentTags = new Map<string, () => string | null>();
     const imageTurns = createTurns();
+    // A VM an earlier release made keeps the filter it was made with.
+    void staleVmFilter(vmAddress(config.vm), virsh).then(
+      (name) => name && console.log(`The VM's network filter ${name} is older than this release's. Run \`runnerbox vm render\` again and then its update-filter.sh.`),
+      (error: unknown) => console.log(`couldn't check the VM's network filter: ${message(error)}`),
+    );
     await Promise.all(
       kinds.map(async (runner, index) => {
         const recordForType: RecordEvent = (event) => record({ ...event, runnerType: runner.name });

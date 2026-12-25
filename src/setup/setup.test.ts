@@ -133,3 +133,18 @@ test("serve from a checkout is fixable without sudo, and one from a release is f
   assert.deepEqual([check?.verdict, check?.fix], ["fixable", { id: "serve-from-release", sudo: false }]);
   assert.equal(verdicts(await checkMachine(probe(READY), "/home/owner"))["serve-release"], "ok");
 });
+
+test("bridged traffic through the firewall can be on for libvirt's bridges alone", async () => {
+  const perBridge = (on: string): Machine => ({
+    files: { ...READY.files, "/proc/sys/net/bridge/bridge-nf-call-iptables": "0\n", "/sys/class/net/virbr0/bridge/nf_call_iptables": on },
+    commands: {
+      ...READY.commands,
+      "virsh -c qemu:///system net-list --name": { stdout: "default\n\n" },
+      "virsh -c qemu:///system net-info default": { stdout: "Name:           default\nActive:         yes\nBridge:         virbr0\n" },
+    },
+  });
+  const check = async (machine: Machine) => (await checkMachine(probe(machine), "/home/owner")).flatMap((step) => step.checks).find((each) => each.id === "bridge-filter");
+  assert.equal((await check(perBridge("1\n")))?.verdict, "ok");
+  assert.match((await check(perBridge("1\n")))?.detail ?? "", /^On for virbr0 only, until a restart/);
+  assert.equal((await check(perBridge("0\n")))?.verdict, "fixable");
+});

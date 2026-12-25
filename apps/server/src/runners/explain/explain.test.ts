@@ -158,6 +158,12 @@ test("a finished job's span says which run it was and whether it failed, and a r
   assert.deepEqual(spans?.map((span) => span.run), [{ repo: "owner/name", jobId: jobs[0]?.jobId, failed: false }, { repo: "owner/name", jobId: jobs[1]?.jobId, failed: true }, undefined]);
 });
 
+test("a slot up won't register shows up's own reason", () => {
+  const why = "The VM's firewall blocks nothing: br_netfilter isn't loaded. Run: runnerbox setup fix vm-tools";
+  const result = explain({ install: install({ docker: [slot(1, "backoff", { detail: why })] }) });
+  assert.equal(result.runners.find((tile) => tile.kind === "docker")?.why, why);
+});
+
 test("the pause after every runner reads as starting, not as trouble", () => {
   const result = explain({ install: install({ docker: [slot(1, "backoff", { detail: "Starting the next runner." })] }) });
   assert.deepEqual(result.runners.find((tile) => tile.kind === "docker")?.state, "starting");

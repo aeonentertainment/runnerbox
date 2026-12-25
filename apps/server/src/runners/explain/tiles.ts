@@ -8,7 +8,13 @@ type Slot = InstallState["kinds"][number]["slots"][number];
 const NEXT_RUNNER = /^starting the next runner\.?$/i;
 // The reasons `up` gives in plain words since #106. Anything else is an older `up`'s wording, or
 // names an exit code, which only the raw rows show.
-const PLAIN_WHY = [/^The VM has .+ free\./, /^The machine has .+ free\./, /^Waiting behind \d+ runners? /, /^Couldn't get a registration from GitHub\.$/];
+const PLAIN_WHY = [
+  /^The VM has .+ free\./,
+  /^The machine has .+ free\./,
+  /^Waiting behind \d+ runners? /,
+  /^Couldn't get a registration from GitHub\.$/,
+  /^The VM's firewall blocks nothing: /,
+];
 const EXITED_FAST = /^the last runner exited .+ within a minute$/;
 const OLD_MINT_FAILED = "could not mint a registration";
 
