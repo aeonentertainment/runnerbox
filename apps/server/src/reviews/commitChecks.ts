@@ -21,6 +21,7 @@ export type CommitJob = {
 // GitHub's replies are outside input: only these fields are read.
 const Runs = Schema.Struct({ workflow_runs: Schema.Array(Schema.Struct({ id: Schema.Int, run_attempt: Schema.optionalKey(Schema.Int), status: Schema.NullOr(Schema.String) })) });
 const Jobs = Schema.Struct({
+  total_count: Schema.optionalKey(Schema.Int),
   jobs: Schema.Array(
     Schema.Struct({
       run_id: Schema.Int,
@@ -62,12 +63,13 @@ export function runsOf(body: unknown) {
   });
 }
 
-// A run's jobs, or null when the reply isn't a list of them.
-export function jobsOf(body: unknown): ReadonlyArray<CommitJob> | null {
+// One page of a run's jobs and how many the run has in all, or null when the reply isn't a list of them.
+export function jobsOf(body: unknown): { readonly total: number; readonly jobs: ReadonlyArray<CommitJob> } | null {
   return Option.match(Schema.decodeUnknownOption(Jobs)(body), {
     onNone: () => null,
-    onSome: ({ jobs }) =>
-      jobs.map((job) => ({
+    onSome: ({ total_count, jobs }) => ({
+      total: total_count ?? jobs.length,
+      jobs: jobs.map((job) => ({
         runId: job.run_id,
         attempt: job.run_attempt ?? 1,
         workflow: job.workflow_name ?? null,
@@ -76,6 +78,7 @@ export function jobsOf(body: unknown): ReadonlyArray<CommitJob> | null {
         startedAt: job.started_at,
         completedAt: job.completed_at,
       })),
+    }),
   });
 }
 

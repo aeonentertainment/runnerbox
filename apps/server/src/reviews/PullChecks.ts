@@ -4,7 +4,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Semaphore from "effect/Semaphore";
-import { createGitHubReader } from "../github/githubReader.ts";
+import { createGitHubReader, type Reply } from "../github/githubReader.ts";
 import * as StateLogs from "../history/StateLogs.ts";
 import { QueueConfig } from "../runners/QueueConfig.ts";
 import { checksOf, type CommitJob, jobOfRecord, jobsOf, runsOf } from "./commitChecks.ts";
@@ -15,9 +15,11 @@ import { checksOf, type CommitJob, jobOfRecord, jobsOf, runsOf } from "./commitC
 // What bounds the calls to GitHub: only when a client asks for the reviews view, only for its open
 // pull requests, which are on repositories with reviews on, and a commit at most once per look at
 // those pull requests (at most every 20 seconds, Reviews.ts). One ask lists the commit's runs, then
-// the jobs of each run attempt not already known to have ended, from history or an earlier ask. A
-// re-run is a new attempt, so it's fetched. Every request repeats its last ETag, so an unchanged list
-// is a 304, which GitHub doesn't count, and a reply that isn't an answer stops the asking until the next look.
+// the jobs of each run attempt not already known to have ended, from history or an earlier ask, at
+// most 5 pages of 100. A re-run is a new attempt, so it's fetched. Every request repeats its last
+// ETag, so an unchanged list is a 304, which GitHub doesn't count. A repository GitHub refuses or
+// doesn't know is skipped for the rest of the look; any other reply that isn't an answer, a limit
+// above all, stops the asking until the next look.
 
 type Commit = { readonly repo: string; readonly headSha: string };
 // What GitHub last said about a commit: the jobs of each of its runs' current attempts, by
@@ -30,6 +32,15 @@ const DAY_MS = 86_400_000;
 const HISTORY_DAYS = 14;
 // A commit with more runs than this shows the newest this many.
 const RUNS_PER_COMMIT = 100;
+// GitHub lists a run's jobs 100 to a page. A run with more than this many pages has the rest
+// counted, not read, and shows them as one check still waiting.
+const JOBS_PER_PAGE = 100;
+const JOB_PAGES = 5;
+
+// Why GitHub gave no answer: `repo` when it refused or doesn't know that one repository, so the
+// others are still asked; `stop` when it asked to wait or failed, so this look asks nothing more.
+type NoAnswer = { readonly kind: "repo" } | { readonly kind: "stop" };
+const noAnswer = (reply: Reply): NoAnswer => ({ kind: reply.kind === "forbidden" || reply.kind === "missing" ? "repo" : "stop" });
 
 export class PullChecks extends Context.Service<
   PullChecks,
@@ -63,12 +74,26 @@ const make = Effect.gen(function* () {
     return held;
   });
 
-  // GitHub's answer for one commit, or null when it gave none. Paths are built from a repository
-  // the App is installed on, a checked commit ID and run IDs GitHub gave.
+  // An attempt's jobs, page by page, and how many it has past the pages read.
+  const runJobs = Effect.fn("PullChecks.runJobs")(function* (repo: string, runId: number, token: string) {
+    const jobs: CommitJob[] = [];
+    for (let page = 1; ; page++) {
+      const reply = yield* Effect.promise(() => reader.get(`repos/${repo}/actions/runs/${runId}/jobs?filter=latest&per_page=${JOBS_PER_PAGE}&page=${page}`, token));
+      if (reply.kind !== "ok") return noAnswer(reply);
+      const listed = jobsOf(reply.body);
+      if (listed === null) return { kind: "stop" } as const;
+      jobs.push(...listed.jobs);
+      if (listed.jobs.length < JOBS_PER_PAGE || jobs.length >= listed.total || page === JOB_PAGES) return { kind: "jobs", jobs, unread: Math.max(0, listed.total - jobs.length) } as const;
+    }
+  });
+
+  // GitHub's answer for one commit, or why it gave none. Paths are built from a repository the App
+  // is installed on, a checked commit ID and run IDs GitHub gave.
   const ask = Effect.fn("PullChecks.ask")(function* ({ repo, headSha }: Commit, held: ReadonlyArray<CommitJob>, known: Answer | undefined, token: string) {
     const listed = yield* Effect.promise(() => reader.get(`repos/${repo}/actions/runs?head_sha=${headSha}&per_page=${RUNS_PER_COMMIT}`, token));
-    const runs = listed.kind === "ok" ? runsOf(listed.body) : null;
-    if (runs === null) return null;
+    if (listed.kind !== "ok") return noAnswer(listed);
+    const runs = runsOf(listed.body);
+    if (runs === null) return { kind: "stop" } as const;
     const answered = new Map<string, RunJobs>();
     for (const run of runs) {
       const attempt = `${run.id}:${run.attempt}`;
@@ -78,14 +103,15 @@ const make = Effect.gen(function* () {
       if (recorded.length > 0) answered.set(attempt, { ended: true, jobs: recorded });
       else if (before?.ended) answered.set(attempt, before);
       else {
-        const reply = yield* Effect.promise(() => reader.get(`repos/${repo}/actions/runs/${run.id}/jobs?filter=latest&per_page=100`, token));
-        const jobs = reply.kind === "ok" ? jobsOf(reply.body) : null;
-        if (jobs === null) return null;
-        // Read after the list said the attempt ended, so these are its last.
-        answered.set(attempt, { ended: run.ended, jobs });
+        const read = yield* runJobs(repo, run.id, token);
+        if (read.kind !== "jobs") return read;
+        const workflow = read.jobs[0]?.workflow ?? null;
+        const rest: CommitJob[] = read.unread > 0 ? [{ runId: run.id, attempt: run.attempt, workflow, name: `${read.unread} more jobs not read`, state: "waiting", startedAt: null, completedAt: null }] : [];
+        // Read after the list said the attempt ended, so these are its last, unless some went unread.
+        answered.set(attempt, { ended: run.ended && read.unread === 0, jobs: [...read.jobs, ...rest] });
       }
     }
-    return answered;
+    return { kind: "runs", runs: answered } as const;
   });
 
   const of = (commits: ReadonlyArray<Commit>, token: string, lookedAt: number) =>
@@ -97,14 +123,17 @@ const make = Effect.gen(function* () {
         const held = yield* history(open);
         let answering = true;
         let asked = false;
+        const refused = new Set<string>();
         for (const commit of open) {
           const key = keyOf(commit);
           const known = answers.get(key);
           if (known !== undefined && known.lookedAt >= lookedAt) continue;
-          asked ||= answering;
-          const runs = answering ? yield* ask(commit, held.get(key) ?? [], known, token) : null;
-          if (runs === null) answering = false;
-          answers.set(key, { lookedAt, runs: runs ?? known?.runs ?? new Map() });
+          const asking = answering && !refused.has(commit.repo);
+          asked ||= asking;
+          const answer = asking ? yield* ask(commit, held.get(key) ?? [], known, token) : null;
+          if (answer?.kind === "stop") answering = false;
+          if (answer?.kind === "repo") refused.add(commit.repo);
+          answers.set(key, { lookedAt, runs: answer?.kind === "runs" ? answer.runs : (known?.runs ?? new Map()) });
         }
         // Only after a look's asking, so each commit's list keeps its ETag until the next look.
         if (asked) reader.prune();
