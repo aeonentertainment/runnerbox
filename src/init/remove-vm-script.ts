@@ -8,6 +8,8 @@ export function removeVmScript({ name, pool, network, address }: { name: string;
   const q = shellQuote;
   const reservation = `<host mac='${macAddress(name)}' name='${name}' ip='${address}'/>`;
   return `set -euo pipefail
+# virsh's own words, which this matches, in English whatever the owner's language.
+export LC_ALL=C
 export LIBVIRT_DEFAULT_URI=qemu:///system
 if virsh dominfo ${q(name)} >/dev/null 2>&1; then
   virsh domstate ${q(name)} | grep '^shut off' >/dev/null || virsh destroy ${q(name)}

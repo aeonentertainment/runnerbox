@@ -106,7 +106,8 @@ export const isScriptFix = (id: string): id is ScriptFixId => Object.hasOwn(FIXE
 export const isFixId = (id: string): id is FixId => isScriptFix(id) || Object.hasOwn(USER_FIXES, id);
 
 // Bash, since pipefail isn't in every sh: a printed script says so for whoever runs it.
-export const SCRIPT_HEADER = "#!/bin/bash\nset -euo pipefail\n";
+// LC_ALL=C keeps the words of virsh and the rest, which fixes match, in English.
+export const SCRIPT_HEADER = "#!/bin/bash\nset -euo pipefail\nexport LC_ALL=C\n";
 
 // The only usernames a fix puts into a script; anything else is refused before a script is made.
 export const isFixUser = (user: string) => /^[a-z_][a-z0-9_-]{0,31}$/.test(user);
