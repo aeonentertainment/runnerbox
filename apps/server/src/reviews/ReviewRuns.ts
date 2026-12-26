@@ -14,6 +14,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as AccountStore from "../accounts/AccountStore.ts";
 import * as AuthStore from "../auth/AuthStore.ts";
 import { newId } from "../auth/secrets.ts";
@@ -168,6 +169,8 @@ export class ReviewRuns extends Context.Service<
     readonly choosing: <A, E>(write: Effect.Effect<A, E>) => Effect.Effect<A, E>;
     // When each review that wasn't one started, in the last day, so the day's limit doesn't count it.
     readonly uncounted: Effect.Effect<ReadonlySet<string>>;
+    // Counts up each time a start turns out not to be a review, so the day's count is put right at once.
+    readonly uncountedChanged: Stream.Stream<number>;
     // Posts the pull request's newest review when its comment waits for a bot pass and one can be
     // had now, or says posting is off when the owner turned it off since, and returns it as kept
     // then. Null otherwise.
@@ -221,6 +224,7 @@ const make = Effect.gen(function* () {
 
   const runs = new Map<string, Run>();
   const notReviews = new Set<string>();
+  const dropped = yield* SubscriptionRef.make(0);
   const readings = new Map<string, Reading>();
   // How every review runs: a Claude turn with runnerbox's review tools over the head commit, which
   // reach its code through `readings` for as long as it runs.
@@ -625,6 +629,7 @@ const make = Effect.gen(function* () {
       if (unreviewed) {
         for (const at of notReviews) if (now - Date.parse(at) > DAY_MS) notReviews.delete(at);
         notReviews.add(run.review.startedAt);
+        yield* SubscriptionRef.update(dropped, (count) => count + 1);
         yield* store.remove(run.review).pipe(Effect.ignore);
       } else if (Exit.isFailure(exit)) {
         const finishedAt = yield* nowIso;
@@ -948,7 +953,7 @@ const make = Effect.gen(function* () {
     reading(sessionId).pipe(Effect.flatMap((found) => Effect.promise((signal) => listPaths(found.dir, found.commit, glob, signal))), Effect.flatMap(answer));
   const submit = (sessionId: string, review: SubmittedReview) => reading(sessionId).pipe(Effect.map((found) => void (found.submitted = review)));
 
-  return ReviewRuns.of({ read, diff, start, stop, running, busy, paused, account, chooseAccount, choosing, setLocalPosting, accountChanged: choiceFile.changed, uncounted, repost, readFile, search, listFiles, submit });
+  return ReviewRuns.of({ read, diff, start, stop, running, busy, paused, account, chooseAccount, choosing, setLocalPosting, accountChanged: choiceFile.changed, uncounted, uncountedChanged: SubscriptionRef.changes(dropped), repost, readFile, search, listFiles, submit });
 });
 
 export const layer = Layer.effect(ReviewRuns, make);

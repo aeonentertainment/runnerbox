@@ -29,6 +29,9 @@ test("a merge waiting its turn for a review raises nothing; one still owed past 
   assert.equal(owed?.title, "2 pull requests merged on owner/name without a review");
   assert.equal(owed?.happened, "#7 waited over 2 hours. #8 went 7 days, so only Review reviews it now.");
   assert.match(owed?.action ?? "", /raise the daily limit/);
+  // With the daily limit off there's none to raise: they're reviewed in turn.
+  const [inTurn] = items({ merged: [merged(7, OVERDUE_MS + MINUTE)], unlimited: true });
+  assert.deepEqual([inTurn?.why, inTurn?.action], ["Reviews after merging run one at a time, after open pull requests.", "They're reviewed in turn, or press Review on each for sooner."]);
   // With nothing left waiting its turn, a higher limit wouldn't help, so it isn't offered.
   const [past] = items({ merged: [merged(8, 8 * 24 * 60 * MINUTE, { ended: true })] });
   assert.equal(past?.action, "Press Review on each.");

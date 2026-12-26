@@ -206,7 +206,7 @@ test("review limits read as their defaults from settings saved before them, chan
   try {
     const before = await session(["history:read"], (client) => client["reviews.status"]());
     assert.ok(Exit.isSuccess(before));
-    assert.deepEqual([before.value.limits, before.value.autoPaused, before.value.repos[0]], [DEFAULT_REVIEW_LIMITS, false, { repo: "owner/name", review: true, post: false }]);
+    assert.deepEqual([before.value.limits, before.value.autoPaused, before.value.repos[0]], [{ ...DEFAULT_REVIEW_LIMITS, noDailyLimit: false }, false, { repo: "owner/name", review: true, post: false }]);
 
     for (const limits of [{ autoPerDay: 0, maxChangedLines: 3000 }, { autoPerDay: 501, maxChangedLines: 3000 }, { autoPerDay: 1.5, maxChangedLines: 3000 }, { autoPerDay: 40, maxChangedLines: 99 }, { autoPerDay: 40, maxChangedLines: 5001 }]) {
       const refused = await session(ALL_SCOPES, (client) => client["reviews.setLimits"]({ limits }));
@@ -221,7 +221,7 @@ test("review limits read as their defaults from settings saved before them, chan
     // The repository stays on, and the one start of the last day now fills it.
     const after = await session(["history:read"], (client) => client["reviews.status"]());
     assert.ok(Exit.isSuccess(after));
-    assert.deepEqual([after.value.limits, after.value.autoPaused, after.value.repos[0]?.review], [{ autoPerDay: 1, maxChangedLines: 500 }, true, true]);
+    assert.deepEqual([after.value.limits, after.value.autoPaused, after.value.repos[0]?.review], [{ autoPerDay: 1, maxChangedLines: 500, noDailyLimit: false }, true, true]);
   } finally {
     await close();
   }

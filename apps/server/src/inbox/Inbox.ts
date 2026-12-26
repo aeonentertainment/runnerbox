@@ -58,7 +58,11 @@ const make = Effect.gen(function* () {
   const reviewing = Effect.fn("Inbox.reviewing")(function* (now: number, days: number, withPaused: boolean) {
     const { merged, kept } = yield* reviews.afterMerging.pipe(Effect.orElseSucceed(() => ({ merged: null, kept: [] })));
     const pause = yield* pauses.current;
-    const items = reviewItems({ merged, kept, memory: yield* memory.all.pipe(Effect.orElseSucceed(() => [])), now, days, paused: pause === null ? null : `${PAUSED}.` });
+    const unlimited = yield* reviews.settings.pipe(
+      Effect.map((settings) => settings.limits.noDailyLimit === true),
+      Effect.orElseSucceed(() => false),
+    );
+    const items = reviewItems({ merged, kept, memory: yield* memory.all.pipe(Effect.orElseSucceed(() => [])), now, days, paused: pause === null ? null : `${PAUSED}.`, unlimited });
     return withPaused && pause !== null ? [pausedItem(pause), ...items] : items;
   });
 

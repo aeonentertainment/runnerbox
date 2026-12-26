@@ -15,7 +15,7 @@ runnerbox reviews your pull requests from your own machine, through the Claude s
 4. In Settings, GitHub, approve the code it shows on GitHub, then install the Runnerbox for GitHub App on the repositories to review.
 5. In Settings, under Pull requests, Repositories, turn a repository on.
 
-A pull request opened after that is reviewed on its own, and again once a push has been quiet for a minute. Pull requests from forks and bots, drafts, and ones that were already open wait for you to press Review. So does anything past the daily limit, 40 unless you change it. Settings, Reviews, holds these choices. To keep the server running after you log out of a Linux machine, use the [user unit](app.md#keep-the-server-running).
+A pull request opened after that is reviewed on its own, and again once a push has been quiet for a minute. Pull requests from forks and bots, drafts, and ones that were already open wait for you to press Review. So does anything past the daily limit, 40 unless you change it or turn it off. With no limit, reviews still run one at a time and share the Claude plan's usage with everything else on that account, pausing when it runs out; on an API key, or with extra usage turned on for the plan, each one costs money. Settings, Reviews, holds these choices. To keep the server running after you log out of a Linux machine, use the [user unit](app.md#keep-the-server-running).
 
 ## The account reviews run on
 

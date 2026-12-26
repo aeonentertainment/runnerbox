@@ -24,4 +24,5 @@ export function owedOf(pull: MergedPull, known: { readonly since: string | undef
 
 // Owed reviews start only while fewer than half the day's limit, rounded down, have started in 24
 // hours, so open ones always have at least the other half; a limit of 1 leaves owed ones none.
+// With the limit off there's no half to keep: ReviewWatch then starts them only into an empty queue.
 export const owedRoom = (started: number, perDay: number) => started < Math.floor(perDay / 2);
