@@ -109,7 +109,9 @@ export function ReviewsSettings() {
                 />
               ) : null}
               {/* A local model's reviews cost nothing, so the day's limit doesn't apply to them. */}
-              {limits !== undefined && !local ? <DailyLimitRow limits={limits} disabled={!canSetLimits} onSave={(next) => act(setLimits(next))} /> : null}
+              {/* Keyed by machine: switching machine keeps this page, so a new row starts its own queue, and
+                  saves still queued in the old one go to the machine they were made on. */}
+              {limits !== undefined && !local ? <DailyLimitRow key={environment?.environmentId} limits={limits} disabled={!canSetLimits} onSave={(next) => act(setLimits(next))} /> : null}
             </SettingsSection>
           ) : null}
           <SettingsSection title="Repositories">
