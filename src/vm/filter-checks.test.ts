@@ -78,6 +78,37 @@ esac
 
   const updated = run(filterName(config.name), multiline(earlier));
   assert.equal(updated.status, 0, updated.stderr);
+
+  // As on Ubuntu's uutils coreutils: sort orders by bytes whatever the locale, while comm checks
+  // the order by the locale's collation, so outside C they disagree. Here that collation is simply
+  // reversed, so they always do.
+  const uutils = join(dir, "uutils");
+  await mkdir(uutils);
+  await writeFile(join(uutils, "sort"), '#!/bin/bash\nLC_ALL=C exec /usr/bin/sort "$@"\n');
+  await writeFile(
+    join(uutils, "comm"),
+    `#!/bin/bash
+locale="\${LC_ALL:-\${LC_COLLATE:-\${LANG:-C}}}"
+[ -z "\${COMM_BROKEN:-}" ] || { echo "comm: file 2 is not in sorted order" >&2; exit 1; }
+args=("$@"); files=("\${args[@]: -2}"); opts=("\${args[@]:0:\${#args[@]}-2}")
+one="$(mktemp)"; two="$(mktemp)"; cat "\${files[0]}" > "$one"; cat "\${files[1]}" > "$two"
+if [ "$locale" != C ] && [ "$locale" != POSIX ]; then
+  /usr/bin/sort -c -r "$one" 2>/dev/null || { echo "comm: file 1 is not in sorted order" >&2; exit 1; }
+  /usr/bin/sort -c -r "$two" 2>/dev/null || { echo "comm: file 2 is not in sorted order" >&2; exit 1; }
+fi
+LC_ALL=C exec /usr/bin/comm "\${opts[@]}" "$one" "$two"
+`,
+  );
+  await chmod(join(uutils, "sort"), 0o755);
+  await chmod(join(uutils, "comm"), 0o755);
+  const inEnglish = spawnSync("bash", [join(dir, "update-filter.sh")], { encoding: "utf8", env: { PATH: `${uutils}:${dir}:/usr/bin:/bin`, LANG: "en_US.UTF-8", HAVE: filterName(config.name), CURRENT: multiline(earlier) } });
+  assert.equal(inEnglish.status, 0, inEnglish.stderr);
+  assert.equal(inEnglish.stdout, updated.stdout, "the same update, whatever the owner's language");
+  // A comparison that fails anyway says what happened and what to do, not comm's own words.
+  const broken = spawnSync("bash", [join(dir, "update-filter.sh")], { encoding: "utf8", env: { PATH: `${uutils}:${dir}:/usr/bin:/bin`, COMM_BROKEN: "1", HAVE: filterName(config.name), CURRENT: multiline(earlier) } });
+  assert.equal(broken.status, 1);
+  assert.match(broken.stderr, /^Couldn't compare runnerbox-isolated's rules with filter\.xml's: sort and comm here disagree on their order\. runnerbox-isolated was left as it is\./);
+  assert.doesNotMatch(broken.stderr, /^comm:/m);
   const [first, ...rest] = networkFilterXml(config).split("\n");
   assert.equal(updated.stdout, [first, `  <uuid>${UUID}</uuid>`, ...rest].join("\n") + `${filterName(config.name)} has the rules in filter.xml. The VM uses them now.\n`);
 

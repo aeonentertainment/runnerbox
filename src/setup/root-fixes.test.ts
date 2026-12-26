@@ -38,7 +38,7 @@ test("the root script is the header and each needed root fix, named then its fix
   assert.deepEqual(neededRootFixes(STEPS.toReversed()), ids);
   const script = rootFixesScript(ids, "owner");
   const body = (id: keyof typeof FIXES) => `echo ${shellQuote(`${id}: ${FIXES[id].title}`)}\n${FIXES[id].script("owner")}\n`;
-  assert.equal(script, `#!/bin/bash\nset -euo pipefail\n${body("mask-sleep")}${body("vm-tools")}${body("storage-pool")}${body("linger")}`);
+  assert.equal(script, `#!/bin/bash\nset -euo pipefail\nexport LC_ALL=C\n${body("mask-sleep")}${body("vm-tools")}${body("storage-pool")}${body("linger")}`);
   execFileSync("bash", ["-n"], { input: script });
   for (const outside of ["$(reboot)", "touch /pwned", "Missing", "serve-from-release"]) assert.ok(!script.includes(outside), outside);
 });
