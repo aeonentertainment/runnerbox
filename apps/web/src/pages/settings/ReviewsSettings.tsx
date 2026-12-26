@@ -13,6 +13,7 @@ import { useActiveEnvironment } from "../../hooks/useEnvironment.ts";
 import { useMay } from "../../hooks/useMay.ts";
 import { useReviews } from "../../hooks/useReviews.ts";
 import type { RootSearch } from "../../lib/search.ts";
+import { makeLimitsQueue } from "../../lib/limitsQueue.ts";
 import { releaseRepository } from "../../lib/serverUpdate.ts";
 
 const link = "text-foreground underline-offset-4 hover:underline";
@@ -132,30 +133,15 @@ export function ReviewsSettings() {
 
 // How many reviews start on their own a day, or none at all. Turned off, the number is kept for when
 // it's turned on again. The switch shows only on a server that keeps it, which always sends
-// `noDailyLimit`; an older one would drop it. A number typed and still on its way is the one kept
-// when the limit is turned off. The switch shows what was last asked for while saves go, in order,
-// and the server's answer once the newest settles, saved or refused.
+// `noDailyLimit`; an older one would drop it. Every change, number or switch, goes through one
+// queue (limitsQueue.ts), and the row shows the limits last asked for until the newest settles.
 function DailyLimitRow({ limits, disabled, onSave }: { limits: ReviewLimits; disabled: boolean; onSave: (limits: ReviewLimits) => Promise<void> }) {
-  const typed = useRef<number | null>(null);
-  const [asked, setAsked] = useState<boolean | null>(null);
-  const saves = useRef<Promise<void>>(Promise.resolve());
-  const newest = useRef(0);
-  const limited = asked ?? limits.noDailyLimit !== true;
-  const { noDailyLimit: _off, ...withLimit } = limits;
-  const turn = (on: boolean) => {
-    setAsked(on);
-    const ticket = ++newest.current;
-    const next = on ? { ...withLimit, noDailyLimit: false } : { ...limits, autoPerDay: typed.current ?? limits.autoPerDay, noDailyLimit: true };
-    saves.current = saves.current.then(() => onSave(next)).finally(() => {
-      if (newest.current === ticket) setAsked(null);
-    });
-  };
-  const saveNumber = (autoPerDay: number) => {
-    typed.current = autoPerDay;
-    return onSave({ ...limits, autoPerDay }).finally(() => {
-      if (typed.current === autoPerDay) typed.current = null;
-    });
-  };
+  const [asked, setAsked] = useState<ReviewLimits | null>(null);
+  const save = useRef(onSave);
+  save.current = onSave;
+  const [change] = useState(() => makeLimitsQueue((next) => save.current(next), setAsked));
+  const shown = asked ?? limits;
+  const limited = shown.noDailyLimit !== true;
   return (
     <SettingsRow
       title="Automatic reviews per day"
@@ -166,15 +152,8 @@ function DailyLimitRow({ limits, disabled, onSave }: { limits: ReviewLimits; dis
       }
       control={
         <div className="flex items-center gap-3">
-          {limited ? <ReviewDailyLimitField saved={limits.autoPerDay} disabled={disabled} onSave={saveNumber} /> : <span className="text-muted-foreground text-sm">No limit</span>}
-          {limits.noDailyLimit === undefined ? null : (
-            <Switch
-              checked={limited}
-              disabled={disabled}
-              aria-label="Limit automatic reviews per day"
-              onCheckedChange={turn}
-            />
-          )}
+          {limited ? <ReviewDailyLimitField saved={shown.autoPerDay} disabled={disabled} onSave={(autoPerDay) => change(limits, { autoPerDay })} /> : <span className="text-muted-foreground text-sm">No limit</span>}
+          {limits.noDailyLimit === undefined ? null : <Switch checked={limited} disabled={disabled} aria-label="Limit automatic reviews per day" onCheckedChange={(on) => void change(limits, { noDailyLimit: !on })} />}
         </div>
       }
     />
