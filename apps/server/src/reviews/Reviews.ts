@@ -255,7 +255,9 @@ const make = Effect.gen(function* () {
   const status = Effect.fn("Reviews.status")(function* (may: May) {
     const reached = yield* reach;
     const file = yield* read;
-    const shared = { canConfigure: may.configure, canReview: may.review, model: modelOf(file), models: REVIEW_MODELS, rules: rulesOf(file), limits: limitsOf(file) };
+    // `noDailyLimit` is always sent, false with a limit, so an app can tell this server keeps the
+    // switch from an older one, which would drop it.
+    const shared = { canConfigure: may.configure, canReview: may.review, model: modelOf(file), models: REVIEW_MODELS, rules: rulesOf(file), limits: { ...limitsOf(file), noDailyLimit: limitsOf(file).noDailyLimit === true } };
     if (reached === null) return { app: null, repos: [], pulls: [], problem: null, checkedAt: null, ...shared };
     const on = new Set(file.repos);
     const posts = new Set(postOf(file));

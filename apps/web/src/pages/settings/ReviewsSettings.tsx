@@ -2,7 +2,7 @@ import { Waiting } from "../../components/Waiting.tsx";
 import { REVIEW_AUTO_PER_DAY, type ReviewLimits, type ReviewsView, RPC_METHODS } from "@runnerbox/contracts";
 import { Link } from "@tanstack/react-router";
 import packageJson from "../../../package.json" with { type: "json" };
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ReviewDailyLimitField } from "../../components/settings/ReviewDailyLimitField.tsx";
 import { ReviewRulesSections } from "../../components/settings/ReviewRulesSections.tsx";
 import { SettingsIntro } from "../../components/settings/SettingsIntro.tsx";
@@ -131,10 +131,19 @@ export function ReviewsSettings() {
 }
 
 // How many reviews start on their own a day, or none at all. Turned off, the number is kept for when
-// it's turned on again; a server from before the switch keeps the number only.
+// it's turned on again. The switch shows only on a server that keeps it, which always sends
+// `noDailyLimit`; an older one would drop it. A number typed and still on its way is the one kept
+// when the limit is turned off.
 function DailyLimitRow({ limits, disabled, onSave }: { limits: ReviewLimits; disabled: boolean; onSave: (limits: ReviewLimits) => Promise<void> }) {
+  const typed = useRef<number | null>(null);
   const limited = limits.noDailyLimit !== true;
   const { noDailyLimit: _off, ...withLimit } = limits;
+  const saveNumber = (autoPerDay: number) => {
+    typed.current = autoPerDay;
+    return onSave({ ...limits, autoPerDay }).finally(() => {
+      if (typed.current === autoPerDay) typed.current = null;
+    });
+  };
   return (
     <SettingsRow
       title="Automatic reviews per day"
@@ -145,8 +154,15 @@ function DailyLimitRow({ limits, disabled, onSave }: { limits: ReviewLimits; dis
       }
       control={
         <div className="flex items-center gap-3">
-          {limited ? <ReviewDailyLimitField saved={limits.autoPerDay} disabled={disabled} onSave={(autoPerDay) => onSave({ ...limits, autoPerDay })} /> : <span className="text-muted-foreground text-sm">No limit</span>}
-          <Switch checked={limited} disabled={disabled} aria-label="Limit automatic reviews per day" onCheckedChange={(on) => void onSave(on ? withLimit : { ...limits, noDailyLimit: true })} />
+          {limited ? <ReviewDailyLimitField saved={limits.autoPerDay} disabled={disabled} onSave={saveNumber} /> : <span className="text-muted-foreground text-sm">No limit</span>}
+          {limits.noDailyLimit === undefined ? null : (
+            <Switch
+              checked={limited}
+              disabled={disabled}
+              aria-label="Limit automatic reviews per day"
+              onCheckedChange={(on) => void onSave(on ? { ...withLimit, noDailyLimit: false } : { ...limits, autoPerDay: typed.current ?? limits.autoPerDay, noDailyLimit: true })}
+            />
+          )}
         </div>
       }
     />

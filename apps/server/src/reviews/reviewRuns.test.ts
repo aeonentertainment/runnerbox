@@ -949,6 +949,9 @@ test("with the daily limit turned off, a pull request past the old number is rev
   let back: Awaited<ReturnType<typeof startTestServer>> | null = null;
   try {
     await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    // Sent with a limit too, so an app can tell this server keeps the switch.
+    const before = await session(["history:read"], (client) => client["reviews.status"]());
+    assert.equal(Exit.isSuccess(before) ? before.value.limits?.noDailyLimit : null, false);
     await session(ALL_SCOPES, (client) => client["reviews.setLimits"]({ limits: { ...DEFAULT_REVIEW_LIMITS, autoPerDay: 1 } }));
     github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
     github.script.eight = "open";
@@ -976,7 +979,7 @@ test("with the daily limit turned off, a pull request past the old number is rev
     // An app from before the switch saves only a number, which turns the limit back on.
     await asBack(ALL_SCOPES, (client) => client["reviews.setLimits"]({ limits: { autoPerDay: 1, maxChangedLines: DEFAULT_REVIEW_LIMITS.maxChangedLines } }));
     const on = await asBack(["history:read"], (client) => client["reviews.status"]());
-    assert.deepEqual(Exit.isSuccess(on) ? [on.value.limits?.noDailyLimit, on.value.autoPaused] : null, [undefined, true]);
+    assert.deepEqual(Exit.isSuccess(on) ? [on.value.limits?.noDailyLimit, on.value.autoPaused] : null, [false, true]);
   } finally {
     await back?.close(false);
     await close();
