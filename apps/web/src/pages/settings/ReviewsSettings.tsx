@@ -1,5 +1,5 @@
 import { Waiting } from "../../components/Waiting.tsx";
-import { REVIEW_AUTO_PER_DAY, type ReviewsView, RPC_METHODS } from "@runnerbox/contracts";
+import { REVIEW_AUTO_PER_DAY, type ReviewLimits, type ReviewsView, RPC_METHODS } from "@runnerbox/contracts";
 import { Link } from "@tanstack/react-router";
 import packageJson from "../../../package.json" with { type: "json" };
 import { useState } from "react";
@@ -108,15 +108,7 @@ export function ReviewsSettings() {
                 />
               ) : null}
               {/* A local model's reviews cost nothing, so the day's limit doesn't apply to them. */}
-              {limits !== undefined && !local ? (
-                <SettingsRow
-                  title="Automatic reviews per day"
-                  description={`From ${REVIEW_AUTO_PER_DAY.minimum} to ${REVIEW_AUTO_PER_DAY.maximum}, across every reviewed repository, in any 24 hours. Reviews you start yourself don't count.`}
-                  control={
-                    <ReviewDailyLimitField saved={limits.autoPerDay} disabled={!canSetLimits} onSave={(autoPerDay) => act(setLimits({ ...limits, autoPerDay }))} />
-                  }
-                />
-              ) : null}
+              {limits !== undefined && !local ? <DailyLimitRow limits={limits} disabled={!canSetLimits} onSave={(next) => act(setLimits(next))} /> : null}
             </SettingsSection>
           ) : null}
           <SettingsSection title="Repositories">
@@ -135,6 +127,29 @@ export function ReviewsSettings() {
         </>
       )}
     </SettingsPageContainer>
+  );
+}
+
+// How many reviews start on their own a day, or none at all. Turned off, the number is kept for when
+// it's turned on again; a server from before the switch keeps the number only.
+function DailyLimitRow({ limits, disabled, onSave }: { limits: ReviewLimits; disabled: boolean; onSave: (limits: ReviewLimits) => Promise<void> }) {
+  const limited = limits.noDailyLimit !== true;
+  const { noDailyLimit: _off, ...withLimit } = limits;
+  return (
+    <SettingsRow
+      title="Automatic reviews per day"
+      description={
+        limited
+          ? `From ${REVIEW_AUTO_PER_DAY.minimum} to ${REVIEW_AUTO_PER_DAY.maximum}, across every reviewed repository, in any 24 hours. Reviews you start yourself don't count.`
+          : "No limit. Reviews share the Claude plan's usage with everything else on that account, and pause when it runs out. On an API key, or with extra usage turned on, each one costs money."
+      }
+      control={
+        <div className="flex items-center gap-3">
+          {limited ? <ReviewDailyLimitField saved={limits.autoPerDay} disabled={disabled} onSave={(autoPerDay) => onSave({ ...limits, autoPerDay })} /> : <span className="text-muted-foreground text-sm">No limit</span>}
+          <Switch checked={limited} disabled={disabled} aria-label="Limit automatic reviews per day" onCheckedChange={(on) => void onSave(on ? withLimit : { ...limits, noDailyLimit: true })} />
+        </div>
+      }
+    />
   );
 }
 

@@ -113,7 +113,7 @@ export function RepoDetail({
         <dl className="grid grid-cols-[7rem_minmax(0,1fr)] gap-x-4 gap-y-2">
           <dt className="text-muted-foreground">Automatic</dt>
           <dd>
-            {limits.autoPerDay === 1 ? "1 review" : `${limits.autoPerDay} reviews`} a day across every reviewed repository{view.autoPaused ? <span className="text-warning">, all started for today</span> : null}
+            {limits.noDailyLimit === true ? "No daily limit" : <>{limits.autoPerDay === 1 ? "1 review" : `${limits.autoPerDay} reviews`} a day across every reviewed repository{view.autoPaused ? <span className="text-warning">, all started for today</span> : null}</>}
           </dd>
           <dt className="text-muted-foreground">Each review</dt>
           <dd>at most {limits.maxChangedLines.toLocaleString("en-US")} changed lines, one at a time</dd>

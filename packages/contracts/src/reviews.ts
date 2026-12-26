@@ -43,8 +43,12 @@ export const REVIEW_AUTO_PER_DAY = { minimum: 1, maximum: 500 } as const;
 // generated files a pull request may have and still be reviewed. Kept apart from the rules, so an
 // app from before limits, which saves rules whole, can't put them back to their defaults. Past
 // 5,000 lines the diff and the code the reviewer reads no longer fit in one turn.
+// `noDailyLimit` turns the day's limit off, keeping `autoPerDay` for when it's turned on again. Left
+// out, the limit holds: an app from before it saves limits without it, and can only be saving a
+// number, so that turns the limit back on.
 export const ReviewLimits = Schema.Struct({
   autoPerDay: Schema.Int.check(Schema.isBetween(REVIEW_AUTO_PER_DAY)),
+  noDailyLimit: Schema.optionalKey(Schema.Boolean),
   maxChangedLines: Schema.Int.check(Schema.isBetween({ minimum: 100, maximum: 5000 })),
 });
 export type ReviewLimits = typeof ReviewLimits.Type;

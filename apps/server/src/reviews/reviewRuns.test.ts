@@ -942,6 +942,65 @@ test("a pending status on a pull request that merged isn't settled as not review
   }
 });
 
+test("with the daily limit turned off, a pull request past the old number is reviewed unasked, its waiting word goes, the choice outlasts a restart, and an older app's save turns the limit back on", async () => {
+  const setup = await start(REVIEW_SCRIPT);
+  const { code, github, server, session, close } = setup;
+  const statusesOf = (sha: string) => github.statuses.filter((status) => status.sha === sha).map(({ state, description }) => [state, description]);
+  let back: Awaited<ReturnType<typeof startTestServer>> | null = null;
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    await session(ALL_SCOPES, (client) => client["reviews.setLimits"]({ limits: { ...DEFAULT_REVIEW_LIMITS, autoPerDay: 1 } }));
+    github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
+    github.script.eight = "open";
+    await server.checkReviews();
+    await idle(server, 7);
+    await server.checkReviews();
+    assert.deepEqual(latest(github.statuses.filter((status) => status.sha === code.baseSha))["RunnerBox review / main"], ["pending", "Not reviewed yet: the day's 1 automatic review has started"]);
+
+    await session(ALL_SCOPES, (client) => client["reviews.setLimits"]({ limits: { ...DEFAULT_REVIEW_LIMITS, autoPerDay: 1, noDailyLimit: true } }));
+    const off = await session(["history:read"], (client) => client["reviews.status"]());
+    assert.deepEqual(Exit.isSuccess(off) ? [off.value.autoPaused, off.value.limits?.noDailyLimit, off.value.limits?.autoPerDay] : null, [false, true, 1]);
+    await server.checkReviews();
+    await idle(server, 8);
+    assert.deepEqual(await reviewedInOrder(server.stateDir), [7, 8]);
+    // Still counted, so turning the limit on again counts the last 24 hours.
+    assert.equal(await startedToday(server.stateDir), 2);
+    await server.checkReviews();
+    assert.notDeepEqual(statusesOf(code.baseSha).at(-1), ["pending", "Not reviewed yet: the day's 1 automatic review has started"]);
+
+    await server.close(false);
+    back = await restart(server, setup);
+    const asBack = sessionOn(back);
+    const kept = await asBack(["history:read"], (client) => client["reviews.status"]());
+    assert.equal(Exit.isSuccess(kept) ? kept.value.limits?.noDailyLimit : null, true);
+    // An app from before the switch saves only a number, which turns the limit back on.
+    await asBack(ALL_SCOPES, (client) => client["reviews.setLimits"]({ limits: { autoPerDay: 1, maxChangedLines: DEFAULT_REVIEW_LIMITS.maxChangedLines } }));
+    const on = await asBack(["history:read"], (client) => client["reviews.status"]());
+    assert.deepEqual(Exit.isSuccess(on) ? [on.value.limits?.noDailyLimit, on.value.autoPaused] : null, [undefined, true]);
+  } finally {
+    await back?.close(false);
+    await close();
+  }
+});
+
+test("with the daily limit off, an open pull request still goes before one owed a review after merging", async () => {
+  const { github, server, session, close } = await start(REVIEW_SCRIPT);
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setLimits"]({ limits: { ...DEFAULT_REVIEW_LIMITS, noDailyLimit: true } }));
+    // 7 is open; 8 merged an hour ago and is owed a review.
+    github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
+    github.script.eight = "merged";
+    github.script.eightMergedAt = hoursAgo(1);
+    await server.checkReviews();
+    await idle(server, 7);
+    await server.checkReviews();
+    await idle(server, 8);
+    assert.deepEqual(await reviewedInOrder(server.stateDir), [7, 8]);
+  } finally {
+    await close();
+  }
+});
+
 test("a pull request that merges at the limit is never settled as not reviewed while GitHub's list of merged ones catches up, or when it was last seen on a partly read open list", async () => {
   for (const partly of [false, true]) {
     const { code, github, server, session, close } = await start(REVIEW_SCRIPT);
