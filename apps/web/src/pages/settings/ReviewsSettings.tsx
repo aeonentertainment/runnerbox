@@ -133,11 +133,23 @@ export function ReviewsSettings() {
 // How many reviews start on their own a day, or none at all. Turned off, the number is kept for when
 // it's turned on again. The switch shows only on a server that keeps it, which always sends
 // `noDailyLimit`; an older one would drop it. A number typed and still on its way is the one kept
-// when the limit is turned off.
+// when the limit is turned off. The switch shows what was last asked for while saves go, in order,
+// and the server's answer once the newest settles, saved or refused.
 function DailyLimitRow({ limits, disabled, onSave }: { limits: ReviewLimits; disabled: boolean; onSave: (limits: ReviewLimits) => Promise<void> }) {
   const typed = useRef<number | null>(null);
-  const limited = limits.noDailyLimit !== true;
+  const [asked, setAsked] = useState<boolean | null>(null);
+  const saves = useRef<Promise<void>>(Promise.resolve());
+  const newest = useRef(0);
+  const limited = asked ?? limits.noDailyLimit !== true;
   const { noDailyLimit: _off, ...withLimit } = limits;
+  const turn = (on: boolean) => {
+    setAsked(on);
+    const ticket = ++newest.current;
+    const next = on ? { ...withLimit, noDailyLimit: false } : { ...limits, autoPerDay: typed.current ?? limits.autoPerDay, noDailyLimit: true };
+    saves.current = saves.current.then(() => onSave(next)).finally(() => {
+      if (newest.current === ticket) setAsked(null);
+    });
+  };
   const saveNumber = (autoPerDay: number) => {
     typed.current = autoPerDay;
     return onSave({ ...limits, autoPerDay }).finally(() => {
@@ -160,7 +172,7 @@ function DailyLimitRow({ limits, disabled, onSave }: { limits: ReviewLimits; dis
               checked={limited}
               disabled={disabled}
               aria-label="Limit automatic reviews per day"
-              onCheckedChange={(on) => void onSave(on ? { ...withLimit, noDailyLimit: false } : { ...limits, autoPerDay: typed.current ?? limits.autoPerDay, noDailyLimit: true })}
+              onCheckedChange={turn}
             />
           )}
         </div>

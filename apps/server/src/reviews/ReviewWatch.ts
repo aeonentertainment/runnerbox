@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { type GitHubEvent, type Review, ReviewError, type ReviewsView } from "@runnerbox/contracts";
+import { type GitHubEvent, REVIEW_AUTO_PER_DAY, type Review, ReviewError, type ReviewsView } from "@runnerbox/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -97,13 +97,33 @@ const make = Effect.gen(function* () {
   // Every review the pass starts, open or merged, is counted alike, by when it started, before it's
   // recorded, so a crash between the two never leaves a review uncounted. A rerun of one a restart
   // cut short was counted when it first started, so it's given only for that head and base.
-  const count = (recent: ReadonlyArray<string>) => (review: Review) =>
+  const counting = yield* Semaphore.make(1);
+  const writeStarts = (started: ReadonlyArray<string>) =>
     fs.makeDirectory(serverDir, { recursive: true, mode: 0o700 }).pipe(
-      Effect.andThen(writeFileAtomic(fs, path, `${JSON.stringify({ v: 1, started: [...recent, review.startedAt] })}\n`)),
+      Effect.andThen(writeFileAtomic(fs, path, `${JSON.stringify({ v: 1, started })}\n`)),
       Effect.mapError(() => new ReviewError({ reason: "unreadable" })),
     );
+  // Read again under the lock, so a start dropped since the pass weighed its room isn't written back.
+  const count = (review: Review) =>
+    counting.withPermits(1)(
+      Effect.gen(function* () {
+        const uncounted = yield* runs.uncounted;
+        const { recent } = autoBudget((yield* started).filter((at) => !uncounted.has(at)), yield* Clock.currentTimeMillis, REVIEW_AUTO_PER_DAY.maximum);
+        yield* writeStarts([...recent, review.startedAt]);
+      }),
+    );
+  // A start that wasn't a review leaves the file at once, not at the next count, so a restart, which
+  // forgets which they were, doesn't count them again. A long queue dropped at a usage limit is many.
+  const forgetUncounted = counting.withPermits(1)(
+    Effect.gen(function* () {
+      const uncounted = yield* runs.uncounted;
+      const all = yield* started;
+      const kept = all.filter((at) => !uncounted.has(at));
+      if (kept.length < all.length) yield* writeStarts(kept);
+    }),
+  ).pipe(Effect.ignore);
   // A local model costs nothing, so its reviews aren't counted toward the day's limit.
-  const paidFor = (pull: ListedPull, rerun: boolean, recent: ReadonlyArray<string>, local: boolean) => (rerun ? { rerunOf: { headSha: pull.headSha, base: pull.base } } : local ? {} : { charge: count(recent) });
+  const paidFor = (pull: ListedPull, rerun: boolean, local: boolean) => (rerun ? { rerunOf: { headSha: pull.headSha, base: pull.base } } : local ? {} : { charge: count });
   // Whether reviews run on a local model, and whether the owner turned posting on for it.
   const onLocal = runs.account.pipe(
     Effect.map(({ chosen, localPosting }) => ({ local: chosen?.driver === "local", posts: localPosting === true })),
@@ -174,13 +194,13 @@ const make = Effect.gen(function* () {
         if (startedNow.has(JSON.stringify([pull.repo, pull.headSha, pull.base]))) return;
         if (waiting()) return yield* mark(pull, ACCOUNT_PAUSED);
         const rerun = rerunOf(pull, known) !== undefined;
-        const { recent, room, perDay } = yield* budget;
+        const { room, perDay } = yield* budget;
         if (!room && !rerun && !local) return yield* mark(pull, dayLimit(perDay));
         // Counted only once it has started. One that couldn't, such as while an earlier commit's review
         // still runs, or with Claude signed out, is tried again next pass, and doesn't hold up the
         // rest. One that merged after it was listed isn't started as open: it's owed, and waits its
         // turn behind those that merged before it.
-        const started = yield* runs.start(pull.repo, pull.number, { merged: false, auto: true, ...paidFor(pull, rerun, recent, local) }).pipe(
+        const started = yield* runs.start(pull.repo, pull.number, { merged: false, auto: true, ...paidFor(pull, rerun, local) }).pipe(
           Effect.catch((error) => Effect.succeed({ status: refusedStatus(error.reason) })),
         );
         if ("status" in started) {
@@ -233,7 +253,7 @@ const make = Effect.gen(function* () {
         const rerun = (pull: MergedPull) => rerunOf(pull, reviewsOf(pull)) !== undefined;
         const next = owed.find((pull) => !setAside.has(`${pull.repo}#${pull.number}`) && !startedNow.has(JSON.stringify([pull.repo, pull.headSha, pull.base])) && (room || rerun(pull) || local));
         if (next === undefined) return;
-        const started = yield* runs.start(next.repo, next.number, { merged: true, auto: true, ...paidFor(next, rerun(next), recent, local) }).pipe(Effect.catch((error) => Effect.succeed(error.reason)));
+        const started = yield* runs.start(next.repo, next.number, { merged: true, auto: true, ...paidFor(next, rerun(next), local) }).pipe(Effect.catch((error) => Effect.succeed(error.reason)));
         if (typeof started !== "string") {
           tried = true;
           return;
@@ -298,6 +318,7 @@ const make = Effect.gen(function* () {
         );
   yield* Effect.forkScoped(runEventPasses(events.events.pipe(Stream.filterEffect(reviewing)), passing));
   yield* Effect.forkScoped(check.pipe(Effect.repeat(Schedule.spaced(CHECK_EVERY))));
+  yield* Effect.forkScoped(Stream.runForEach(runs.uncountedChanged.pipe(Stream.drop(1)), () => forgetUncounted));
   return ReviewWatch.of({ check, status, changes, setAccount, setModel, setLocalPosting });
 });
 

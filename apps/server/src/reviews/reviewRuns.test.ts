@@ -989,7 +989,8 @@ test("with the daily limit turned off, a pull request past the old number is rev
 test("with the daily limit off, an open pull request still goes before one owed a review after merging", async () => {
   const { github, server, session, close } = await start(REVIEW_SCRIPT);
   try {
-    await session(ALL_SCOPES, (client) => client["reviews.setLimits"]({ limits: { ...DEFAULT_REVIEW_LIMITS, noDailyLimit: true } }));
+    // A limit of 1 would leave owed ones no room at all, so this only passes with it off.
+    await session(ALL_SCOPES, (client) => client["reviews.setLimits"]({ limits: { ...DEFAULT_REVIEW_LIMITS, autoPerDay: 1, noDailyLimit: true } }));
     // 7 is open; 8 merged an hour ago and is owed a review.
     github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
     github.script.eight = "merged";
@@ -2671,6 +2672,35 @@ test("a review the Claude account can't run isn't kept or counted, pauses the pa
     assert.ok(Exit.isSuccess(after));
     assert.deepEqual(pausedIds(after.value), []);
   } finally {
+    await close();
+  }
+});
+
+test("starts that weren't reviews leave the day's count at once, so a restart doesn't count them again", async () => {
+  const limit = limitedFirstTurn();
+  const setup = await start(limit.steps);
+  const { github, server, session, close } = setup;
+  let back: Awaited<ReturnType<typeof startTestServer>> | null = null;
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setLimits"]({ limits: { ...DEFAULT_REVIEW_LIMITS, noDailyLimit: true } }));
+    github.script.openedAt = new Date(Date.now() + 3_600_000).toISOString();
+    github.script.eight = "open";
+    // 7 hits the usage limit, and 8, queued behind it, is dropped too: neither was a review.
+    await server.checkReviews();
+    await idle(server, 7);
+    await idle(server, 8);
+    for (let tries = 0; tries < 100 && (await startedToday(server.stateDir)) > 0; tries += 1) await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.equal(await startedToday(server.stateDir), 0);
+    // Nothing left to start, so after the restart only the file says how many started.
+    github.script.state = "closed";
+    github.script.eight = null;
+    await server.close(false);
+    back = await restart(server, setup);
+    await sessionOn(back)(ALL_SCOPES, (client) => client["reviews.setLimits"]({ limits: { ...DEFAULT_REVIEW_LIMITS, autoPerDay: 1 } }));
+    const view = await sessionOn(back)(["history:read"], (client) => client["reviews.status"]());
+    assert.equal(Exit.isSuccess(view) ? view.value.autoPaused : null, false);
+  } finally {
+    await back?.close(false);
     await close();
   }
 });
