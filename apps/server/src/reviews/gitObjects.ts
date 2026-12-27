@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { mkdir } from "node:fs/promises";
+import { listGlob } from "./listGlob.ts";
 
 // The reviewed code, read as git objects from a bare repository on the server's machine. Nothing is
 // ever checked out, so no file of the pull request is on disk as a file, and nothing in it runs: no
@@ -166,9 +167,9 @@ export async function searchLines(dir: string, commit: string, pattern: string, 
   return fine({ matches, more: rows.length > MAX_MATCHES });
 }
 
-// `**` crosses directories, `*` and `?` stay inside one name. Everything else is literal.
-const globPattern = (glob: string) =>
-  new RegExp(`^${glob.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*\*\/?/g, "\u0000").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]").replace(/\u0000/g, ".*")}$`);
+// What one listing's glob may spend matching, in places followed for a character (globMatcher.ts):
+// far more than any ordinary glob over the largest repository, and well under a second.
+const MAX_GLOB_STEPS = 20_000_000;
 
 export type Listed = { readonly paths: ReadonlyArray<string>; readonly more: number };
 
@@ -177,7 +178,9 @@ export async function listPaths(dir: string, commit: string, glob: string | unde
   if (!COMMIT_ID.test(commit)) return failed("That isn't a commit.");
   const listed = await git(dir, ["ls-tree", "-r", "-z", "--name-only", commit], { signal, maxBytes: MAX_LIST_BYTES });
   if (listed.code !== 0) return failed("Couldn't list the files in this commit.");
-  const wanted = glob === undefined ? null : globPattern(glob);
-  const paths = listed.stdout.split("\0").filter((path) => path !== "" && (wanted === null || wanted.test(path)));
+  const budget = { left: MAX_GLOB_STEPS };
+  const wanted = glob === undefined ? null : listGlob(glob, budget);
+  const paths = listed.stdout.split("\0").filter((path) => path !== "" && (wanted === null || wanted(path)));
+  if (budget.left <= 0) return failed("That glob took too long to match against every path, so the listing was cut short. Make the glob simpler or narrower.");
   return fine({ paths: paths.slice(0, MAX_LISTED), more: Math.max(0, paths.length - MAX_LISTED) });
 }

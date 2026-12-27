@@ -1,14 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { globMatcher, type GlobStep } from "./globMatcher.ts";
-
-// The reviewer's `list_files` glob: `**`, with or without a slash after it, crosses directories,
-// `*` and `?` stay inside one name, and the whole path must match.
-const listGlob = (glob: string) =>
-  globMatcher(
-    glob.split(/(\*\*\/?|\*|\?)/).map((part): GlobStep => (part.startsWith("**") ? { kind: "any" } : part === "*" ? { kind: "star" } : part === "?" ? { kind: "one" } : { kind: "text", text: part })),
-    { coversInside: false },
-  );
+import { listGlob } from "./listGlob.ts";
 
 // The regular expression `list_files` uses today, with `s` so `.*` crosses a line feed too.
 const listRegExp = (glob: string) =>
