@@ -10,6 +10,12 @@ import type { RuleFiles } from "./ruleFiles.ts";
 // What a review is given, before any of it is put to a model: the pull request, the diff it may
 // read, the brief and rule files from the base, the open findings earlier reviews left, the owner's
 // rules and remembered rules, the head commit's code in a bare repository, and the account it runs on.
+// The code a review reads: the pull request's repository at its head commit, and the repositories
+// the owner linked to it, each at its default branch's head, with `linkedOpened` filled in with the
+// ones the reviewer opens, for the review to record.
+export type LinkedCode = { readonly repo: string; readonly dir: string; readonly commit: string; readonly note: string };
+export type ReviewedCode = { readonly dir: string; readonly commit: string; readonly repo: string; readonly linked: ReadonlyArray<LinkedCode>; readonly linkedOpened: Set<string> };
+
 export type ReviewMaterial = {
   readonly pull: PullToReview;
   readonly diff: string;
@@ -18,7 +24,7 @@ export type ReviewMaterial = {
   readonly earlier: ReadonlyArray<ReviewFinding>;
   readonly rules: ReviewRules;
   readonly remembered: ReadonlyArray<string>;
-  readonly code: { readonly dir: string; readonly commit: string; readonly repo: string };
+  readonly code: ReviewedCode;
   readonly account: TurnAccount;
   // How long the review may take. A strategy that reads the change in parts stops politely by then,
   // keeping what it proved, and says what it didn't read.

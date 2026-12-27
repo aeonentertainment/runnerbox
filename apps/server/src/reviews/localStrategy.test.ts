@@ -31,7 +31,7 @@ test("a local review whose time runs out stops politely: it returns what it has 
             earlier: [],
             rules: DEFAULT_REVIEW_RULES,
             remembered: [],
-            code: { dir: join(root, "owner", "name.git"), commit: code.headSha, repo: "owner/name" },
+            code: { dir: join(root, "owner", "name.git"), commit: code.headSha, repo: "owner/name", linked: [], linkedOpened: new Set() },
             account: { label: "Workstation", model: null, apiKey: null, home: null, local: { url: model.url, kind: "ollama", model: "example-model", contextSize: 32_768, lan: false } },
             limitMs: 2_000,
           },

@@ -57,6 +57,8 @@ import { earlierId } from "./reviewPrompt.ts";
 import { ReviewFailed } from "./ReviewFailed.ts";
 import * as Reviews from "./Reviews.ts";
 import * as ReviewMemory from "./ReviewMemory.ts";
+import * as ReviewLinks from "./links/ReviewLinks.ts";
+import type { LinkedCode, ReviewedCode } from "./ReviewStrategy.ts";
 import * as ReviewPause from "./ReviewPause.ts";
 import * as ReviewStore from "./ReviewStore.ts";
 import * as ReviewStatus from "./ReviewStatus.ts";
@@ -114,7 +116,7 @@ const DAY_MS = 24 * 3_600_000;
 export type ToolRefused = { readonly message: string };
 
 // What a review's turn may read, and what it handed in.
-type Reading = ClaudeReading & { readonly dir: string; readonly commit: string; readonly repo: string };
+type Reading = ClaudeReading & ReviewedCode;
 // `checked` holds the token a status check was set with, so however the review ends its check is
 // settled and never left pending on the commit. `auto` when the pass started it, and `account` the
 // review account it runs on, as accountKey names it. `quiet` for one run while reviews wait for the
@@ -177,9 +179,12 @@ export class ReviewRuns extends Context.Service<
     // then. Null otherwise.
     readonly repost: (repo: string, number: number) => Effect.Effect<Review | null>;
     // The agent's tools, for the review its turn's token is bound to.
-    readonly readFile: (sessionId: string, path: string, from: number | undefined, to: number | undefined) => Effect.Effect<FileLines, ToolRefused>;
-    readonly search: (sessionId: string, pattern: string, options: { readonly glob?: string | undefined; readonly ignoreCase?: boolean | undefined }) => Effect.Effect<Matches, ToolRefused>;
-    readonly listFiles: (sessionId: string, glob: string | undefined) => Effect.Effect<Listed, ToolRefused>;
+    // Each reads the pull request's head commit, or with `repository`, a repository linked to it.
+    readonly readFile: (sessionId: string, path: string, from: number | undefined, to: number | undefined, repository?: string) => Effect.Effect<FileLines, ToolRefused>;
+    readonly search: (sessionId: string, pattern: string, options: { readonly glob?: string | undefined; readonly ignoreCase?: boolean | undefined }, repository?: string) => Effect.Effect<Matches, ToolRefused>;
+    readonly listFiles: (sessionId: string, glob: string | undefined, repository?: string) => Effect.Effect<Listed, ToolRefused>;
+    // The repositories linked to the one under review that this review may read, each with its commit and what it is.
+    readonly linkedOf: (sessionId: string) => Effect.Effect<ReadonlyArray<{ readonly repository: string; readonly commit: string; readonly about: string }>, ToolRefused>;
     // The commit a review's own turn reads, for what else it may read through it, such as the
     // packages that commit's lockfiles pin.
     readonly reviewed: (sessionId: string) => Effect.Effect<{ readonly dir: string; readonly commit: string; readonly repo: string }, ToolRefused>;
@@ -208,6 +213,7 @@ const make = Effect.gen(function* () {
   const statuses = yield* ReviewStatus.ReviewStatus;
   const credential = yield* PostingCredential;
   const memory = yield* ReviewMemory.ReviewMemory;
+  const links = yield* ReviewLinks.ReviewLinks;
   const pauses = yield* ReviewPause.ReviewPause;
   const accounts = yield* AccountStore.AccountStore;
   const auth = yield* AuthStore.AuthStore;
@@ -571,7 +577,20 @@ const make = Effect.gen(function* () {
       if (ruleFiles !== null) yield* keep(run, { ruleFiles: { commit: ruleFiles.commit, files: ruleFiles.files.map((file) => file.path), cut: ruleFiles.cut } });
       const remembered = yield* memory.rulesOf(pull.repo);
       const earlier = yield* openBefore(run.review, remembered);
-      const code = { dir, commit: pull.headSha, repo: pull.repo };
+      // The repositories linked to this one, each checked again now and fetched at its default
+      // branch's head. One that can't be read is skipped, with why, which only the app shows. A
+      // local model reads the pull request alone.
+      const fromLinks = run.local ? { available: [], skipped: [] } : yield* links.forReview(pull.repo, reached);
+      const linked: LinkedCode[] = [];
+      const linkedSkipped = [...fromLinks.skipped];
+      for (const each of fromLinks.available) {
+        const linkedDir = yield* repoDirectory(join(serverDir, "review-code"), each.repo).pipe(Effect.orElseSucceed(() => null));
+        const fetched = linkedDir === null ? null : yield* Effect.promise((signal) => fetchCommits(linkedDir, `${gitBase}/${each.repo}.git`, token, [each.commit], signal));
+        if (linkedDir !== null && fetched?.ok) linked.push({ repo: each.repo, dir: linkedDir, commit: each.commit, note: each.note });
+        else linkedSkipped.push({ repo: each.repo, why: "Its code couldn't be fetched from GitHub." });
+      }
+      if (linkedSkipped.length > 0) yield* keep(run, { linkedSkipped });
+      const code: ReviewedCode = { dir, commit: pull.headSha, repo: pull.repo, linked, linkedOpened: new Set() };
       const material = { pull, diff: shown.diff, brief, ruleFiles, earlier: earlier.shown, rules, remembered: remembered.map((rule) => rule.text), code, account, limitMs: LOCAL_LIMIT_MS };
       const hooks = { asked: Effect.sync(() => void (run.asked = true)), progress: (read: number, of: number) => keep(run, { progress: { read, of } }).pipe(Effect.ignore) };
       const submitted = yield* (run.local ? localStrategy(material, hooks) : strategy(material, hooks));
@@ -604,7 +623,7 @@ const make = Effect.gen(function* () {
       // A strategy that can't judge the change as a whole gives no score, and so no verdict.
       const score = submitted.score === undefined ? null : scoreWith(submitted.score, findings);
       const verdict = score === null || score < (submitted.score ?? 0) ? null : (submitted.verdict ?? null);
-      yield* keep(run, { state: "done", finishedAt: yield* nowIso, costUsd: submitted.costUsd, filesRead: submitted.filesRead, score, impact: submitted.impact ?? null, reach: submitted.reach ?? null, verdict, findings, ...(fixed.length > 0 ? { fixed } : {}), ...(dismissed.length > 0 ? { dismissed } : {}), ...(unchecked > 0 ? { unchecked } : {}), ...(dropped > 0 ? { dropped } : {}), ...(submitted.summary ? { summary: submitted.summary } : {}), ...(submitted.flow && submitted.flow.length > 0 ? { flow: submitted.flow } : {}), ...(submitted.coverage === undefined ? {} : { coverage: submitted.coverage }), ...(carried.length > 0 ? { carried } : {}) });
+      yield* keep(run, { state: "done", finishedAt: yield* nowIso, costUsd: submitted.costUsd, filesRead: submitted.filesRead, score, impact: submitted.impact ?? null, reach: submitted.reach ?? null, verdict, findings, ...(fixed.length > 0 ? { fixed } : {}), ...(dismissed.length > 0 ? { dismissed } : {}), ...(unchecked > 0 ? { unchecked } : {}), ...(dropped > 0 ? { dropped } : {}), ...(submitted.summary ? { summary: submitted.summary } : {}), ...(submitted.flow && submitted.flow.length > 0 ? { flow: submitted.flow } : {}), ...(submitted.coverage === undefined ? {} : { coverage: submitted.coverage }), ...(carried.length > 0 ? { carried } : {}), ...(code.linkedOpened.size > 0 ? { linked: linked.filter((each) => code.linkedOpened.has(each.repo)).map(({ repo, commit }) => ({ repo, commit })) } : {}) });
       // After the review is kept as done, so a comment that can't be posted doesn't cost the review.
       // Uninterruptible, so a stop or the time limit can't land between GitHub taking the comment
       // and its ID being kept, which would leave a second comment for the next review to make.
@@ -945,23 +964,36 @@ const make = Effect.gen(function* () {
   };
   const answer = <A>(result: GitResult<A>): Effect.Effect<A, ToolRefused> => (result.ok ? Effect.succeed(result.value) : Effect.fail({ message: result.why }));
 
-  const readFile = (sessionId: string, path: string, from: number | undefined, to: number | undefined) =>
+  // The code a tool call reads: the head commit, or a linked repository the review was given, by
+  // name, which is then recorded as opened. Files read there aren't counted with the pull request's.
+  const target = (sessionId: string, repository: string | undefined) =>
     reading(sessionId).pipe(
-      Effect.flatMap((found) =>
-        Effect.promise((signal) => readLines(found.dir, found.commit, path, from ?? 1, to ?? (from ?? 1) + MAX_READ_LINES - 1, signal)).pipe(
+      Effect.flatMap((found): Effect.Effect<{ readonly dir: string; readonly commit: string; readonly head: boolean; readonly found: Reading }, ToolRefused> => {
+        if (repository === undefined) return Effect.succeed({ dir: found.dir, commit: found.commit, head: true, found });
+        const linked = found.linked.find((each) => each.repo.toLowerCase() === repository.toLowerCase());
+        if (linked === undefined) return Effect.fail({ message: `${repository} isn't a repository linked to this one. list_linked_repositories names those this review may read.` });
+        found.linkedOpened.add(linked.repo);
+        return Effect.succeed({ dir: linked.dir, commit: linked.commit, head: false, found });
+      }),
+    );
+  const readFile = (sessionId: string, path: string, from: number | undefined, to: number | undefined, repository?: string) =>
+    target(sessionId, repository).pipe(
+      Effect.flatMap((at) =>
+        Effect.promise((signal) => readLines(at.dir, at.commit, path, from ?? 1, to ?? (from ?? 1) + MAX_READ_LINES - 1, signal)).pipe(
           Effect.flatMap(answer),
-          Effect.tap(() => Effect.sync(() => found.opened.add(path))),
+          Effect.tap(() => Effect.sync(() => void (at.head && at.found.opened.add(path)))),
         ),
       ),
     );
-  const search = (sessionId: string, pattern: string, options: { readonly glob?: string | undefined; readonly ignoreCase?: boolean | undefined }) =>
-    reading(sessionId).pipe(Effect.flatMap((found) => Effect.promise((signal) => searchLines(found.dir, found.commit, pattern, options, signal))), Effect.flatMap(answer));
-  const listFiles = (sessionId: string, glob: string | undefined) =>
-    reading(sessionId).pipe(Effect.flatMap((found) => Effect.promise((signal) => listPaths(found.dir, found.commit, glob, signal))), Effect.flatMap(answer));
+  const search = (sessionId: string, pattern: string, options: { readonly glob?: string | undefined; readonly ignoreCase?: boolean | undefined }, repository?: string) =>
+    target(sessionId, repository).pipe(Effect.flatMap((at) => Effect.promise((signal) => searchLines(at.dir, at.commit, pattern, options, signal))), Effect.flatMap(answer));
+  const listFiles = (sessionId: string, glob: string | undefined, repository?: string) =>
+    target(sessionId, repository).pipe(Effect.flatMap((at) => Effect.promise((signal) => listPaths(at.dir, at.commit, glob, signal))), Effect.flatMap(answer));
+  const linkedOf = (sessionId: string) => reading(sessionId).pipe(Effect.map((found) => found.linked.map((each) => ({ repository: each.repo, commit: each.commit, about: each.note }))));
   const reviewed = (sessionId: string) => reading(sessionId).pipe(Effect.map(({ dir, commit, repo }) => ({ dir, commit, repo })));
   const submit = (sessionId: string, review: SubmittedReview) => reading(sessionId).pipe(Effect.map((found) => void (found.submitted = review)));
 
-  return ReviewRuns.of({ read, diff, start, stop, running, busy, paused, account, chooseAccount, choosing, setLocalPosting, accountChanged: choiceFile.changed, uncounted, uncountedChanged: SubscriptionRef.changes(dropped), repost, readFile, search, listFiles, reviewed, submit });
+  return ReviewRuns.of({ read, diff, start, stop, running, busy, paused, account, chooseAccount, choosing, setLocalPosting, accountChanged: choiceFile.changed, uncounted, uncountedChanged: SubscriptionRef.changes(dropped), repost, readFile, search, listFiles, linkedOf, reviewed, submit });
 });
 
 export const layer = Layer.effect(ReviewRuns, make);

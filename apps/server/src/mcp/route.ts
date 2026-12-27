@@ -42,7 +42,7 @@ const layerTransport = McpServer.layerHttp({
   version: packageJson.version,
   path: "/mcp",
   protocols: [McpProtocol.v2025_06_18],
-  instructions: "Read-only CI history and runner state for one machine running runnerbox. Start with ci_inbox. repro_exec only works inside a runnerbox thread's reproduce, and propose_change only inside a thread's turn. read_file, search_code, list_files, list_package_files, read_package_file, search_package and submit_review only work inside a runnerbox review.",
+  instructions: "Read-only CI history and runner state for one machine running runnerbox. Start with ci_inbox. repro_exec only works inside a runnerbox thread's reproduce, and propose_change only inside a thread's turn. read_file, search_code, list_files, list_linked_repositories, list_package_files, read_package_file, search_package and submit_review only work inside a runnerbox review.",
 }).pipe(Layer.provide(layerAuth));
 
 export const layer = Layer.mergeAll(
