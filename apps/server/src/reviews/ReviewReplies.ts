@@ -106,7 +106,7 @@ const Command = Schema.Struct({
 type Command = typeof Command.Type;
 // A person's reply to line comment `inReplyTo`, which holds the finding `key`, by GitHub's numeric
 // `userId`. Waiting to be asked about, ready to answer, answering (posted, or about to be, as `as`),
-// answered (at `answered`), or done with; `turned` when a turn about it last ran, toward the 5
+// answered (at `answered`), or done with; `turns` when each turn about it ran, toward the 5
 // a day. `allowed` once GitHub said its author can write,
 // `refused` once it said they can't, `failed` while the last ask about them failed; `tries` the
 // answers that couldn't be made for now.
@@ -122,7 +122,7 @@ const Reply = Schema.Struct({
   state: Schema.Literals(["waiting", "ready", "answering", "answered", "done"]),
   as: Schema.optionalKey(Schema.String),
   answered: Schema.optionalKey(Schema.String),
-  turned: Schema.optionalKey(Schema.String),
+  turns: Schema.optionalKey(Schema.Array(Schema.String)),
   allowed: Schema.optionalKey(Schema.Boolean),
   refused: Schema.optionalKey(Schema.Boolean),
   failed: Schema.optionalKey(Schema.Boolean),
@@ -135,11 +135,13 @@ const RepliesFile = Schema.Struct({
   posted: Schema.Array(Posted),
   commands: Schema.Array(Command),
   replies: Schema.Array(Reply).pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
+  // The server's own words posted for a closed standing, once for each finding and what set it.
+  spoken: Schema.Array(Schema.Struct({ repo: Schema.String, number: Schema.Int, key: Schema.String, basis: Schema.String })).pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
 });
 type State = Omit<typeof RepliesFile.Type, "v">;
 const decodeFile = Schema.decodeUnknownOption(Schema.fromJsonString(RepliesFile));
 const decodeVersion = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ v: Schema.Number })));
-const EMPTY: State = { read: {}, posted: [], commands: [], replies: [] };
+const EMPTY: State = { read: {}, posted: [], commands: [], replies: [], spoken: [] };
 
 // A comment as GitHub lists it, line comment or conversation. Anything else it holds is ignored.
 const Comment = Schema.Struct({
@@ -228,7 +230,7 @@ export class ReviewReplies extends Context.Service<
     readonly left: (repo: string, number: number, review: unknown, placed: ReadonlyArray<{ readonly key: string; readonly body: string }>) => Effect.Effect<void>;
     // One read with `token`, and the commands acted on. `start` starts a review someone asked for;
     // `answer` answers a kept reply, after the pass. A repository left out keeps its place.
-    readonly poll: (token: string, asking: Asking, start: (repo: string, number: number) => Effect.Effect<Asked>, answer: (reply: KeptReply, own: Pick<AnswerHooks, "turning" | "marking">) => Effect.Effect<Answered>) => Effect.Effect<void>;
+    readonly poll: (token: string, asking: Asking, start: (repo: string, number: number) => Effect.Effect<Asked>, answer: (reply: KeptReply, own: Pick<AnswerHooks, "turned" | "once" | "marking">) => Effect.Effect<Answered>) => Effect.Effect<void>;
   }
 >()("runnerbox/server/reviews/ReviewReplies") {}
 
@@ -262,7 +264,7 @@ const make = Effect.gen(function* () {
         ),
   );
   const save = (state: State, now: number) => {
-    const kept: State = { ...state, posted: state.posted.slice(-POSTED_KEPT), commands: pruned(state.commands, now), replies: prunedReplies(state.replies) };
+    const kept: State = { ...state, posted: state.posted.slice(-POSTED_KEPT), commands: pruned(state.commands, now), replies: prunedReplies(state.replies), spoken: state.spoken.slice(-POSTED_KEPT) };
     return fs.makeDirectory(serverDir, { recursive: true, mode: 0o700 }).pipe(
       Effect.andThen(writeFileAtomic(fs, path, `${JSON.stringify({ v: VERSION, ...kept })}\n`)),
       Effect.tap(() => Effect.sync(() => void (held = { state: kept }))),
@@ -493,25 +495,32 @@ const make = Effect.gen(function* () {
     });
 
   // Answers the replies kept ready, and any a crash left answering, one at a time, at most
-  // ANSWERS_PER_DAY turns a pull request in any 24 hours.
-  const answerAll = (asking: Asking, answer: (reply: KeptReply, own: Pick<AnswerHooks, "turning" | "marking">) => Effect.Effect<Answered>) =>
+  // ANSWERS_PER_DAY turns a pull request in any 24 hours. Reviews waiting for the account end the
+  // round, a try for that reply; anything else not now is tried again until its hour is up.
+  const answerAll = (asking: Asking, answer: (reply: KeptReply, own: Pick<AnswerHooks, "turned" | "once" | "marking">) => Effect.Effect<Answered>) =>
     Effect.gen(function* () {
       const ready = ((yield* load)?.replies ?? []).filter((each) => (each.state === "ready" || each.state === "answering") && asking.reading.includes(each.repo));
       for (const reply of ready) {
         const now = yield* Clock.currentTimeMillis;
-        const today = ((yield* load)?.replies ?? []).filter((each) => each.repo === reply.repo && each.number === reply.number && each.turned !== undefined && now - Date.parse(each.turned) < DAY_MS).length;
+        const today = ((yield* load)?.replies ?? []).filter((each) => each.repo === reply.repo && each.number === reply.number).flatMap((each) => each.turns ?? []).filter((at) => now - Date.parse(at) < DAY_MS).length;
         if (today >= ANSWERS_PER_DAY) continue;
         const kept: KeptReply = { repo: reply.repo, number: reply.number, id: reply.id, inReplyTo: reply.inReplyTo, key: reply.key, userId: reply.userId, login: reply.login, ...(reply.as === undefined ? {} : { as: reply.as }) };
-        const turning = Clock.currentTimeMillis.pipe(Effect.flatMap((at) => setReply(reply.id, (each) => ({ ...each, turned: new Date(at).toISOString() }))), Effect.asVoid);
-        const outcome = yield* answer(kept, { turning, marking: (as) => setReply(reply.id, (each) => ({ ...each, state: "answering", as })).pipe(Effect.asVoid) });
+        const turned = Clock.currentTimeMillis.pipe(Effect.flatMap((at) => setReply(reply.id, (each) => ({ ...each, turns: [...(each.turns ?? []), new Date(at).toISOString()] }))), Effect.asVoid);
+        const once = (basis: string) =>
+          change((state) => {
+            const said = state.spoken.some((each) => each.repo === reply.repo && each.number === reply.number && each.key === reply.key && each.basis === basis);
+            return said ? [null, false] : [{ ...state, spoken: [...state.spoken, { repo: reply.repo, number: reply.number, key: reply.key, basis }] }, true];
+          }).pipe(Effect.map((first) => Option.getOrElse(first, () => false)));
+        const outcome = yield* answer(kept, { turned, once, marking: (as) => setReply(reply.id, (each) => ({ ...each, state: "answering", as })).pipe(Effect.asVoid) });
         const at = new Date(yield* Clock.currentTimeMillis).toISOString();
-        // Not now: tried once more on a later pass, then left.
-        const later = (each: Reply): Reply => ((each.tries ?? 0) >= 1 ? { ...each, state: "done" } : { ...each, tries: (each.tries ?? 0) + 1 });
-        yield* setReply(reply.id, (each) => (outcome === "answered" ? { ...each, state: "answered", answered: at } : outcome === "none" ? { ...each, state: "done" } : later(each)));
+        // The account turned it away: tried once more on a later pass, then left.
+        const paused = (each: Reply): Reply => ((each.tries ?? 0) >= 1 ? { ...each, state: "done" } : { ...each, tries: (each.tries ?? 0) + 1 });
+        yield* setReply(reply.id, (each) => (outcome === "answered" ? { ...each, state: "answered", answered: at } : outcome === "none" ? { ...each, state: "done" } : outcome === "paused" ? paused(each) : each));
+        if (outcome === "paused") return;
       }
     });
 
-  const poll = (token: string, asking: Asking, start: (repo: string, number: number) => Effect.Effect<Asked>, answer: (reply: KeptReply, own: Pick<AnswerHooks, "turning" | "marking">) => Effect.Effect<Answered>) =>
+  const poll = (token: string, asking: Asking, start: (repo: string, number: number) => Effect.Effect<Asked>, answer: (reply: KeptReply, own: Pick<AnswerHooks, "turned" | "once" | "marking">) => Effect.Effect<Answered>) =>
     Effect.gen(function* () {
       const from = yield* Clock.currentTimeMillis;
       // A repository that stopped posting loses its place, so reading starts from now when it posts

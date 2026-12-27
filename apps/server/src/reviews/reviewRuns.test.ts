@@ -76,7 +76,7 @@ const forkHead = (index: number) => (0x1000 + index).toString(16).padStart(40, "
 // `diffHeld` settles, which holds a review while it runs.
 // It answers only the signed-in user's token.
 async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
-  const script = { head: code.headSha, base: code.baseSha, baseRef: "main", openedAt: "2020-01-01T10:00:00Z", draft: false, bot: false, fork: false, twin: null as string | null, twinFork: true, forks: 0, commentGone: false, statusRefused: false, statusDown: false, statusAsks: 0, onDiff: null as (() => void) | null, listed: 0, listDown: false, updatedAt: "2020-01-02T10:00:00Z", state: "open" as "open" | "merged" | "closed", listedAnyway: false, linesRefused: false, mergedAt: "2020-01-03T10:00:00Z", closedDown: false, closedLags: false, eight: null as "open" | "merged" | null, eightMergedAt: "2020-01-03T10:00:00Z", fetchedHead: null as string | null, repos: { "owner/name": { id: 1, visibility: "private" }, "owner/other": { id: 2, visibility: "private" } } as Record<string, { id: number; visibility: string }>, otherHead: null as string | null, nameLookups: 0, publicAfter: null as number | null, downAfter: null as number | null, issueComments: [] as Array<SaidComment>, reviewComments: [] as Array<SaidComment>, writers: [] as Array<string>, permissionAsks: 0, permissionLimited: false, failingLogins: [] as Array<string>, permissionDelayMs: 0, permissionOf: null as ((login: string) => string) | null, threadHides: [] as Array<number>, answers: [] as Array<{ readonly inReplyTo: number; readonly body: string }>, deleted: [] as Array<number>, reactions: [] as Array<{ readonly comment: number; readonly content: string }>, commentLists: 0, unchanged: 0, diffHeld: Promise.resolve() };
+  const script = { head: code.headSha, base: code.baseSha, baseRef: "main", openedAt: "2020-01-01T10:00:00Z", draft: false, bot: false, fork: false, twin: null as string | null, twinFork: true, forks: 0, commentGone: false, statusRefused: false, statusDown: false, statusAsks: 0, onDiff: null as (() => void) | null, listed: 0, listDown: false, updatedAt: "2020-01-02T10:00:00Z", state: "open" as "open" | "merged" | "closed", listedAnyway: false, linesRefused: false, mergedAt: "2020-01-03T10:00:00Z", closedDown: false, closedLags: false, eight: null as "open" | "merged" | null, eightMergedAt: "2020-01-03T10:00:00Z", fetchedHead: null as string | null, repos: { "owner/name": { id: 1, visibility: "private" }, "owner/other": { id: 2, visibility: "private" } } as Record<string, { id: number; visibility: string }>, otherHead: null as string | null, nameLookups: 0, publicAfter: null as number | null, downAfter: null as number | null, issueComments: [] as Array<SaidComment>, reviewComments: [] as Array<SaidComment>, writers: [] as Array<string>, permissionAsks: 0, permissionLimited: false, failingLogins: [] as Array<string>, permissionDelayMs: 0, permissionOf: null as ((login: string) => string) | null, threadHides: [] as Array<number>, commentDown: false, askedLogins: [] as Array<string>, answers: [] as Array<{ readonly inReplyTo: number; readonly body: string }>, deleted: [] as Array<number>, reactions: [] as Array<{ readonly comment: number; readonly content: string }>, commentLists: 0, unchanged: 0, diffHeld: Promise.resolve() };
   // Every comment written to pull request 7, as GitHub would see them: made, or rewritten by its ID.
   const comments: Array<{ readonly wrote: string; readonly body: string }> = [];
   // Every review left on pull request 7's lines, as sent.
@@ -130,6 +130,7 @@ async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
     const ours = () => lineReviews.flatMap((review) => review.comments).map((comment, index) => ({ id: 7001 + index, body: String(comment.body), user: { id: 1, login: "octocat", type: "User" }, created_at: "2020-01-01T00:00:00Z", updated_at: "2020-01-01T00:00:00Z", html_url: `https://github.com/owner/name/pull/7#discussion_r${7001 + index}` }));
     const one = /^\/repos\/owner\/name\/pulls\/comments\/(\d+)$/.exec(path);
     if (request.method === "GET" && one) {
+      if (script.commentDown) return json(502, {});
       const found = [...ours(), ...script.reviewComments].find((comment) => comment.id === Number(one[1]));
       return found === undefined || script.deleted.includes(found.id) ? json(404, {}) : json(200, found);
     }
@@ -182,6 +183,7 @@ async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
       if (script.permissionLimited) return void response.writeHead(403, { "content-type": "application/json" }).end(JSON.stringify({ message: "You have exceeded a secondary rate limit." }));
       if (script.failingLogins.includes(decodeURIComponent(permission[1] ?? ""))) return json(500, {});
       const login = decodeURIComponent(permission[1] ?? "");
+      script.askedLogins.push(login);
       const answer = { permission: script.permissionOf?.(login) ?? (script.writers.includes(login) ? "write" : "read") };
       if (script.permissionDelayMs > 0) return void setTimeout(() => json(200, answer), script.permissionDelayMs);
       return json(200, answer);
@@ -4439,6 +4441,114 @@ test("turns count toward the 5 a day, whether or not they post", async () => {
     await until(() => turns() === 6);
     await passSettles();
     assert.deepEqual([turns(), github.script.answers.length], [6, 0]);
+  } finally {
+    await close();
+  }
+});
+
+test("the server's own words for a finding no longer reported go out once, however many replies follow", async () => {
+  const { github, server, session, ended, close } = await answering([FIXED_REVIEW]);
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    await ended();
+    github.script.writers.push("other");
+    github.script.reviewComments.push(said("Thanks, fixed?", { inReplyTo: 7001 }), said("Fixed?", { login: "other", inReplyTo: 7001 }));
+    await server.checkReviews();
+    await until(() => github.script.answers.length === 1);
+    await server.checkReviews();
+    await passSettles();
+    assert.equal(github.script.answers.length, 1);
+  } finally {
+    await close();
+  }
+});
+
+test("an account that turns an answer's turn away pauses reviews, isn't counted, and ends the round without spending the other replies' tries", async () => {
+  const { github, server, session, turns, close } = await answering([{ fail: "Claude Code can't use your Claude subscription", account: { kind: "limit", resetsAt: Date.now() + 3_600_000 } }]);
+  try {
+    github.script.writers.push("second", "third");
+    github.script.reviewComments.push(...["maintainer", "second", "third"].map((login) => said("Why?", { login, inReplyTo: 7001 })));
+    await server.checkReviews();
+    await until(() => turns() === 2);
+    await passSettles();
+    const kept = JSON.parse(await readFile(repliesFile(server.stateDir), "utf8")) as { readonly replies: ReadonlyArray<{ readonly login: string; readonly turns?: ReadonlyArray<string>; readonly tries?: number }> };
+    assert.deepEqual(kept.replies.map((reply) => [reply.login, reply.turns?.length ?? 0, reply.tries ?? 0]), [["maintainer", 0, 1], ["second", 0, 0], ["third", 0, 0]]);
+    const view = await session(["history:read"], (client) => client["reviews.status"]());
+    assert.ok(Exit.isSuccess(view) && view.value.paused !== undefined);
+    assert.deepEqual([turns(), await startedToday(server.stateDir).catch(() => 0)], [2, 0]);
+  } finally {
+    await close();
+  }
+});
+
+test("an answer's turn gets the thread as it is once the turn has its place, after a review it waited behind", async () => {
+  const { github, provider, server, session, ended, close } = await answering([REVIEW_SCRIPT, STANDS]);
+  try {
+    let release = () => {};
+    github.script.diffHeld = new Promise((resolve) => (release = () => resolve()));
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    const reply = said("Why?", { inReplyTo: 7001 });
+    github.script.reviewComments.push(reply);
+    await server.checkReviews();
+    await passSettles();
+    reply.body = "Why, given the guard two lines up?";
+    release();
+    await ended();
+    await until(() => github.script.answers.length === 1);
+    assert.match(provider.inputs.filter((input) => input.review).at(-1)?.prompt ?? "", /answering="true">\nWhy, given the guard two lines up\?/);
+  } finally {
+    await close();
+  }
+});
+
+test("a reply to a finding the owner marked as not a problem gets the server's words, before any review", async () => {
+  const { github, server, session, turns, close } = await answering([STANDS]);
+  try {
+    const text = notAProblemRule({ priority: "P1", title: "A waiting job has no label", path: "src/queue.ts" });
+    await session(ALL_SCOPES, (client) => client["reviews.remember"]({ repo: "owner/name", text, from: { number: 7 } }));
+    github.script.reviewComments.push(said("Why?", { inReplyTo: 7001 }));
+    await server.checkReviews();
+    await until(() => github.script.answers.length === 1);
+    assert.match(github.script.answers[0]?.body ?? "", /^\*\*Marked as not a problem\*\* by the repository's owner\./);
+    assert.equal(turns(), 1);
+  } finally {
+    await close();
+  }
+});
+
+test("with GitHub away, a reply waits and is answered once it's back, within its hour", async () => {
+  const { github, server, close } = await answering([STANDS]);
+  try {
+    github.script.commentDown = true;
+    github.script.reviewComments.push(said("Why?", { inReplyTo: 7001 }));
+    for (let pass = 0; pass < 3; pass += 1) {
+      await server.checkReviews();
+      await passSettles();
+    }
+    github.script.commentDown = false;
+    await server.checkReviews();
+    await until(() => github.script.answers.length === 1);
+    assert.equal(github.script.answers.length, 1);
+  } finally {
+    await close();
+  }
+});
+
+test("write access is asked about the reply's author as GitHub names them now, so a login renamed meanwhile isn't taken for theirs", async () => {
+  const { github, server, session, ended, close } = await answering([REVIEW_SCRIPT, STANDS]);
+  try {
+    let release = () => {};
+    github.script.diffHeld = new Promise((resolve) => (release = () => resolve()));
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    const reply = said("Why?", { inReplyTo: 7001 });
+    github.script.reviewComments.push(reply);
+    await server.checkReviews();
+    await passSettles();
+    reply.user.login = "renamed";
+    release();
+    await ended();
+    await passSettles();
+    assert.deepEqual([github.script.answers.length, github.script.askedLogins.includes("renamed")], [0, true]);
   } finally {
     await close();
   }
