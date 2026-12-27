@@ -960,7 +960,9 @@ const make = Effect.gen(function* () {
           if (now._tag === "Paused" || (yield* pauses.current) !== null) return { kind: "paused" } satisfies AnswerTurn;
           if (now.account.local !== undefined || !(yield* readyOn(now.account)).available) return { kind: "unrun" } satisfies AnswerTurn;
           const { account, model } = now;
-          // The checks, the fetch and the turn share ANSWER_TURN_MS.
+          // The checks, the fetch and the turn share ANSWER_TURN_MS; run out before the turn started,
+          // it's `unrun`, neither counted nor done with.
+          let started = false;
           const ran = yield* Effect.gen(function* () {
             const input = yield* prepare;
             if (input === null) return { kind: "skipped" } satisfies AnswerTurn;
@@ -970,6 +972,7 @@ const make = Effect.gen(function* () {
             if (!(yield* Effect.promise((signal) => fetchCommits(dir, `${gitBase}/${repo}.git`, reached.token, [input.headSha], signal))).ok) return { kind: "unrun" } satisfies AnswerTurn;
             const { mcp } = yield* openTools({ dir, commit: input.headSha, repo, linked: [], linkedOpened: new Set() });
             let said = "";
+            started = true;
             const exit = yield* claude
               .runTurn({ systemPrompt: input.systemPrompt, prompt: input.prompt, images: [], mcp, reproduce: false, propose: false, review: true, effort: null, account: { label: account.label, model, apiKey: account.apiKey, home: account.home } })
               .pipe(
@@ -982,7 +985,7 @@ const make = Effect.gen(function* () {
             yield* pauses.failed(error.account, accountKey(account));
             return { kind: "paused" } satisfies AnswerTurn;
           }).pipe(Effect.timeoutOption(answerTurnMs));
-          return Option.getOrElse(ran, (): AnswerTurn => ({ kind: "failed" }));
+          return Option.getOrElse(ran, (): AnswerTurn => ({ kind: started ? "failed" : "unrun" }));
         }),
       ),
     ).pipe(Effect.orElseSucceed((): AnswerTurn => ({ kind: "unrun" })));

@@ -496,11 +496,14 @@ const make = Effect.gen(function* () {
 
   // Answers the replies kept ready, and any a crash left answering, one at a time, at most
   // ANSWERS_PER_DAY turns a pull request in any 24 hours. Reviews waiting for the account end the
-  // round, a try for that reply; no room under the day's limit or GitHub failing ends it without
-  // one; anything not now is tried again until its hour is up.
+  // round, a try for that reply; no room under the day's limit or a limit from GitHub ends it
+  // without one; any other failure from GitHub skips that reply, which goes after the rest next
+  // time, and three end the round; anything not now is tried again until its hour is up.
   const answerAll = (asking: Asking, answer: (reply: KeptReply, own: Pick<AnswerHooks, "turned" | "once" | "forget" | "marking">) => Effect.Effect<Answered>) =>
     Effect.gen(function* () {
-      const ready = ((yield* load)?.replies ?? []).filter((each) => (each.state === "ready" || each.state === "answering") && asking.reading.includes(each.repo));
+      // Those GitHub failed for last time go after the rest.
+      const ready = ((yield* load)?.replies ?? []).filter((each) => (each.state === "ready" || each.state === "answering") && asking.reading.includes(each.repo)).toSorted((a, b) => Number(a.failed === true) - Number(b.failed === true));
+      let failures = 0;
       for (const reply of ready) {
         const now = yield* Clock.currentTimeMillis;
         const today = ((yield* load)?.replies ?? []).filter((each) => each.repo === reply.repo && each.number === reply.number).flatMap((each) => each.turns ?? []).filter((at) => now - Date.parse(at) < DAY_MS).length;
@@ -517,8 +520,9 @@ const make = Effect.gen(function* () {
         const at = new Date(yield* Clock.currentTimeMillis).toISOString();
         // The account turned it away: tried once more on a later pass, then left.
         const paused = (each: Reply): Reply => ((each.tries ?? 0) >= 1 ? { ...each, state: "done" } : { ...each, tries: (each.tries ?? 0) + 1 });
-        yield* setReply(reply.id, (each) => (outcome === "answered" ? { ...each, state: "answered", answered: at } : outcome === "none" ? { ...each, state: "done" } : outcome === "paused" ? paused(each) : each));
-        if (outcome === "paused" || outcome === "stop") return;
+        yield* setReply(reply.id, ({ failed: _, ...each }) => (outcome === "answered" ? { ...each, state: "answered", answered: at } : outcome === "none" ? { ...each, state: "done" } : outcome === "paused" ? paused(each) : outcome === "skip" ? { ...each, failed: true } : each));
+        if (outcome === "skip") failures += 1;
+        if (outcome === "paused" || outcome === "stop" || failures >= FAILURES_PER_PASS) return;
       }
     });
 

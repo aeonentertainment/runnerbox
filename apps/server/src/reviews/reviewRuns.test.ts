@@ -76,7 +76,7 @@ const forkHead = (index: number) => (0x1000 + index).toString(16).padStart(40, "
 // `diffHeld` settles, which holds a review while it runs.
 // It answers only the signed-in user's token.
 async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
-  const script = { head: code.headSha, base: code.baseSha, baseRef: "main", openedAt: "2020-01-01T10:00:00Z", draft: false, bot: false, fork: false, twin: null as string | null, twinFork: true, forks: 0, commentGone: false, statusRefused: false, statusDown: false, statusAsks: 0, onDiff: null as (() => void) | null, listed: 0, listDown: false, updatedAt: "2020-01-02T10:00:00Z", state: "open" as "open" | "merged" | "closed", listedAnyway: false, linesRefused: false, mergedAt: "2020-01-03T10:00:00Z", closedDown: false, closedLags: false, eight: null as "open" | "merged" | null, eightMergedAt: "2020-01-03T10:00:00Z", fetchedHead: null as string | null, repos: { "owner/name": { id: 1, visibility: "private" }, "owner/other": { id: 2, visibility: "private" } } as Record<string, { id: number; visibility: string }>, otherHead: null as string | null, nameLookups: 0, publicAfter: null as number | null, downAfter: null as number | null, issueComments: [] as Array<SaidComment>, reviewComments: [] as Array<SaidComment>, writers: [] as Array<string>, permissionAsks: 0, permissionLimited: false, failingLogins: [] as Array<string>, permissionDelayMs: 0, permissionOf: null as ((login: string) => string) | null, threadHides: [] as Array<number>, commentDown: false, askedLogins: [] as Array<string>, commentReads: 0, onCommentRead: null as ((reads: number) => void) | null, answers: [] as Array<{ readonly inReplyTo: number; readonly body: string }>, deleted: [] as Array<number>, reactions: [] as Array<{ readonly comment: number; readonly content: string }>, commentLists: 0, unchanged: 0, diffHeld: Promise.resolve() };
+  const script = { head: code.headSha, base: code.baseSha, baseRef: "main", openedAt: "2020-01-01T10:00:00Z", draft: false, bot: false, fork: false, twin: null as string | null, twinFork: true, forks: 0, commentGone: false, statusRefused: false, statusDown: false, statusAsks: 0, onDiff: null as (() => void) | null, listed: 0, listDown: false, updatedAt: "2020-01-02T10:00:00Z", state: "open" as "open" | "merged" | "closed", listedAnyway: false, linesRefused: false, mergedAt: "2020-01-03T10:00:00Z", closedDown: false, closedLags: false, eight: null as "open" | "merged" | null, eightMergedAt: "2020-01-03T10:00:00Z", fetchedHead: null as string | null, repos: { "owner/name": { id: 1, visibility: "private" }, "owner/other": { id: 2, visibility: "private" } } as Record<string, { id: number; visibility: string }>, otherHead: null as string | null, nameLookups: 0, publicAfter: null as number | null, downAfter: null as number | null, issueComments: [] as Array<SaidComment>, reviewComments: [] as Array<SaidComment>, writers: [] as Array<string>, permissionAsks: 0, permissionLimited: false, failingLogins: [] as Array<string>, permissionDelayMs: 0, permissionOf: null as ((login: string) => string) | null, threadHides: [] as Array<number>, commentDown: false, askedLogins: [] as Array<string>, commentReads: 0, onCommentRead: null as ((reads: number) => void) | null, failingComments: [] as Array<number>, threadDelayMs: 0, answers: [] as Array<{ readonly inReplyTo: number; readonly body: string }>, deleted: [] as Array<number>, reactions: [] as Array<{ readonly comment: number; readonly content: string }>, commentLists: 0, unchanged: 0, diffHeld: Promise.resolve() };
   // Every comment written to pull request 7, as GitHub would see them: made, or rewritten by its ID.
   const comments: Array<{ readonly wrote: string; readonly body: string }> = [];
   // Every review left on pull request 7's lines, as sent.
@@ -132,13 +132,15 @@ async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
     if (request.method === "GET" && one) {
       script.commentReads += 1;
       script.onCommentRead?.(script.commentReads);
-      if (script.commentDown) return json(502, {});
+      if (script.commentDown || script.failingComments.includes(Number(one[1]))) return json(502, {});
       const found = [...ours(), ...script.reviewComments].find((comment) => comment.id === Number(one[1]));
       return found === undefined || script.deleted.includes(found.id) ? json(404, {}) : json(200, found);
     }
     if (request.method === "GET" && /^\/repos\/owner\/name\/pulls\/7\/comments\?/.test(path)) {
       const page = Number(new URLSearchParams(path.split("?")[1]).get("page") ?? "1");
-      return json(200, page > 1 ? [] : [...ours(), ...script.reviewComments].filter((comment) => !script.deleted.includes(comment.id) && !script.threadHides.includes(comment.id)));
+      const thread = page > 1 ? [] : [...ours(), ...script.reviewComments].filter((comment) => !script.deleted.includes(comment.id) && !script.threadHides.includes(comment.id));
+      if (script.threadDelayMs > 0) return void setTimeout(() => json(200, thread), script.threadDelayMs);
+      return json(200, thread);
     }
     const replying = /^\/repos\/owner\/name\/pulls\/7\/comments\/(\d+)\/replies$/.exec(path);
     if (request.method === "POST" && replying) {
@@ -4606,6 +4608,39 @@ test("a finding the owner dismissed gets the server's words once, and a later re
     await server.checkReviews();
     await passSettles();
     assert.equal(github.script.answers.length, 1);
+  } finally {
+    await close();
+  }
+});
+
+test("a reply GitHub always fails for is skipped and put after the rest, and three failures end the round, so it never holds up the others", async () => {
+  const { github, server, close } = await answering([STANDS]);
+  try {
+    const failing = ["failing-0", "failing-1", "failing-2"].map((login) => said("Why?", { login, inReplyTo: 7001 }));
+    github.script.writers.push(...failing.map((reply) => reply.user.login));
+    github.script.failingComments.push(...failing.map((reply) => reply.id));
+    github.script.reviewComments.push(...failing, said("Why?", { inReplyTo: 7001 }));
+    await server.checkReviews();
+    await passSettles();
+    assert.equal(github.script.answers.length, 0);
+    await server.checkReviews();
+    await until(() => github.script.answers.length === 1);
+    assert.equal(github.script.answers.length, 1);
+  } finally {
+    await close();
+  }
+});
+
+test("an answer whose time runs out before its turn starts is neither counted nor left", async () => {
+  const { github, server, turns, close } = await answering([STANDS]);
+  try {
+    // Longer than the second these tests give, for the thread read again in the queue.
+    github.script.threadDelayMs = 1_200;
+    github.script.reviewComments.push(said("Why?", { inReplyTo: 7001 }));
+    await server.checkReviews();
+    await new Promise((resolve) => setTimeout(resolve, 3_500));
+    const kept = JSON.parse(await readFile(repliesFile(server.stateDir), "utf8")) as { readonly replies: ReadonlyArray<{ readonly state: string; readonly turns?: ReadonlyArray<string> }> };
+    assert.deepEqual([turns(), kept.replies.map((reply) => [reply.state, reply.turns?.length ?? 0])], [1, [["ready", 0]]]);
   } finally {
     await close();
   }

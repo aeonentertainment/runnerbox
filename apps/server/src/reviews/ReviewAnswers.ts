@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { githubRequest } from "../github/githubRequest.ts";
+import { type GitHubReply, githubRequest } from "../github/githubRequest.ts";
 import { QueueConfig } from "../runners/QueueConfig.ts";
 import { answerMarker } from "./answerMarker.ts";
 import { ANSWER_SYSTEM_PROMPT, answerOf, answerPrompt } from "./answerPrompt.ts";
@@ -37,9 +37,11 @@ const WRITES = new Set(["admin", "write"]);
 // login or "owner".
 export type KeptReply = { readonly repo: string; readonly number: number; readonly id: number; readonly inReplyTo: number; readonly key: string; readonly userId: number; readonly login: string; readonly as?: string };
 // What answering came to: posted, or found posted; nothing to post; not now, to try again within
-// the hour; `stop`, no room under the day's limit or GitHub failing, which ends the round; or
-// `paused`, reviews waiting for the account, which ends the round and counts as a try.
-export type Answered = "answered" | "none" | "later" | "stop" | "paused";
+// the hour; `skip`, GitHub failing for this reply, which puts it after the others and counts toward
+// the round's three failures; `stop`, no room under the day's limit or a limit from GitHub, which
+// ends the round; or `paused`, reviews waiting for the account, which ends the round and counts as a
+// try. None of the first four spends a try.
+export type Answered = "answered" | "none" | "later" | "skip" | "stop" | "paused";
 // What answering asks of its callers: `room` under the day's limit, then `count` once a turn ran;
 // `turned` records a turn that ran, toward the 5 a day; `once` says whether the server's own words
 // for a standing (what set it, as `basis`) haven't been posted on this finding yet, and records
@@ -57,6 +59,9 @@ export type AnswerHooks = {
 // dismissed one the owner's rule, however it's found, or when the rule is gone one fixed basis for
 // the finding, so a new review never makes the same dismissal new.
 type Standing = { readonly kind: "open"; readonly finding: ReviewFinding } | { readonly kind: "fixed" | "dismissed"; readonly finding: ReviewFinding; readonly basis: string } | { readonly kind: "gone" };
+// A limit from GitHub, as far as its answer tells, or a token it no longer takes: `stop`; any other
+// failure: `skip`.
+const failureOf = (reply: GitHubReply): "stop" | "skip" => ((reply.kind === "error" && (reply.status === 403 || reply.status === 429)) || (reply.kind === "refused" && reply.status === 401) ? "stop" : "skip");
 // A thread's comments are cut to this each, and the comments between the finding's own and the
 // reply to this in all, newest kept, so no thread makes a turn's message large.
 const COMMENT_CHARS = 2_000;
@@ -151,21 +156,21 @@ const make = Effect.gen(function* () {
   // there and its author's by GitHub's numeric ID, and their login as it is now, which is the one
   // asked about; their write access; the pull request, open, and its head; what the newest finished
   // review says of the finding; and whether what it rests on may be shown here. A failure from
-  // GitHub is `later`, anything else that stops it `none`.
+  // GitHub is `stop` or `skip` (failureOf), anything else that stops it `none`.
   const check = (token: string, reply: KeptReply) =>
     Effect.gen(function* () {
       const settings = yield* reviews.settings;
       if (!settings.rules.inline || !settings.rules.answers || !settings.post.includes(reply.repo)) return "none" as const;
       const now = yield* get(`repos/${reply.repo}/pulls/comments/${reply.id}`, token);
-      if (now.kind === "error") return "later" as const;
+      if (now.kind === "error") return failureOf(now);
       const read = now.kind === "ok" ? decodeComment(now.body) : Option.none();
       const user = Option.isSome(read) ? read.value.user : null;
       if (Option.isNone(read) || user === null || user.id !== reply.userId || read.value.in_reply_to_id !== reply.inReplyTo) return "none" as const;
       const access = yield* get(`repos/${reply.repo}/collaborators/${encodeURIComponent(user.login)}/permission`, token);
-      if (access.kind === "error") return "later" as const;
+      if (access.kind === "error" || (access.kind === "refused" && access.status === 401)) return failureOf(access);
       if (!(access.kind === "ok" && Option.match(decodePermission(access.body), { onNone: () => false, onSome: ({ permission }) => WRITES.has(permission) }))) return "none" as const;
       const pull = yield* get(`repos/${reply.repo}/pulls/${reply.number}`, token);
-      if (pull.kind === "error") return "later" as const;
+      if (pull.kind === "error" || (pull.kind === "refused" && pull.status === 401)) return failureOf(pull);
       const open = pull.kind === "ok" ? pullToReview(reply.repo, pull.body) : null;
       if (open === null || open.state !== "open") return "none" as const;
       const standing = yield* standingOf(reply.repo, reply.number, reply.key);
@@ -182,7 +187,7 @@ const make = Effect.gen(function* () {
       const poster = yield* credential.of(reply.repo, token);
       // A failure from GitHub here throws the answer away, turn and all: it isn't posted unchecked.
       const last = yield* check(token, reply);
-      if (typeof last === "string") return last === "later" ? ("stop" as const) : last;
+      if (typeof last === "string") return last;
       // An open answer only while the finding is still open; the server's words only for the
       // standing they were made for, once.
       if (basis === undefined ? last.standing.kind !== "open" : !("basis" in last.standing) || last.standing.basis !== basis || !(yield* hooks.once(basis))) return "none" as const;
@@ -202,9 +207,9 @@ const make = Effect.gen(function* () {
       // No room under the day's limit: nothing is read, and the round ends.
       if (!(yield* hooks.room)) return "stop" as const;
       const first = yield* check(token, reply);
-      if (typeof first === "string") return first === "later" ? ("stop" as const) : first;
+      if (typeof first === "string") return first;
       const listed = yield* threadOf(reply.repo, reply.number, reply.inReplyTo, token);
-      if (listed === null) return "stop" as const;
+      if (listed === null) return "skip" as const;
       // An answer a crash left unrecorded is there already, by the account it went out under.
       if (reply.as !== undefined) {
         const as = reply.as === "owner" ? yield* get("user", token).pipe(Effect.map((viewer) => (viewer.kind === "ok" ? Option.getOrUndefined(decodeViewer(viewer.body))?.login : undefined))) : reply.as;
