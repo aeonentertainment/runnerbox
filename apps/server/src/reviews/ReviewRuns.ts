@@ -348,6 +348,12 @@ const make = Effect.gen(function* () {
   // The one refusal of the link rule that's asked again: GitHub not answering. The comment waits, and
   // `repost` tries again on each pass, asking the rule again.
   const WAITS_FOR_GITHUB = "Not posted yet: GitHub didn't answer about a linked repository. It's tried again on the next pass.";
+  // Tried on each pass a few times, then once an hour: a 403 reads as no answer, and one GitHub keeps
+  // giving would otherwise cost a few requests a minute for as long as the pull request is open. By
+  // review ID, in memory, so a restart tries again at once.
+  const unansweredTries = new Map<string, { readonly tries: number; readonly at: number }>();
+  const UNANSWERED_TRIES = 5;
+  const UNANSWERED_EVERY_MS = 60 * 60_000;
   const NEWER_RECORD = "Not posted: this machine's record of the pull request's summary was written by a newer RunnerBox, so this one can't tell which comment is the summary and posts no comments. Update RunnerBox.";
   const POSTING_OFF = "Not posted: posting on GitHub was turned off for this repository while this review waited for a bot pass.";
   const LOCAL_POSTING_OFF = "Not posted: posting on GitHub was turned off for this local model's reviews while this review waited for a bot pass.";
@@ -621,11 +627,9 @@ const make = Effect.gen(function* () {
       if (ruleFiles !== null) yield* keep(run, { ruleFiles: { commit: ruleFiles.commit, files: ruleFiles.files.map((file) => file.path), cut: ruleFiles.cut } });
       const remembered = yield* memory.rulesOf(pull.repo);
       const earlier = yield* openBefore(run.review, remembered);
-      // A rule drafted from a marked finding copies its title, so it's told only while the rule for
-      // each of its marks holds. It still dismisses that finding either way.
-      const ruleMarks = [...new Set(remembered.flatMap((rule) => rule.linkedFrom ?? []))];
-      const refusedMarks = yield* links.refusedOf(pull.repo, ruleMarks.map((id) => ({ id })));
-      const told = remembered.filter((rule) => !(rule.linkedFrom ?? []).some((id) => refusedMarks.has(id)));
+      // A rule drafted from a marked finding may copy its title, and a review told it isn't marked, so
+      // it's never told. It still dismisses that finding on its own pull request.
+      const told = remembered.filter((rule) => rule.linkedFrom === undefined);
       // The repositories linked to this one, each checked again now and fetched at its default
       // branch's head. One that can't be read is skipped, with why, which only the app shows. A
       // local model reads the pull request alone.
@@ -974,6 +978,8 @@ const make = Effect.gen(function* () {
       const stopWith = !on ? POSTING_OFF : !localOn ? LOCAL_POSTING_OFF : stale ? WAITED_A_WEEK : null;
       // Still no pass, and nothing the owner changed: it keeps waiting. Asked before the place is
       // held, since it may wait on the relay. One waiting on GitHub's answer about a link tries again.
+      const tried = unansweredTries.get(seen.id);
+      if (stopWith === null && seen.commentProblem === WAITS_FOR_GITHUB && tried !== undefined && tried.tries >= UNANSWERED_TRIES && now - tried.at < UNANSWERED_EVERY_MS) return null;
       if (stopWith === null && seen.commentProblem !== WAITS_FOR_GITHUB) {
         const poster = yield* credential.of(repo, reached.token);
         if (poster.by === "owner" && !poster.chosen) return null;
@@ -1009,6 +1015,8 @@ const make = Effect.gen(function* () {
         // One waiting on GitHub's answer about a link ends once there's an answer: a refusal is
         // final, and a wait for a bot pass takes over from it.
         const stillUnanswered = posted.commentWaits === true && posted.commentProblem === WAITS_FOR_GITHUB;
+        if (stillUnanswered) unansweredTries.set(newest.id, { tries: (unansweredTries.get(newest.id)?.tries ?? 0) + 1, at: now });
+        else unansweredTries.delete(newest.id);
         if (posted.comment === undefined && (newest.commentProblem !== WAITS_FOR_GITHUB || stillUnanswered)) return null;
         const review: Review = { ...rest, ...posted };
         yield* store.put(review);

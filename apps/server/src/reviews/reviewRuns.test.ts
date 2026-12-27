@@ -2756,6 +2756,29 @@ test("a review whose link rule GitHub doesn't answer about at posting time waits
   }
 });
 
+test("a review whose link GitHub keeps not answering about is tried on a few passes, then left for the hour", async () => {
+  const { code, github, server, session, ended, close } = await start(READS_OTHER);
+  try {
+    github.script.otherHead = makeOther(code.gitBase);
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    await session(ALL_SCOPES, (client) => client["reviews.setLinks"]({ repo: "owner/name", links: [{ repo: "owner/other", note: "", sameReaders: true }] }));
+    github.script.nameLookups = 0;
+    github.script.downAfter = 2;
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    assert.equal((await ended()).commentWaits, true);
+    const asked: number[] = [];
+    for (let pass = 0; pass < 7; pass += 1) {
+      const before = github.script.nameLookups;
+      await server.checkReviews();
+      asked.push(github.script.nameLookups - before);
+    }
+    assert.deepEqual(asked.map((count) => count > 0), [true, true, true, true, true, false, false]);
+    assert.equal((await ended()).commentWaits, true);
+  } finally {
+    await close();
+  }
+});
+
 test("a review waiting on GitHub's answer about a link stops waiting once the answer is a refusal, and says why", async () => {
   const { code, github, server, session, ended, close } = await start(READS_OTHER);
   try {
@@ -2833,13 +2856,13 @@ test("a later review shown a marked finding keeps the mark on it when it reports
 
 test("a review that's clean but lists a marked finding GitHub doesn't answer about at posting time waits, leaving nothing out, and posts whole once GitHub answers", async () => {
   const quiet = { ...REVIEW_SCRIPT[3]!, input: { ...REVIEW_SCRIPT[3]!.input, findings: [] } };
-  const { code, github, server, session, ended, close } = await start((turn: number) => (turn === 0 ? READS_OTHER : [quiet]));
+  const { code, github, provider, server, session, ended, close } = await start((turn: number) => (turn === 0 ? READS_OTHER : [quiet]));
   try {
     github.script.otherHead = makeOther(code.gitBase);
     await session(ALL_SCOPES, (client) => client["reviews.setLinks"]({ repo: "owner/name", links: [{ repo: "owner/other", note: "", sameReaders: true }] }));
     await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
     const found = (await ended()).findings[0]!;
-    // Dismissed, so the next review isn't shown it and is clean, but lists it.
+    // Dismissed, so the next review is neither shown it nor told its rule, and is clean, but lists it.
     await session(ALL_SCOPES, (client) => client["reviews.remember"]({ repo: "owner/name", text: notAProblemRule(found), from: { number: 7 } }));
     await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
     github.script.head = code.baseSha;
@@ -2849,6 +2872,7 @@ test("a review that's clean but lists a marked finding GitHub doesn't answer abo
     await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
     const waiting = await ended();
     assert.equal(waiting.linkedFrom, undefined, "it was shown nothing marked");
+    assert.ok(!`${provider.inputs[1]?.systemPrompt}${provider.inputs[1]?.prompt}`.includes(found.title), "nor told the marked rule");
     assert.deepEqual([waiting.commentWaits, waiting.commentProblem, github.comments.length], [true, "Not posted yet: GitHub didn't answer about a linked repository. It's tried again on the next pass.", 0]);
     github.script.downAfter = null;
     await server.checkReviews();
@@ -2863,7 +2887,72 @@ test("a review that's clean but lists a marked finding GitHub doesn't answer abo
   }
 });
 
-test("a rule drafted from a marked finding carries its mark and isn't told to a reviewer once the rule fails, and the finding it dismissed doesn't hold back the next comment", async () => {
+test("a rule drafted from a marked finding isn't told to a later reviewer even while its link holds, so nothing unmarked can repeat it once owner/name turns public", async () => {
+  const { code, github, provider, session, ended, close } = await start((turn: number) => (turn === 0 ? READS_OTHER : [REVIEW_SCRIPT[3]!]));
+  try {
+    github.script.otherHead = makeOther(code.gitBase);
+    await session(ALL_SCOPES, (client) => client["reviews.setLinks"]({ repo: "owner/name", links: [{ repo: "owner/other", note: "", sameReaders: true }] }));
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    const found = (await ended()).findings[0]!;
+    await session(ALL_SCOPES, (client) => client["reviews.remember"]({ repo: "owner/name", text: notAProblemRule(found), from: { number: 7 } }));
+    github.script.head = code.baseSha;
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    await ended();
+    assert.ok(!`${provider.inputs[1]?.systemPrompt}${provider.inputs[1]?.prompt}`.includes(found.title));
+  } finally {
+    await close();
+  }
+});
+
+test("a marked finding the owner dismissed keeps its marks when a later review that opened nothing reports it again, so it's left out once the link is gone", async () => {
+  const { code, github, session, ended, close } = await start((turn: number) => (turn === 0 ? READS_OTHER : [REVIEW_SCRIPT[3]!]));
+  try {
+    github.script.otherHead = makeOther(code.gitBase);
+    await session(ALL_SCOPES, (client) => client["reviews.setLinks"]({ repo: "owner/name", links: [{ repo: "owner/other", note: "", sameReaders: true }] }));
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    const found = (await ended()).findings[0]!;
+    await session(ALL_SCOPES, (client) => client["reviews.remember"]({ repo: "owner/name", text: notAProblemRule(found), from: { number: 7 } }));
+    await session(ALL_SCOPES, (client) => client["reviews.setLinks"]({ repo: "owner/name", links: [] }));
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    github.script.head = code.baseSha;
+    // It reports the same finding, unmarked, since it opened nothing; the owner's rule dismisses it.
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    const second = await ended();
+    assert.deepEqual(second.dismissed?.map((finding) => finding.linkedFrom), [[2]]);
+    const body = github.comments[0]?.body ?? "";
+    assert.ok(body !== "" && !body.includes(found.title));
+    assert.match(body, /^1 finding is left out here/m);
+  } finally {
+    await close();
+  }
+});
+
+test("a left-out finding whose lines the server couldn't read at the reviewed commit is posted with no path, which is the reviewer's own text", async () => {
+  const elsewhere = "lib/private-only/keys.ts";
+  const submit = REVIEW_SCRIPT[3]!;
+  const pointed = { ...submit, input: { ...submit.input, findings: [{ ...submit.input.findings[0], path: elsewhere }] } };
+  const quiet = { ...submit, input: { ...submit.input, findings: [] } };
+  const { code, github, session, ended, close } = await start((turn: number) => (turn === 0 ? [READS_OTHER[0]!, pointed] : [quiet]));
+  try {
+    github.script.otherHead = makeOther(code.gitBase);
+    await session(ALL_SCOPES, (client) => client["reviews.setLinks"]({ repo: "owner/name", links: [{ repo: "owner/other", note: "", sameReaders: true }] }));
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    const first = await ended();
+    assert.deepEqual([first.findings[0]?.path, first.findings[0]?.code], [elsewhere, []]);
+    await session(ALL_SCOPES, (client) => client["reviews.setLinks"]({ repo: "owner/name", links: [] }));
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    github.script.head = code.baseSha;
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    await ended();
+    const body = github.comments[0]?.body ?? "";
+    assert.match(body, /^### Fix 1 before merging$/m);
+    assert.ok(!/private|keys/.test(body), body);
+  } finally {
+    await close();
+  }
+});
+
+test("a rule drafted from a marked finding carries its mark and isn't told to a reviewer, and the finding it dismissed doesn't hold back the next comment once the link is gone", async () => {
   const quiet = { ...REVIEW_SCRIPT[3]!, input: { ...REVIEW_SCRIPT[3]!.input, findings: [] } };
   const { code, github, provider, session, ended, close } = await start((turn: number) => (turn === 0 ? READS_OTHER : [quiet]));
   try {

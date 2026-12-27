@@ -29,7 +29,15 @@ export const draftedFrom = (text: string) => (finding: ReviewFinding) => {
 };
 
 // One of each key, the later where two share it.
-const onceEach = (findings: ReadonlyArray<ReviewFinding>) => [...new Map(findings.map((finding) => [findingKey(finding), finding])).values()];
+// The later keeps the earlier's marks, so a copy reported again without them never washes them off.
+const onceEach = (findings: ReadonlyArray<ReviewFinding>) => {
+  const byKey = new Map<string, ReviewFinding>();
+  for (const finding of findings) {
+    const was = byKey.get(findingKey(finding));
+    byKey.set(findingKey(finding), was === undefined ? finding : withMarks(finding, [was]));
+  }
+  return [...byKey.values()];
+};
 
 // The P1s, then the newest, first. A review's own findings come after the ones it carried, so the
 // later one is the newer.
