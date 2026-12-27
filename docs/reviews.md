@@ -58,7 +58,7 @@ To block merging on it, a branch rule must require the status for its own branch
 On a repository that posts, anyone who can write to it can ask for a review by commenting `runnerbox review`, or `@` and the App's name and `review`, as the whole comment. The server reads new comments once a minute on repositories with an open pull request, checks with GitHub that the commenter can write, and starts a review of the pull request, counted toward the daily limit. A command works even where the skip rules would leave the pull request alone, and can review the same commit again.
 
 - A bot's comment, or one from someone who can't write, does nothing, and so does a second command on the same pull request within ten minutes. Each comment counts once, even if it's edited.
-- A command that can't start a review yet, because reviews are paused for the Claude account or one of that pull request is running, waits and is tried again for up to an hour.
+- A command that can't start a review yet, because reviews are paused for the Claude account or one of that pull request is running, waits and is tried again for up to an hour. One made while a review of the pull request runs is answered by that review, unless a push has moved the pull request on since.
 - With the daily limit spent, a command is used up: ask again once there's room.
 
 ## Whose name it posts under

@@ -24,14 +24,19 @@ import { asksForReview } from "./reviewCommand.ts";
 // A comment whose whole text is a review command (reviewCommand.ts), not a bot's, is kept once,
 // whatever edits follow, and waits up to an hour to be acted on:
 // - On a pull request the pass's list, read whole, doesn't hold, or within 10 minutes of one a
-//   command started a review of, it's done with.
+//   command started a review of, or once a review of the pull request's head and base as it is
+//   now finished after the comment was read, it's done with. A person has one waiting a pull
+//   request; more are kept only as acted on.
 // - Otherwise GitHub is asked, then, whether its author can write to the repository: once a person
 //   a repository a pass, at most 20 people a pass, those GitHub calls the repository's own first,
 //   and no more once one ask is limited or fails. That order is all the comment's own word decides.
 // - A writer's is marked started before the review starts, so a crash never starts a second, and
 //   one the review couldn't start for now (reviews paused, one running, GitHub away), or whose
 //   review the account turned away before it ran, waits again. One the day's limit refuses is done.
-// Kept in `.server/review-replies.json`, owner-only. A file from a newer server is left as it is,
+// Kept in `.server/review-replies.json`, owner-only. Past 500 commands, the oldest that are done
+// go first: those of people GitHub said can't write, then of people not known to write, then
+// writers'. One waiting, or started in the last 10 minutes, is never dropped for room, and a person
+// has at most one waiting a pull request, so no one fills the list with live ones alone. A file from a newer server is left as it is,
 // and nothing is read until it's gone; one that can't be read starts again from now.
 
 const VERSION = 1;
@@ -58,6 +63,7 @@ const Posted = Schema.Struct({ repo: Schema.String, number: Schema.Int, id: Sche
 // `comment` is the comment's kind and ID, as `review:<id>` or `issue:<id>`, since GitHub numbers the
 // two apart. `at` is when it was first read, `started` when its review was started, and `review`
 // that review's start, by which a review the account turned away is known (ReviewRuns.uncounted).
+// `refused` once GitHub said its author can't write, `allowed` once it said they can.
 const Command = Schema.Struct({
   comment: Schema.String,
   repo: Schema.String,
@@ -68,6 +74,8 @@ const Command = Schema.Struct({
   state: Schema.Literals(["waiting", "started", "done"]),
   started: Schema.optionalKey(Schema.String),
   review: Schema.optionalKey(Schema.String),
+  refused: Schema.optionalKey(Schema.Boolean),
+  allowed: Schema.optionalKey(Schema.Boolean),
 });
 type Command = typeof Command.Type;
 const RepliesFile = Schema.Struct({
@@ -106,6 +114,27 @@ const pullOf = (comment: Comment) => {
   const found = /\/pull\/(\d+)(?:#|\/|$)/.exec(comment.html_url);
   return found === null ? null : Number(found[1]);
 };
+// Whether a command still matters for itself: waiting, or started in the last 10 minutes.
+const live = (command: Command, now: number) => command.state === "waiting" || (command.state === "started" && command.started !== undefined && now - Date.parse(command.started) < COMMAND_GAP_MS);
+// The commands kept, at most COMMANDS_KEPT unless more are live: the oldest of those done with go
+// first, a refused person's, then one's not known to write, then a writer's.
+const pruned = (commands: ReadonlyArray<Command>, now: number) => {
+  const excess = commands.length - COMMANDS_KEPT;
+  if (excess <= 0) return commands;
+  const who = (command: Command) => `${command.repo} ${command.login}`;
+  const refused = new Set(commands.filter((each) => each.refused === true).map(who));
+  const writers = new Set(commands.filter((each) => each.allowed === true).map(who));
+  const order = (command: Command) => (refused.has(who(command)) ? 0 : writers.has(who(command)) ? 2 : 1);
+  const dropped = new Set(
+    commands
+      .map((command, index) => ({ command, index }))
+      .filter(({ command }) => !live(command, now))
+      .toSorted((a, b) => order(a.command) - order(b.command) || a.index - b.index)
+      .slice(0, excess)
+      .map(({ index }) => index),
+  );
+  return commands.filter((_, index) => !dropped.has(index));
+};
 const waiting = (command: Command): Command => {
   const { started: _, review: __, ...rest } = command;
   return { ...rest, state: "waiting" };
@@ -113,8 +142,9 @@ const waiting = (command: Command): Command => {
 
 // What a pass gives a read: the repositories that post, those of them to read now (with an open
 // pull request), the open pull requests as `repo#number`, the repositories whose list was read
-// whole, and the starts the account turned away.
-export type Asking = { readonly posting: ReadonlyArray<string>; readonly reading: ReadonlyArray<string>; readonly open: ReadonlySet<string>; readonly whole: ReadonlySet<string>; readonly dropped: ReadonlySet<string> };
+// whole, the starts the account turned away, and when a review of each open pull request's head
+// and base as it is now last finished, by `repo#number`.
+export type Asking = { readonly posting: ReadonlyArray<string>; readonly reading: ReadonlyArray<string>; readonly open: ReadonlySet<string>; readonly whole: ReadonlySet<string>; readonly dropped: ReadonlySet<string>; readonly answered: ReadonlyMap<string, number> };
 // What starting an asked-for review came to: started at `at`; not now, to try again; refused by the
 // day's limit (`used`); or not a pull request that can be reviewed (`gone`).
 export type Asked = { readonly kind: "started"; readonly at: string } | { readonly kind: "wait" | "used" | "gone" };
@@ -150,9 +180,9 @@ const make = Effect.gen(function* () {
     }),
     Effect.orElseSucceed((): State | null => EMPTY),
   );
-  const save = (state: State) =>
+  const save = (state: State, now: number) =>
     fs.makeDirectory(serverDir, { recursive: true, mode: 0o700 }).pipe(
-      Effect.andThen(writeFileAtomic(fs, path, `${JSON.stringify({ v: VERSION, ...state, posted: state.posted.slice(-POSTED_KEPT), commands: state.commands.slice(-COMMANDS_KEPT) })}\n`)),
+      Effect.andThen(writeFileAtomic(fs, path, `${JSON.stringify({ v: VERSION, ...state, posted: state.posted.slice(-POSTED_KEPT), commands: pruned(state.commands, now) })}\n`)),
     );
   // Changes the state under the lock and writes it, unless `f` leaves it as it is (null) or a newer
   // server wrote it, which gives none.
@@ -161,8 +191,9 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const state = yield* load;
         if (state === null) return Option.none<A>();
-        const [next, answer] = f(state, yield* Clock.currentTimeMillis);
-        if (next !== null) yield* save(next);
+        const now = yield* Clock.currentTimeMillis;
+        const [next, answer] = f(state, now);
+        if (next !== null) yield* save(next, now);
         return Option.some(answer);
       }),
     );
@@ -205,9 +236,11 @@ const make = Effect.gen(function* () {
       return { comments, full };
     });
 
-  // The review commands among `comments` not kept before.
+  // The review commands among `comments` not kept before. One from someone who already has one
+  // waiting on that pull request is kept as done.
   const commandsIn = (state: State, repo: string, kind: Kind, comments: ReadonlyArray<Comment>, now: number) => {
     const seen = new Set(state.commands.map((each) => each.comment));
+    const waits = new Set(state.commands.filter((each) => each.state === "waiting").map((each) => `${each.repo}#${each.number} ${each.login}`));
     return comments.flatMap((comment): ReadonlyArray<Command> => {
       const number = pullOf(comment);
       const author = comment.user;
@@ -215,7 +248,10 @@ const make = Effect.gen(function* () {
       if (number === null || author === null || author.type === "Bot" || !asksForReview(comment.body, slug)) return [];
       if (seen.has(id) || now - Date.parse(comment.created_at) > COMMAND_KEPT_MS || !LOGIN.test(author.login)) return [];
       seen.add(id);
-      return [{ comment: id, repo, number, login: author.login, own: OWN.has(comment.author_association ?? ""), at: new Date(now).toISOString(), state: "waiting" }];
+      const who = `${repo}#${number} ${author.login}`;
+      const state = waits.has(who) ? "done" : "waiting";
+      waits.add(who);
+      return [{ comment: id, repo, number, login: author.login, own: OWN.has(comment.author_association ?? ""), at: new Date(now).toISOString(), state }];
     });
   };
 
@@ -242,7 +278,8 @@ const make = Effect.gen(function* () {
     });
 
   // Settles what waits before anything is asked: a start the account turned away waits again;
-  // one past its hour, on a pull request no longer open, or within 10 minutes of a started one is done.
+  // one past its hour, on a pull request no longer open, within 10 minutes of a started one, or
+  // made before a review of the pull request as it is now finished, is done.
   const settle = (asking: Asking) =>
     change((state, now) => {
       const retried = state.commands.map((each) => (each.state === "started" && each.review !== undefined && asking.dropped.has(each.review) && now - Date.parse(each.at) <= COMMAND_WAITS_MS ? waiting(each) : each));
@@ -250,7 +287,8 @@ const make = Effect.gen(function* () {
       const commands = retried.map((each): Command => {
         if (each.state !== "waiting" || !asking.reading.includes(each.repo)) return each;
         const closed = asking.whole.has(each.repo) && !asking.open.has(`${each.repo}#${each.number}`);
-        return now - Date.parse(each.at) > COMMAND_WAITS_MS || closed || recent(each) ? { ...each, state: "done" } : each;
+        const answered = (asking.answered.get(`${each.repo}#${each.number}`) ?? 0) > Date.parse(each.at);
+        return now - Date.parse(each.at) > COMMAND_WAITS_MS || closed || recent(each) || answered ? { ...each, state: "done" } : each;
       });
       return commands.every((each, index) => each === state.commands[index]) ? [null, null] : [{ ...state, commands }, null];
     });
@@ -283,10 +321,10 @@ const make = Effect.gen(function* () {
           asked.set(who, writes);
         }
         if (!writes) {
-          yield* setCommand(command.comment, (each) => ({ ...each, state: "done" }));
+          yield* setCommand(command.comment, (each) => ({ ...each, state: "done", refused: true }));
           continue;
         }
-        yield* setCommand(command.comment, (each) => ({ ...each, state: "started", started: new Date(now).toISOString() }));
+        yield* setCommand(command.comment, (each) => ({ ...each, state: "started", started: new Date(now).toISOString(), allowed: true }));
         const outcome = yield* start(command.repo, command.number);
         yield* setCommand(command.comment, (each) => (outcome.kind === "started" ? { ...each, review: outcome.at } : outcome.kind === "wait" ? waiting(each) : { ...each, state: "done" }));
       }

@@ -69,10 +69,11 @@ const forkHead = (index: number) => (0x1000 + index).toString(16).padStart(40, "
 // listed. `issueComments` and `reviewComments` are what's been said on owner/name, as GitHub
 // lists them since a time, a page at a time, with an ETag; `commentLists` counts the pages asked for
 // and `unchanged` those answered 304. `writers` can write there; `permissionAsks` counts the times
-// that's asked, which `permissionLimited` answers with a secondary rate limit.
+// that's asked, which `permissionLimited` answers with a secondary rate limit. The diff is sent once
+// `diffHeld` settles, which holds a review while it runs.
 // It answers only the signed-in user's token.
 async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
-  const script = { head: code.headSha, base: code.baseSha, baseRef: "main", openedAt: "2020-01-01T10:00:00Z", draft: false, bot: false, fork: false, twin: null as string | null, twinFork: true, forks: 0, commentGone: false, statusRefused: false, statusDown: false, statusAsks: 0, onDiff: null as (() => void) | null, listed: 0, listDown: false, updatedAt: "2020-01-02T10:00:00Z", state: "open" as "open" | "merged" | "closed", listedAnyway: false, linesRefused: false, mergedAt: "2020-01-03T10:00:00Z", closedDown: false, closedLags: false, eight: null as "open" | "merged" | null, eightMergedAt: "2020-01-03T10:00:00Z", fetchedHead: null as string | null, repos: { "owner/name": { id: 1, visibility: "private" }, "owner/other": { id: 2, visibility: "private" } } as Record<string, { id: number; visibility: string }>, otherHead: null as string | null, nameLookups: 0, publicAfter: null as number | null, downAfter: null as number | null, issueComments: [] as Array<SaidComment>, reviewComments: [] as Array<SaidComment>, writers: [] as Array<string>, permissionAsks: 0, permissionLimited: false, commentLists: 0, unchanged: 0 };
+  const script = { head: code.headSha, base: code.baseSha, baseRef: "main", openedAt: "2020-01-01T10:00:00Z", draft: false, bot: false, fork: false, twin: null as string | null, twinFork: true, forks: 0, commentGone: false, statusRefused: false, statusDown: false, statusAsks: 0, onDiff: null as (() => void) | null, listed: 0, listDown: false, updatedAt: "2020-01-02T10:00:00Z", state: "open" as "open" | "merged" | "closed", listedAnyway: false, linesRefused: false, mergedAt: "2020-01-03T10:00:00Z", closedDown: false, closedLags: false, eight: null as "open" | "merged" | null, eightMergedAt: "2020-01-03T10:00:00Z", fetchedHead: null as string | null, repos: { "owner/name": { id: 1, visibility: "private" }, "owner/other": { id: 2, visibility: "private" } } as Record<string, { id: number; visibility: string }>, otherHead: null as string | null, nameLookups: 0, publicAfter: null as number | null, downAfter: null as number | null, issueComments: [] as Array<SaidComment>, reviewComments: [] as Array<SaidComment>, writers: [] as Array<string>, permissionAsks: 0, permissionLimited: false, commentLists: 0, unchanged: 0, diffHeld: Promise.resolve() };
   // Every comment written to pull request 7, as GitHub would see them: made, or rewritten by its ID.
   const comments: Array<{ readonly wrote: string; readonly body: string }> = [];
   // Every review left on pull request 7's lines, as sent.
@@ -175,7 +176,7 @@ async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
     if (path === "/repos/owner/name/pulls/8") return json(200, twin ?? (script.eight === null ? { ...pull, number: 8, head: { ...pull.head, sha: code.baseSha } } : eight));
     if (path === `/repos/owner/name/compare/${script.base}...${script.head}` && request.headers.accept === "application/vnd.github.diff") {
       script.onDiff?.();
-      return void response.writeHead(200).end(code.diff);
+      return void script.diffHeld.then(() => response.writeHead(200).end(code.diff));
     }
     return json(404, {});
   });
@@ -3799,6 +3800,72 @@ test("a repository that stops posting loses its place, so what was said meanwhil
     await server.checkReviews();
     await server.checkReviews();
     assert.deepEqual([await commandsStarted(server.stateDir), github.script.permissionAsks], [0, 0]);
+  } finally {
+    await close();
+  }
+});
+
+test("a command made while a review of the pull request runs is done once that review finishes, unless a push moved the head meanwhile", async () => {
+  const { code, github, provider, server, session, ended, close } = await commanded();
+  const states = async () => (JSON.parse(await readFile(join(server.stateDir, ".server", "review-replies.json"), "utf8")) as { readonly commands: ReadonlyArray<{ readonly state: string }> }).commands.map((command) => command.state);
+  // Starts a review that runs until the returned function is called.
+  const running = async () => {
+    let release = () => {};
+    github.script.diffHeld = new Promise((resolve) => (release = () => resolve()));
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    return release;
+  };
+  try {
+    let release = await running();
+    github.script.issueComments.push(said("runnerbox review"));
+    await server.checkReviews();
+    // Turned away while the review runs, it waits.
+    assert.deepEqual([await states(), github.script.permissionAsks], [["waiting"], 1]);
+    release();
+    assert.equal((await ended()).state, "done");
+    await server.checkReviews();
+    // That review answered it.
+    assert.deepEqual([await states(), provider.inputs.length], [["done"], 1]);
+    release = await running();
+    github.script.issueComments.push(said("runnerbox review"));
+    await server.checkReviews();
+    assert.deepEqual(await states(), ["done", "waiting"]);
+    release();
+    assert.equal((await ended()).state, "done");
+    // A push since: that review was of another head, so the command starts one.
+    github.script.head = code.baseSha;
+    await server.checkReviews();
+    await until(() => provider.inputs.length === 3);
+    assert.deepEqual([await states(), provider.inputs.length], [["done", "started"], 3]);
+    await idle(server, 7);
+  } finally {
+    await close();
+  }
+});
+
+test("past 500 commands, strangers' go first and each has one waiting, so a writer's command still counts as acted on when it's edited", async () => {
+  const { github, provider, server, close } = await commanded();
+  try {
+    const first = said("runnerbox review");
+    github.script.issueComments.push(first);
+    await server.checkReviews();
+    await until(() => provider.inputs.length === 1);
+    assert.equal(provider.inputs.length, 1);
+    await idle(server, 7);
+    // While GitHub limits the asks, no one is refused, so only the one-waiting rule makes room.
+    github.script.permissionLimited = true;
+    github.script.issueComments.push(...Array.from({ length: 600 }, () => said("runnerbox review", { login: "spammer" })));
+    await server.checkReviewsLater(11 * 60_000);
+    await server.checkReviewsLater(11 * 60_000);
+    const kept = JSON.parse(await readFile(join(server.stateDir, ".server", "review-replies.json"), "utf8")) as { readonly commands: ReadonlyArray<{ readonly comment: string; readonly login: string; readonly state: string }> };
+    // One waiting a person a pull request, asked about once a pass, and the writer's kept while the
+    // spammer's made room.
+    assert.deepEqual([kept.commands.length, kept.commands.filter((command) => command.state === "waiting").length, kept.commands.some((command) => command.comment === `issue:${first.id}`), github.script.permissionAsks], [500, 1, true, 3]);
+    first.body = "Runnerbox review";
+    first.updated_at = saidNow();
+    await server.checkReviewsLater(11 * 60_000);
+    await passSettles();
+    assert.deepEqual([await commandsStarted(server.stateDir), provider.inputs.length], [1, 1]);
   } finally {
     await close();
   }

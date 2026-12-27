@@ -307,6 +307,12 @@ const make = Effect.gen(function* () {
       open: new Set(pulls.map((pull) => `${pull.repo}#${pull.number}`)),
       whole: new Set(whole),
       dropped: yield* runs.uncounted,
+      answered: new Map(
+        pulls.flatMap((pull) => {
+          const finished = reviewsOf(pull).flatMap((review) => (review.state === "done" && review.finishedAt !== null ? [Date.parse(review.finishedAt)] : []));
+          return finished.length === 0 ? [] : [[`${pull.repo}#${pull.number}`, Math.max(...finished)] as const];
+        }),
+      ),
     };
     if (token !== null && pause === null && !quiet) yield* replies.poll(token, asking, startAsked);
     return soonest;
