@@ -37,22 +37,25 @@ const WRITES = new Set(["admin", "write"]);
 // login or "owner".
 export type KeptReply = { readonly repo: string; readonly number: number; readonly id: number; readonly inReplyTo: number; readonly key: string; readonly userId: number; readonly login: string; readonly as?: string };
 // What answering came to: posted, or found posted; nothing to post; not now, to try again within
-// the hour; or `paused`, reviews waiting for the account, which ends the round and counts as a try.
-export type Answered = "answered" | "none" | "later" | "paused";
+// the hour; `stop`, no room under the day's limit or GitHub failing, which ends the round; or
+// `paused`, reviews waiting for the account, which ends the round and counts as a try.
+export type Answered = "answered" | "none" | "later" | "stop" | "paused";
 // What answering asks of its callers: `room` under the day's limit, then `count` once a turn ran;
 // `turned` records a turn that ran, toward the 5 a day; `once` says whether the server's own words
 // for a standing (what set it, as `basis`) haven't been posted on this finding yet, and records
-// them; `marking` records, just before an answer is posted, whom it's posted as, and when it
-// can't, nothing is posted.
+// them, and `forget` takes the record back when GitHub refused them; `marking` records, just
+// before an answer is posted, whom it's posted as, and when it can't, nothing is posted.
 export type AnswerHooks = {
   readonly room: Effect.Effect<boolean>;
   readonly count: Effect.Effect<void>;
   readonly turned: Effect.Effect<void, unknown>;
   readonly once: (basis: string) => Effect.Effect<boolean, unknown>;
+  readonly forget: (basis: string) => Effect.Effect<void, unknown>;
   readonly marking: (as: string) => Effect.Effect<void, unknown>;
 };
-// `basis` names what set a closed standing: the review that no longer reports the finding or that
-// the owner's rule dismissed it in, or the owner's rule on this pull request.
+// `basis` names what set a closed standing: the review that no longer reports the finding; for a
+// dismissed one the owner's rule, however it's found, or when the rule is gone one fixed basis for
+// the finding, so a new review never makes the same dismissal new.
 type Standing = { readonly kind: "open"; readonly finding: ReviewFinding } | { readonly kind: "fixed" | "dismissed"; readonly finding: ReviewFinding; readonly basis: string } | { readonly kind: "gone" };
 // A thread's comments are cut to this each, and the comments between the finding's own and the
 // reply to this in all, newest kept, so no thread makes a turn's message large.
@@ -116,15 +119,18 @@ const make = Effect.gen(function* () {
       const is = (finding: ReviewFinding) => findingKey(finding) === key;
       if (newest === undefined) return { kind: "gone" } satisfies Standing;
       const open = [...newest.findings, ...(newest.carried ?? [])].find(is);
+      const rules = (yield* memory.rulesOf(repo)).filter((rule) => rule.from?.number === number);
+      const ruleOn = (finding: ReviewFinding) => rules.find((each) => dismissedOn(number, [each])(finding));
       if (open !== undefined) {
-        const rules = (yield* memory.rulesOf(repo)).filter((rule) => rule.from?.number === number);
-        const rule = rules.find((each) => dismissedOn(number, [each])(open));
+        const rule = ruleOn(open);
         return rule === undefined ? ({ kind: "open", finding: open } satisfies Standing) : ({ kind: "dismissed", finding: open, basis: `rule:${rule.id}` } satisfies Standing);
       }
       const fixed = (newest.fixed ?? []).find(is);
       if (fixed !== undefined) return { kind: "fixed", finding: fixed, basis: `review:${newest.id}` } satisfies Standing;
       const dismissed = (newest.dismissed ?? []).find(is);
-      return dismissed === undefined ? ({ kind: "gone" } satisfies Standing) : ({ kind: "dismissed", finding: dismissed, basis: `review:${newest.id}` } satisfies Standing);
+      if (dismissed === undefined) return { kind: "gone" } satisfies Standing;
+      const rule = ruleOn(dismissed);
+      return { kind: "dismissed", finding: dismissed, basis: rule === undefined ? `dismissed:${key}` : `rule:${rule.id}` } satisfies Standing;
     }).pipe(Effect.orElseSucceed((): Standing => ({ kind: "gone" })));
 
   // The comments of the thread under line comment `root`, oldest first, or null when GitHub didn't give them.
@@ -174,22 +180,31 @@ const make = Effect.gen(function* () {
   const post = (token: string, reply: KeptReply, words: ReadonlyArray<string>, hooks: AnswerHooks, basis?: string) =>
     Effect.gen(function* () {
       const poster = yield* credential.of(reply.repo, token);
+      // A failure from GitHub here throws the answer away, turn and all: it isn't posted unchecked.
       const last = yield* check(token, reply);
-      if (typeof last === "string") return last;
-      if (basis !== undefined && (!("basis" in last.standing) || last.standing.basis !== basis || !(yield* hooks.once(basis)))) return "none" as const;
+      if (typeof last === "string") return last === "later" ? ("stop" as const) : last;
+      // An open answer only while the finding is still open; the server's words only for the
+      // standing they were made for, once.
+      if (basis === undefined ? last.standing.kind !== "open" : !("basis" in last.standing) || last.standing.basis !== basis || !(yield* hooks.once(basis))) return "none" as const;
       const body = [...words, "", "<sub>Answered by RunnerBox.</sub>", answerMarker(reply.id)].join("\n");
       yield* hooks.marking(poster.by === "bot" && appLogin !== null ? appLogin : "owner");
       const posted = yield* Effect.promise(() => githubRequest(config.apiBase, "POST", `repos/${reply.repo}/pulls/${reply.number}/comments/${reply.inReplyTo}/replies`, poster.token, { body }));
       if (poster.by === "bot" && PostingCredential.refusesToken(posted)) yield* credential.refused(reply.repo, poster);
+      // Refused outright, the server's words may go out on the next reply; with no answer, or a
+      // failure on GitHub's side, never twice.
+      const refused = posted.kind === "refused" || (posted.kind === "error" && posted.status !== null && posted.status >= 400 && posted.status < 500);
+      if (basis !== undefined && refused) yield* hooks.forget(basis);
       return posted.kind === "ok" ? ("answered" as const) : ("none" as const);
     });
 
   const answer = (token: string, reply: KeptReply, hooks: AnswerHooks) =>
     Effect.gen(function* () {
+      // No room under the day's limit: nothing is read, and the round ends.
+      if (!(yield* hooks.room)) return "stop" as const;
       const first = yield* check(token, reply);
-      if (typeof first === "string") return first;
+      if (typeof first === "string") return first === "later" ? ("stop" as const) : first;
       const listed = yield* threadOf(reply.repo, reply.number, reply.inReplyTo, token);
-      if (listed === null) return "later" as const;
+      if (listed === null) return "stop" as const;
       // An answer a crash left unrecorded is there already, by the account it went out under.
       if (reply.as !== undefined) {
         const as = reply.as === "owner" ? yield* get("user", token).pipe(Effect.map((viewer) => (viewer.kind === "ok" ? Option.getOrUndefined(decodeViewer(viewer.body))?.login : undefined))) : reply.as;

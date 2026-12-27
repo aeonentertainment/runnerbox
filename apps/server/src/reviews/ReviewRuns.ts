@@ -948,7 +948,7 @@ const make = Effect.gen(function* () {
   // One short turn answering a reply to a finding (ReviewAnswers.ts), in the one-at-a-time queue, on
   // the Claude account and model reviews run on, with the review's read-only tools at the head and no
   // linked repository. Once it has its place, and reviews don't wait for the account, `prepare`
-  // reads what it's given then, or stops it with null. Fetching the code and the turn share
+  // reads what it's given then, or stops it with null. That, fetching the code and the turn share
   // ANSWER_TURN_MS, so it never holds reviews up long. An account that turns it away pauses reviews
   // as a review's turn does.
   const answerTurnMs = config.timing.answerTurnMs ?? ANSWER_TURN_MS;
@@ -959,12 +959,13 @@ const make = Effect.gen(function* () {
           const now = yield* chosen;
           if (now._tag === "Paused" || (yield* pauses.current) !== null) return { kind: "paused" } satisfies AnswerTurn;
           if (now.account.local !== undefined || !(yield* readyOn(now.account)).available) return { kind: "unrun" } satisfies AnswerTurn;
-          const input = yield* prepare;
-          if (input === null) return { kind: "skipped" } satisfies AnswerTurn;
-          const reached = yield* reach;
-          if (reached === null || !reached.repos.includes(repo)) return { kind: "unrun" } satisfies AnswerTurn;
           const { account, model } = now;
+          // The checks, the fetch and the turn share ANSWER_TURN_MS.
           const ran = yield* Effect.gen(function* () {
+            const input = yield* prepare;
+            if (input === null) return { kind: "skipped" } satisfies AnswerTurn;
+            const reached = yield* reach;
+            if (reached === null || !reached.repos.includes(repo)) return { kind: "unrun" } satisfies AnswerTurn;
             const dir = yield* repoDirectory(join(serverDir, "review-code"), repo);
             if (!(yield* Effect.promise((signal) => fetchCommits(dir, `${gitBase}/${repo}.git`, reached.token, [input.headSha], signal))).ok) return { kind: "unrun" } satisfies AnswerTurn;
             const { mcp } = yield* openTools({ dir, commit: input.headSha, repo, linked: [], linkedOpened: new Set() });
