@@ -547,8 +547,6 @@ const make = Effect.gen(function* () {
       // The base commit too, for the repository's brief, which is read there and never at the head.
       // Without it the review still runs, without the brief, and says so.
       const base = yield* Effect.promise((signal) => fetchCommits(dir, `${gitBase}/${pull.repo}.git`, token, [pull.baseSha], signal));
-      const brief = base.ok ? yield* Effect.promise((signal) => readBrief(dir, pull.baseSha, signal)) : unreadBrief(pull.baseSha, "Couldn't fetch the base commit.");
-      if (brief !== null) yield* keep(run, { brief: { commit: brief.commit, files: brief.files.map((file) => file.name), cut: brief.cut } });
       const diff = yield* Effect.promise(() => pullDiff(config.apiBase, pull.repo, pull.baseSha, pull.headSha, token));
       // The limit as it is when the review runs, so one changed while a review waited applies to it.
       const { maxChangedLines } = posting.limits;
@@ -556,6 +554,10 @@ const make = Effect.gen(function* () {
       if (diff.kind === "error") return yield* new ReviewFailed({ why: `Couldn't get the diff from GitHub: ${diff.message}.` });
       const shown = reviewableDiff(diff.diff, matchesAny(rules.ignoreFiles));
       if (shown.changedLines > maxChangedLines || shown.diff.length > Math.min(maxChangedLines * DIFF_CHARS_PER_LINE, MAX_DIFF_CHARS)) return yield* new ReviewFailed({ why: tooLarge(maxChangedLines) });
+      // The brief, for the files the reviewer is shown changing, so a file of it for some paths only
+      // applies when the change touches them.
+      const brief = base.ok ? yield* Effect.promise((signal) => readBrief(dir, pull.baseSha, changedPaths(shown.diff), signal)) : unreadBrief(pull.baseSha, "Couldn't fetch the base commit.");
+      if (brief !== null) yield* keep(run, { brief: { commit: brief.commit, files: brief.files.map((file) => file.name), cut: brief.cut, ...(brief.skipped.length > 0 ? { skipped: brief.skipped } : {}) } });
       // Read at the base like the brief, for the files the reviewer is shown changing. Whatever
       // goes wrong reading them, the review goes on without them and says so.
       const ruleFiles = base.ok

@@ -185,7 +185,8 @@ export const Review = Schema.Struct({
   problem: Schema.NullOr(Schema.String),
   // The repository's own brief it was told: the files of `.runnerbox/review/` used, read at the
   // base commit, and what was cut or left out, in the server's words. Left out when the repository has none.
-  brief: Schema.optionalKey(Schema.Struct({ commit: Schema.String, files: Schema.Array(Schema.String), cut: Schema.Array(Schema.String) })),
+  // `skipped` names the brief files whose front matter matched none of the change.
+  brief: Schema.optionalKey(Schema.Struct({ commit: Schema.String, files: Schema.Array(Schema.String), cut: Schema.Array(Schema.String), skipped: Schema.optionalKey(Schema.Array(Schema.String)) })),
   // The AGENTS.md and CLAUDE.md files it checked the change against, by path, read at the base
   // commit, and what was cut or left out, in the server's words. Left out when the repository has
   // none and nothing was left out.

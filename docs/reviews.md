@@ -25,6 +25,21 @@ Settings, Reviews, Reviews run on, picks the account and, for Claude, the model.
 
 `serve` fetches the pull request's head commit as git objects, with nothing checked out, and runs a Claude turn on your account that can read that commit and nothing else on the machine. The score and findings stay on the server and show in the app. The diff and the files it reads go to Anthropic, as they do when you use Claude Code.
 
+## Instructions in a repository
+
+A repository can commit review instructions as Markdown files in `.runnerbox/review/`. Every review reads them from the branch the pull request targets, never from the pull request itself, so a change can't rewrite what it's reviewed under. A file can apply to some paths only, with front matter in the syntax of "Ignore files":
+
+```markdown
+---
+paths:
+  - src/api/**
+exclude: src/api/generated/**
+---
+Every handler checks the caller's scope before it reads anything.
+```
+
+It's then read only for a pull request that changes a file under `src/api/` outside `generated/`. A file without front matter applies to every review. One whose front matter can't be read, or holds more than 20 patterns or one over 200 characters, applies to every review too, and the review says so. Lines between two `---` that name neither `paths` nor `exclude` are part of the file, so one that opens with a horizontal rule is read whole. The review names the files it used and those that didn't apply.
+
 ## Post to GitHub
 
 Posting is off until you turn it on for a repository, in Settings, Repositories. Then each review:

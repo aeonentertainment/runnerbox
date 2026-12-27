@@ -368,6 +368,76 @@ test("a base commit that can't be fetched leaves the review without a brief, and
   }
 });
 
+// What the fixture's pull request changes, for a brief read without front matter.
+const CHANGED = ["src/queue.ts"];
+
+test("a brief file for some paths only is read for a change to them, doesn't count toward the files told otherwise, and one whose front matter can't be read goes to every review", async () => {
+  const root = await mkdtemp(join(tmpdir(), "runnerbox-review-brief-"));
+  try {
+    const at = (name: string) => `.runnerbox/review/${name}`;
+    const base = {
+      [at("all.md")]: "Every review.",
+      [at("api.md")]: "---\npaths:\n  - src/api/**\n---\nThe API's rules.",
+      [at("queue.md")]: "---\npaths: src/*.ts\nexclude: [src/generated/**]\n---\nThe queue's rules.",
+      [at("tests.md")]: "---\nexclude: '**'\n---\nNever.",
+      [at("typo.md")]: "---\npaths: src/api/**\nexlude: src/api/old/**\n---\nMistyped.",
+      [at("rule.md")]: "---\n# A title between rules\n---\nNot front matter.",
+      [at("open.md")]: "---\npaths: src/**\nNo end to it.",
+    };
+    const code = makeReviewFixture(join(root, "remote"), { base });
+    const dir = join(root, "kept");
+    await fetchCommits(dir, `${code.gitBase}/owner/name.git`, null, [code.baseSha]);
+    const read = await readBrief(dir, code.baseSha, ["src/queue.ts", "src/generated/x.ts"]);
+    assert.deepEqual(read?.files, [
+      { name: "all.md", text: "Every review." },
+      { name: "open.md", text: "---\npaths: src/**\nNo end to it." },
+      { name: "queue.md", text: "The queue's rules." },
+      { name: "rule.md", text: "---\n# A title between rules\n---\nNot front matter." },
+      { name: "typo.md", text: "---\npaths: src/api/**\nexlude: src/api/old/**\n---\nMistyped." },
+    ]);
+    assert.deepEqual(read?.skipped, ["api.md", "tests.md"]);
+    assert.deepEqual(read?.cut, ["open.md's front matter couldn't be read, so it was used for every review.", "typo.md's front matter couldn't be read, so it was used for every review."]);
+    // Only a change under src/generated: queue.md's exclude leaves it out.
+    assert.deepEqual((await readBrief(dir, code.baseSha, ["src/generated/x.ts"]))?.skipped, ["api.md", "queue.md", "tests.md"]);
+    // Files that don't apply don't count toward the 8 told.
+    const many = makeReviewFixture(join(root, "many"), { base: { ...Object.fromEntries(Array.from({ length: 10 }, (_, index) => [at(`a${index}.md`), "---\npaths: docs/**\n---\nDocs."])), [at("z.md")]: "Last, and told." } });
+    await fetchCommits(join(root, "many-kept"), `${many.gitBase}/owner/name.git`, null, [many.baseSha]);
+    const scoped = await readBrief(join(root, "many-kept"), many.baseSha, ["src/queue.ts"]);
+    assert.deepEqual([scoped?.files.map((file) => file.name), scoped?.skipped.length, scoped?.cut], [["z.md"], 10, []]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a brief's path patterns are matched in a bounded time, and past their sizes or that time the file goes to every review", async () => {
+  const root = await mkdtemp(join(tmpdir(), "runnerbox-review-brief-"));
+  try {
+    const at = (name: string) => `.runnerbox/review/${name}`;
+    const slow = `${"*a".repeat(49)}*b`;
+    const list = (patterns: ReadonlyArray<string>) => patterns.map((pattern) => `  - "${pattern}"`).join("\n");
+    const base = {
+      [at("a.md")]: `---\npaths:\n${list(Array.from({ length: 20 }, () => slow))}\n---\nFirst.`,
+      [at("b.md")]: `---\npaths:\n${list([slow])}\n---\nSecond.`,
+      [at("c.md")]: `---\npaths:\n${list(Array.from({ length: 21 }, (_, index) => `src/${index}/**`))}\n---\nToo many.`,
+      [at("d.md")]: `---\npaths: "${"x".repeat(201)}"\n---\nToo long.`,
+    };
+    const code = makeReviewFixture(join(root, "remote"), { base });
+    const dir = join(root, "kept");
+    await fetchCommits(dir, `${code.gitBase}/owner/name.git`, null, [code.baseSha]);
+    const started = performance.now();
+    const read = await readBrief(dir, code.baseSha, ["1", "2", "3"].map((end) => `${"a".repeat(4_000)}${end}`));
+    assert.ok(performance.now() - started < 2_000, `took ${Math.round(performance.now() - started)} ms`);
+    assert.deepEqual(read?.files.map((file) => file.name), ["a.md", "b.md", "c.md", "d.md"]);
+    assert.deepEqual(read?.cut, [
+      "c.md's front matter couldn't be read, so it was used for every review.",
+      "d.md's front matter couldn't be read, so it was used for every review.",
+      "Matching the brief's paths took too long, so a.md, b.md were used for every review.",
+    ]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("a brief too long, or with too many files, is cut, and the review keeps what was cut", async () => {
   const root = await mkdtemp(join(tmpdir(), "runnerbox-review-brief-"));
   try {
@@ -384,7 +454,7 @@ test("a brief too long, or with too many files, is cut, and the review keeps wha
     const code = makeReviewFixture(join(root, "remote"), { base });
     const dir = join(root, "kept");
     await fetchCommits(dir, `${code.gitBase}/owner/name.git`, null, [code.baseSha]);
-    const read = await readBrief(dir, code.baseSha);
+    const read = await readBrief(dir, code.baseSha, CHANGED);
     assert.ok(read !== null);
     assert.deepEqual(read.files.map((file) => [file.name, file.text.length]), [["a.md", BRIEF_LIMITS.perFile], ["b.md", BRIEF_LIMITS.perFile], ["c.md", BRIEF_LIMITS.total - 2 * BRIEF_LIMITS.perFile]]);
     assert.deepEqual(read.cut, [
@@ -397,13 +467,13 @@ test("a brief too long, or with too many files, is cut, and the review keeps wha
     // A commit without the directory has no brief, and is reviewed as it was before briefs.
     const plain = makeReviewFixture(join(root, "plain"));
     await fetchCommits(join(root, "plain-kept"), `${plain.gitBase}/owner/name.git`, null, [plain.baseSha]);
-    assert.equal(await readBrief(join(root, "plain-kept"), plain.baseSha), null);
-    // Every file is counted, however many there are.
+    assert.equal(await readBrief(join(root, "plain-kept"), plain.baseSha, CHANGED), null);
+    // Every file is counted, however many there are: past 64 they're left out unread.
     const many = makeReviewFixture(join(root, "many"), { base: Object.fromEntries(Array.from({ length: 600 }, (_, index) => [at(`${String(index).padStart(3, "0")}.md`), "x"])) });
     await fetchCommits(join(root, "many-kept"), `${many.gitBase}/owner/name.git`, null, [many.baseSha]);
-    assert.deepEqual((await readBrief(join(root, "many-kept"), many.baseSha))?.cut, ["592 files past the first 8 were left out."]);
+    assert.deepEqual((await readBrief(join(root, "many-kept"), many.baseSha, CHANGED))?.cut, ["536 files past the first 64 were left out.", "56 files past the first 8 were left out."]);
     // A commit that isn't there can't be read, and the brief says so instead of failing.
-    assert.deepEqual(await readBrief(dir, "d".repeat(40)), { commit: "d".repeat(40), files: [], cut: ["Couldn't list the brief's directory at the base commit. The review ran without the repository's brief."] });
+    assert.deepEqual(await readBrief(dir, "d".repeat(40), CHANGED), { commit: "d".repeat(40), files: [], cut: ["Couldn't list the brief's directory at the base commit. The review ran without the repository's brief."], skipped: [] });
   } finally {
     await rm(root, { recursive: true, force: true });
   }
