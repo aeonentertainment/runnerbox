@@ -8,7 +8,7 @@ const REGISTRY_KEY = /^(@[a-z0-9][a-z0-9._~-]*:)?registry$/;
 // format): lines split on any line ending, `;` and `#` starting a comment at a line's start or after
 // a space, either side of `=` quoted or not. A section, a line that isn't `key=value`, or a key that
 // mentions a registry but isn't exactly `registry` or `@scope:registry` (such as `@${ORG}:registry`)
-// makes the whole file not understood.
+// makes the whole file not understood. Keys starting with `//` are a host's login, and say nothing.
 export function npmrcRegistries(body: string): ReadonlyArray<RegistrySetting> | null {
   const settings: RegistrySetting[] = [];
   const unquote = (value: string) => value.trim().replace(/^(["'])(.*)\1$/, "$2").trim();
@@ -18,7 +18,9 @@ export function npmrcRegistries(body: string): ReadonlyArray<RegistrySetting> | 
     const at = line.indexOf("=");
     if (at <= 0) return null;
     const key = unquote(line.slice(0, at));
-    if (!/registry/i.test(key)) continue;
+    // A key starting with `//` holds only a login or connection detail for one host, such as
+    // `//registry.npmjs.org/:_authToken=${NPM_TOKEN}`, never where packages come from.
+    if (key.startsWith("//") || !/registry/i.test(key)) continue;
     const match = REGISTRY_KEY.exec(key);
     if (match === null) return null;
     settings.push([match[1]?.slice(0, -1) ?? "", unquote(line.slice(at + 1))]);

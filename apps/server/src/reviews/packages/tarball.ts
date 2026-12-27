@@ -31,11 +31,14 @@ function paxRecords(data: Buffer) {
   const records = new Map<string, string>();
   for (let at = 0; at < data.length; ) {
     const space = data.indexOf(0x20, at);
-    const length = space < 0 ? Number.NaN : Number(data.subarray(at, space).toString("latin1"));
+    // A length is plain digits, as npm reads it; `2.6e1` or ` 26` isn't one.
+    const digits = space < 0 ? "" : data.subarray(at, space).toString("latin1");
+    const length = /^\d{1,9}$/.test(digits) ? Number(digits) : Number.NaN;
     if (!Number.isSafeInteger(length) || length <= space - at || at + length > data.length || data[at + length - 1] !== 0x0a) return null;
     const record = data.subarray(space + 1, at + length - 1).toString("utf8");
     const equals = record.indexOf("=");
-    if (equals <= 0) return null;
+    // npm reads a line break inside a record as the start of another record.
+    if (equals <= 0 || record.includes("\n")) return null;
     records.set(record.slice(0, equals), record.slice(equals + 1));
     at += length;
   }
@@ -47,9 +50,10 @@ function paxRecords(data: Buffer) {
 // parts tidied away, as writing the file does, so `package/./dist/index.js` and `package//index.js`
 // land where npm puts them, and a second copy of a path is caught by the caller. Null for a name npm
 // would read differently or not write at all: absolute, with `..`, a backslash, a control character
-// (NUL included), a leading quote, or a file name ending in a slash.
+// (NUL included), a `:`, a leading quote, or a file name ending in a slash.
 function installedPath(name: string) {
-  if (name.startsWith("/") || name.endsWith("/") || /[\u0000-\u001f\u007f\\]/.test(name)) return null;
+  // npm strips a drive letter (`c:`) wherever it appears, even on a Mac, so no `:` is read the same way.
+  if (name.startsWith("/") || name.endsWith("/") || /[\u0000-\u001f\u007f\\:]/.test(name)) return null;
   const parts = name.split("/").slice(1);
   if (parts.includes("..")) return null;
   const path = parts.filter((part) => part !== "" && part !== ".").join("/");
@@ -73,8 +77,10 @@ export function unpack(archive: Uint8Array): Unpacked {
   const refuse = (why: string): Unpacked => ({ ok: false, why: `its archive ${why}, which could read differently from how it's installed` });
   const files = new Map<string, Buffer>();
   // Every file's contents by path, those left out for their size too, so a second copy of a path is
-  // compared whatever its size.
+  // compared whatever its size. Paths are folded as a case-insensitive disk, such as a Mac's, merges
+  // them (`INDEX.JS`, `index.jſ`), so a copy npm would write over an earlier file there is caught.
   const seen = new Map<string, Buffer>();
+  const folded = (path: string) => path.normalize("NFKD").toUpperCase();
   let skipped = 0;
   let longName: string | null = null;
   // The size a pax header gave the next entry, which must be its header's own size, as old node-tar
@@ -99,6 +105,8 @@ export function unpack(archive: Uint8Array): Unpacked {
       longName = field(data, 0, data.length);
       continue;
     }
+    // npm ignores a folder's size and reads what follows as more entries.
+    if (type === "5" && size !== 0) return refuse("gives a folder a size");
     if (type === "x") {
       if (size > MAX_PAX_BYTES) return refuse("has a pax header longer than 64 KB");
       const records = paxRecords(data);
@@ -118,15 +126,16 @@ export function unpack(archive: Uint8Array): Unpacked {
     if (type !== "0" && type !== "\0" && type !== "5") return refuse(`has an entry of type ${JSON.stringify(type)}`);
     if (paxSize !== null && paxSize !== size) return refuse("gives an entry one size in a pax header and another in its own");
     paxSize = null;
-    const prefix = header.subarray(257, 262).toString("latin1") === "ustar" ? field(header, 345, 155) : "";
+    // The prefix field counts only in a POSIX ustar header, exactly as npm reads it; GNU's and others' ignore it.
+    const prefix = header.subarray(257, 265).toString("latin1") === "ustar\u000000" ? field(header, 345, 155) : "";
     const name = longName ?? (prefix === "" ? field(header, 0, 100) : `${prefix}/${field(header, 0, 100)}`);
     longName = null;
     if (type === "5") continue;
     const path = installedPath(name);
     if (path === null) return refuse("has a path that isn't plain");
-    const earlier = seen.get(path);
+    const earlier = seen.get(folded(path));
     if (earlier !== undefined && !earlier.equals(data)) return refuse(`holds ${path} twice with different contents`);
-    seen.set(path, data);
+    seen.set(folded(path), data);
     if (path.length > MAX_PATH || size > MAX_FILE_BYTES) {
       if (earlier === undefined) skipped += 1;
       continue;

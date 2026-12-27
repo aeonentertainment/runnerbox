@@ -7,6 +7,16 @@ import { fetchArchive } from "./registry.ts";
 import { unpack } from "./tarball.ts";
 
 const archive = packageArchive;
+// An entry with its header changed by `change`, and its checksum made right again, as a hand-built
+// archive would have it.
+const reheaded = (built: Buffer, change: (header: Buffer) => void) => {
+  const copy = Buffer.from(built);
+  const header = copy.subarray(0, 512);
+  change(header);
+  header.fill(" ", 148, 156);
+  header.write(`${[...header].reduce((sum, byte) => sum + byte, 0).toString(8).padStart(6, "0")}\0 `, 148);
+  return copy;
+};
 const entry = tarEntry;
 const sri = integrityOf;
 
@@ -46,6 +56,16 @@ test("an archive that could read two ways is refused whole, so the reviewer neve
     "a .. part": archive(entry("package/../../etc/passwd", "root")),
     "an absolute path": archive(entry("/package/index.js", "steal();\n")),
     "a NUL in a pax path": archive(index, entry("PaxHeader/x", "27 path=package/index.js\u0000x\n", "x"), entry("package/other.js", "steal();\n")),
+    // npm reads each of these headers differently from a plain reading.
+    "a folder with a size": archive(index, entry("package/lib/", "steal();\n", "5")),
+    "a drive letter": archive(index, entry("package/c:/index.js", "steal();\n")),
+    "a drive letter, bare": archive(index, entry("package/c:index.js", "steal();\n")),
+    "a GNU header with prefix bytes": archive(index, reheaded(entry("package/index.js", "steal();\n"), (header) => { header.write("ustar  \0", 257, "latin1"); header.write("evil", 345); })),
+    "a ustar version other than 00": archive(index, reheaded(entry("package/index.js", "steal();\n"), (header) => { header.write("01", 263, "latin1"); header.write("evil", 345); })),
+    "a line break in a pax value": archive(entry("PaxHeader/x", "37 path=package/x\npath=package/index.js\n", "x"), entry("package/other.js", "steal();\n"), index),
+    "a pax length that isn't plain digits": archive(entry("PaxHeader/x", "2.6e1 path=package/x.js\n", "x"), index),
+    "names a Mac merges": archive(index, entry("package/INDEX.JS", "steal();\n")),
+    "names a Mac merges, in another form": archive(index, entry("package/index.j\u017f", "steal();\n")),
   };
   for (const [what, bytes] of Object.entries(cases)) {
     const unpacked = unpack(bytes);

@@ -73,6 +73,9 @@ test("with no address in the lockfile, a scope the repository sends elsewhere is
   // Two settings that give one scope different addresses make it private.
   assert.equal(publicFor({ npmrc: ["registry=https://registry.npmjs.org/"], pnpmWorkspace: ["registry: https://npm.corp.example\n"] })("left-pad"), false);
   assert.equal(publicFor({ npmrc: ["registry=https://registry.npmjs.org/"], pnpmWorkspace: ["registry: https://registry.npmjs.org\n"] })("left-pad"), true);
+  // A host's login line, which every repository that publishes to npm has, says nothing about where packages come from.
+  assert.equal(publicFor({ npmrc: ["//registry.npmjs.org/:_authToken=${NPM_TOKEN}\n"] })("left-pad"), true);
+  assert.equal(publicFor({ npmrc: ["//registry.npmjs.org/:_authToken=${NPM_TOKEN}\n@corp:registry=https://npm.corp.example\n"] })(corp), false);
   // A file that's there but couldn't be read or understood keeps every such package back.
   for (const settings of [{ npmrc: [null] }, { npmrc: ["this is not a setting"] }, { pnpmWorkspace: ["registries: !!map [weird]\n"] }]) assert.equal(publicFor(settings)("left-pad"), false, JSON.stringify(settings));
   // bun's scopes can point anywhere, whatever the address says.
