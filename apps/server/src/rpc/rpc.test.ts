@@ -82,9 +82,9 @@ test("only a session with access:write reads or changes whether the relay may ch
 
 // The five review settings `reviews:configure` reaches, and the count of recent pull requests read
 // to pick repositories. Anything else put under it fails the table below.
-const CONFIGURE_METHODS = ["reviews.setRepo", "reviews.setPost", "reviews.setRules", "reviews.remember", "reviews.forget", "reviews.reword", "reviews.recentPulls"];
+const CONFIGURE_METHODS = ["reviews.setRepo", "reviews.setPost", "reviews.setRules", "reviews.remember", "reviews.forget", "reviews.reword", "reviews.recentPulls", "reviews.setLinks"];
 
-test("a session holding reviews:configure and the read scopes may call the five review settings, the recent pull requests and the read methods, nothing else", () => {
+test("a session holding reviews:configure and the read scopes may call the review settings, memory and links, the recent pull requests and the read methods, nothing else", () => {
   const allowedWith = (scopes: ReadonlyArray<AuthScope>) => Object.entries(RPC_SCOPES).filter(([, needs]) => needs.every((scope) => scopes.includes(scope))).map(([method]) => method);
   const allowed = allowedWith(["history:read", "runners:read", "reviews:configure"]);
   assert.deepEqual(allowed.toSorted(), [...allowedWith(MCP_SCOPES), ...CONFIGURE_METHODS].toSorted());
@@ -93,7 +93,7 @@ test("a session holding reviews:configure and the read scopes may call the five 
   for (const method of ["connect.githubAccess", "connect.setGitHubAccess", "connect.policy", "connect.setPolicy"]) assert.ok(method in RPC_SCOPES && !allowed.includes(method), method);
 });
 
-test("reviews:configure gets past the server's scope check for the five, and a full session paired before it keeps them", async () => {
+test("reviews:configure gets past the server's scope check for those, and a full session paired before it keeps them", async () => {
   // Each call's outcome by tag: a refusal is an AuthorizationError, anything else got past the scope check.
   const outcome = <A, E extends { readonly _tag: string }, R>(call: Effect.Effect<A, E, R>) => call.pipe(Effect.match({ onFailure: (error) => error._tag, onSuccess: () => "ok" }));
   const configure = (token: string) =>
@@ -106,6 +106,7 @@ test("reviews:configure gets past the server's scope check for the five, and a f
         "reviews.forget": outcome(client["reviews.forget"]({ repo: "owner/name", id: "none" })),
         "reviews.reword": outcome(client["reviews.reword"]({ repo: "owner/name", id: "none", text: "Generated files are fine." })),
         "reviews.recentPulls": outcome(client["reviews.recentPulls"]()),
+        "reviews.setLinks": outcome(client["reviews.setLinks"]({ repo: "owner/name", links: [] })),
         "reviews.setLimits": outcome(client["reviews.setLimits"]({ limits: DEFAULT_REVIEW_LIMITS })),
       }),
     );

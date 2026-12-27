@@ -6,7 +6,7 @@ import type { SubmittedReview } from "../mcp/reviewTool.ts";
 import type { ProviderAdapter, ProviderError } from "../threads/provider/ProviderAdapter.ts";
 import { ReviewFailed } from "./ReviewFailed.ts";
 import { reviewPrompt, reviewSystemPrompt } from "./reviewPrompt.ts";
-import type { ReviewStrategy } from "./ReviewStrategy.ts";
+import type { ReviewedCode, ReviewStrategy } from "./ReviewStrategy.ts";
 
 // A turn that ends on its own without handing anything in has nearly always answered in text
 // instead, so it gets one more turn, told so. Turns keep no session: it's a fresh turn, same tools.
@@ -28,7 +28,7 @@ export type Reading = { readonly opened: Set<string>; submitted: SubmittedReview
 // its tool calls fill in, for as long as the scope lasts.
 type Deps<E> = {
   readonly runTurn: ProviderAdapter["Service"]["runTurn"];
-  readonly open: (code: { readonly dir: string; readonly commit: string; readonly repo: string }) => Effect.Effect<{ readonly mcp: { readonly url: string; readonly token: string }; readonly reading: Reading }, E, Scope.Scope>;
+  readonly open: (code: ReviewedCode) => Effect.Effect<{ readonly mcp: { readonly url: string; readonly token: string }; readonly reading: Reading }, E, Scope.Scope>;
 };
 
 // One Claude turn with the diff, the brief, the rule files and earlier findings in its message,

@@ -28,6 +28,7 @@ import * as ReviewBot from "../github/ReviewBot.ts";
 import * as MoveCi from "../moveCi/MoveCi.ts";
 import * as ReviewRuns from "../reviews/ReviewRuns.ts";
 import * as ReviewMemory from "../reviews/ReviewMemory.ts";
+import * as ReviewLinks from "../reviews/links/ReviewLinks.ts";
 import * as Reviews from "../reviews/Reviews.ts";
 import * as ReviewWatch from "../reviews/ReviewWatch.ts";
 import * as Threads from "../threads/Threads.ts";
@@ -76,6 +77,7 @@ export const layer = (session: Session, answered: ReadonlyArray<string> = Object
       const mayMove = { switch: RPC_SCOPES[RPC_METHODS.moveCiSetRunner].every((scope) => session.scopes.includes(scope)) };
       const reviews = yield* Reviews.Reviews;
       const memory = yield* ReviewMemory.ReviewMemory;
+      const links = yield* ReviewLinks.ReviewLinks;
       const jobLogs = yield* JobLogs.JobLogs;
       const reruns = yield* Reruns.Reruns;
       const flakyTests = yield* FlakyTests.FlakyTests;
@@ -202,6 +204,9 @@ export const layer = (session: Session, answered: ReadonlyArray<string> = Object
         "reviews.remember": ({ repo, text, from }) => memory.remember(repo, text, session, from),
         "reviews.reword": ({ repo, id, text }) => memory.reword(repo, id, text, session),
         "reviews.forget": ({ repo, id }) => memory.forget(repo, id, session),
+        "reviews.links": ({ repo }) => links.of(repo),
+        // Only a session that may change access links a repository that isn't public; Connect never may.
+        "reviews.setLinks": ({ repo, links: asks }) => links.set(repo, asks, session, { nonPublic: session.scopes.includes("access:write") }),
         "reviews.read": ({ repo, number }) => reviewRuns.read(repo, number, mayReview.review).pipe(Effect.map(sentReviews)),
         "reviews.diff": ({ repo, number, headSha }) => reviewRuns.diff(repo, number, headSha),
         // Pressing Review, which also reviews a pull request that merged.

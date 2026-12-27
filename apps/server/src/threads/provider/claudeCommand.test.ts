@@ -64,7 +64,7 @@ test("only a turn with a reproduce running may use its shell tool, and nothing e
 
 test("a review's turn reads untrusted code, so it gets the review's four tools and none that read this machine", () => {
   const review = claudeArgs({ mcpConfigPath: "/state/.server/agent/mcp/turn.json", systemPrompt: "prompt", model: "opus", reproduce: false, propose: false, review: true });
-  assert.deepEqual(REVIEW_TOOLS, ["read_file", "search_code", "list_files", "list_package_files", "read_package_file", "search_package", "submit_review"].map((name) => `mcp__runnerbox__${name}`));
+  assert.deepEqual(REVIEW_TOOLS, ["read_file", "search_code", "list_files", "list_linked_repositories", "list_package_files", "read_package_file", "search_package", "submit_review"].map((name) => `mcp__runnerbox__${name}`));
   const changed = review.filter((arg) => !args.includes(arg));
   assert.deepEqual(changed, [`--allowedTools=${REVIEW_TOOLS.join(",")}`, "--max-turns=150", "--effort=high", "--model=opus"]);
   assert.ok(review.includes("--tools="));

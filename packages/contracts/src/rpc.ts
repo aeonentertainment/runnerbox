@@ -30,6 +30,7 @@ import { MonitorError, MonitorSettings, MonitorStatus } from "./monitors.ts";
 import { MoveCiError, MoveCiView, RunnerLabel, RunnerVariable } from "./moveCi.ts";
 import { RecentPulls } from "./recentPulls.ts";
 import { MemoryRuleFrom, MemoryRuleText, PullNumber, PullReviews, RepoMemory, Review, ReviewDiff, ReviewedCommit, ReviewError, ReviewInsights, ReviewLimits, ReviewRules, ReviewsView } from "./reviews.ts";
+import { MAX_REVIEW_LINKS, ReviewLinkAsk, ReviewLinks } from "./reviewLinks.ts";
 import { ReleaseCheck, ReleaseVersion, ServerUpdateError, UpdateProgress, UpdateStatus } from "./update.ts";
 import { CreateThread, MAX_REFERENCES, MessageText, ThreadReference, ProviderStatus, ReproduceCheck, ReproduceError, ReproduceNetwork, ThreadDetail, ThreadError, ThreadEvent, ThreadSubject, ThreadSummary } from "./threads.ts";
 
@@ -185,6 +186,8 @@ export const RPC_METHODS = {
   reviewsRead: "reviews.read",
   reviewsDiff: "reviews.diff",
   reviewsMemory: "reviews.memory",
+  reviewsLinks: "reviews.links",
+  reviewsSetLinks: "reviews.setLinks",
   reviewsRemember: "reviews.remember",
   reviewsForget: "reviews.forget",
   reviewsReword: "reviews.reword",
@@ -439,6 +442,8 @@ export const RunnerboxRpcGroup = RpcGroup.make(
   Rpc.make(RPC_METHODS.reviewsSetLimits, { payload: { limits: ReviewLimits }, success: ReviewsView, error: ReviewFailure }),
   // A pull request's reviews as the server keeps them, each saying whether it was posted on the pull request.
   Rpc.make(RPC_METHODS.reviewsMemory, { success: Schema.Array(RepoMemory), error: ReviewFailure }),
+  Rpc.make(RPC_METHODS.reviewsLinks, { payload: { repo: RepoName }, success: ReviewLinks, error: ReviewFailure }),
+  Rpc.make(RPC_METHODS.reviewsSetLinks, { payload: { repo: RepoName, links: Schema.Array(ReviewLinkAsk).check(Schema.isMaxLength(MAX_REVIEW_LINKS)) }, success: ReviewLinks, error: ReviewFailure }),
   Rpc.make(RPC_METHODS.reviewsRemember, { payload: { repo: RepoName, text: MemoryRuleText, from: Schema.optionalKey(MemoryRuleFrom) }, success: Schema.Array(RepoMemory), error: ReviewFailure }),
   Rpc.make(RPC_METHODS.reviewsForget, { payload: { repo: RepoName, id: Schema.String.check(Schema.isMaxLength(40)) }, success: Schema.Array(RepoMemory), error: ReviewFailure }),
   Rpc.make(RPC_METHODS.reviewsReword, { payload: { repo: RepoName, id: Schema.String.check(Schema.isMaxLength(40)), text: MemoryRuleText }, success: Schema.Array(RepoMemory), error: ReviewFailure }),
@@ -639,6 +644,8 @@ export const RPC_SCOPES = {
   // that code takes: never a Connect session or an MCP token.
   [RPC_METHODS.reviewsDiff]: THREADS,
   [RPC_METHODS.reviewsMemory]: HISTORY,
+  [RPC_METHODS.reviewsLinks]: HISTORY,
+  [RPC_METHODS.reviewsSetLinks]: REVIEWS_CONFIGURE,
   [RPC_METHODS.reviewsRemember]: REVIEWS_CONFIGURE,
   [RPC_METHODS.reviewsForget]: REVIEWS_CONFIGURE,
   [RPC_METHODS.reviewsReword]: REVIEWS_CONFIGURE,

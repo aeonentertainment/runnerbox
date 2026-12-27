@@ -81,6 +81,17 @@ export async function fetchCommits(dir: string, remote: string, token: string | 
   return fetched.code === 0 ? fine(undefined) : failed("Couldn't fetch the code from GitHub.");
 }
 
+// Drops every commit kept at `dir` but `commit`, for a linked repository's code, of which only its
+// latest is wanted: the refs go, then git removes what nothing reaches any more.
+export async function keepOnlyCommit(dir: string, commit: string, signal?: AbortSignal): Promise<GitResult<void>> {
+  if (!COMMIT_ID.test(commit)) return failed("That isn't a commit.");
+  const refs = await git(dir, ["for-each-ref", "--format=%(refname)", "refs/reviewed/"], { signal });
+  if (refs.code !== 0) return failed("Couldn't list the kept commits.");
+  for (const ref of refs.stdout.split("\n").filter((each) => each !== "" && each !== `refs/reviewed/${commit}`)) await git(dir, ["update-ref", "-d", "--", ref], { signal });
+  const pruned = await git(dir, ["gc", "--quiet", "--prune=now"], { signal, timeoutMs: FETCH_TIMEOUT_MS });
+  return pruned.code === 0 ? fine(undefined) : failed("Couldn't remove the older commits.");
+}
+
 export type FileLines = { readonly path: string; readonly from: number; readonly to: number; readonly total: number; readonly lines: ReadonlyArray<{ readonly line: number; readonly text: string }> };
 
 // Lines `from` to `to` of one file at one commit, at most MAX_READ_LINES of them.

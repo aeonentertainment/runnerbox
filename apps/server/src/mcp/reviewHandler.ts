@@ -33,9 +33,10 @@ export const layer = ReviewToolkit.toLayer(
         return { found, answer, pinned: { package: found.name, version: found.version, lockfile: found.lockfile } };
       });
     return {
-      read_file: ({ path, startLine, endLine }) => session.pipe(Effect.flatMap((id) => runs.readFile(id, path, startLine, endLine))),
-      search_code: ({ pattern, glob, ignoreCase }) => session.pipe(Effect.flatMap((id) => runs.search(id, pattern, { glob, ignoreCase }))),
-      list_files: ({ glob }) => session.pipe(Effect.flatMap((id) => runs.listFiles(id, glob))),
+      read_file: ({ path, startLine, endLine, repository }) => session.pipe(Effect.flatMap((id) => runs.readFile(id, path, startLine, endLine, repository))),
+      search_code: ({ pattern, glob, ignoreCase, repository }) => session.pipe(Effect.flatMap((id) => runs.search(id, pattern, { glob, ignoreCase }, repository))),
+      list_files: ({ glob, repository }) => session.pipe(Effect.flatMap((id) => runs.listFiles(id, glob, repository))),
+      list_linked_repositories: () => session.pipe(Effect.flatMap((id) => runs.linkedOf(id)), Effect.map((repositories) => ({ repositories }))),
       list_package_files: ({ glob, ...ask }) =>
         opened(ask).pipe(Effect.flatMap(({ found, answer, pinned }) => Effect.promise((signal) => listPaths(found.dir, found.commit, glob, signal)).pipe(Effect.flatMap(answer), Effect.map((listed) => ({ ...pinned, ...listed, leftOut: found.leftOut }))))),
       read_package_file: ({ path, startLine, endLine, ...ask }) =>

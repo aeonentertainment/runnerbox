@@ -85,3 +85,12 @@ test("of two findings naming the same earlier one, only the first is it; the sec
     ["Labels are empty", "P1\nsrc/queue.ts\nLabels are empty"],
   ]);
 });
+
+test("a finding reported again keeps the marks of the earlier one it is, whether named by its id or reading the same", () => {
+  const marked = { ...open, linkedFrom: [2] };
+  const earlier = earlierOpen(done("a", [marked]), () => false, MAX_EARLIER);
+  const byId = openFindings(earlier, [{ ...open, body: "Reworded.", earlier: "e1" }], []);
+  assert.deepEqual(byId.findings.map((each) => each.linkedFrom), [[2]]);
+  const byWords = openFindings(earlier, [{ ...open, linkedFrom: [5], earlier: undefined }], []);
+  assert.deepEqual(byWords.findings.map((each) => each.linkedFrom?.toSorted()), [[2, 5]]);
+});

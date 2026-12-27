@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { GitHubAppName } from "./github.ts";
 import { RepoName } from "./history.ts";
+import { LinkedRead, LinkedSkipped } from "./reviewLinks.ts";
 
 // Code review: the open pull requests on the repositories the owner picked, read through the
 // server's sign-in to GitHub (github.ts), on the repositories the App is installed on.
@@ -96,6 +97,10 @@ export const ReviewFinding = Schema.Struct({
   // The commit an earlier review found it on, when this review carried it open without reporting it
   // again: its lines and code are that commit's. Left out for a finding the review reported itself.
   commit: Schema.optionalKey(Schema.String),
+  // The GitHub IDs of the repositories that weren't public that the review which found it had opened
+  // through links: it may have quoted their code, so it's posted, or given to a later reviewer, only
+  // while the rule for each still holds.
+  linkedFrom: Schema.optionalKey(Schema.Array(Schema.Int)),
 });
 export type ReviewFinding = typeof ReviewFinding.Type;
 
@@ -196,6 +201,14 @@ export const Review = Schema.Struct({
   // commit, and what was cut or left out, in the server's words. Left out when the repository has
   // none and nothing was left out.
   ruleFiles: Schema.optionalKey(Schema.Struct({ commit: Schema.String, files: Schema.Array(Schema.String), cut: Schema.Array(Schema.String) })),
+  // The linked repositories the reviewer opened, each at the commit it read, and those it couldn't be
+  // given at this review, with why, for the owner only: never posted. Left out when there were none.
+  linked: Schema.optionalKey(Schema.Array(LinkedRead)),
+  // The GitHub IDs of the linked repositories that weren't public whose code this review's words may
+  // hold: those it opened, and those its reviewer was shown earlier findings from. Its summary, flow
+  // and verdict are posted only while the rule for each still holds.
+  linkedFrom: Schema.optionalKey(Schema.Array(Schema.Int)),
+  linkedSkipped: Schema.optionalKey(Schema.Array(LinkedSkipped)),
   // The comment it was posted as on the pull request, when it was.
   comment: Schema.optionalKey(Schema.Struct({ id: Schema.Int, url: Schema.String })),
   // The findings it left on their lines, by the priority, path and title each was first reported
@@ -423,6 +436,7 @@ const REVIEW_ERROR_SAYS = {
   not_local: "Reviews run on Claude, which posts as each repository's switch says. This one is for a local model.",
   memory_full: "That repository already has as many rules as it can keep. Remove one first.",
   account_not_approved: "The machine's owner hasn't approved that repository's account for Connect.",
+  link_refused: "That repository can't be linked to this one.",
   rules_reach_unapproved: "Rules apply to every repository with reviews on, and one of them is in an account the machine's owner hasn't approved for Connect. Only the machine's owner can approve it or turn its reviews off.",
 } as const;
 export type ReviewErrorReason = keyof typeof REVIEW_ERROR_SAYS;
