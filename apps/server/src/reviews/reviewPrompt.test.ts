@@ -12,7 +12,7 @@ const message = (text: string) =>
   reviewPrompt(
     { ...pull, title: text, description: text },
     text,
-    { commit: "b".repeat(40), files: [{ name: "1-general.md", text }], cut: [] },
+    { commit: "b".repeat(40), files: [{ name: "1-general.md", text }], cut: [], skipped: [] },
     { commit: "b".repeat(40), files: [{ path: "AGENTS.md", text }], cut: [] },
     [{ ...finding, title: text, body: text }],
   );
