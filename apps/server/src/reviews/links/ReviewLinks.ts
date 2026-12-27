@@ -70,6 +70,9 @@ export class ReviewLinks extends Context.Service<
     // only when GitHub gave no answer. Every path that posts a review's words, and the one that
     // carries findings to a later reviewer, asks it first.
     readonly allowedNow: (repo: string, linked: ReadonlyArray<{ readonly id: number; readonly name?: string }>) => Effect.Effect<string | null>;
+    // The same question for each of `linked` apart, asking GitHub about `repo` once: which may not
+    // be posted now, by ID, each with why. Empty when all may.
+    readonly refusedOf: (repo: string, linked: ReadonlyArray<{ readonly id: number; readonly name?: string }>) => Effect.Effect<ReadonlyMap<number, string>>;
   }
 >()("runnerbox/server/reviews/ReviewLinks") {}
 
@@ -163,6 +166,23 @@ const make = Effect.gen(function* () {
       return yield* check(repo, yield* entryOf(repo), linked, reached, reviewed.value);
     });
 
+  const refusedOf = (repo: string, linked: ReadonlyArray<{ readonly id: number; readonly name?: string }>) =>
+    Effect.gen(function* () {
+      const every = (why: string): ReadonlyMap<number, string> => new Map(linked.map((each) => [each.id, why]));
+      if (linked.length === 0) return every(SKIPPED.unanswered);
+      const reached = yield* github.reach.pipe(Effect.orElseSucceed(() => null));
+      if (reached === null) return every(SKIPPED.unanswered);
+      const reviewed = yield* Effect.promise(() => lookUpRepository(apiBase, reached.token, { name: repo }));
+      if (!reviewed.ok) return every(reviewed.unanswered ? SKIPPED.unanswered : SKIPPED.gone);
+      const entry = yield* entryOf(repo);
+      const refused = new Map<number, string>();
+      for (const each of linked) {
+        const why = yield* check(repo, entry, [each], reached, reviewed.value);
+        if (why !== null) refused.set(each.id, why);
+      }
+      return refused;
+    });
+
   const forReview = (repo: string, reached: GitHub.Reach) =>
     Effect.gen(function* () {
       const entry = yield* entryOf(repo);
@@ -186,7 +206,7 @@ const make = Effect.gen(function* () {
       return { available, skipped };
     });
 
-  return ReviewLinks.of({ of, set, forReview, allowedNow });
+  return ReviewLinks.of({ of, set, forReview, allowedNow, refusedOf });
 });
 
 export const layer = Layer.effect(ReviewLinks, make);

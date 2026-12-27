@@ -58,7 +58,8 @@ import { ReviewFailed } from "./ReviewFailed.ts";
 import * as Reviews from "./Reviews.ts";
 import * as ReviewMemory from "./ReviewMemory.ts";
 import * as ReviewLinks from "./links/ReviewLinks.ts";
-import { linkedReachOf } from "./links/linkedReach.ts";
+import { leaveOut, withLeftOut } from "./links/leaveOut.ts";
+import { linkedReachOf, ownReachOf } from "./links/linkedReach.ts";
 import { markLinked } from "./links/markLinked.ts";
 import { LinkedUnshown } from "./links/LinkedUnshown.ts";
 import type { LinkedCode, ReviewedCode } from "./ReviewStrategy.ts";
@@ -347,6 +348,12 @@ const make = Effect.gen(function* () {
   // The one refusal of the link rule that's asked again: GitHub not answering. The comment waits, and
   // `repost` tries again on each pass, asking the rule again.
   const WAITS_FOR_GITHUB = "Not posted yet: GitHub didn't answer about a linked repository. It's tried again on the next pass.";
+  // Tried on each pass a few times, then once an hour: a 403 reads as no answer, and one GitHub keeps
+  // giving would otherwise cost a few requests a minute for as long as the pull request is open. By
+  // review ID, in memory, so a restart tries again at once.
+  const unansweredTries = new Map<string, { readonly tries: number; readonly at: number }>();
+  const UNANSWERED_TRIES = 5;
+  const UNANSWERED_EVERY_MS = 60 * 60_000;
   const NEWER_RECORD = "Not posted: this machine's record of the pull request's summary was written by a newer RunnerBox, so this one can't tell which comment is the summary and posts no comments. Update RunnerBox.";
   const POSTING_OFF = "Not posted: posting on GitHub was turned off for this repository while this review waited for a bot pass.";
   const LOCAL_POSTING_OFF = "Not posted: posting on GitHub was turned off for this local model's reviews while this review waited for a bot pass.";
@@ -417,11 +424,12 @@ const make = Effect.gen(function* () {
   // Leaves each finding on the lines it points at, as one GitHub review, when the diff shows them.
   // A finding in `earlier`, the ones already left on this pull request's lines, isn't left again,
   // nor one carried from an earlier review, whose lines are that review's commit's, not this one's.
+  // `findings` are those that may be posted (leaveOut.ts).
   // With `suggest`, a fix for exactly those lines goes with it, for a person to commit. `unshown` is
   // asked right before the write, as before every one that carries the reviewer's words, suggestions
   // included.
-  const postInline = Effect.fn("ReviewRuns.postInline")(function* (run: Run, poster: Poster, lines: ReturnType<typeof commentableLines>, earlier: ReadonlySet<string>, suggest: boolean, unshown: Effect.Effect<string | null>) {
-    const { repo, number, headSha, findings } = run.review;
+  const postInline = Effect.fn("ReviewRuns.postInline")(function* (run: Run, findings: ReadonlyArray<ReviewFinding>, poster: Poster, lines: ReturnType<typeof commentableLines>, earlier: ReadonlySet<string>, suggest: boolean, unshown: Effect.Effect<string | null>) {
+    const { repo, number, headSha } = run.review;
     const placed = yield* Effect.try(() =>
       findings.flatMap((finding) => {
         const key = findingKey(finding);
@@ -457,14 +465,21 @@ const make = Effect.gen(function* () {
   // pull request's own record (PullSummaries.ts), never read back from its pruned list of reviews.
   const postComments = Effect.fn("ReviewRuns.postComments")(function* (run: Run, ownerToken: string, lines: ReturnType<typeof commentableLines>, rules: ReviewRules) {
     const { repo, number } = run.review;
-    // Nothing is posted while what the review read in a linked repository that isn't public may not
-    // reach this pull request's readers now. Every comment, the summary and the lines', a retry and a
-    // delayed post through `repost`, comes through here, and asks again right before each write.
-    const unshown = links.allowedNow(repo, linkedReachOf(run.review));
+    // A finding that rests on a linked repository that isn't public, and may not reach this pull
+    // request's readers now, is left out (leaveOut.ts). Nothing is posted while what the review itself
+    // read or was shown may not. Every comment, the summary and the lines', a retry and a delayed post
+    // through `repost`, comes through here, and asks again right before each write.
+    const own = ownReachOf(run.review);
+    const marks = linkedReachOf(run.review).filter((each) => !own.some((mine) => mine.id === each.id));
+    const refused = yield* links.refusedOf(repo, marks);
+    // GitHub not answering leaves nothing out: the whole comment waits, and is asked again (`repost`).
+    if ([...refused.values()].includes(ReviewLinks.SKIPPED.unanswered)) return yield* new LinkedUnshown({ why: ReviewLinks.SKIPPED.unanswered });
+    const shown = leaveOut(run.review, new Set(refused.keys()));
+    const unshown = links.allowedNow(repo, linkedReachOf(shown.review));
     const stillShown = unshown.pipe(Effect.flatMap((why) => (why === null ? Effect.void : Effect.fail(new LinkedUnshown({ why })))));
     // Building the comment is the one step here that runs over the reviewer's own words, so
     // anything it throws is a comment that couldn't be posted, not a review that failed.
-    const text = yield* Effect.try(() => reviewComment(run.review));
+    const text = yield* Effect.try(() => withLeftOut(reviewComment(shown.review), shown.left));
     const bodyOf = (poster: Poster) => ({ body: poster.by === "bot" ? `${text}\n\n${markerOf(run.review.id)}` : text });
     const found = yield* summaryOf(repo, number, ownerToken);
     // The App may hold a summary this server can't see, so nothing is posted over or beside it.
@@ -523,7 +538,7 @@ const make = Effect.gen(function* () {
       if (removed.kind !== "ok" && !(removed.kind === "refused" && removed.status === 404)) note = oldRemains(earlier.by);
     }
     // Only after the summary, which the lines' comments read as part of.
-    const inline: Partial<Review> = rules.inline ? yield* postInline(run, poster, lines, new Set(record.inline), rules.suggestions, unshown).pipe(Effect.orElseSucceed(() => ({ commentProblem: COULD_NOT_POST_INLINE }))) : {};
+    const inline: Partial<Review> = rules.inline ? yield* postInline(run, shown.postable, poster, lines, new Set(record.inline), rules.suggestions, unshown).pipe(Effect.orElseSucceed(() => ({ commentProblem: COULD_NOT_POST_INLINE }))) : {};
     // Kept on the record as well as the review, which is pruned. A record that can't be written
     // costs a repeat of these findings, not the posted review.
     const left = inline.postedInline;
@@ -612,6 +627,9 @@ const make = Effect.gen(function* () {
       if (ruleFiles !== null) yield* keep(run, { ruleFiles: { commit: ruleFiles.commit, files: ruleFiles.files.map((file) => file.path), cut: ruleFiles.cut } });
       const remembered = yield* memory.rulesOf(pull.repo);
       const earlier = yield* openBefore(run.review, remembered);
+      // A rule drafted from a marked finding may copy its title, and a review told it isn't marked, so
+      // it's never told. It still dismisses that finding on its own pull request.
+      const told = remembered.filter((rule) => rule.linkedFrom === undefined);
       // The repositories linked to this one, each checked again now and fetched at its default
       // branch's head. One that can't be read is skipped, with why, which only the app shows. A
       // local model reads the pull request alone.
@@ -643,7 +661,7 @@ const make = Effect.gen(function* () {
       }
       if (linkedSkipped.length > 0) yield* keep(run, { linkedSkipped });
       const code: ReviewedCode = { dir, commit: pull.headSha, repo: pull.repo, linked, linkedOpened: new Set() };
-      const material = { pull, diff: shown.diff, brief, ruleFiles, earlier: earlier.shown, rules, remembered: remembered.map((rule) => rule.text), code, account, limitMs: LOCAL_LIMIT_MS };
+      const material = { pull, diff: shown.diff, brief, ruleFiles, earlier: earlier.shown, rules, remembered: told.map((rule) => rule.text), code, account, limitMs: LOCAL_LIMIT_MS };
       const hooks = { asked: Effect.sync(() => void (run.asked = true)), progress: (read: number, of: number) => keep(run, { progress: { read, of } }).pipe(Effect.ignore) };
       const submitted = yield* (run.local ? localStrategy(material, hooks) : strategy(material, hooks));
       // The prompt already asks for P1s only; a P2 the reviewer reports anyway is still left out.
@@ -960,6 +978,8 @@ const make = Effect.gen(function* () {
       const stopWith = !on ? POSTING_OFF : !localOn ? LOCAL_POSTING_OFF : stale ? WAITED_A_WEEK : null;
       // Still no pass, and nothing the owner changed: it keeps waiting. Asked before the place is
       // held, since it may wait on the relay. One waiting on GitHub's answer about a link tries again.
+      const tried = unansweredTries.get(seen.id);
+      if (stopWith === null && seen.commentProblem === WAITS_FOR_GITHUB && tried !== undefined && tried.tries >= UNANSWERED_TRIES && now - tried.at < UNANSWERED_EVERY_MS) return null;
       if (stopWith === null && seen.commentProblem !== WAITS_FOR_GITHUB) {
         const poster = yield* credential.of(repo, reached.token);
         if (poster.by === "owner" && !poster.chosen) return null;
@@ -995,6 +1015,8 @@ const make = Effect.gen(function* () {
         // One waiting on GitHub's answer about a link ends once there's an answer: a refusal is
         // final, and a wait for a bot pass takes over from it.
         const stillUnanswered = posted.commentWaits === true && posted.commentProblem === WAITS_FOR_GITHUB;
+        if (stillUnanswered) unansweredTries.set(newest.id, { tries: (unansweredTries.get(newest.id)?.tries ?? 0) + 1, at: now });
+        else unansweredTries.delete(newest.id);
         if (posted.comment === undefined && (newest.commentProblem !== WAITS_FOR_GITHUB || stillUnanswered)) return null;
         const review: Review = { ...rest, ...posted };
         yield* store.put(review);

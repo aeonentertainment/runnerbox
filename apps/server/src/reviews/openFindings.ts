@@ -18,15 +18,26 @@ export const findingKey = (finding: Pick<ReviewFinding, "first" | "priority" | "
 // it starts as drafted (`notAProblemRule`), followed by the owner's reason when they gave one.
 // Anywhere else a rule is only told to the reviewer.
 export const dismissedOn = (number: number, rules: ReadonlyArray<MemoryRule>) => {
-  const texts = rules.filter((rule) => rule.from?.number === number).map((rule) => rule.text);
-  return (finding: ReviewFinding) => {
-    const drafted = notAProblemRule(finding);
-    return texts.some((text) => text === drafted || text.startsWith(`${drafted} `));
-  };
+  const drafted = rules.filter((rule) => rule.from?.number === number).map((rule) => draftedFrom(rule.text));
+  return (finding: ReviewFinding) => drafted.some((from) => from(finding));
+};
+
+// Whether a rule's text is the one "Not a problem" drafts for a finding, with or without a reason after it.
+export const draftedFrom = (text: string) => (finding: ReviewFinding) => {
+  const drafted = notAProblemRule(finding);
+  return text === drafted || text.startsWith(`${drafted} `);
 };
 
 // One of each key, the later where two share it.
-const onceEach = (findings: ReadonlyArray<ReviewFinding>) => [...new Map(findings.map((finding) => [findingKey(finding), finding])).values()];
+// The later keeps the earlier's marks, so a copy reported again without them never washes them off.
+const onceEach = (findings: ReadonlyArray<ReviewFinding>) => {
+  const byKey = new Map<string, ReviewFinding>();
+  for (const finding of findings) {
+    const was = byKey.get(findingKey(finding));
+    byKey.set(findingKey(finding), was === undefined ? finding : withMarks(finding, [was]));
+  }
+  return [...byKey.values()];
+};
 
 // The P1s, then the newest, first. A review's own findings come after the ones it carried, so the
 // later one is the newer.
