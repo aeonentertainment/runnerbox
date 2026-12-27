@@ -30,14 +30,16 @@ import { asksForReview } from "./reviewCommand.ts";
 //   on a pass after the one that read the command, since it may have opened after the pass listed
 //   them. A person has one waiting a pull request; more are kept only as acted on.
 // - Otherwise GitHub is asked, then, whether its author can write to the repository: once a person
-//   a repository a pass, at most 20 people a pass, those GitHub calls the repository's own first.
-//   A limit ends the asking for the pass; another failure skips that person, and three end it.
-//   That order is all the comment's own word decides.
+//   a repository a pass, at most 20 people a pass and 30 seconds of asking, those GitHub calls the
+//   repository's own first and those whose ask failed last time after everyone. A limit ends the
+//   asking for the pass; another failure skips that person, and three end it. That order is all
+//   the comment's own word decides.
 // - A writer's is marked started before the review starts, so a crash never starts a second, and
 //   one the review couldn't start for now (reviews paused, one running, GitHub away) waits again.
 //   The account may turn its review away once, and it waits again; the second time it's done.
 //   One the day's limit refuses is done.
-// Kept in `.server/review-replies.json`, owner-only. Past 500 commands, the oldest that are done go
+// Kept in `.server/review-replies.json`, owner-only, and in memory as last written, since nothing
+// else writes it. Past 500 commands, the oldest that are done go
 // first, those of people GitHub said can't write before the rest. One waiting, one started in the
 // last 10 minutes, and one GitHub said a writer made are never dropped for room, so strangers never
 // push out a writer's, and a person has at most one waiting a pull request. A file from a newer server is left as it is,
@@ -57,6 +59,7 @@ const COMMANDS_KEPT = 500;
 const POSTED_KEPT = 2_000;
 const ASKED_PER_PASS = 20;
 const FAILURES_PER_PASS = 3;
+const ASKING_MS = 30_000;
 // Write access, as GitHub names it: maintain reads as write.
 const WRITES = new Set(["admin", "write"]);
 // Who GitHub says a commenter is to the repository, which only orders the asks.
@@ -66,10 +69,10 @@ const LOGIN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/;
 
 const Posted = Schema.Struct({ repo: Schema.String, number: Schema.Int, id: Schema.Int, key: Schema.String });
 // `comment` is the comment's kind and ID, as `review:<id>` or `issue:<id>`, since GitHub numbers the
-// two apart. `said` is when it was made, `at` when it was first read, `started` when its review was
+// two apart. `said` is when it was last changed as first read (made, or edited into a command), `at` when it was first read, `started` when its review was
 // started, and `review` that review's start, by which a review the account turned away is known
 // (ReviewRuns.uncounted); `turnedAway` once one was. `refused` once GitHub said its author can't
-// write, `allowed` once it said they can.
+// write, `allowed` once it said they can, `failed` while the last ask about them failed.
 const Command = Schema.Struct({
   comment: Schema.String,
   repo: Schema.String,
@@ -84,6 +87,7 @@ const Command = Schema.Struct({
   refused: Schema.optionalKey(Schema.Boolean),
   allowed: Schema.optionalKey(Schema.Boolean),
   turnedAway: Schema.optionalKey(Schema.Boolean),
+  failed: Schema.optionalKey(Schema.Boolean),
 });
 type Command = typeof Command.Type;
 const RepliesFile = Schema.Struct({
@@ -179,19 +183,29 @@ const make = Effect.gen(function* () {
   const lock = yield* Semaphore.make(1);
   const reader = createGitHubReader(config.apiBase);
 
-  // The state, or null when a newer server wrote it.
-  const load = fs.readFileString(path).pipe(
-    Effect.map((text): State | null => {
-      const version = decodeVersion(text);
-      if (Option.isSome(version) && version.value.v > VERSION) return null;
-      return Option.match(decodeFile(text), { onNone: () => EMPTY, onSome: ({ v: _, ...state }) => state });
-    }),
-    Effect.orElseSucceed((): State | null => EMPTY),
+  // The state as last read or written, once read.
+  let held: { readonly state: State | null } | null = null;
+  // The state, or null when a newer server wrote it. The file is read once; after that, this copy.
+  const load = Effect.suspend(() =>
+    held !== null
+      ? Effect.succeed(held.state)
+      : fs.readFileString(path).pipe(
+          Effect.map((text): State | null => {
+            const version = decodeVersion(text);
+            if (Option.isSome(version) && version.value.v > VERSION) return null;
+            return Option.match(decodeFile(text), { onNone: () => EMPTY, onSome: ({ v: _, ...state }) => state });
+          }),
+          Effect.orElseSucceed((): State | null => EMPTY),
+          Effect.tap((state) => Effect.sync(() => void (held = { state }))),
+        ),
   );
-  const save = (state: State, now: number) =>
-    fs.makeDirectory(serverDir, { recursive: true, mode: 0o700 }).pipe(
-      Effect.andThen(writeFileAtomic(fs, path, `${JSON.stringify({ v: VERSION, ...state, posted: state.posted.slice(-POSTED_KEPT), commands: pruned(state.commands, now) })}\n`)),
+  const save = (state: State, now: number) => {
+    const kept: State = { ...state, posted: state.posted.slice(-POSTED_KEPT), commands: pruned(state.commands, now) };
+    return fs.makeDirectory(serverDir, { recursive: true, mode: 0o700 }).pipe(
+      Effect.andThen(writeFileAtomic(fs, path, `${JSON.stringify({ v: VERSION, ...kept })}\n`)),
+      Effect.tap(() => Effect.sync(() => void (held = { state: kept }))),
     );
+  };
   // Changes the state under the lock and writes it, unless `f` leaves it as it is (null) or a newer
   // server wrote it, which gives none.
   const change = <A>(f: (state: State, now: number) => readonly [State | null, A]) =>
@@ -259,7 +273,7 @@ const make = Effect.gen(function* () {
       const who = `${repo}#${number} ${author.login}`;
       const state = waits.has(who) ? "done" : "waiting";
       waits.add(who);
-      return [{ comment: id, repo, number, login: author.login, own: OWN.has(comment.author_association ?? ""), said: comment.created_at, at: new Date(now).toISOString(), state }];
+      return [{ comment: id, repo, number, login: author.login, own: OWN.has(comment.author_association ?? ""), said: comment.updated_at, at: new Date(now).toISOString(), state }];
     });
   };
 
@@ -310,7 +324,11 @@ const make = Effect.gen(function* () {
   const act = (token: string, asking: Asking, start: (repo: string, number: number) => Effect.Effect<Asked>, from: number) =>
     Effect.gen(function* () {
       yield* settle(asking, from);
-      const queue = ((yield* load)?.commands ?? []).filter((each) => each.state === "waiting" && asking.reading.includes(each.repo)).toSorted((a, b) => Number(b.own) - Number(a.own) || a.at.localeCompare(b.at));
+      const queue = ((yield* load)?.commands ?? []).filter((each) => each.state === "waiting" && asking.reading.includes(each.repo)).toSorted((a, b) => Number(a.failed === true) - Number(b.failed === true) || Number(b.own) - Number(a.own) || a.at.localeCompare(b.at));
+      // Sets every waiting command of the person who made `command`, in one write.
+      const theirs = (command: Command, to: (each: Command) => Command) => change((state) => [{ ...state, commands: state.commands.map((each) => (each.state === "waiting" && each.repo === command.repo && each.login === command.login ? to(each) : each)) }, null]);
+      const askingMs = config.timing.askWritersMs ?? ASKING_MS;
+      let spent = 0;
       // Who was asked this pass, by repository and login, and whether they can write; null when
       // GitHub's answer failed, which skips them until the next pass.
       const asked = new Map<string, boolean | null>();
@@ -319,6 +337,7 @@ const make = Effect.gen(function* () {
       for (const command of queue) {
         const now = yield* Clock.currentTimeMillis;
         const current = (yield* load)?.commands ?? [];
+        if (!current.some((each) => each.comment === command.comment && each.state === "waiting")) continue;
         if (current.some((each) => each.state === "started" && each.repo === command.repo && each.number === command.number && each.started !== undefined && now - Date.parse(each.started) < COMMAND_GAP_MS)) {
           yield* setCommand(command.comment, (each) => ({ ...each, state: "done" }));
           continue;
@@ -327,8 +346,10 @@ const make = Effect.gen(function* () {
         let writes = asked.get(who);
         if (writes === null) continue;
         if (writes === undefined) {
-          if (stopped || asked.size >= ASKED_PER_PASS) continue;
+          if (stopped || asked.size >= ASKED_PER_PASS || spent >= askingMs) continue;
+          const began = yield* Clock.currentTimeMillis;
           const reply = yield* Effect.promise(() => githubRequest(config.apiBase, "GET", `repos/${command.repo}/collaborators/${encodeURIComponent(command.login)}/permission`, token));
+          spent += (yield* Clock.currentTimeMillis) - began;
           // A limit, or a token GitHub no longer takes, ends the asking for this pass; another
           // failure skips this person, and three end it, so slow failures can't hold the pass long.
           // What's left waits.
@@ -338,6 +359,7 @@ const make = Effect.gen(function* () {
           }
           if (reply.kind === "error") {
             asked.set(who, null);
+            yield* theirs(command, (each) => ({ ...each, failed: true }));
             failures += 1;
             if (failures >= FAILURES_PER_PASS) stopped = true;
             continue;
@@ -346,10 +368,10 @@ const make = Effect.gen(function* () {
           asked.set(who, writes);
         }
         if (!writes) {
-          yield* setCommand(command.comment, (each) => ({ ...each, state: "done", refused: true }));
+          yield* theirs(command, ({ failed: _, ...each }) => ({ ...each, state: "done", refused: true }));
           continue;
         }
-        yield* setCommand(command.comment, (each) => ({ ...each, state: "started", started: new Date(now).toISOString(), allowed: true }));
+        yield* setCommand(command.comment, ({ failed: _, ...each }) => ({ ...each, state: "started", started: new Date(now).toISOString(), allowed: true }));
         const outcome = yield* start(command.repo, command.number);
         yield* setCommand(command.comment, (each) => (outcome.kind === "started" ? { ...each, review: outcome.at } : outcome.kind === "wait" ? waiting(each) : { ...each, state: "done" }));
       }
