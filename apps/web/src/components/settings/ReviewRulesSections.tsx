@@ -54,6 +54,13 @@ export function ReviewRulesSections({ rules, disabled, onChange }: { rules: Revi
           />
         ))}
       </SettingsSection>
+      <SettingsSection title="What the reviewer reads">
+        <SettingsRow
+          title="Installed packages"
+          description="The source of the packages the repository's lockfile pins, at those versions, fetched from npm or crates.io by name and version and checked against the lockfile. One from another registry is never asked for."
+          control={<Switch checked={rules.packages} disabled={disabled} onCheckedChange={(packages) => set({ packages })} aria-label="Let the reviewer read installed packages" />}
+        />
+      </SettingsSection>
       <SettingsSection title="Comments">
         <SettingsRow
           title="Strictness"

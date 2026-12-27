@@ -113,7 +113,7 @@ const DAY_MS = 24 * 3_600_000;
 export type ToolRefused = { readonly message: string };
 
 // What a review's turn may read, and what it handed in.
-type Reading = ClaudeReading & { readonly dir: string; readonly commit: string };
+type Reading = ClaudeReading & { readonly dir: string; readonly commit: string; readonly repo: string };
 // `checked` holds the token a status check was set with, so however the review ends its check is
 // settled and never left pending on the commit. `auto` when the pass started it, and `account` the
 // review account it runs on, as accountKey names it. `quiet` for one run while reviews wait for the
@@ -179,6 +179,9 @@ export class ReviewRuns extends Context.Service<
     readonly readFile: (sessionId: string, path: string, from: number | undefined, to: number | undefined) => Effect.Effect<FileLines, ToolRefused>;
     readonly search: (sessionId: string, pattern: string, options: { readonly glob?: string | undefined; readonly ignoreCase?: boolean | undefined }) => Effect.Effect<Matches, ToolRefused>;
     readonly listFiles: (sessionId: string, glob: string | undefined) => Effect.Effect<Listed, ToolRefused>;
+    // The commit a review's own turn reads, for what else it may read through it, such as the
+    // packages that commit's lockfiles pin.
+    readonly reviewed: (sessionId: string) => Effect.Effect<{ readonly dir: string; readonly commit: string; readonly repo: string }, ToolRefused>;
     readonly submit: (sessionId: string, review: SubmittedReview) => Effect.Effect<void, ToolRefused>;
   }
 >()("runnerbox/server/reviews/ReviewRuns") {}
@@ -566,7 +569,7 @@ const make = Effect.gen(function* () {
       if (ruleFiles !== null) yield* keep(run, { ruleFiles: { commit: ruleFiles.commit, files: ruleFiles.files.map((file) => file.path), cut: ruleFiles.cut } });
       const remembered = yield* memory.rulesOf(pull.repo);
       const earlier = yield* openBefore(run.review, remembered);
-      const code = { dir, commit: pull.headSha };
+      const code = { dir, commit: pull.headSha, repo: pull.repo };
       const material = { pull, diff: shown.diff, brief, ruleFiles, earlier: earlier.shown, rules, remembered: remembered.map((rule) => rule.text), code, account, limitMs: LOCAL_LIMIT_MS };
       const hooks = { asked: Effect.sync(() => void (run.asked = true)), progress: (read: number, of: number) => keep(run, { progress: { read, of } }).pipe(Effect.ignore) };
       const submitted = yield* (run.local ? localStrategy(material, hooks) : strategy(material, hooks));
@@ -953,9 +956,10 @@ const make = Effect.gen(function* () {
     reading(sessionId).pipe(Effect.flatMap((found) => Effect.promise((signal) => searchLines(found.dir, found.commit, pattern, options, signal))), Effect.flatMap(answer));
   const listFiles = (sessionId: string, glob: string | undefined) =>
     reading(sessionId).pipe(Effect.flatMap((found) => Effect.promise((signal) => listPaths(found.dir, found.commit, glob, signal))), Effect.flatMap(answer));
+  const reviewed = (sessionId: string) => reading(sessionId).pipe(Effect.map(({ dir, commit, repo }) => ({ dir, commit, repo })));
   const submit = (sessionId: string, review: SubmittedReview) => reading(sessionId).pipe(Effect.map((found) => void (found.submitted = review)));
 
-  return ReviewRuns.of({ read, diff, start, stop, running, busy, paused, account, chooseAccount, choosing, setLocalPosting, accountChanged: choiceFile.changed, uncounted, uncountedChanged: SubscriptionRef.changes(dropped), repost, readFile, search, listFiles, submit });
+  return ReviewRuns.of({ read, diff, start, stop, running, busy, paused, account, chooseAccount, choosing, setLocalPosting, accountChanged: choiceFile.changed, uncounted, uncountedChanged: SubscriptionRef.changes(dropped), repost, readFile, search, listFiles, reviewed, submit });
 });
 
 export const layer = Layer.effect(ReviewRuns, make);
