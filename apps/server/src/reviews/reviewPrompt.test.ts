@@ -45,3 +45,9 @@ test("the review's system prompt is the same whatever code its message carries",
   const system = reviewSystemPrompt(DEFAULT_REVIEW_RULES, [], { brief: true, rules: true, earlier: true });
   for (const code of [codeOf(message("x")), codeOf(message("x"))]) assert.ok(code !== "" && !system.includes(code), code);
 });
+
+test("the reviewer is told about the installed packages, and to read one before a finding rests on it, only while reviews may read them", () => {
+  const [on, off] = [true, false].map((packages) => reviewSystemPrompt({ ...DEFAULT_REVIEW_RULES, packages }));
+  for (const words of ["list_package_files, read_package_file and search_package", "find that behavior in the dependency first"]) assert.deepEqual([on?.includes(words), off?.includes(words)], [true, false], words);
+  assert.ok(!off?.includes("package"));
+});
