@@ -181,8 +181,8 @@ export class ReviewRuns extends Context.Service<
     // Counts up each time a start turns out not to be a review, so the day's count is put right at once.
     readonly uncountedChanged: Stream.Stream<number>;
     // Posts the pull request's newest review when its comment waits for a bot pass and one can be
-    // had now, or says posting is off when the owner turned it off since, and returns it as kept
-    // then. Null otherwise.
+    // had now, or for GitHub to answer about a linked repository, or says posting is off when the
+    // owner turned it off since, and returns it as kept then. Null otherwise.
     readonly repost: (repo: string, number: number) => Effect.Effect<Review | null>;
     // The agent's tools, for the review its turn's token is bound to.
     // Each reads the pull request's head commit, or with `repository`, a repository linked to it.
@@ -344,6 +344,9 @@ const make = Effect.gen(function* () {
 
   const COULD_NOT_POST_INLINE = "This review's comments on the changed lines couldn't be posted. The next review tries again.";
   const WAITS_FOR_RELAY = "Not posted yet: the summary on this pull request is the App's, and the linked relay gave no bot pass. It's posted as the App once one comes, or under the owner's name if the relay's GitHub access is turned off.";
+  // The one refusal of the link rule that's asked again: GitHub not answering. The comment waits, and
+  // `repost` tries again on each pass, asking the rule again.
+  const WAITS_FOR_GITHUB = "Not posted yet: GitHub didn't answer about a linked repository. It's tried again on the next pass.";
   const NEWER_RECORD = "Not posted: this machine's record of the pull request's summary was written by a newer RunnerBox, so this one can't tell which comment is the summary and posts no comments. Update RunnerBox.";
   const POSTING_OFF = "Not posted: posting on GitHub was turned off for this repository while this review waited for a bot pass.";
   const LOCAL_POSTING_OFF = "Not posted: posting on GitHub was turned off for this local model's reviews while this review waited for a bot pass.";
@@ -432,6 +435,7 @@ const make = Effect.gen(function* () {
     const count = placed.length === 1 ? "1 finding" : `${placed.length} findings`;
     const body = { commit_id: headSha, event: "COMMENT", body: `${count} on the changed lines. <sub>Posted by RunnerBox.</sub>`, comments: placed.map(({ comment }) => comment) };
     const why = yield* unshown;
+    if (why === ReviewLinks.SKIPPED.unanswered) return { commentWaits: true, commentProblem: WAITS_FOR_GITHUB } as const;
     if (why !== null) return { commentProblem: `Not posted on the changed lines: what it read in a linked repository may not be shown here now. ${why}` };
     const reply = yield* Effect.promise(() => githubRequest(config.apiBase, "POST", `repos/${repo}/pulls/${number}/reviews`, poster.token, body));
     if (poster.by === "bot" && refusesToken(reply)) yield* credential.refused(repo, poster);
@@ -528,11 +532,12 @@ const make = Effect.gen(function* () {
     return {
       comment: { id: posted.value.id, url: posted.value.html_url },
       ...(inline.postedInline === undefined ? {} : { postedInline: inline.postedInline }),
+      ...(inline.commentWaits === true ? { commentWaits: true } : {}),
       ...(problems.length === 0 ? {} : { commentProblem: problems.join(" ") }),
       postedAs: poster.by,
       ...(poster.fallback === null ? {} : { botProblem: poster.fallback }),
     } satisfies Partial<Review>;
-  }, Effect.catchTag("LinkedUnshown", ({ why }) => Effect.succeed<Partial<Review>>({ commentProblem: `Not posted: what it read in a linked repository may not be shown here now. ${why}` })));
+  }, Effect.catchTag("LinkedUnshown", ({ why }) => Effect.succeed<Partial<Review>>(why === ReviewLinks.SKIPPED.unanswered ? { commentWaits: true, commentProblem: WAITS_FOR_GITHUB } : { commentProblem: `Not posted: what it read in a linked repository may not be shown here now. ${why}` })));
 
   // The comments, where posting is on, then the status check, which links to the summary. Kept in
   // one write, so whoever reads the review once it says it was posted sees all of it, and who
@@ -954,8 +959,8 @@ const make = Effect.gen(function* () {
       const stale = seen.merged === true && now - Date.parse(seen.finishedAt ?? seen.startedAt) > MERGED_WAIT_MS;
       const stopWith = !on ? POSTING_OFF : !localOn ? LOCAL_POSTING_OFF : stale ? WAITED_A_WEEK : null;
       // Still no pass, and nothing the owner changed: it keeps waiting. Asked before the place is
-      // held, since it may wait on the relay.
-      if (stopWith === null) {
+      // held, since it may wait on the relay. One waiting on GitHub's answer about a link tries again.
+      if (stopWith === null && seen.commentProblem !== WAITS_FOR_GITHUB) {
         const poster = yield* credential.of(repo, reached.token);
         if (poster.by === "owner" && !poster.chosen) return null;
       }
@@ -987,7 +992,10 @@ const make = Effect.gen(function* () {
         const diff = pull === null ? null : yield* Effect.promise(() => pullDiff(config.apiBase, repo, pull.baseSha, newest.headSha, reached.token));
         const lines = commentableLines(diff?.kind === "ok" ? diff.diff : "");
         const posted = yield* postComments(run, reached.token, lines, settings.rules);
-        if (posted.comment === undefined) return null;
+        // One waiting on GitHub's answer about a link ends once there's an answer: a refusal is
+        // final, and a wait for a bot pass takes over from it.
+        const stillUnanswered = posted.commentWaits === true && posted.commentProblem === WAITS_FOR_GITHUB;
+        if (posted.comment === undefined && (newest.commentProblem !== WAITS_FOR_GITHUB || stillUnanswered)) return null;
         const review: Review = { ...rest, ...posted };
         yield* store.put(review);
         return review;

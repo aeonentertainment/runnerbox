@@ -66,8 +66,9 @@ export class ReviewLinks extends Context.Service<
     // Whether what a review of `repo` read in the linked repositories `linked` (by GitHub ID, and the
     // name read under, when known) may be posted on GitHub, or given to a later reviewer, now: each is
     // still linked, `repo` is still the repository they were linked to, and the rule holds for both
-    // as GitHub says they are now. Null when it may; else why not, as a fixed phrase. Every path that
-    // posts a review's words, and the one that carries findings to a later reviewer, asks it first.
+    // as GitHub says they are now. Null when it may; else why not, as a fixed phrase, SKIPPED.unanswered
+    // only when GitHub gave no answer. Every path that posts a review's words, and the one that
+    // carries findings to a later reviewer, asks it first.
     readonly allowedNow: (repo: string, linked: ReadonlyArray<{ readonly id: number; readonly name?: string }>) => Effect.Effect<string | null>;
   }
 >()("runnerbox/server/reviews/ReviewLinks") {}
@@ -144,7 +145,7 @@ const make = Effect.gen(function* () {
         const link = entry.links.find((candidate) => candidate.id === each.id);
         if (link === undefined) return SKIPPED.changed;
         const found = yield* Effect.promise(() => lookUpRepository(apiBase, reached.token, { id: each.id }));
-        if (!found.ok) return SKIPPED.gone;
+        if (!found.ok) return found.unanswered ? SKIPPED.unanswered : SKIPPED.gone;
         if (each.name !== undefined && !sameName(each.name, found.value.fullName)) return SKIPPED.changed;
         if (!reached.repos.some((installed) => sameName(installed, found.value.fullName))) return SKIPPED.notInstalled;
         if (linkRefused(visibility(reviewed), visibility(found.value), link.sameReaders) !== null) return SKIPPED.changed;
@@ -158,7 +159,7 @@ const make = Effect.gen(function* () {
       const reached = yield* github.reach.pipe(Effect.orElseSucceed(() => null));
       if (reached === null) return SKIPPED.unanswered;
       const reviewed = yield* Effect.promise(() => lookUpRepository(apiBase, reached.token, { name: repo }));
-      if (!reviewed.ok) return SKIPPED.unanswered;
+      if (!reviewed.ok) return reviewed.unanswered ? SKIPPED.unanswered : SKIPPED.gone;
       return yield* check(repo, yield* entryOf(repo), linked, reached, reviewed.value);
     });
 
