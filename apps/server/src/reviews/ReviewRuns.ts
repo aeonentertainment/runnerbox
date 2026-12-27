@@ -58,6 +58,7 @@ import { ReviewFailed } from "./ReviewFailed.ts";
 import * as Reviews from "./Reviews.ts";
 import * as ReviewMemory from "./ReviewMemory.ts";
 import * as ReviewLinks from "./links/ReviewLinks.ts";
+import * as GitHubWait from "./links/githubWait.ts";
 import { leaveOut, withLeftOut } from "./links/leaveOut.ts";
 import { linkedReachOf, ownReachOf } from "./links/linkedReach.ts";
 import { markLinked } from "./links/markLinked.ts";
@@ -347,13 +348,12 @@ const make = Effect.gen(function* () {
   const WAITS_FOR_RELAY = "Not posted yet: the summary on this pull request is the App's, and the linked relay gave no bot pass. It's posted as the App once one comes, or under the owner's name if the relay's GitHub access is turned off.";
   // The one refusal of the link rule that's asked again: GitHub not answering. The comment waits, and
   // `repost` tries again on each pass, asking the rule again.
-  const WAITS_FOR_GITHUB = "Not posted yet: GitHub didn't answer about a linked repository. It's tried again on the next pass.";
-  // Tried on each pass a few times, then once an hour: a 403 reads as no answer, and one GitHub keeps
-  // giving would otherwise cost a few requests a minute for as long as the pull request is open. By
-  // review ID, in memory, so a restart tries again at once.
-  const unansweredTries = new Map<string, { readonly tries: number; readonly at: number }>();
-  const UNANSWERED_TRIES = 5;
-  const UNANSWERED_EVERY_MS = 60 * 60_000;
+  const WAITS_FOR_GITHUB = "Not posted yet: GitHub didn't answer about a linked repository. It's tried again later.";
+  // How #470 worded it, which reviews kept waiting since then still say.
+  const waitsForGitHub = (problem: string | undefined) => problem === WAITS_FOR_GITHUB || problem === "Not posted yet: GitHub didn't answer about a linked repository. It's tried again on the next pass.";
+  // The tries of each pull request's waiting comment (githubWait.ts), in memory, so a restart tries
+  // again at once. Dropped once its wait ends.
+  const githubTries = new Map<string, GitHubWait.Tried>();
   const NEWER_RECORD = "Not posted: this machine's record of the pull request's summary was written by a newer RunnerBox, so this one can't tell which comment is the summary and posts no comments. Update RunnerBox.";
   const POSTING_OFF = "Not posted: posting on GitHub was turned off for this repository while this review waited for a bot pass.";
   const LOCAL_POSTING_OFF = "Not posted: posting on GitHub was turned off for this local model's reviews while this review waited for a bot pass.";
@@ -965,7 +965,9 @@ const make = Effect.gen(function* () {
   // as does a merged pull request's once GitHub no longer has it or it has waited a week.
   const repost = (repo: string, number: number) =>
     Effect.gen(function* () {
+      const key = keyOf(repo, number);
       const seen = yield* waiting(repo, number);
+      if (seen === null || !waitsForGitHub(seen.commentProblem)) githubTries.delete(key);
       if (seen === null) return null;
       const settings = yield* reviews.settings;
       const reached = yield* reach;
@@ -977,14 +979,15 @@ const make = Effect.gen(function* () {
       const stale = seen.merged === true && now - Date.parse(seen.finishedAt ?? seen.startedAt) > MERGED_WAIT_MS;
       const stopWith = !on ? POSTING_OFF : !localOn ? LOCAL_POSTING_OFF : stale ? WAITED_A_WEEK : null;
       // Still no pass, and nothing the owner changed: it keeps waiting. Asked before the place is
-      // held, since it may wait on the relay. One waiting on GitHub's answer about a link tries again.
-      const tried = unansweredTries.get(seen.id);
-      if (stopWith === null && seen.commentProblem === WAITS_FOR_GITHUB && tried !== undefined && tried.tries >= UNANSWERED_TRIES && now - tried.at < UNANSWERED_EVERY_MS) return null;
-      if (stopWith === null && seen.commentProblem !== WAITS_FOR_GITHUB) {
+      // held, since it may wait on the relay. One waiting on GitHub's answer about a link is tried when
+      // it's due (githubWait.ts).
+      const linkedNow = JSON.stringify(yield* links.of(repo).pipe(Effect.map((view) => view.links), Effect.orElseSucceed(() => null)));
+      const tried = githubTries.get(key);
+      if (stopWith === null && waitsForGitHub(seen.commentProblem) && !GitHubWait.dueNow(tried, seen.id, linkedNow, now)) return null;
+      if (stopWith === null && !waitsForGitHub(seen.commentProblem)) {
         const poster = yield* credential.of(repo, reached.token);
         if (poster.by === "owner" && !poster.chosen) return null;
       }
-      const key = keyOf(repo, number);
       const run: Run = { review: seen, stopped: false, checked: null, auto: false, account: "", quiet: false, asked: false, local: false, posts: true };
       const held = yield* lock.withPermits(1)(
         Effect.sync(() => {
@@ -1001,6 +1004,7 @@ const make = Effect.gen(function* () {
         const stop = (why: string) =>
           Effect.gen(function* () {
             const ended: Review = { ...rest, commentProblem: why };
+            githubTries.delete(key);
             yield* store.put(ended);
             return ended;
           });
@@ -1015,9 +1019,9 @@ const make = Effect.gen(function* () {
         // One waiting on GitHub's answer about a link ends once there's an answer: a refusal is
         // final, and a wait for a bot pass takes over from it.
         const stillUnanswered = posted.commentWaits === true && posted.commentProblem === WAITS_FOR_GITHUB;
-        if (stillUnanswered) unansweredTries.set(newest.id, { tries: (unansweredTries.get(newest.id)?.tries ?? 0) + 1, at: now });
-        else unansweredTries.delete(newest.id);
-        if (posted.comment === undefined && (newest.commentProblem !== WAITS_FOR_GITHUB || stillUnanswered)) return null;
+        if (stillUnanswered) githubTries.set(key, GitHubWait.afterTry(tried, newest.id, linkedNow, now));
+        else githubTries.delete(key);
+        if (posted.comment === undefined && (!waitsForGitHub(newest.commentProblem) || stillUnanswered)) return null;
         const review: Review = { ...rest, ...posted };
         yield* store.put(review);
         return review;

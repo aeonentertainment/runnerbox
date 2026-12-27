@@ -2741,7 +2741,7 @@ test("a review whose link rule GitHub doesn't answer about at posting time waits
     github.script.downAfter = 2;
     await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
     const waiting = await ended();
-    assert.deepEqual([waiting.commentWaits, waiting.commentProblem, github.comments.length], [true, "Not posted yet: GitHub didn't answer about a linked repository. It's tried again on the next pass.", 0]);
+    assert.deepEqual([waiting.commentWaits, waiting.commentProblem, github.comments.length], [true, "Not posted yet: GitHub didn't answer about a linked repository. It's tried again later.", 0]);
     await server.checkReviews();
     assert.deepEqual([(await ended()).commentWaits, github.comments.length], [true, 0]);
     // GitHub answers again, and the rule is asked again: still private, so the pass posts it.
@@ -2756,7 +2756,7 @@ test("a review whose link rule GitHub doesn't answer about at posting time waits
   }
 });
 
-test("a review whose link GitHub keeps not answering about is tried on a few passes, then left for the hour", async () => {
+test("a review whose link GitHub keeps not answering about is tried on every pass in its first half hour (githubWait.ts has the hours after)", async () => {
   const { code, github, server, session, ended, close } = await start(READS_OTHER);
   try {
     github.script.otherHead = makeOther(code.gitBase);
@@ -2772,7 +2772,7 @@ test("a review whose link GitHub keeps not answering about is tried on a few pas
       await server.checkReviews();
       asked.push(github.script.nameLookups - before);
     }
-    assert.deepEqual(asked.map((count) => count > 0), [true, true, true, true, true, false, false]);
+    assert.ok(asked.every((count) => count > 0), String(asked));
     assert.equal((await ended()).commentWaits, true);
   } finally {
     await close();
@@ -2873,7 +2873,7 @@ test("a review that's clean but lists a marked finding GitHub doesn't answer abo
     const waiting = await ended();
     assert.equal(waiting.linkedFrom, undefined, "it was shown nothing marked");
     assert.ok(!`${provider.inputs[1]?.systemPrompt}${provider.inputs[1]?.prompt}`.includes(found.title), "nor told the marked rule");
-    assert.deepEqual([waiting.commentWaits, waiting.commentProblem, github.comments.length], [true, "Not posted yet: GitHub didn't answer about a linked repository. It's tried again on the next pass.", 0]);
+    assert.deepEqual([waiting.commentWaits, waiting.commentProblem, github.comments.length], [true, "Not posted yet: GitHub didn't answer about a linked repository. It's tried again later.", 0]);
     github.script.downAfter = null;
     await server.checkReviews();
     const posted = (await ended());
@@ -2947,6 +2947,7 @@ test("a left-out finding whose lines the server couldn't read at the reviewed co
     const body = github.comments[0]?.body ?? "";
     assert.match(body, /^### Fix 1 before merging$/m);
     assert.ok(!/private|keys/.test(body), body);
+    assert.match(body, /^Its file can't be named here\.$/m);
   } finally {
     await close();
   }
