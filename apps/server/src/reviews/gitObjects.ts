@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { mkdir } from "node:fs/promises";
+import { expandBraces, MAX_GLOB_PATTERNS } from "./braceGlobs.ts";
 import { listGlob } from "./listGlob.ts";
 
 // The reviewed code, read as git objects from a bare repository on the server's machine. Nothing is
@@ -147,17 +148,41 @@ export async function readText(dir: string, commit: string, path: string, maxCha
   return fine({ text: shown.stdout.slice(0, maxChars).toWellFormed(), cut: shown.code === "too_big" || shown.stdout.length > maxChars });
 }
 
-export type Matches = {readonly matches: ReadonlyArray<{ readonly path: string; readonly line: number; readonly text: string }>; readonly more: boolean };
+// `note` says why an answer is empty, so no files matching a glob never reads as no lines matching.
+export type Matches = { readonly matches: ReadonlyArray<{ readonly path: string; readonly line: number; readonly text: string }>; readonly more: boolean; readonly note?: string };
+
+const TOO_MANY_PATTERNS = `That glob's braces stand for more than ${MAX_GLOB_PATTERNS} patterns. Split it into fewer.`;
+// A glob as git's pathspecs: one for each pattern its braces stand for, with `[` and `]` escaped so
+// git, like the listing, reads them as plain characters. Null past MAX_GLOB_PATTERNS.
+function pathspecs(glob: string | undefined) {
+  if (glob === undefined) return [];
+  const patterns = expandBraces(glob);
+  return patterns === null ? null : patterns.map((each) => `:(glob)${each.replace(/[[\]]/g, "\\$&")}`);
+}
 
 // Lines matching a POSIX extended regular expression at one commit, in text files, optionally only
 // in paths matching a glob.
 export async function searchLines(dir: string, commit: string, pattern: string, options: { readonly glob?: string | undefined; readonly ignoreCase?: boolean | undefined }, signal?: AbortSignal): Promise<GitResult<Matches>> {
   if (!COMMIT_ID.test(commit) || pattern.includes("\0") || options.glob?.includes("\0")) return failed("That isn't a pattern git can search for.");
-  const found = await git(dir, ["grep", "--no-color", "-n", "-I", "-E", ...(options.ignoreCase ? ["-i"] : []), "-e", pattern, commit, "--", ...(options.glob === undefined ? [] : [`:(glob)${options.glob}`])], { signal, maxBytes: MAX_LIST_BYTES });
+  const specs = pathspecs(options.glob);
+  if (specs === null) return failed(TOO_MANY_PATTERNS);
+  const found = await git(dir, ["grep", "--no-color", "-n", "-I", "-E", ...(options.ignoreCase ? ["-i"] : []), "-e", pattern, commit, "--", ...specs], { signal, maxBytes: MAX_LIST_BYTES });
   if (found.code === "timeout") return failed("That search took too long. Narrow it with a glob.");
   if (found.code === "too_big") return failed("That search matches too much. Narrow the pattern or add a glob.");
-  // git grep exits 1 when nothing matches.
-  if (found.code === 1 && found.stderr.trim() === "") return fine({ matches: [], more: false });
+  // git grep exits 1 when nothing matches. How many files were searched tells "no file matches the
+  // glob" apart from "no line matches".
+  if (found.code === 1 && found.stderr.trim() === "") {
+    // The text files grep reads under the same pathspecs: an empty pattern lists each one that has a line.
+    const listed = await git(dir, ["grep", "--no-color", "-I", "-l", "-z", "-e", "", commit, "--", ...specs], { signal, maxBytes: MAX_LIST_BYTES });
+    const searched = listed.code === 0 ? listed.stdout.split("\0").filter(Boolean).length : listed.code === 1 ? 0 : null;
+    const note =
+      searched === 0
+        ? "No file matches that glob, so nothing was searched."
+        : searched === null
+          ? "No line matches."
+          : `No line matches in the ${searched.toLocaleString("en-US")} ${searched === 1 ? "file" : "files"} searched.`;
+    return fine({ matches: [], more: false, note });
+  }
   if (found.code !== 0) return failed("git couldn't run that search. The pattern is a POSIX extended regular expression.");
   const rows = found.stdout.split("\n").filter(Boolean);
   const matches = rows.slice(0, MAX_MATCHES).flatMap((row) => {
@@ -172,16 +197,20 @@ export async function searchLines(dir: string, commit: string, pattern: string, 
 // far more than any ordinary glob over the largest repository, and well under a second.
 const MAX_GLOB_STEPS = 20_000_000;
 
-export type Listed = { readonly paths: ReadonlyArray<string>; readonly more: number };
+export type Listed = { readonly paths: ReadonlyArray<string>; readonly more: number; readonly note?: string };
 
-// The paths of every file at one commit, or only those matching a glob.
+// The paths of every file at one commit, or only those matching a glob, each pattern its braces
+// stand for matched within one shared budget.
 export async function listPaths(dir: string, commit: string, glob: string | undefined, signal?: AbortSignal): Promise<GitResult<Listed>> {
   if (!COMMIT_ID.test(commit)) return failed("That isn't a commit.");
+  const patterns = glob === undefined ? null : expandBraces(glob);
+  if (glob !== undefined && patterns === null) return failed(TOO_MANY_PATTERNS);
   const listed = await git(dir, ["ls-tree", "-r", "-z", "--name-only", commit], { signal, maxBytes: MAX_LIST_BYTES });
   if (listed.code !== 0) return failed("Couldn't list the files in this commit.");
   const budget = { left: MAX_GLOB_STEPS };
-  const wanted = glob === undefined ? null : listGlob(glob, budget);
-  const paths = listed.stdout.split("\0").filter((path) => path !== "" && (wanted === null || wanted(path)));
+  const wanted = patterns === null ? null : patterns.map((each) => listGlob(each, budget));
+  const paths = listed.stdout.split("\0").filter((path) => path !== "" && (wanted === null || wanted.some((matches) => matches(path))));
   if (budget.left <= 0) return failed("That glob took too long to match against every path, so the listing was cut short. Make the glob simpler or narrower.");
+  if (glob !== undefined && paths.length === 0) return fine({ paths: [], more: 0, note: "No file matches that glob." });
   return fine({ paths: paths.slice(0, MAX_LISTED), more: Math.max(0, paths.length - MAX_LISTED) });
 }

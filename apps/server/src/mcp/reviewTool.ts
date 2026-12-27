@@ -12,7 +12,12 @@ import { ToolFailure } from "./tools.ts";
 const READ_ONLY = Context.make(Tool.Readonly, true).pipe(Context.add(Tool.Destructive, false));
 const shared = { failure: ToolFailure, failureMode: "return" as const };
 const path = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(400));
-const glob = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)).annotate({ description: "Only paths matching this, such as `src/**/*.ts`. `**` crosses directories." });
+const glob = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)).annotate({
+  description:
+    "Only paths matching this, from the root, such as `src/**/*.{ts,tsx}`. `*` and `?` stay within one name, `**` as a whole path segment crosses directories, and `{a,b}` stands for either, nested or several at once, up to 32 patterns in all. Everything else is literal, `[`, `]` and `!` included.",
+});
+// Why an answer is empty: no file matches the glob, or no line matches in the files searched.
+const note = Schema.optionalKey(Schema.String);
 const line = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 10_000_000 }));
 const sentence = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(400));
 const pkg = {
@@ -67,21 +72,21 @@ export const ReviewToolkit = Toolkit.make(
   }).annotateMerge(READ_ONLY),
   Tool.make("search_code", {
     ...shared,
-    description: "Lines matching a POSIX extended regular expression, across the text files at the head commit. At most 200 matches; `more` says there were others, so narrow the pattern or add a glob.",
+    description: "Lines matching a POSIX extended regular expression, across the text files at the head commit. At most 200 matches; `more` says there were others, so narrow the pattern or add a glob. With none, `note` says whether no file matched the glob or no line matched in the files searched.",
     parameters: Schema.Struct({ pattern: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300)), glob: Schema.optionalKey(glob), ignoreCase: Schema.optionalKey(Schema.Boolean) }),
-    success: Schema.Struct({ matches: Schema.Array(Schema.Struct({ path: Schema.String, line: Schema.Int, text: Schema.String })), more: Schema.Boolean }),
+    success: Schema.Struct({ matches: Schema.Array(Schema.Struct({ path: Schema.String, line: Schema.Int, text: Schema.String })), more: Schema.Boolean, note }),
   }).annotateMerge(READ_ONLY),
   Tool.make("list_files", {
     ...shared,
-    description: "Paths of the files at the head commit. At most 500 a call; `more` counts the rest, so add a glob.",
+    description: "Paths of the files at the head commit. At most 500 a call; `more` counts the rest, so add a glob. With none, `note` says no file matched the glob.",
     parameters: Schema.Struct({ glob: Schema.optionalKey(glob) }),
-    success: Schema.Struct({ paths: Schema.Array(Schema.String), more: Schema.Int }),
+    success: Schema.Struct({ paths: Schema.Array(Schema.String), more: Schema.Int, note }),
   }).annotateMerge(READ_ONLY),
   Tool.make("list_package_files", {
     ...shared,
     description: `Paths of the files in an installed package, ${ABOUT_PACKAGES} At most 500 a call; \`more\` counts the rest, so add a glob. \`leftOut\` counts files the package holds that can't be read here: over 4 MB, or at a path outside the package.`,
     parameters: Schema.Struct({ ...pkg, glob: Schema.optionalKey(glob) }),
-    success: Schema.Struct({ ...pinned, paths: Schema.Array(Schema.String), more: Schema.Int, leftOut: Schema.Int }),
+    success: Schema.Struct({ ...pinned, paths: Schema.Array(Schema.String), more: Schema.Int, leftOut: Schema.Int, note }),
   }).annotateMerge(READ_ONLY),
   Tool.make("read_package_file", {
     ...shared,
@@ -93,7 +98,7 @@ export const ReviewToolkit = Toolkit.make(
     ...shared,
     description: `Lines matching a POSIX extended regular expression across the text files of an installed package, ${ABOUT_PACKAGES} At most 200 matches.`,
     parameters: Schema.Struct({ ...pkg, pattern: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300)), glob: Schema.optionalKey(glob), ignoreCase: Schema.optionalKey(Schema.Boolean) }),
-    success: Schema.Struct({ ...pinned, matches: Schema.Array(Schema.Struct({ path: Schema.String, line: Schema.Int, text: Schema.String })), more: Schema.Boolean }),
+    success: Schema.Struct({ ...pinned, matches: Schema.Array(Schema.Struct({ path: Schema.String, line: Schema.Int, text: Schema.String })), more: Schema.Boolean, note }),
   }).annotateMerge(READ_ONLY),
   Tool.make("submit_review", {
     ...shared,
