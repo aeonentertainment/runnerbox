@@ -2629,6 +2629,10 @@ test("a review reads a linked repository at its default branch's head, by name, 
     await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
     const review = await ended();
     assert.equal(review.state, "done");
+    // The reviewer is told the linked repositories are there, never their names, which a tool gives.
+    const told = provider.inputs[0]?.systemPrompt ?? "";
+    assert.match(told, /\nRepositories linked to this one\n- The owner linked other repositories/);
+    assert.ok(!told.includes("owner/other"));
     const [listed, read, found, elsewhere] = provider.toolResults.map((result) => result.text);
     assert.deepEqual(JSON.parse(listed ?? "{}"), { repositories: [{ repository: "owner/other", commit: github.script.otherHead, about: "The shared queue helpers." }] });
     assert.deepEqual(JSON.parse(read ?? "{}").lines, [{ line: 1, text: "export const runnerGone = (runner: string | null) => runner === null;" }]);

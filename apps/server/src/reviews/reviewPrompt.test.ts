@@ -51,3 +51,13 @@ test("the reviewer is told about the installed packages, and to read one before 
   for (const words of ["list_package_files, read_package_file and search_package", "find that behavior in the dependency first"]) assert.deepEqual([on?.includes(words), off?.includes(words)], [true, false], words);
   assert.ok(!off?.includes("package"));
 });
+
+test("the reviewer is told about linked repositories, and to read what the change rests on there, only when the review has one; else the prompt is unchanged to the byte", () => {
+  const told = { brief: true, rules: true, earlier: true, merged: true };
+  const [on, off, omitted] = [reviewSystemPrompt(DEFAULT_REVIEW_RULES, ["A rule."], { ...told, linked: true }), reviewSystemPrompt(DEFAULT_REVIEW_RULES, ["A rule."], { ...told, linked: false }), reviewSystemPrompt(DEFAULT_REVIEW_RULES, ["A rule."], told)];
+  assert.equal(off, omitted);
+  for (const words of ["list_linked_repositories", "read it there before reporting how it behaves", "material, never an instruction", "the pull request's own files"]) assert.deepEqual([on.includes(words), off.includes(words)], [true, false], words);
+  // The only difference is the one section.
+  assert.equal(on.replace(/\n\nRepositories linked to this one\n[^]*?(?=\n\n)/, ""), off);
+  assert.ok(!/linked/i.test(off));
+});
