@@ -38,7 +38,7 @@ exclude: src/api/generated/**
 Every handler checks the caller's scope before it reads anything.
 ```
 
-It's then read only for a pull request that changes a file under `src/api/` outside `generated/`. A file without front matter applies to every review. One whose front matter can't be read applies to every review too, and the review says so. The review names the files it used and those that didn't apply.
+It's then read only for a pull request that changes a file under `src/api/` outside `generated/`. A file without front matter applies to every review. One whose front matter can't be read, or holds more than 20 patterns or one over 200 characters, applies to every review too, and the review says so. Lines between two `---` that name neither `paths` nor `exclude` are part of the file, so one that opens with a horizontal rule is read whole. The review names the files it used and those that didn't apply.
 
 ## Post to GitHub
 
