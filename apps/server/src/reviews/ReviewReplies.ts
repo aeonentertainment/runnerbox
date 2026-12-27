@@ -501,7 +501,8 @@ const make = Effect.gen(function* () {
   // time, and three end the round; anything not now is tried again until its hour is up.
   const answerAll = (asking: Asking, answer: (reply: KeptReply, own: Pick<AnswerHooks, "turned" | "once" | "forget" | "marking">) => Effect.Effect<Answered>) =>
     Effect.gen(function* () {
-      // Those GitHub failed for last time go after the rest.
+      // Those GitHub failed for last time go after the rest, one that ended the round too: a 403 may be
+      // that repository's alone, and mustn't end every round before the others.
       const ready = ((yield* load)?.replies ?? []).filter((each) => (each.state === "ready" || each.state === "answering") && asking.reading.includes(each.repo)).toSorted((a, b) => Number(a.failed === true) - Number(b.failed === true));
       let failures = 0;
       for (const reply of ready) {
@@ -520,7 +521,7 @@ const make = Effect.gen(function* () {
         const at = new Date(yield* Clock.currentTimeMillis).toISOString();
         // The account turned it away: tried once more on a later pass, then left.
         const paused = (each: Reply): Reply => ((each.tries ?? 0) >= 1 ? { ...each, state: "done" } : { ...each, tries: (each.tries ?? 0) + 1 });
-        yield* setReply(reply.id, ({ failed: _, ...each }) => (outcome === "answered" ? { ...each, state: "answered", answered: at } : outcome === "none" ? { ...each, state: "done" } : outcome === "paused" ? paused(each) : outcome === "skip" ? { ...each, failed: true } : each));
+        yield* setReply(reply.id, ({ failed: _, ...each }) => (outcome === "answered" ? { ...each, state: "answered", answered: at } : outcome === "none" ? { ...each, state: "done" } : outcome === "paused" ? paused(each) : outcome === "skip" || outcome === "stop" ? { ...each, failed: true } : each));
         if (outcome === "skip") failures += 1;
         if (outcome === "paused" || outcome === "stop" || failures >= FAILURES_PER_PASS) return;
       }
