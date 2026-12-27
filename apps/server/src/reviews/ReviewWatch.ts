@@ -47,6 +47,9 @@ const CHECK_EVERY = "1 minute";
 // one refused for a reason they all share, such as Claude Code not ready, isn't.
 const SET_ASIDE_MS = 3_600_000;
 const SET_ASIDE_FOR: ReadonlyArray<ReviewError["reason"]> = ["pull_not_found", "pull_closed", "review_running", "github_unreachable"];
+// Why an asked-for review can never start, rather than not yet.
+const NOT_REVIEWABLE: ReadonlyArray<ReviewError["reason"]> = ["pull_not_found", "pull_closed", "reviews_off", "unknown_repo"];
+const ASK_AGAIN: ReviewReplies.Asked = { kind: "wait" };
 const StartsFile = Schema.Struct({ v: Schema.Literal(1), started: Schema.Array(Schema.String) });
 const decodeFile = Schema.decodeUnknownOption(Schema.fromJsonString(StartsFile));
 
@@ -136,14 +139,17 @@ const make = Effect.gen(function* () {
   );
   // A review someone with write access asked for in a comment (ReviewReplies.ts): counted toward
   // the day's limit like the pass's own, and not started without room, nor while reviews wait for
-  // the account, so it never takes the pass's try.
+  // the account, so it never takes the pass's try. What it came to says whether to ask again.
   const startAsked = (repo: string, number: number) =>
     Effect.gen(function* () {
-      if ((yield* runs.paused) !== null) return false;
+      if ((yield* runs.paused) !== null) return ASK_AGAIN;
       const { local } = yield* onLocal;
-      if (!local && !(yield* budget).room) return false;
-      return yield* runs.start(repo, number, { merged: false, auto: true, ...(local ? {} : { charge: count }) }).pipe(Effect.as(true));
-    }).pipe(Effect.orElseSucceed(() => false));
+      if (!local && !(yield* budget).room) return { kind: "used" } satisfies ReviewReplies.Asked;
+      return yield* runs.start(repo, number, { merged: false, auto: true, ...(local ? {} : { charge: count }) }).pipe(
+        Effect.map((review): ReviewReplies.Asked => ({ kind: "started", at: review.startedAt })),
+        Effect.catch((error) => Effect.succeed<ReviewReplies.Asked>(NOT_REVIEWABLE.includes(error.reason) ? { kind: "gone" } : ASK_AGAIN)),
+      );
+    }).pipe(Effect.orElseSucceed(() => ASK_AGAIN));
   // Owed reviews set aside, by pull request, until when. In memory, so a restart tries each again.
   const setAside = new Map<string, number>();
 
@@ -294,7 +300,14 @@ const make = Effect.gen(function* () {
     // Then what people said back, on the repositories that post and have an open pull request, the
     // only kind a command works on. Not while reviews wait for the account, so a command waits too,
     // and not while they post nothing, where whoever asked would see nothing.
-    const asking = settings.repos.filter((repo) => settings.post.includes(repo) && pulls.some((pull) => pull.repo === repo));
+    const posting = settings.repos.filter((repo) => settings.post.includes(repo));
+    const asking: ReviewReplies.Asking = {
+      posting,
+      reading: posting.filter((repo) => pulls.some((pull) => pull.repo === repo)),
+      open: new Set(pulls.map((pull) => `${pull.repo}#${pull.number}`)),
+      whole: new Set(whole),
+      dropped: yield* runs.uncounted,
+    };
     if (token !== null && pause === null && !quiet) yield* replies.poll(token, asking, startAsked);
     return soonest;
   });
