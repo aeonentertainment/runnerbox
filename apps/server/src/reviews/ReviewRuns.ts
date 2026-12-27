@@ -43,6 +43,7 @@ import { changedPaths } from "./diffPaths.ts";
 import { readRuleFiles, unreadRuleFiles } from "./ruleFiles.ts";
 import { quotedRule } from "./ruleQuotes.ts";
 import { findingComment, reviewComment } from "./reviewComment.ts";
+import { suggestedFix } from "./suggestedFix.ts";
 import { anchorOf, commentableLines } from "./diffLines.ts";
 import { dismissedOn, earlierOpen, findingKey, openFindings, scoreWith } from "./openFindings.ts";
 import { matchesAny } from "./pathPatterns.ts";
@@ -398,7 +399,8 @@ const make = Effect.gen(function* () {
   // Leaves each finding on the lines it points at, as one GitHub review, when the diff shows them.
   // A finding in `earlier`, the ones already left on this pull request's lines, isn't left again,
   // nor one carried from an earlier review, whose lines are that review's commit's, not this one's.
-  const postInline = Effect.fn("ReviewRuns.postInline")(function* (run: Run, poster: Poster, lines: ReturnType<typeof commentableLines>, earlier: ReadonlySet<string>) {
+  // With `suggest`, a fix for exactly those lines goes with it, for a person to commit.
+  const postInline = Effect.fn("ReviewRuns.postInline")(function* (run: Run, poster: Poster, lines: ReturnType<typeof commentableLines>, earlier: ReadonlySet<string>, suggest: boolean) {
     const { repo, number, headSha, findings } = run.review;
     const placed = yield* Effect.try(() =>
       findings.flatMap((finding) => {
@@ -406,7 +408,7 @@ const make = Effect.gen(function* () {
         const anchor = earlier.has(key) || finding.commit !== undefined ? null : anchorOf(finding, lines.get(finding.path));
         if (anchor === null) return [];
         const where = "start_line" in anchor ? { ...anchor, start_side: "RIGHT" } : anchor;
-        return [{ key, comment: { path: finding.path, side: "RIGHT", ...where, body: findingComment(finding) } }];
+        return [{ key, comment: { path: finding.path, side: "RIGHT", ...where, body: findingComment(finding, suggest ? suggestedFix(finding, anchor) : null) } }];
       }),
     );
     if (placed.length === 0) return {};
@@ -491,7 +493,7 @@ const make = Effect.gen(function* () {
       if (removed.kind !== "ok" && !(removed.kind === "refused" && removed.status === 404)) note = oldRemains(earlier.by);
     }
     // Only after the summary, which the lines' comments read as part of.
-    const inline: Partial<Review> = rules.inline ? yield* postInline(run, poster, lines, new Set(record.inline)).pipe(Effect.orElseSucceed(() => ({ commentProblem: COULD_NOT_POST_INLINE }))) : {};
+    const inline: Partial<Review> = rules.inline ? yield* postInline(run, poster, lines, new Set(record.inline), rules.suggestions).pipe(Effect.orElseSucceed(() => ({ commentProblem: COULD_NOT_POST_INLINE }))) : {};
     // Kept on the record as well as the review, which is pruned. A record that can't be written
     // costs a repeat of these findings, not the posted review.
     const left = inline.postedInline;

@@ -180,13 +180,15 @@ const detail = (site: string, review: Review, finding: ReviewFinding, withCode: 
   ].join("\n");
 };
 
-// One finding, left on the lines it points at, with the same care as the summary.
-export function findingComment(finding: ReviewFinding) {
+// One finding, left on the lines it points at, with the same care as the summary, and its
+// suggested fix when there's one to post (suggestedFix.ts).
+export function findingComment(finding: ReviewFinding, suggestion: string | null = null) {
   return [
     `**${label(finding)}** ${asText(finding.title)}`,
     "",
     ...finding.body.split(/\n{2,}/).flatMap((paragraph) => (clean(paragraph) === "" ? [] : [asText(paragraph), ""])),
     ...ruleLine(finding),
+    ...(suggestion === null ? [] : [suggestion, ""]),
     `<sub>${FOOTER}.</sub>`,
   ].join("\n");
 }

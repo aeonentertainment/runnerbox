@@ -46,9 +46,10 @@ Posting is off until you turn it on for a repository, in Settings, Repositories.
 
 - rewrites one summary comment on the pull request;
 - leaves each new finding as a comment on its line, when that line is part of the diff;
+- puts the reviewer's fix in that comment as a GitHub suggestion, when the fix replaces exactly the lines the comment is on. Someone who can push still has to read it and press Commit;
 - sets a `RunnerBox review / <base branch>` status on the reviewed commit, failing while the review has a P1, a problem to fix before merging.
 
-The line comments and the status can each be turned off.
+The line comments, the suggested fixes and the status can each be turned off.
 
 To block merging on it, a branch rule must require the status for its own branch's name, such as `RunnerBox review / main`. A rule for a pattern such as `release/*` can't require one status for every branch it matches. After a branch is renamed, change its rule to the new name.
 

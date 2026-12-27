@@ -512,8 +512,9 @@ test("a finished review is posted on the pull request as one comment, which the 
     assert.deepEqual(first.comment, { id: 900, url: "https://github.com/owner/name/pull/7#issuecomment-900" });
     assert.deepEqual(github.comments.map((comment) => comment.wrote), ["made 900"]);
     assert.match(github.comments[0]?.body ?? "", /^### Fix 1 before merging\n/);
-    // The code it suggests is for the app alone.
-    assert.ok(![github.comments, github.lineReviews].some((sent) => JSON.stringify(sent).includes("WAITING")));
+    // The fix it suggests goes on its lines as it is, for a person to commit, and never in the summary.
+    assert.ok(!(github.comments[0]?.body ?? "").includes("WAITING"));
+    assert.ok(String(github.lineReviews[0]?.comments[0]?.body).includes(`\n\`\`\`suggestion\nexport function label(job: Job) {\n  return job.runner?.toUpperCase() ?? "WAITING";\n}\n\`\`\`\n`));
     assert.match(github.comments[0]?.body ?? "", /Posted by RunnerBox\.<\/sub>$/);
     // The finding is left on the lines it points at, at the reviewed commit.
     assert.deepEqual(github.lineReviews.map((each) => [each.commit_id, each.comments.map(({ path, start_line, line, side }) => [path, start_line, line, side])]), [[first.headSha, [["src/queue.ts", 8, 10, "RIGHT"]]]]);
@@ -601,6 +602,18 @@ test("a finding left on the pull request stays in its summary and status until a
     const fixed = await posted();
     assert.match(fixed.summary, /^### No problems left\n[\s\S]*#### No longer holding\n\n- \*\*P1\*\* A waiting job has no label\n/);
     assert.deepEqual([fixed.review.findings, fixed.review.fixed?.length, fixed.status?.state], [[], 1, "success"]);
+  } finally {
+    await close();
+  }
+});
+
+test("with suggested fixes off, a finding is left on its lines without its fix", async () => {
+  const { github, session, posted, close } = await reviewedInTurn();
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setRules"]({ rules: { ...DEFAULT_REVIEW_RULES, suggestions: false } }));
+    const { review } = await posted();
+    assert.match(review.findings[0]?.replacement ?? "", /WAITING/);
+    assert.deepEqual(github.lineReviews.map((each) => each.comments.map(({ body }) => String(body).includes("WAITING"))), [[false]]);
   } finally {
     await close();
   }
