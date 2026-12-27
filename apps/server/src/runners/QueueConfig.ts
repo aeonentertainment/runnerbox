@@ -19,6 +19,10 @@ export type QueueTiming = {
   // How often the history sync looks for a repository to read, and how old a read may get (history/HistorySync.ts).
   readonly historyCheckMs?: number;
   readonly historyEveryMs?: number;
+  // How long a pass may spend asking GitHub who can write, all told (reviews/ReviewReplies.ts).
+  readonly askWritersMs?: number;
+  // How long an answer's turn may take before it's given up (reviews/ReviewRuns.ts answerTurn).
+  readonly answerTurnMs?: number;
 };
 
 // Where the queue poll reads its token and sends its requests, and its pace. `serve` always uses

@@ -15,6 +15,11 @@ const POSTS = [
   // A status's words are the server's own (pullStatus.ts), counts and fixed phrases, never the
   // reviewer's, so it needs no check.
   "ReviewStatus.ts POST repos/${repo}/statuses/${sha}",
+  // An answer to a reply carries a turn's words about a finding, so it asks allowedNow for what the
+  // finding rests on first (checked below).
+  "ReviewAnswers.ts POST repos/${reply.repo}/pulls/${reply.number}/comments/${reply.inReplyTo}/replies",
+  // An eyes reaction is fixed, never a review's words.
+  'ReviewReplies.ts POST repos/${repo}/pulls/comments/${comment.slice("review:".length)}/reactions',
 ];
 
 const root = join(import.meta.dirname, "..");
@@ -33,6 +38,9 @@ test("every path that posts to GitHub is known, and the ones carrying a review's
   // The lines' comments are posted from postComments alone, after its check.
   assert.equal(runs.split("postInline(").length - 1, 1, "postInline is called once");
   assert.ok(postComments.includes("postInline("));
+  // An answer is posted only after the check.
+  const answers = readFileSync(join(root, "ReviewAnswers.ts"), "utf8");
+  assert.ok(answers.indexOf("links.allowedNow(") >= 0 && answers.indexOf("links.allowedNow(") < answers.indexOf('"POST"'), "an answer asks first");
   // And the earlier findings a later reviewer is given come through openBefore, which asks too.
   const openBefore = runs.slice(runs.indexOf("const openBefore = "), runs.indexOf("const work = "));
   assert.ok(openBefore.includes("links.allowedNow("));

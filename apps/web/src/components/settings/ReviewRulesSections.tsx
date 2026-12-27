@@ -86,6 +86,11 @@ export function ReviewRulesSections({ rules, disabled, onChange }: { rules: Revi
           description="A finding on its lines also carries the reviewer's fix for exactly those lines, which anyone who can push can commit from GitHub. Read it before committing it."
           control={<Switch checked={rules.suggestions} disabled={disabled || !rules.inline} onCheckedChange={(suggestions) => set({ suggestions })} aria-label="Suggest fixes on the changed lines" />}
         />
+        <SettingsRow
+          title="Answer replies"
+          description="A reply to a finding on its lines, from someone who can write, gets an answer: whether the finding still holds, or what was asked. Counted toward the daily limit, at most 5 a pull request a day. It never withdraws a finding."
+          control={<Switch checked={rules.answers} disabled={disabled || !rules.inline} onCheckedChange={(answers) => set({ answers })} aria-label="Answer replies to findings" />}
+        />
         <SettingsRow title="Status check" description="When a review is posted, its commit gets a RunnerBox review / <base branch> check: pending while it runs, failing while there's something to fix before merging. Needs the App's Commit statuses permission." control={<Switch checked={rules.status} disabled={disabled} onCheckedChange={(status) => set({ status })} aria-label="Set a status check on the commit" />} />
         <SettingsRow title="Extra instructions" description="Told to the reviewer on every review.">
           <div className="pb-3">

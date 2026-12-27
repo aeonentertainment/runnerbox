@@ -50,7 +50,7 @@ const inert = (text: string, write: (character: string) => string) => {
 
 // For a Markdown paragraph: every ASCII punctuation character escaped, which Markdown allows for
 // all of them, so none starts a link, emphasis, a list, a heading, a tag or anything else.
-const asText = (text: string) => inert(text, (character) => (PUNCTUATION.test(character) ? `\\${character}` : character));
+export const asText = (text: string) => inert(text, (character) => (PUNCTUATION.test(character) ? `\\${character}` : character));
 
 // For inside this file's own HTML tags, where Markdown's escapes aren't read: everything but
 // letters, digits and spaces as a character reference, so no tag or reference of the reviewer's survives.
