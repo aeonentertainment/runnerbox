@@ -19,24 +19,28 @@ import { asksForReview } from "./reviewCommand.ts";
 // For each repository the pass names, the comments changed since the last read: line comments and
 // the pull request's own conversation, at most 3 pages of 100 each, oldest change first, each sent
 // with the last ETag, so a list that hasn't changed costs nothing against the hourly budget. A
-// repository the pass doesn't name keeps its place until it does; one that stops posting loses it,
-// so reading starts from now when it posts again; and no read goes back more than 7 days.
+// repository the pass doesn't name keeps its place until it does; one that posts gets its place as
+// soon as that's seen, open pull request or not; one that stops posting loses it, so reading starts
+// from now when it posts again; and no read goes back more than 7 days.
 // A comment whose whole text is a review command (reviewCommand.ts), not a bot's, is kept once,
 // whatever edits follow, and waits up to an hour to be acted on:
 // - On a pull request the pass's list, read whole, doesn't hold, or within 10 minutes of one a
 //   command started a review of, or once a review of the pull request's head and base as it is
-//   now finished after the comment was read, it's done with. A person has one waiting a pull
-//   request; more are kept only as acted on.
+//   now finished after the comment was made, it's done with. A pull request counts as closed only
+//   on a pass after the one that read the command, since it may have opened after the pass listed
+//   them. A person has one waiting a pull request; more are kept only as acted on.
 // - Otherwise GitHub is asked, then, whether its author can write to the repository: once a person
-//   a repository a pass, at most 20 people a pass, those GitHub calls the repository's own first,
-//   and no more once one ask is limited or fails. That order is all the comment's own word decides.
+//   a repository a pass, at most 20 people a pass, those GitHub calls the repository's own first.
+//   A limit ends the asking for the pass; another failure skips that person, and three end it.
+//   That order is all the comment's own word decides.
 // - A writer's is marked started before the review starts, so a crash never starts a second, and
-//   one the review couldn't start for now (reviews paused, one running, GitHub away), or whose
-//   review the account turned away before it ran, waits again. One the day's limit refuses is done.
-// Kept in `.server/review-replies.json`, owner-only. Past 500 commands, the oldest that are done
-// go first: those of people GitHub said can't write, then of people not known to write, then
-// writers'. One waiting, or started in the last 10 minutes, is never dropped for room, and a person
-// has at most one waiting a pull request, so no one fills the list with live ones alone. A file from a newer server is left as it is,
+//   one the review couldn't start for now (reviews paused, one running, GitHub away) waits again.
+//   The account may turn its review away once, and it waits again; the second time it's done.
+//   One the day's limit refuses is done.
+// Kept in `.server/review-replies.json`, owner-only. Past 500 commands, the oldest that are done go
+// first, those of people GitHub said can't write before the rest. One waiting, one started in the
+// last 10 minutes, and one GitHub said a writer made are never dropped for room, so strangers never
+// push out a writer's, and a person has at most one waiting a pull request. A file from a newer server is left as it is,
 // and nothing is read until it's gone; one that can't be read starts again from now.
 
 const VERSION = 1;
@@ -52,6 +56,7 @@ const COMMAND_KEPT_MS = 7 * DAY_MS;
 const COMMANDS_KEPT = 500;
 const POSTED_KEPT = 2_000;
 const ASKED_PER_PASS = 20;
+const FAILURES_PER_PASS = 3;
 // Write access, as GitHub names it: maintain reads as write.
 const WRITES = new Set(["admin", "write"]);
 // Who GitHub says a commenter is to the repository, which only orders the asks.
@@ -61,21 +66,24 @@ const LOGIN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/;
 
 const Posted = Schema.Struct({ repo: Schema.String, number: Schema.Int, id: Schema.Int, key: Schema.String });
 // `comment` is the comment's kind and ID, as `review:<id>` or `issue:<id>`, since GitHub numbers the
-// two apart. `at` is when it was first read, `started` when its review was started, and `review`
-// that review's start, by which a review the account turned away is known (ReviewRuns.uncounted).
-// `refused` once GitHub said its author can't write, `allowed` once it said they can.
+// two apart. `said` is when it was made, `at` when it was first read, `started` when its review was
+// started, and `review` that review's start, by which a review the account turned away is known
+// (ReviewRuns.uncounted); `turnedAway` once one was. `refused` once GitHub said its author can't
+// write, `allowed` once it said they can.
 const Command = Schema.Struct({
   comment: Schema.String,
   repo: Schema.String,
   number: Schema.Int,
   login: Schema.String,
   own: Schema.Boolean,
+  said: Schema.optionalKey(Schema.String),
   at: Schema.String,
   state: Schema.Literals(["waiting", "started", "done"]),
   started: Schema.optionalKey(Schema.String),
   review: Schema.optionalKey(Schema.String),
   refused: Schema.optionalKey(Schema.Boolean),
   allowed: Schema.optionalKey(Schema.Boolean),
+  turnedAway: Schema.optionalKey(Schema.Boolean),
 });
 type Command = typeof Command.Type;
 const RepliesFile = Schema.Struct({
@@ -116,19 +124,19 @@ const pullOf = (comment: Comment) => {
 };
 // Whether a command still matters for itself: waiting, or started in the last 10 minutes.
 const live = (command: Command, now: number) => command.state === "waiting" || (command.state === "started" && command.started !== undefined && now - Date.parse(command.started) < COMMAND_GAP_MS);
-// The commands kept, at most COMMANDS_KEPT unless more are live: the oldest of those done with go
-// first, a refused person's, then one's not known to write, then a writer's.
+// The commands kept, at most COMMANDS_KEPT unless more are live or a writer's: the oldest of those
+// done with go first, a refused person's before anyone else's. Only a writer's command is ever
+// `allowed`, so strangers can't push one out.
 const pruned = (commands: ReadonlyArray<Command>, now: number) => {
   const excess = commands.length - COMMANDS_KEPT;
   if (excess <= 0) return commands;
   const who = (command: Command) => `${command.repo} ${command.login}`;
   const refused = new Set(commands.filter((each) => each.refused === true).map(who));
-  const writers = new Set(commands.filter((each) => each.allowed === true).map(who));
-  const order = (command: Command) => (refused.has(who(command)) ? 0 : writers.has(who(command)) ? 2 : 1);
+  const order = (command: Command) => (refused.has(who(command)) ? 0 : 1);
   const dropped = new Set(
     commands
       .map((command, index) => ({ command, index }))
-      .filter(({ command }) => !live(command, now))
+      .filter(({ command }) => !live(command, now) && command.allowed !== true)
       .toSorted((a, b) => order(a.command) - order(b.command) || a.index - b.index)
       .slice(0, excess)
       .map(({ index }) => index),
@@ -251,7 +259,7 @@ const make = Effect.gen(function* () {
       const who = `${repo}#${number} ${author.login}`;
       const state = waits.has(who) ? "done" : "waiting";
       waits.add(who);
-      return [{ comment: id, repo, number, login: author.login, own: OWN.has(comment.author_association ?? ""), at: new Date(now).toISOString(), state }];
+      return [{ comment: id, repo, number, login: author.login, own: OWN.has(comment.author_association ?? ""), said: comment.created_at, at: new Date(now).toISOString(), state }];
     });
   };
 
@@ -277,29 +285,37 @@ const make = Effect.gen(function* () {
       }
     });
 
-  // Settles what waits before anything is asked: a start the account turned away waits again;
-  // one past its hour, on a pull request no longer open, within 10 minutes of a started one, or
-  // made before a review of the pull request as it is now finished, is done.
-  const settle = (asking: Asking) =>
+  // Settles what waits before anything is asked: a start the account turned away waits again, the
+  // first time; one past its hour, on a pull request no longer open as of a pass after the one
+  // that read it (`from` is when this one began), within 10 minutes of a started one, or made before
+  // a review of the pull request as it is now finished, is done.
+  const settle = (asking: Asking, from: number) =>
     change((state, now) => {
-      const retried = state.commands.map((each) => (each.state === "started" && each.review !== undefined && asking.dropped.has(each.review) && now - Date.parse(each.at) <= COMMAND_WAITS_MS ? waiting(each) : each));
+      const retried = state.commands.map((each): Command => {
+        if (each.state !== "started" || each.review === undefined || !asking.dropped.has(each.review)) return each;
+        return each.turnedAway !== true && now - Date.parse(each.at) <= COMMAND_WAITS_MS ? { ...waiting(each), turnedAway: true } : { ...each, state: "done" };
+      });
       const recent = (command: Command) => retried.some((each) => each.state === "started" && each.repo === command.repo && each.number === command.number && each.started !== undefined && now - Date.parse(each.started) < COMMAND_GAP_MS);
       const commands = retried.map((each): Command => {
         if (each.state !== "waiting" || !asking.reading.includes(each.repo)) return each;
-        const closed = asking.whole.has(each.repo) && !asking.open.has(`${each.repo}#${each.number}`);
-        const answered = (asking.answered.get(`${each.repo}#${each.number}`) ?? 0) > Date.parse(each.at);
+        const closed = asking.whole.has(each.repo) && !asking.open.has(`${each.repo}#${each.number}`) && Date.parse(each.at) < from;
+        // GitHub gives the time a comment was made to the second, so a review that finished within
+        // that second may have been before it, and doesn't count.
+        const answered = (asking.answered.get(`${each.repo}#${each.number}`) ?? 0) >= (each.said === undefined ? Date.parse(each.at) : Date.parse(each.said) + 1_000);
         return now - Date.parse(each.at) > COMMAND_WAITS_MS || closed || recent(each) || answered ? { ...each, state: "done" } : each;
       });
       return commands.every((each, index) => each === state.commands[index]) ? [null, null] : [{ ...state, commands }, null];
     });
 
-  const act = (token: string, asking: Asking, start: (repo: string, number: number) => Effect.Effect<Asked>) =>
+  const act = (token: string, asking: Asking, start: (repo: string, number: number) => Effect.Effect<Asked>, from: number) =>
     Effect.gen(function* () {
-      yield* settle(asking);
+      yield* settle(asking, from);
       const queue = ((yield* load)?.commands ?? []).filter((each) => each.state === "waiting" && asking.reading.includes(each.repo)).toSorted((a, b) => Number(b.own) - Number(a.own) || a.at.localeCompare(b.at));
-      // Who was asked this pass, by repository and login, and whether they can write.
-      const asked = new Map<string, boolean>();
+      // Who was asked this pass, by repository and login, and whether they can write; null when
+      // GitHub's answer failed, which skips them until the next pass.
+      const asked = new Map<string, boolean | null>();
       let stopped = false;
+      let failures = 0;
       for (const command of queue) {
         const now = yield* Clock.currentTimeMillis;
         const current = (yield* load)?.commands ?? [];
@@ -309,12 +325,21 @@ const make = Effect.gen(function* () {
         }
         const who = `${command.repo} ${command.login}`;
         let writes = asked.get(who);
+        if (writes === null) continue;
         if (writes === undefined) {
           if (stopped || asked.size >= ASKED_PER_PASS) continue;
           const reply = yield* Effect.promise(() => githubRequest(config.apiBase, "GET", `repos/${command.repo}/collaborators/${encodeURIComponent(command.login)}/permission`, token));
-          // A limit or a failure ends the asking for this pass; what's left waits.
-          if (reply.kind === "error" || (reply.kind === "refused" && reply.status === 401)) {
+          // A limit, or a token GitHub no longer takes, ends the asking for this pass; another
+          // failure skips this person, and three end it, so slow failures can't hold the pass long.
+          // What's left waits.
+          if ((reply.kind === "error" && (reply.status === 403 || reply.status === 429)) || (reply.kind === "refused" && reply.status === 401)) {
             stopped = true;
+            continue;
+          }
+          if (reply.kind === "error") {
+            asked.set(who, null);
+            failures += 1;
+            if (failures >= FAILURES_PER_PASS) stopped = true;
             continue;
           }
           writes = reply.kind === "ok" && Option.match(decodePermission(reply.body), { onNone: () => false, onSome: ({ permission }) => WRITES.has(permission) });
@@ -332,13 +357,17 @@ const make = Effect.gen(function* () {
 
   const poll = (token: string, asking: Asking, start: (repo: string, number: number) => Effect.Effect<Asked>) =>
     Effect.gen(function* () {
-      // A repository that stopped posting loses its place, so reading starts from now when it posts again.
-      yield* change((state) => {
+      const from = yield* Clock.currentTimeMillis;
+      // A repository that stopped posting loses its place, so reading starts from now when it posts
+      // again, and one that posts gets one now, so a command on a pull request it opens later counts.
+      yield* change((state, now) => {
         const kept = Object.fromEntries(Object.entries(state.read).filter(([repo]) => asking.posting.includes(repo)));
-        return Object.keys(kept).length === Object.keys(state.read).length ? [null, null] : [{ ...state, read: kept }, null];
+        const added = asking.posting.filter((repo) => kept[repo] === undefined);
+        const read = { ...kept, ...Object.fromEntries(added.map((repo) => [repo, { review: iso(now), issue: iso(now) }])) };
+        return added.length === 0 && Object.keys(kept).length === Object.keys(state.read).length ? [null, null] : [{ ...state, read }, null];
       });
       for (const repo of asking.reading) yield* read(repo, token);
-      yield* act(token, asking, start);
+      yield* act(token, asking, start, from);
       // The ETags kept are this read's.
       reader.prune();
     }).pipe(Effect.ignore);

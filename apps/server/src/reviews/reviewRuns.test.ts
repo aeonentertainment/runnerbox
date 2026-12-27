@@ -69,11 +69,12 @@ const forkHead = (index: number) => (0x1000 + index).toString(16).padStart(40, "
 // listed. `issueComments` and `reviewComments` are what's been said on owner/name, as GitHub
 // lists them since a time, a page at a time, with an ETag; `commentLists` counts the pages asked for
 // and `unchanged` those answered 304. `writers` can write there; `permissionAsks` counts the times
-// that's asked, which `permissionLimited` answers with a secondary rate limit. The diff is sent once
+// that's asked, which `permissionLimited` answers with a secondary rate limit, and which fails for
+// `failingLogins`. The diff is sent once
 // `diffHeld` settles, which holds a review while it runs.
 // It answers only the signed-in user's token.
 async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
-  const script = { head: code.headSha, base: code.baseSha, baseRef: "main", openedAt: "2020-01-01T10:00:00Z", draft: false, bot: false, fork: false, twin: null as string | null, twinFork: true, forks: 0, commentGone: false, statusRefused: false, statusDown: false, statusAsks: 0, onDiff: null as (() => void) | null, listed: 0, listDown: false, updatedAt: "2020-01-02T10:00:00Z", state: "open" as "open" | "merged" | "closed", listedAnyway: false, linesRefused: false, mergedAt: "2020-01-03T10:00:00Z", closedDown: false, closedLags: false, eight: null as "open" | "merged" | null, eightMergedAt: "2020-01-03T10:00:00Z", fetchedHead: null as string | null, repos: { "owner/name": { id: 1, visibility: "private" }, "owner/other": { id: 2, visibility: "private" } } as Record<string, { id: number; visibility: string }>, otherHead: null as string | null, nameLookups: 0, publicAfter: null as number | null, downAfter: null as number | null, issueComments: [] as Array<SaidComment>, reviewComments: [] as Array<SaidComment>, writers: [] as Array<string>, permissionAsks: 0, permissionLimited: false, commentLists: 0, unchanged: 0, diffHeld: Promise.resolve() };
+  const script = { head: code.headSha, base: code.baseSha, baseRef: "main", openedAt: "2020-01-01T10:00:00Z", draft: false, bot: false, fork: false, twin: null as string | null, twinFork: true, forks: 0, commentGone: false, statusRefused: false, statusDown: false, statusAsks: 0, onDiff: null as (() => void) | null, listed: 0, listDown: false, updatedAt: "2020-01-02T10:00:00Z", state: "open" as "open" | "merged" | "closed", listedAnyway: false, linesRefused: false, mergedAt: "2020-01-03T10:00:00Z", closedDown: false, closedLags: false, eight: null as "open" | "merged" | null, eightMergedAt: "2020-01-03T10:00:00Z", fetchedHead: null as string | null, repos: { "owner/name": { id: 1, visibility: "private" }, "owner/other": { id: 2, visibility: "private" } } as Record<string, { id: number; visibility: string }>, otherHead: null as string | null, nameLookups: 0, publicAfter: null as number | null, downAfter: null as number | null, issueComments: [] as Array<SaidComment>, reviewComments: [] as Array<SaidComment>, writers: [] as Array<string>, permissionAsks: 0, permissionLimited: false, failingLogins: [] as Array<string>, commentLists: 0, unchanged: 0, diffHeld: Promise.resolve() };
   // Every comment written to pull request 7, as GitHub would see them: made, or rewritten by its ID.
   const comments: Array<{ readonly wrote: string; readonly body: string }> = [];
   // Every review left on pull request 7's lines, as sent.
@@ -141,6 +142,7 @@ async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
     if (permission) {
       script.permissionAsks += 1;
       if (script.permissionLimited) return void response.writeHead(403, { "content-type": "application/json" }).end(JSON.stringify({ message: "You have exceeded a secondary rate limit." }));
+      if (script.failingLogins.includes(decodeURIComponent(permission[1] ?? ""))) return json(500, {});
       return json(200, { permission: script.writers.includes(decodeURIComponent(permission[1] ?? "")) ? "write" : "read" });
     }
     if (path.startsWith("/user/installations?")) return json(200, { installations: [{ id: 11, repository_selection: "selected", account: { login: "owner" } }] });
@@ -194,12 +196,12 @@ const saidNow = () => {
   saidLast = Math.max(Date.now() + 1_000, saidLast + 1_000);
   return new Date(saidLast).toISOString().replace(/\.\d{3}Z$/, "Z");
 };
-const said = (body: string, { login = "maintainer", bot = false, inReplyTo, association = "NONE" }: { readonly login?: string; readonly bot?: boolean; readonly inReplyTo?: number; readonly association?: string } = {}): SaidComment => {
+const said = (body: string, { login = "maintainer", bot = false, inReplyTo, association = "NONE", number = 7 }: { readonly login?: string; readonly bot?: boolean; readonly inReplyTo?: number; readonly association?: string; readonly number?: number } = {}): SaidComment => {
   saidCount += 1;
   const at = saidNow();
   const id = 80_000 + saidCount;
   const where = inReplyTo === undefined ? `issuecomment-${id}` : `discussion_r${id}`;
-  return { id, body, user: { login, type: bot ? "Bot" : "User" }, author_association: association, created_at: at, updated_at: at, html_url: `https://github.com/owner/name/pull/7#${where}`, ...(inReplyTo === undefined ? {} : { in_reply_to_id: inReplyTo }) };
+  return { id, body, user: { login, type: bot ? "Bot" : "User" }, author_association: association, created_at: at, updated_at: at, html_url: `https://github.com/owner/name/pull/${number}#${where}`, ...(inReplyTo === undefined ? {} : { in_reply_to_id: inReplyTo }) };
 };
 
 // `relay`, when given, is the stand-in relay the server is linked to, with the owner's consent to its GitHub checks.
@@ -3569,10 +3571,8 @@ async function commanded(steps: Parameters<typeof start>[0] = REVIEW_SCRIPT) {
   const { github, server, session } = started;
   await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
   await session(ALL_SCOPES, (client) => client["reviews.setRules"]({ rules: { ...DEFAULT_REVIEW_RULES, skipAuthors: ["someone"] } }));
-  // The first read starts from now.
-  github.script.issueComments.push(said("runnerbox review"));
+  // Reading starts here.
   await server.checkReviews();
-  github.script.issueComments.length = 0;
   github.script.writers = ["maintainer"];
   return started;
 }
@@ -3643,14 +3643,17 @@ test("a review command is acted on once: not again when it's edited, after a res
     await passSettles();
     assert.deepEqual([await commandsStarted(server.stateDir), provider.inputs.length], [1, 1]);
     // Past that, on a closed pull request, none; once it's open again, one.
-    // With another pull request open, the repository is still read.
+    // One left waiting, by a limited ask, when the pull request closes: with another one open the
+    // repository is still read, and on the next pass it's done with, unasked.
+    github.script.permissionLimited = true;
+    github.script.issueComments.push(said("runnerbox review"));
+    await back.checkReviewsLater(11 * 60_000);
+    github.script.permissionLimited = false;
     github.script.state = "closed";
     github.script.eight = "open";
-    github.script.issueComments.push(said("runnerbox review"));
     const asks = github.script.permissionAsks;
     await back.checkReviewsLater(11 * 60_000);
     await passSettles();
-    // Missing from the open list read whole, it's done with, and GitHub isn't asked about its author.
     assert.deepEqual([await commandsStarted(server.stateDir), provider.inputs.length, github.script.permissionAsks], [1, 1, asks]);
     github.script.state = "open";
     github.script.issueComments.push(said("runnerbox review"));
@@ -3692,10 +3695,11 @@ test("comments are read only on a repository with an open pull request, which ke
     await writeFile(file, written);
     const before = (await stat(file)).mtimeMs;
     // The second read asks from where the first got to; the third asks just what the second did,
-    // and both lists answer 304. Neither writes the file.
+    // and both lists answer 304. Neither writes the file. (The line comments' list was already
+    // read once, empty, as reading started.)
     await server.checkReviews();
     await server.checkReviews();
-    assert.deepEqual([github.script.commentLists - lists, github.script.unchanged, (await stat(file)).mtimeMs], [6, 3, before]);
+    assert.deepEqual([github.script.commentLists - lists, github.script.unchanged, (await stat(file)).mtimeMs], [6, 4, before]);
     github.script.state = "closed";
     github.script.issueComments.push(said("runnerbox review"));
     await server.checkReviews();
@@ -3815,21 +3819,32 @@ test("a command made while a review of the pull request runs is done once that r
     await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
     return release;
   };
+  // GitHub's times are to the second: a review finishing in the same second as a comment doesn't answer it.
+  const second = () => new Promise((resolve) => setTimeout(resolve, 1_100));
+  // Made now, while the review runs, and listed after what came before.
+  const madeNow = () => {
+    const now = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+    return { ...said("runnerbox review"), created_at: now };
+  };
   try {
     let release = await running();
-    github.script.issueComments.push(said("runnerbox review"));
+    await second();
+    github.script.issueComments.push(madeNow());
     await server.checkReviews();
     // Turned away while the review runs, it waits.
     assert.deepEqual([await states(), github.script.permissionAsks], [["waiting"], 1]);
+    await second();
     release();
     assert.equal((await ended()).state, "done");
     await server.checkReviews();
     // That review answered it.
     assert.deepEqual([await states(), provider.inputs.length], [["done"], 1]);
+    await second();
     release = await running();
-    github.script.issueComments.push(said("runnerbox review"));
+    github.script.issueComments.push(madeNow());
     await server.checkReviews();
     assert.deepEqual(await states(), ["done", "waiting"]);
+    await second();
     release();
     assert.equal((await ended()).state, "done");
     // A push since: that review was of another head, so the command starts one.
@@ -3866,6 +3881,170 @@ test("past 500 commands, strangers' go first and each has one waiting, so a writ
     await server.checkReviewsLater(11 * 60_000);
     await passSettles();
     assert.deepEqual([await commandsStarted(server.stateDir), provider.inputs.length], [1, 1]);
+  } finally {
+    await close();
+  }
+});
+
+// Fails the first `times` review turns at the account's usage limit, each resetting 1.5 seconds on.
+const limitedTurns = (times: number) => {
+  let resetsAt = 0;
+  const steps = (turn: number): ReadonlyArray<FakeStep> => {
+    if (turn >= times) return REVIEW_SCRIPT;
+    resetsAt = Date.now() + 1_500;
+    return [{ fail: "Claude Code can't use your Claude subscription", account: { kind: "limit", resetsAt } }];
+  };
+  return { steps, untilReset: () => new Promise((resolve) => setTimeout(resolve, resetsAt - Date.now() + 50)) };
+};
+const commandStates = async (stateDir: string) => (JSON.parse(await readFile(join(stateDir, ".server", "review-replies.json"), "utf8")) as { readonly commands: ReadonlyArray<{ readonly state: string }> }).commands.map((command) => command.state);
+
+test("the account may turn a command's review away once; the second time the command is done with", async () => {
+  const limit = limitedTurns(2);
+  const { github, provider, server, close } = await commanded(limit.steps);
+  const turns = () => provider.inputs.filter((input) => input.review).length;
+  // After the limit resets, a pass with nothing to try lifts the pause, and the next reads again.
+  // On the real clock: a review started under a clock moved on would take the reset for past.
+  const afterReset = async () => {
+    await limit.untilReset();
+    await server.checkReviews();
+    await server.checkReviews();
+    await passSettles();
+    await idle(server, 7);
+  };
+  try {
+    github.script.issueComments.push(said("runnerbox review"));
+    await server.checkReviews();
+    await until(() => turns() === 1);
+    await idle(server, 7);
+    await afterReset();
+    assert.equal(turns(), 2);
+    await afterReset();
+    await afterReset();
+    assert.deepEqual([turns(), await commandStates(server.stateDir), await reviewedInOrder(server.stateDir)], [2, ["done"], []]);
+  } finally {
+    await close();
+  }
+});
+
+test("a writer's command is never dropped for room, even past 500 waiting ones from strangers", async () => {
+  const { github, provider, server, close } = await commanded();
+  try {
+    const first = said("runnerbox review");
+    github.script.issueComments.push(first);
+    await server.checkReviews();
+    await until(() => provider.inputs.length === 1);
+    assert.equal(provider.inputs.length, 1);
+    await idle(server, 7);
+    // 501 strangers, one waiting each, while GitHub limits the asks.
+    github.script.permissionLimited = true;
+    github.script.issueComments.push(...Array.from({ length: 501 }, (_, index) => said("runnerbox review", { login: `stranger-${index}` })));
+    await server.checkReviewsLater(11 * 60_000);
+    await server.checkReviewsLater(11 * 60_000);
+    const kept = JSON.parse(await readFile(join(server.stateDir, ".server", "review-replies.json"), "utf8")) as { readonly commands: ReadonlyArray<{ readonly comment: string }> };
+    assert.deepEqual([kept.commands.length, kept.commands.some((command) => command.comment === `issue:${first.id}`)], [502, true]);
+    first.body = "Runnerbox review";
+    first.updated_at = saidNow();
+    github.script.permissionLimited = false;
+    await server.checkReviewsLater(11 * 60_000);
+    await passSettles();
+    assert.equal(await commandsStarted(server.stateDir), 1);
+  } finally {
+    await close();
+  }
+});
+
+test("a review that finishes after a command was made, even before the command is read, answers it", async () => {
+  const { github, provider, server, session, ended, close } = await commanded();
+  try {
+    const now = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+    github.script.issueComments.push({ ...said("runnerbox review"), created_at: now, updated_at: now });
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    assert.equal((await ended()).state, "done");
+    await server.checkReviews();
+    await passSettles();
+    assert.deepEqual([await commandStates(server.stateDir), provider.inputs.length], [["done"], 1]);
+  } finally {
+    await close();
+  }
+});
+
+test("a command on a pull request the pass didn't list yet isn't taken for closed", async () => {
+  const { github, server, close } = await commanded();
+  try {
+    // Pull request 8 opened after the list was read: it isn't in it.
+    github.script.issueComments.push(said("runnerbox review", { number: 8 }));
+    await server.checkReviews();
+    assert.equal(await commandsStarted(server.stateDir), 1);
+    await idle(server, 8);
+  } finally {
+    await close();
+  }
+});
+
+test("a repository that posts keeps a place from when that's seen, so the first command on a pull request it opens later counts", async () => {
+  const { github, provider, server, session, close } = await start(REVIEW_SCRIPT);
+  try {
+    github.script.state = "closed";
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    await session(ALL_SCOPES, (client) => client["reviews.setRules"]({ rules: { ...DEFAULT_REVIEW_RULES, skipAuthors: ["someone"] } }));
+    github.script.writers = ["maintainer"];
+    await server.checkReviews();
+    github.script.issueComments.push(said("runnerbox review"));
+    github.script.state = "open";
+    await server.checkReviews();
+    await until(() => provider.inputs.length === 1);
+    assert.deepEqual([await commandsStarted(server.stateDir), provider.inputs.length], [1, 1]);
+    await idle(server, 7);
+  } finally {
+    await close();
+  }
+});
+
+test("a person GitHub's answer fails for is skipped for the pass without holding up the rest, and three failures end the asking", async () => {
+  const { github, provider, server, close } = await commanded();
+  try {
+    github.script.failingLogins = ["broken-0", "broken-1", "broken-2", "broken-3", "broken-4"];
+    github.script.issueComments.push(said("runnerbox review", { login: "broken-0" }), said("runnerbox review"));
+    await server.checkReviews();
+    await until(() => provider.inputs.length === 1);
+    assert.deepEqual([github.script.permissionAsks, await commandsStarted(server.stateDir)], [2, 1]);
+    await idle(server, 7);
+    github.script.issueComments.push(...["broken-1", "broken-2", "broken-3", "broken-4"].map((login) => said("runnerbox review", { login })));
+    const asks = github.script.permissionAsks;
+    await server.checkReviewsLater(11 * 60_000);
+    // broken-0's was answered by that review. Three failures end the asking: broken-4 isn't asked.
+    assert.equal(github.script.permissionAsks - asks, 3);
+  } finally {
+    await close();
+  }
+});
+
+test("a person with commands on two pull requests is asked about once a pass", async () => {
+  const { github, server, close } = await commanded();
+  try {
+    github.script.eight = "open";
+    github.script.issueComments.push(said("runnerbox review", { login: "drifter" }), said("runnerbox review", { login: "drifter", number: 8 }));
+    await server.checkReviews();
+    assert.equal(github.script.permissionAsks, 1);
+  } finally {
+    await close();
+  }
+});
+
+test("past 500 commands, those of people GitHub refused go before those of people not known either way", async () => {
+  const { github, server, close } = await commanded();
+  try {
+    // A reader, refused once asked, and someone GitHub's answer always fails for, never known.
+    github.script.failingLogins = ["unknown"];
+    github.script.issueComments.push(...Array.from({ length: 300 }, () => said("runnerbox review", { login: "reader" })));
+    await server.checkReviews();
+    github.script.issueComments.push(...Array.from({ length: 300 }, () => said("runnerbox review", { login: "unknown" })));
+    // The second read starts at the reader's last, so the last of these is read on the third.
+    await server.checkReviews();
+    await server.checkReviews();
+    const kept = JSON.parse(await readFile(join(server.stateDir, ".server", "review-replies.json"), "utf8")) as { readonly commands: ReadonlyArray<{ readonly login: string }> };
+    assert.deepEqual([kept.commands.length, kept.commands.filter((command) => command.login === "unknown").length], [500, 300]);
   } finally {
     await close();
   }
