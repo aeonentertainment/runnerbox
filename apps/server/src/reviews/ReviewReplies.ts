@@ -10,13 +10,16 @@ import * as Semaphore from "effect/Semaphore";
 import { writeFileAtomic } from "../config/atomicWrite.ts";
 import * as ServerPaths from "../config/ServerPaths.ts";
 import * as GitHub from "../github/GitHub.ts";
+import { createGitHubReader } from "../github/githubReader.ts";
 import { githubRequest } from "../github/githubRequest.ts";
 import { QueueConfig } from "../runners/QueueConfig.ts";
 import { asksForReview } from "./reviewCommand.ts";
 
-// What people say back on GitHub, read once a pass. For each repository that's reviewed and posts,
-// the comments changed since the last read: line comments and the pull request's own conversation,
-// at most 3 pages of 100 each. Two requests a repository a pass, however many pull requests are open.
+// What people say back on GitHub, read once a pass. For each repository the pass names, the comments
+// changed since the last read: line comments and the pull request's own conversation, at most 3
+// pages of 100 each. Two requests a repository a pass, however many pull requests are open, each
+// sent with the last ETag, so a list that hasn't changed costs nothing against the hourly budget.
+// A repository the pass doesn't name keeps its place until it does.
 // - A comment whose whole text is a review command (reviewCommand.ts), from someone GitHub says can
 //   write to the repository when it's read, starts a review, counted toward the day's limit like
 //   the pass's own. Bots never count. A comment is acted on once: it's marked before anything is
@@ -86,6 +89,7 @@ export class ReviewReplies extends Context.Service<
     // once, with the owner's sign-in, whoever posted; one that can't be read keeps nothing.
     readonly left: (repo: string, number: number, review: unknown, placed: ReadonlyArray<{ readonly key: string; readonly body: string }>) => Effect.Effect<void>;
     // One read of `repos` with `token`. `start` starts a review someone asked for, and says whether it did.
+    // A repository left out keeps its place.
     readonly poll: (token: string, repos: ReadonlyArray<string>, start: (repo: string, number: number) => Effect.Effect<boolean>) => Effect.Effect<void>;
   }
 >()("runnerbox/server/reviews/ReviewReplies") {}
@@ -98,6 +102,7 @@ const make = Effect.gen(function* () {
   const slug = config.app?.slug ?? null;
   const path = join(serverDir, "review-replies.json");
   const lock = yield* Semaphore.make(1);
+  const reader = createGitHubReader(config.apiBase);
 
   // The state, or null when a newer server wrote it.
   const load = fs.readFileString(path).pipe(
@@ -151,7 +156,8 @@ const make = Effect.gen(function* () {
       const found: Comment[] = [];
       for (let page = 1; page <= PAGES; page += 1) {
         const url = `repos/${repo}/${kind === "review" ? "pulls" : "issues"}/comments?since=${encodeURIComponent(since)}&sort=updated&direction=asc&per_page=${PAGE_SIZE}&page=${page}`;
-        const batch = yield* get(url, token, Schema.decodeUnknownOption(Schema.Array(Schema.Unknown)));
+        const reply = yield* Effect.promise(() => reader.get(url, token));
+        const batch = reply.kind === "ok" ? Schema.decodeUnknownOption(Schema.Array(Schema.Unknown))(reply.body) : Option.none();
         if (Option.isNone(batch)) break;
         found.push(...batch.value.flatMap((item) => Option.toArray(decodeComment(item))));
         if (batch.value.length < PAGE_SIZE) break;
@@ -226,6 +232,8 @@ const make = Effect.gen(function* () {
         if (!(yield* start(command.repo, command.number))) continue;
         yield* change((state) => [{ ...state, commands: state.commands.map((each) => (each.comment === command.comment ? { ...each, started: true } : each)) }, null]);
       }
+      // The ETags kept are this read's.
+      reader.prune();
     }).pipe(Effect.ignore);
 
   return ReviewReplies.of({ left, poll });

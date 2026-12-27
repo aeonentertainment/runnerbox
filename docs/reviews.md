@@ -55,7 +55,7 @@ To block merging on it, a branch rule must require the status for its own branch
 
 ## Ask for a review from GitHub
 
-On a repository that posts, anyone who can write to it can ask for a review by commenting `runnerbox review`, or `@` and the App's name and `review`, as the whole comment. The server reads new comments once a minute, checks with GitHub that the commenter can write, and starts a review of the pull request, counted toward the daily limit. A bot's comment, or one from someone who can't write, does nothing, and so does a second command on the same pull request within ten minutes. Each comment counts once, even if it's edited.
+On a repository that posts, anyone who can write to it can ask for a review by commenting `runnerbox review`, or `@` and the App's name and `review`, as the whole comment. The server reads new comments once a minute on repositories with an open pull request, checks with GitHub that the commenter can write, and starts a review of the pull request, counted toward the daily limit. While reviews are paused for the Claude account, a command waits until they aren't. A bot's comment, or one from someone who can't write, does nothing, and so does a second command on the same pull request within ten minutes. Each comment counts once, even if it's edited.
 
 ## Whose name it posts under
 
