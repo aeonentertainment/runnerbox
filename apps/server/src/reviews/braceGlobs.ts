@@ -23,16 +23,18 @@ function firstChoice(glob: string) {
 }
 
 // The patterns a glob with braces stands for, as a shell expands them: `src/**/*.{ts,tsx}` is
-// `src/**/*.ts` and `src/**/*.tsx`; groups may nest and repeat. Null past MAX_GLOB_PATTERNS.
+// `src/**/*.ts` and `src/**/*.tsx`; groups may nest and repeat. Every expansion counts toward
+// MAX_GLOB_PATTERNS as it's made, duplicates included, so `{a,a}` repeated, which stands for one
+// pattern, is refused before it can take 2^n steps. Null past the cap; duplicates dropped after.
 export function expandBraces(glob: string): ReadonlyArray<string> | null {
-  const choice = firstChoice(glob);
-  if (choice === null) return [glob];
-  const patterns = new Set<string>();
-  for (const item of choice.items) {
-    const expanded = expandBraces(`${glob.slice(0, choice.open)}${item}${glob.slice(choice.close + 1)}`);
-    if (expanded === null) return null;
-    for (const pattern of expanded) patterns.add(pattern);
-    if (patterns.size > MAX_GLOB_PATTERNS) return null;
-  }
-  return [...patterns];
+  const made: string[] = [];
+  const expand = (pattern: string): boolean => {
+    const choice = firstChoice(pattern);
+    if (choice === null) {
+      made.push(pattern);
+      return made.length <= MAX_GLOB_PATTERNS;
+    }
+    return choice.items.every((item) => expand(`${pattern.slice(0, choice.open)}${item}${pattern.slice(choice.close + 1)}`));
+  };
+  return expand(glob) ? [...new Set(made)] : null;
 }

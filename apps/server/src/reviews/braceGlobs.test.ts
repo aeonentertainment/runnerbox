@@ -18,3 +18,14 @@ test("an unmatched brace, or one with a single item, stays literal, and past 32 
   assert.equal(expandBraces("{a,b,c,d}{a,b,c,d}{a,b,c}"), null);
   assert.equal(expandBraces("{a,b,c,d}{a,b,c,d}{a,b}")?.length, 32);
 });
+
+test("groups whose items are the same count toward the cap, so a glob that stands for one pattern can't take 2^40 steps", () => {
+  for (const glob of ["{a,a}".repeat(40), "{,}".repeat(66)]) {
+    assert.ok(glob.length <= 200);
+    const started = Date.now();
+    assert.equal(expandBraces(glob), null, glob.slice(0, 10));
+    assert.ok(Date.now() - started < 100, glob.slice(0, 10));
+  }
+  // A few equal items stay within the cap and come back once.
+  assert.deepEqual(expandBraces("src/{a,a}.ts"), ["src/a.ts"]);
+});
