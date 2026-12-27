@@ -75,3 +75,22 @@ test("reviews that fail past the most kept never push out a pull request's newes
     await rm(stateDir, { recursive: true, force: true });
   }
 });
+
+test("a review that wouldn't read back is refused, and the pull request's file stays as it was", async () => {
+  const stateDir = await mkdtemp(join(tmpdir(), "runnerbox-review-store-"));
+  try {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ReviewStore.ReviewStore;
+        const done: Review = { ...running, state: "done", finishedAt: "2026-01-01T10:01:00Z" };
+        yield* store.put(done);
+        // A reason longer than a review keeps would leave a file nothing can read.
+        const broken = yield* Effect.exit(store.put({ ...done, linkedSkipped: [{ repo: "owner/lib", why: "x".repeat(301) }] }));
+        assert.equal(broken._tag, "Failure");
+        assert.deepEqual((yield* store.list(done.repo, done.number)).map((each) => each.linkedSkipped), [undefined]);
+      }).pipe(Effect.provide(ReviewStore.layer.pipe(Layer.provide(ServerPaths.layer(stateDir)), Layer.provide(NodeServices.layer)))),
+    );
+  } finally {
+    await rm(stateDir, { recursive: true, force: true });
+  }
+});

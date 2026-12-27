@@ -97,6 +97,10 @@ export const ReviewFinding = Schema.Struct({
   // The commit an earlier review found it on, when this review carried it open without reporting it
   // again: its lines and code are that commit's. Left out for a finding the review reported itself.
   commit: Schema.optionalKey(Schema.String),
+  // The GitHub IDs of the repositories that weren't public that the review which found it had opened
+  // through links: it may have quoted their code, so it's posted, or given to a later reviewer, only
+  // while the rule for each still holds.
+  linkedFrom: Schema.optionalKey(Schema.Array(Schema.Int)),
 });
 export type ReviewFinding = typeof ReviewFinding.Type;
 

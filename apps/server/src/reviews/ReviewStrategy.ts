@@ -13,7 +13,7 @@ import type { RuleFiles } from "./ruleFiles.ts";
 // The code a review reads: the pull request's repository at its head commit, and the repositories
 // the owner linked to it, each at its default branch's head, with `linkedOpened` filled in with the
 // ones the reviewer opens, for the review to record.
-export type LinkedCode = { readonly repo: string; readonly dir: string; readonly commit: string; readonly note: string };
+export type LinkedCode = { readonly repo: string; readonly dir: string; readonly commit: string; readonly note: string; readonly id: number; readonly public: boolean };
 export type ReviewedCode = { readonly dir: string; readonly commit: string; readonly repo: string; readonly linked: ReadonlyArray<LinkedCode>; readonly linkedOpened: Set<string> };
 
 export type ReviewMaterial = {

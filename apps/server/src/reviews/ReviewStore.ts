@@ -113,7 +113,9 @@ const make = Effect.gen(function* () {
   );
 
   // Writes the pull request's reviews as `change` leaves the others, those without `review`'s ID,
-  // each in its root's file. A root's file is written only when it has or had a review.
+  // each in its root's file. A root's file is written only when it has or had a review, and only once
+  // its text decodes as the reader will read it: a record that wouldn't read back is refused, and the
+  // old file stays, so one bad record never makes a pull request's reviews unreadable for good.
   const write = (review: Review, change: (others: ReadonlyArray<Review>) => ReadonlyArray<Review>) =>
     lock.withPermits(1)(
       Effect.gen(function* () {
@@ -123,8 +125,10 @@ const make = Effect.gen(function* () {
           const kept = reviews.filter((each) => rootOf(each) === root);
           if (kept.length === 0 && !before.some((each) => rootOf(each) === root)) continue;
           const dir = yield* dirOf(root, review.repo);
+          const text = `${JSON.stringify({ v: 1, reviews: kept })}\n`;
+          yield* decodeFile(text).pipe(Effect.mapError(unreadable));
           yield* fs.makeDirectory(dir, { recursive: true, mode: 0o700 }).pipe(
-            Effect.andThen(writeFileAtomic(fs, join(dir, `${review.number}.json`), `${JSON.stringify({ v: 1, reviews: kept })}\n`)),
+            Effect.andThen(writeFileAtomic(fs, join(dir, `${review.number}.json`), text)),
             Effect.mapError(unreadable),
           );
         }
