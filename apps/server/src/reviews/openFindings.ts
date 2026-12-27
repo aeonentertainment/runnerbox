@@ -50,6 +50,12 @@ export function earlierOpen(last: Review | undefined, dismisses: (finding: Revie
 
 type Earlier = ReturnType<typeof earlierOpen>;
 
+// `finding` with every mark the findings it merges with carry, as well as its own.
+function withMarks(finding: ReviewFinding, others: ReadonlyArray<ReviewFinding | undefined>): ReviewFinding {
+  const marks = new Set([...(finding.linkedFrom ?? []), ...others.flatMap((other) => other?.linkedFrom ?? [])]);
+  return marks.size === 0 ? finding : { ...finding, linkedFrom: [...marks] };
+}
+
 // A review's open findings: the earlier ones, open before it, that the reviewer didn't name in
 // `named` as no longer holding, then what it found. It can name only the ones it was `shown`; the
 // rest are carried unchecked. One it found again is the same finding, kept once, as it reads now,
@@ -69,10 +75,13 @@ export function openFindings(earlier: Earlier, found: ReadonlyArray<ReviewFindin
     if (earlier.dismisses(finding)) return [];
     const byId = was === undefined ? undefined : ids.get(was);
     const same = [byId?.path === finding.path ? byId : undefined, reading.get(wordsOf(finding))].find((each) => each !== undefined && !taken.has(each));
-    if (same === undefined) return [finding];
+    // A finding reported again keeps the marks of the earlier one it is (linkedFrom), so words found
+    // in a private linked repository never lose their mark by being repeated.
+    const marked = withMarks(finding, [same, ...earlier.open.filter((each) => findingKey(each) === findingKey(finding))]);
+    if (same === undefined) return [marked];
     taken.add(same);
     const first = firstOf(same);
-    return [finding.priority === "P1" && first.priority !== "P1" ? finding : { ...finding, first }];
+    return [finding.priority === "P1" && first.priority !== "P1" ? marked : { ...marked, first }];
   });
   const gone = new Set(earlier.shown.filter((_, index) => named.includes(earlierId(index))));
   const again = new Set(reported.map(findingKey));

@@ -204,6 +204,10 @@ export const Review = Schema.Struct({
   // The linked repositories the reviewer opened, each at the commit it read, and those it couldn't be
   // given at this review, with why, for the owner only: never posted. Left out when there were none.
   linked: Schema.optionalKey(Schema.Array(LinkedRead)),
+  // The GitHub IDs of the linked repositories that weren't public whose code this review's words may
+  // hold: those it opened, and those its reviewer was shown earlier findings from. Its summary, flow
+  // and verdict are posted only while the rule for each still holds.
+  linkedFrom: Schema.optionalKey(Schema.Array(Schema.Int)),
   linkedSkipped: Schema.optionalKey(Schema.Array(LinkedSkipped)),
   // The comment it was posted as on the pull request, when it was.
   comment: Schema.optionalKey(Schema.Struct({ id: Schema.Int, url: Schema.String })),

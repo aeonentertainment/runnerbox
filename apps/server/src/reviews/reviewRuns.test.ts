@@ -2746,6 +2746,62 @@ test("a finding kept from a private linked repository isn't shown to a later rev
   }
 });
 
+test("a later review shown a marked finding keeps the mark on it when it reports it again, and on its own words, though it never opened the repository", async () => {
+  const { code, github, session, ended, close } = await start((turn: number) => (turn === 0 ? READS_OTHER : [REVIEW_SCRIPT[3]!]));
+  try {
+    github.script.otherHead = makeOther(code.gitBase);
+    await session(ALL_SCOPES, (client) => client["reviews.setLinks"]({ repo: "owner/name", links: [{ repo: "owner/other", note: "", sameReaders: true }] }));
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    await ended();
+    github.script.head = code.baseSha;
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    const second = await ended();
+    assert.equal(second.linked, undefined, "it never opened owner/other");
+    assert.deepEqual(second.linkedFrom, [2]);
+    assert.ok(second.findings.length > 0 && second.findings.every((finding) => finding.linkedFrom?.includes(2)));
+  } finally {
+    await close();
+  }
+});
+
+test("what a review that opened a private linked repository found and the owner had dismissed is marked too", async () => {
+  const { code, github, session, ended, close } = await start(READS_OTHER);
+  try {
+    github.script.otherHead = makeOther(code.gitBase);
+    const [found] = REVIEW_SCRIPT[3]!.input.findings;
+    await session(ALL_SCOPES, (client) => client["reviews.remember"]({ repo: "owner/name", text: notAProblemRule({ priority: found!.priority, title: found!.title, path: found!.path }), from: { number: 7 } }));
+    await session(ALL_SCOPES, (client) => client["reviews.setLinks"]({ repo: "owner/name", links: [{ repo: "owner/other", note: "", sameReaders: true }] }));
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    const review = await ended();
+    assert.equal(review.dismissed?.length, 1);
+    assert.deepEqual(review.dismissed?.[0]?.linkedFrom, [2]);
+  } finally {
+    await close();
+  }
+});
+
+test("the rule is asked again right before the line comments: owner/name turning public after the summary went out keeps them back", async () => {
+  const { code, github, session, ended, close } = await start(READS_OTHER);
+  try {
+    github.script.otherHead = makeOther(code.gitBase);
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    await session(ALL_SCOPES, (client) => client["reviews.setLinks"]({ repo: "owner/name", links: [{ repo: "owner/other", note: "", sameReaders: true }] }));
+    // Private at the start, after the fetch and as the summary is made; public by the line comments.
+    github.script.nameLookups = 0;
+    github.script.publicAfter = 3;
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    const review = await ended();
+    // The gate covers the suggested fixes that ride on the line comments too: none was posted anywhere.
+    const bodies = [...github.comments.map((comment) => comment.body), ...github.lineReviews.flatMap((posted) => posted.comments.map((comment) => String(comment.body)))];
+    assert.ok(!bodies.some((body) => /`{3,}suggestion\n/.test(body)));
+    assert.equal(github.comments.length, 1);
+    assert.deepEqual(github.lineReviews, []);
+    assert.match(review.commentProblem ?? "", /^Not posted on the changed lines: what it read in a linked repository may not be shown here now\./);
+  } finally {
+    await close();
+  }
+});
+
 test("a reviewed repository's links belong to the repository they were set on, never another later given its name", async () => {
   const { code, github, provider, session, ended, close } = await start([{ tool: "list_linked_repositories", input: {} }, REVIEW_SCRIPT[3]!]);
   try {

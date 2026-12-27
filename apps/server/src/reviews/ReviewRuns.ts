@@ -59,6 +59,8 @@ import * as Reviews from "./Reviews.ts";
 import * as ReviewMemory from "./ReviewMemory.ts";
 import * as ReviewLinks from "./links/ReviewLinks.ts";
 import { linkedReachOf } from "./links/linkedReach.ts";
+import { markLinked } from "./links/markLinked.ts";
+import { LinkedUnshown } from "./links/LinkedUnshown.ts";
 import type { LinkedCode, ReviewedCode } from "./ReviewStrategy.ts";
 import * as ReviewPause from "./ReviewPause.ts";
 import * as ReviewStore from "./ReviewStore.ts";
@@ -258,10 +260,13 @@ const make = Effect.gen(function* () {
   const lock = yield* Semaphore.make(1);
   const oneAtATime = yield* Semaphore.make(1);
 
+  // A change the store refuses, as one that wouldn't read back, leaves the last good record in
+  // memory, so saving the review as failed afterwards isn't refused too.
   const keep = (run: Run, change: Partial<Review>) =>
     Effect.suspend(() => {
+      const before = run.review;
       run.review = { ...run.review, ...change };
-      return store.put(run.review);
+      return store.put(run.review).pipe(Effect.tapError(() => Effect.sync(() => void (run.review = before))));
     });
 
   const unreadableAccounts = () => new ReviewError({ reason: "unreadable" });
@@ -409,8 +414,10 @@ const make = Effect.gen(function* () {
   // Leaves each finding on the lines it points at, as one GitHub review, when the diff shows them.
   // A finding in `earlier`, the ones already left on this pull request's lines, isn't left again,
   // nor one carried from an earlier review, whose lines are that review's commit's, not this one's.
-  // With `suggest`, a fix for exactly those lines goes with it, for a person to commit.
-  const postInline = Effect.fn("ReviewRuns.postInline")(function* (run: Run, poster: Poster, lines: ReturnType<typeof commentableLines>, earlier: ReadonlySet<string>, suggest: boolean) {
+  // With `suggest`, a fix for exactly those lines goes with it, for a person to commit. `unshown` is
+  // asked right before the write, as before every one that carries the reviewer's words, suggestions
+  // included.
+  const postInline = Effect.fn("ReviewRuns.postInline")(function* (run: Run, poster: Poster, lines: ReturnType<typeof commentableLines>, earlier: ReadonlySet<string>, suggest: boolean, unshown: Effect.Effect<string | null>) {
     const { repo, number, headSha, findings } = run.review;
     const placed = yield* Effect.try(() =>
       findings.flatMap((finding) => {
@@ -424,6 +431,8 @@ const make = Effect.gen(function* () {
     if (placed.length === 0) return {};
     const count = placed.length === 1 ? "1 finding" : `${placed.length} findings`;
     const body = { commit_id: headSha, event: "COMMENT", body: `${count} on the changed lines. <sub>Posted by RunnerBox.</sub>`, comments: placed.map(({ comment }) => comment) };
+    const why = yield* unshown;
+    if (why !== null) return { commentProblem: `Not posted on the changed lines: what it read in a linked repository may not be shown here now. ${why}` };
     const reply = yield* Effect.promise(() => githubRequest(config.apiBase, "POST", `repos/${repo}/pulls/${number}/reviews`, poster.token, body));
     if (poster.by === "bot" && refusesToken(reply)) yield* credential.refused(repo, poster);
     return reply.kind === "ok" ? { postedInline: placed.map(({ key }) => key) } : { commentProblem: COULD_NOT_POST_INLINE };
@@ -445,10 +454,10 @@ const make = Effect.gen(function* () {
   const postComments = Effect.fn("ReviewRuns.postComments")(function* (run: Run, ownerToken: string, lines: ReturnType<typeof commentableLines>, rules: ReviewRules) {
     const { repo, number } = run.review;
     // Nothing is posted while what the review read in a linked repository that isn't public may not
-    // reach this pull request's readers now: every comment, the summary and the lines', and a delayed
-    // post through `repost`, comes through here.
-    const unshown = yield* links.allowedNow(repo, linkedReachOf(run.review));
-    if (unshown !== null) return { commentProblem: `Not posted: what it read in a linked repository may not be shown here now. ${unshown}` } satisfies Partial<Review>;
+    // reach this pull request's readers now. Every comment, the summary and the lines', a retry and a
+    // delayed post through `repost`, comes through here, and asks again right before each write.
+    const unshown = links.allowedNow(repo, linkedReachOf(run.review));
+    const stillShown = unshown.pipe(Effect.flatMap((why) => (why === null ? Effect.void : Effect.fail(new LinkedUnshown({ why })))));
     // Building the comment is the one step here that runs over the reviewer's own words, so
     // anything it throws is a comment that couldn't be posted, not a review that failed.
     const text = yield* Effect.try(() => reviewComment(run.review));
@@ -469,6 +478,7 @@ const make = Effect.gen(function* () {
     // GitHub says it made none; what it made is recorded below.
     const create = (poster: Poster) =>
       Effect.gen(function* () {
+        yield* stillShown;
         if (poster.by === "bot") yield* save({ making: { since: yield* nowIso, review: run.review.id } });
         const reply = yield* Effect.promise(() => githubRequest(config.apiBase, "POST", `repos/${repo}/issues/${number}/comments`, poster.token, bodyOf(poster)));
         if (poster.by === "bot" && madeNone(reply)) yield* save({ making: null });
@@ -478,6 +488,7 @@ const make = Effect.gen(function* () {
     const place = (poster: Poster) =>
       Effect.gen(function* () {
         const token = poster.token;
+        if (earlier !== null) yield* stillShown;
         const rewritten = earlier === null ? null : yield* Effect.promise(() => githubRequest(config.apiBase, "PATCH", `repos/${repo}/issues/comments/${earlier.id}`, token, bodyOf(poster)));
         // A comment that's gone, or that this sign-in may not rewrite, such as one left by whoever was
         // signed in before, is replaced by a new one. GitHub not answering, or not taking the token, is
@@ -508,7 +519,7 @@ const make = Effect.gen(function* () {
       if (removed.kind !== "ok" && !(removed.kind === "refused" && removed.status === 404)) note = oldRemains(earlier.by);
     }
     // Only after the summary, which the lines' comments read as part of.
-    const inline: Partial<Review> = rules.inline ? yield* postInline(run, poster, lines, new Set(record.inline), rules.suggestions).pipe(Effect.orElseSucceed(() => ({ commentProblem: COULD_NOT_POST_INLINE }))) : {};
+    const inline: Partial<Review> = rules.inline ? yield* postInline(run, poster, lines, new Set(record.inline), rules.suggestions, unshown).pipe(Effect.orElseSucceed(() => ({ commentProblem: COULD_NOT_POST_INLINE }))) : {};
     // Kept on the record as well as the review, which is pruned. A record that can't be written
     // costs a repeat of these findings, not the posted review.
     const left = inline.postedInline;
@@ -521,7 +532,7 @@ const make = Effect.gen(function* () {
       postedAs: poster.by,
       ...(poster.fallback === null ? {} : { botProblem: poster.fallback }),
     } satisfies Partial<Review>;
-  });
+  }, Effect.catchTag("LinkedUnshown", ({ why }) => Effect.succeed<Partial<Review>>({ commentProblem: `Not posted: what it read in a linked repository may not be shown here now. ${why}` })));
 
   // The comments, where posting is on, then the status check, which links to the summary. Kept in
   // one write, so whoever reads the review once it says it was posted sees all of it, and who
@@ -599,8 +610,8 @@ const make = Effect.gen(function* () {
       // The repositories linked to this one, each checked again now and fetched at its default
       // branch's head. One that can't be read is skipped, with why, which only the app shows. A
       // local model reads the pull request alone.
-      // All of them share one budget of LINKED_FETCH_MS, so slow ones cost the review that much at
-      // most. Each is looked up once more by ID after its fetch, so a name that moved in between isn't
+      // All of them, fetching and removing older commits, share one budget of LINKED_FETCH_MS, so slow
+      // ones cost the review that much at most. Each is looked up once more by ID after its fetch, so a name that moved in between isn't
       // read; and only its latest commit is kept, unless it's reviewed itself.
       const fromLinks = run.local ? { available: [], skipped: [] } : yield* links.forReview(pull.repo, reached);
       const linked: LinkedCode[] = [];
@@ -622,7 +633,7 @@ const make = Effect.gen(function* () {
           linkedSkipped.push({ repo: each.repo, why: still });
           continue;
         }
-        if (!posting.repos.some((repo) => repo.toLowerCase() === each.repo.toLowerCase())) yield* Effect.promise((signal) => keepOnlyCommit(linkedDir, each.commit, signal));
+        if (!posting.repos.some((repo) => repo.toLowerCase() === each.repo.toLowerCase())) yield* Effect.promise((signal) => keepOnlyCommit(linkedDir, each.commit, AbortSignal.any([signal, budget])));
         linked.push({ repo: each.repo, dir: linkedDir, commit: each.commit, note: each.note, id: each.id, public: each.public });
       }
       if (linkedSkipped.length > 0) yield* keep(run, { linkedSkipped });
@@ -657,15 +668,17 @@ const make = Effect.gen(function* () {
       // A score held below the reviewer's means its verdict didn't count the findings it carried,
       // so the verdict, which could read "safe to merge" beside "Fix 1 before merging", is left out.
       // A strategy that can't judge the change as a whole gives no score, and so no verdict.
-      // What it found may quote a linked repository that isn't public it opened, so each finding
-      // carries that repository's ID, and is posted, or shown to a later reviewer, only while the rule
-      // for it holds (ReviewLinks.allowedNow).
+      // Its words may quote a linked repository that isn't public: one it opened, or one an earlier
+      // finding it was shown came from. The review records those repositories, and each finding it
+      // found or dismissed carries them, so they're posted, or shown to a later reviewer, only while
+      // the rule for each holds (ReviewLinks.allowedNow).
       const opened = linked.filter((each) => code.linkedOpened.has(each.repo));
-      const quotable = opened.filter((each) => !each.public).map((each) => each.id);
-      const findings = quotable.length === 0 ? reported : reported.map((finding) => ({ ...finding, linkedFrom: [...new Set([...(finding.linkedFrom ?? []), ...quotable])] }));
+      const quotable = [...new Set([...opened.filter((each) => !each.public).map((each) => each.id), ...earlier.shown.flatMap((finding) => finding.linkedFrom ?? [])])];
+      const findings = markLinked(reported, quotable);
+      const dismissedMarked = markLinked(dismissed, quotable);
       const score = submitted.score === undefined ? null : scoreWith(submitted.score, findings);
       const verdict = score === null || score < (submitted.score ?? 0) ? null : (submitted.verdict ?? null);
-      yield* keep(run, { state: "done", finishedAt: yield* nowIso, costUsd: submitted.costUsd, filesRead: submitted.filesRead, score, impact: submitted.impact ?? null, reach: submitted.reach ?? null, verdict, findings, ...(fixed.length > 0 ? { fixed } : {}), ...(dismissed.length > 0 ? { dismissed } : {}), ...(unchecked > 0 ? { unchecked } : {}), ...(dropped > 0 ? { dropped } : {}), ...(submitted.summary ? { summary: submitted.summary } : {}), ...(submitted.flow && submitted.flow.length > 0 ? { flow: submitted.flow } : {}), ...(submitted.coverage === undefined ? {} : { coverage: submitted.coverage }), ...(carried.length > 0 ? { carried } : {}), ...(opened.length > 0 ? { linked: opened.map(({ repo, commit, id, public: isPublic }) => ({ repo, commit, id, public: isPublic })) } : {}) });
+      yield* keep(run, { state: "done", finishedAt: yield* nowIso, costUsd: submitted.costUsd, filesRead: submitted.filesRead, score, impact: submitted.impact ?? null, reach: submitted.reach ?? null, verdict, findings, ...(fixed.length > 0 ? { fixed } : {}), ...(dismissedMarked.length > 0 ? { dismissed: dismissedMarked } : {}), ...(unchecked > 0 ? { unchecked } : {}), ...(dropped > 0 ? { dropped } : {}), ...(submitted.summary ? { summary: submitted.summary } : {}), ...(submitted.flow && submitted.flow.length > 0 ? { flow: submitted.flow } : {}), ...(submitted.coverage === undefined ? {} : { coverage: submitted.coverage }), ...(carried.length > 0 ? { carried } : {}), ...(opened.length > 0 ? { linked: opened.map(({ repo, commit, id, public: isPublic }) => ({ repo, commit, id, public: isPublic })) } : {}), ...(quotable.length > 0 ? { linkedFrom: quotable } : {}) });
       // After the review is kept as done, so a comment that can't be posted doesn't cost the review.
       // Uninterruptible, so a stop or the time limit can't land between GitHub taking the comment
       // and its ID being kept, which would leave a second comment for the next review to make.

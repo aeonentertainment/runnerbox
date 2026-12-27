@@ -14,3 +14,7 @@ test("a review's reach is the linked repositories that weren't public it opened,
   assert.deepEqual(linkedReachOf(review), [{ id: 2, name: "owner/lib" }, { id: 5 }]);
   assert.deepEqual(linkedReachOf({ findings: [finding()] }), []);
 });
+
+test("a review's reach also counts its own mark, and the findings it lists as fixed or dismissed", () => {
+  assert.deepEqual(linkedReachOf({ findings: [], linkedFrom: [7], fixed: [finding([8])], dismissed: [finding([9])] }), [{ id: 7 }, { id: 8 }, { id: 9 }]);
+});
