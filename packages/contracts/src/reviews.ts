@@ -227,6 +227,8 @@ export const Review = Schema.Struct({
   // Its comment waits for a bot pass: the pull request's summary is the App's, and the owner's
   // sign-in doesn't post over it while the relay fails. It's posted as the App once the relay gives
   // one, or under the owner's sign-in once the owner turns the relay's GitHub access off or unlinks.
+  // Or GitHub didn't answer whether what it read in a linked repository may be posted, which each
+  // pass asks again.
   commentWaits: Schema.optionalKey(Schema.Literal(true)),
   // Its pull request had merged when it started, so it read the head and base it merged with and
   // what it found is already on the base branch. Left out by every review of an open one.
