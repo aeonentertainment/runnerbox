@@ -2732,7 +2732,7 @@ test("the code is read by commit and path only: a commit ID that isn't one never
     const globbed = await listPaths(dir, code.headSha, "**/*.ts");
     assert.deepEqual(globbed, { ok: true, value: { paths: ["src/queue.ts"], more: 0 } });
     const none = await searchLines(dir, code.headSha, "nothing-says-this", {});
-    assert.deepEqual(none, { ok: true, value: { matches: [], more: false } });
+    assert.deepEqual(none, { ok: true, value: { matches: [], more: false, note: "No line matches in the 2 files searched." } });
     assert.equal((await searchLines(dir, code.headSha, "(unclosed", {})).ok, false);
   } finally {
     await rm(root, { recursive: true, force: true });
