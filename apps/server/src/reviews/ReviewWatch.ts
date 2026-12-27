@@ -20,6 +20,7 @@ import { pausedSaid } from "./accountPause.ts";
 import { ACCOUNT_PAUSED, type CommitStatus, dayLimit, LOCAL_SETS_NONE, OWED, OWED_ENDED, QUEUED, REVIEWING, refusedStatus, settledStatus, skippedStatus } from "./pullStatus.ts";
 import { runEventPasses } from "../github/eventPasses.ts";
 import * as ReviewPause from "./ReviewPause.ts";
+import * as ReviewReplies from "./ReviewReplies.ts";
 import * as ReviewRuns from "./ReviewRuns.ts";
 import * as Reviews from "./Reviews.ts";
 import * as ReviewStatus from "./ReviewStatus.ts";
@@ -37,12 +38,18 @@ import * as ReviewStore from "./ReviewStore.ts";
 // here once one can be had, a merged pull request's included. While the Claude account reviews run on
 // can't be used, the pass starts one review when a try is due (accountPause.ts), an open pull
 // request's before an owed one, and says why on every head it would have reviewed.
+// Each pass ends by reading what people said back on GitHub (ReviewReplies.ts), which may start a
+// review someone with write access asked for, counted like the pass's own: on repositories with an
+// open pull request, and not while reviews wait for the account or post nothing.
 
 const CHECK_EVERY = "1 minute";
 // An owed review refused for its own pull request is set aside this long, so the next goes ahead;
 // one refused for a reason they all share, such as Claude Code not ready, isn't.
 const SET_ASIDE_MS = 3_600_000;
 const SET_ASIDE_FOR: ReadonlyArray<ReviewError["reason"]> = ["pull_not_found", "pull_closed", "review_running", "github_unreachable"];
+// Why an asked-for review can never start, rather than not yet.
+const NOT_REVIEWABLE: ReadonlyArray<ReviewError["reason"]> = ["pull_not_found", "pull_closed", "reviews_off", "unknown_repo"];
+const ASK_AGAIN: ReviewReplies.Asked = { kind: "wait" };
 const StartsFile = Schema.Struct({ v: Schema.Literal(1), started: Schema.Array(Schema.String) });
 const decodeFile = Schema.decodeUnknownOption(Schema.fromJsonString(StartsFile));
 
@@ -76,6 +83,7 @@ const make = Effect.gen(function* () {
   const statuses = yield* ReviewStatus.ReviewStatus;
   const github = yield* GitHub.GitHub;
   const events = yield* GitHubEvents.GitHubEvents;
+  const replies = yield* ReviewReplies.ReviewReplies;
   const path = join(serverDir, "review-auto.json");
   const checking = yield* Semaphore.make(1);
 
@@ -129,6 +137,19 @@ const make = Effect.gen(function* () {
     Effect.map(({ chosen, localPosting }) => ({ local: chosen?.driver === "local", posts: localPosting === true })),
     Effect.orElseSucceed(() => ({ local: false, posts: false })),
   );
+  // A review someone with write access asked for in a comment (ReviewReplies.ts): counted toward
+  // the day's limit like the pass's own, and not started without room, nor while reviews wait for
+  // the account, so it never takes the pass's try. What it came to says whether to ask again.
+  const startAsked = (repo: string, number: number) =>
+    Effect.gen(function* () {
+      if ((yield* runs.paused) !== null) return ASK_AGAIN;
+      const { local } = yield* onLocal;
+      if (!local && !(yield* budget).room) return { kind: "used" } satisfies ReviewReplies.Asked;
+      return yield* runs.start(repo, number, { merged: false, auto: true, ...(local ? {} : { charge: count }) }).pipe(
+        Effect.map((review): ReviewReplies.Asked => ({ kind: "started", at: review.startedAt })),
+        Effect.catch((error) => Effect.succeed<ReviewReplies.Asked>(NOT_REVIEWABLE.includes(error.reason) ? { kind: "gone" } : ASK_AGAIN)),
+      );
+    }).pipe(Effect.orElseSucceed(() => ASK_AGAIN));
   // Owed reviews set aside, by pull request, until when. In memory, so a restart tries each again.
   const setAside = new Map<string, number>();
 
@@ -276,6 +297,24 @@ const make = Effect.gen(function* () {
     const listed = new Set(pulls.map((pull) => `${pull.repo}#${pull.number}`));
     const afterMerge = Option.getOrElse(everyReview, (): ReadonlyArray<Review> => []).filter((review) => review.merged === true && review.commentWaits === true && !listed.has(`${review.repo}#${review.number}`));
     yield* Effect.forEach(new Map(afterMerge.map((review) => [`${review.repo}#${review.number}`, review])).values(), (review) => runs.repost(review.repo, review.number), { discard: true });
+    // Then what people said back, on the repositories that post and have an open pull request, the
+    // only kind a command works on. Not while reviews wait for the account, so a command waits too,
+    // and not while they post nothing, where whoever asked would see nothing.
+    const posting = settings.repos.filter((repo) => settings.post.includes(repo));
+    const asking: ReviewReplies.Asking = {
+      posting,
+      reading: posting.filter((repo) => pulls.some((pull) => pull.repo === repo)),
+      open: new Set(pulls.map((pull) => `${pull.repo}#${pull.number}`)),
+      whole: new Set(whole),
+      dropped: yield* runs.uncounted,
+      answered: new Map(
+        pulls.flatMap((pull) => {
+          const finished = reviewsOf(pull).flatMap((review) => (review.state === "done" && review.finishedAt !== null ? [Date.parse(review.finishedAt)] : []));
+          return finished.length === 0 ? [] : [[`${pull.repo}#${pull.number}`, Math.max(...finished)] as const];
+        }),
+      ),
+    };
+    if (token !== null && pause === null && !quiet) yield* replies.poll(token, asking, startAsked);
     return soonest;
   });
   // A pass that fails, with GitHub down or a file unreadable, is tried again in a minute.
