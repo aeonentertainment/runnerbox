@@ -94,30 +94,43 @@ const make = Effect.gen(function* () {
       const { locked } = picked;
       const key = createHash("sha256").update(`${locked.ecosystem}\0${locked.name}\0${locked.version}\0${locked.integrity?.algorithm}\0${locked.integrity?.digest.toString("hex")}`).digest("hex");
       const cantRead = (why: string) => Effect.fail({ message: `${locked.name} ${locked.version} can't be read: ${why}.` });
+      // Counted before anything is fetched, whether or not it then opens, so calls made at once, or
+      // packages that fail, can't take a review past its cap.
       const mine = openedBy(reviewed.session);
       if (!mine.has(key) && mine.size >= MAX_PACKAGES_PER_REVIEW) return yield* Effect.fail({ message: `This review has already opened ${MAX_PACKAGES_PER_REVIEW} packages, as many as one review may.` });
+      mine.add(key);
       const now = yield* Clock.currentTimeMillis;
       const earlier = refused.get(key);
       if (earlier !== undefined && now - earlier.at < REFUSED_FOR_MS) return yield* cantRead(earlier.why);
       if (!(yield* ready)) return yield* cantRead("the server couldn't make a place to keep it");
       const ref = `refs/packages/${key}`;
-      const stored = yield* oneAtATime.withPermits(1)(
-        Effect.promise(async () => {
-          const kept = await storedPackage(store, ref);
-          if (kept !== null) return kept;
-          const fetched = await fetchArchive(registries, locked, AbortSignal.timeout(60_000));
-          if (!fetched.ok) return { why: fetched.why, remember: fetched.lasting };
-          const unpacked = unpack(fetched.bytes);
-          if (!unpacked.ok) return { why: unpacked.why, remember: true };
-          return (await storePackage(store, ref, unpacked.files, unpacked.skipped)) ?? { why: "it couldn't be stored on the server", remember: false };
-        }),
-      );
+      // One already stored is read at once, without waiting behind another's fetch.
+      const kept = yield* Effect.promise(() => storedPackage(store, ref));
+      // The fetch, unpacking and storing hold the server's one place until they've really ended: a
+      // call given up aborts its fetch and waits for it to stop before letting the next one in.
+      const fetchAndStore = async (signal: AbortSignal) => {
+        const again = await storedPackage(store, ref);
+        if (again !== null) return again;
+        const fetched = await fetchArchive(registries, locked, AbortSignal.any([signal, AbortSignal.timeout(60_000)]));
+        if (!fetched.ok) return { why: fetched.why, remember: fetched.lasting };
+        const unpacked = unpack(fetched.bytes);
+        if (!unpacked.ok) return { why: unpacked.why, remember: true };
+        return (await storePackage(store, ref, unpacked.files, unpacked.skipped)) ?? { why: "it couldn't be stored on the server", remember: false };
+      };
+      const stored =
+        kept ??
+        (yield* oneAtATime.withPermits(1)(
+          Effect.suspend(() => {
+            const controller = new AbortController();
+            const running = fetchAndStore(controller.signal);
+            return Effect.promise(() => running).pipe(Effect.onInterrupt(() => Effect.promise(() => (controller.abort(), running.then(() => undefined, () => undefined)))));
+          }),
+        ));
       if ("why" in stored) {
         if (stored.remember) refused.set(key, { why: stored.why, at: now });
         if (refused.size > KEPT_REVIEWS * 5) refused.delete(refused.keys().next().value!);
         return yield* cantRead(stored.why);
       }
-      mine.add(key);
       return { dir: store, commit: stored.commit, ecosystem: locked.ecosystem, name: locked.name, version: locked.version, lockfile: locked.lockfile, leftOut: stored.skipped };
     });
 

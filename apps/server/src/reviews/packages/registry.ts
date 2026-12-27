@@ -24,6 +24,7 @@ export type Fetched = { readonly ok: true; readonly bytes: Buffer } | { readonly
 // out is its name and version, to the public registry. No redirect is followed, it's cut off past
 // MAX_ARCHIVE_BYTES, and it gives up after 30 seconds.
 export async function fetchArchive(registries: Registries, locked: LockedPackage, signal: AbortSignal): Promise<Fetched> {
+  if (signal.aborted) return { ok: false, why: "the review stopped asking for it", lasting: false };
   if (locked.refused !== null || locked.integrity === null) return { ok: false, why: locked.refused ?? "the lockfile has no hash to check it by", lasting: true };
   const response = await fetch(archiveUrl(registries, locked), { redirect: "manual", signal: AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]), headers: { "user-agent": "runnerbox" } }).catch(() => null);
   if (response === null) return { ok: false, why: "the registry couldn't be reached", lasting: false };

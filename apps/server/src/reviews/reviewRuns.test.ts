@@ -2534,7 +2534,7 @@ test("a review reads a package at the version its lockfile pins, from the regist
   }
 });
 
-test("a review opens at most 30 packages, and one whose archive doesn't match its hash isn't fetched again", async () => {
+test("a review opens at most 30 packages, refused ones included, and one whose archive doesn't match its hash isn't fetched again", async () => {
   const archive = packageArchive(tarEntry("package/index.js", "export {};\n"));
   const asked: string[] = [];
   const registry = createServer((request, response) => {
@@ -2562,8 +2562,10 @@ test("a review opens at most 30 packages, and one whose archive doesn't match it
     assert.match(results[0] ?? "", /doesn't match the lockfile's hash/);
     assert.match(results[1] ?? "", /doesn't match the lockfile's hash/);
     assert.equal(asked.filter((url) => url.startsWith("/tampered/")).length, 1);
-    // Thirty open, the thirty-first is refused, and one already open still reads.
-    assert.ok(results.slice(2, 32).every((text) => text.includes('"leftOut":0')));
+    // The refused one counts toward the 30 too: 29 more open, the next is refused, and one already
+    // open still reads.
+    assert.ok(results.slice(2, 31).every((text) => text.includes('"leftOut":0')));
+    assert.match(results[31] ?? "", /already opened 30 packages/);
     assert.match(results[32] ?? "", /already opened 30 packages/);
     assert.match(results[33] ?? "", /"package":"pkg0"/);
   } finally {

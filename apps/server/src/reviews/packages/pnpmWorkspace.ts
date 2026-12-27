@@ -1,43 +1,39 @@
-// The registry settings in a pnpm-workspace.yaml, where pnpm 10 keeps them: `registry: <url>` and a
-// `registries:` map of scope (or `default`) to address, as a block of indented lines or in braces.
-// By scope, "" for the default. Null when either key is there in a shape this doesn't read, so a
-// file runnerbox doesn't understand is never taken to leave everything to the public registry.
-export function workspaceRegistries(body: string): Map<string, string> | null {
-  const registries = new Map<string, string>();
-  const unquote = (value: string) => value.trim().replace(/^(["'])(.*)\1$/, "$2").trim();
-  const set = (key: string, value: string) => registries.set(key === "default" ? "" : key, value);
-  const lines = body.split(/\r?\n/).map((line) => line.replace(/\s+#.*$/, ""));
-  for (let at = 0; at < lines.length; at += 1) {
-    const line = lines[at]!;
-    const single = /^registry:\s*(\S.*)$/.exec(line);
-    if (single) {
-      set("", unquote(single[1]!));
+import { isMap, isScalar, parseDocument } from "yaml";
+import type { RegistrySetting } from "./npmrc.ts";
+
+const SCOPE = /^@[a-z0-9][a-z0-9._~-]*$/;
+const text = (node: unknown) => (isScalar(node) && typeof node.value === "string" ? node.value : null);
+
+// The registry settings in a pnpm-workspace.yaml, where pnpm 10 keeps them, or null unless they're
+// in the one plain form runnerbox understands completely, so anything else falls through to private:
+// `registry: <address>`, and `registries:` as a map of `default` or `@scope` to an address. Any other
+// top-level key mentioning a registry, another shape under these (an address-first form, a merge,
+// a list), or YAML that doesn't parse cleanly makes the whole file not understood.
+export function workspaceRegistries(body: string): ReadonlyArray<RegistrySetting> | null {
+  // A merge key stays a key, so it's refused; an alias isn't plain text, so it's refused too.
+  const document = parseDocument(body, { merge: false, uniqueKeys: true });
+  if (document.errors.length > 0) return null;
+  const root = document.contents;
+  if (root === null) return [];
+  if (!isMap(root)) return null;
+  const settings: RegistrySetting[] = [];
+  for (const pair of root.items) {
+    const key = text(pair.key);
+    if (key === null) return null;
+    if (!/registr/i.test(key)) continue;
+    if (key === "registry") {
+      const address = text(pair.value);
+      if (address === null) return null;
+      settings.push(["", address]);
       continue;
     }
-    const map = /^registries:\s*(.*)$/.exec(line);
-    if (!map) {
-      if (/^\s*["']?registr(y|ies)["']?\s*:/.test(line) && !/^\s/.test(line)) return null;
-      continue;
+    if (key !== "registries" || !isMap(pair.value)) return null;
+    for (const entry of pair.value.items) {
+      const scope = text(entry.key);
+      const address = text(entry.value);
+      if (scope === null || address === null || (scope !== "default" && !SCOPE.test(scope))) return null;
+      settings.push([scope === "default" ? "" : scope, address]);
     }
-    const inline = map[1]!.trim();
-    if (inline.startsWith("{")) {
-      if (!inline.endsWith("}")) return null;
-      for (const pair of inline.slice(1, -1).split(",").filter((part) => part.trim() !== "")) {
-        const colon = pair.search(/:\s/);
-        if (colon < 0) return null;
-        set(unquote(pair.slice(0, colon)), unquote(pair.slice(colon + 1)));
-      }
-      continue;
-    }
-    if (inline !== "") return null;
-    for (at += 1; at < lines.length && (/^\s+\S/.test(lines[at]!) || lines[at]!.trim() === ""); at += 1) {
-      const entry = lines[at]!.trim();
-      if (entry === "") continue;
-      const colon = entry.search(/:\s/);
-      if (colon < 0) return null;
-      set(unquote(entry.slice(0, colon)), unquote(entry.slice(colon + 1)));
-    }
-    at -= 1;
   }
-  return registries;
+  return settings;
 }

@@ -10,18 +10,19 @@ const archive = packageArchive;
 const entry = tarEntry;
 const sri = integrityOf;
 
-test("only plain files inside the package are kept: paths outside it and directories aren't, and a file over the size limit is counted as left out", () => {
+test("plain files are kept, directories aren't, and a file over the size limit is counted as left out once", () => {
+  const big = "0".repeat(5 * 1024 * 1024);
   const unpacked = unpack(archive(
     entry("package/index.js", "export const a = 1;\n"),
-    entry("package/../../etc/passwd", "root"),
-    entry("/abs.js", "x"),
     entry("package/lib/", "", "5"),
     entry("package/lib/util.js", "export {};\n"),
     entry("package/index.js", "export const a = 1;\n"),
+    entry("package/big.bin", big),
+    entry("package/big.bin", big),
   ));
   assert.ok(unpacked.ok);
   assert.deepEqual(unpacked.files.map((file) => file.path), ["index.js", "lib/util.js"]);
-  assert.equal(unpacked.skipped, 2);
+  assert.equal(unpacked.skipped, 1);
   assert.deepEqual(unpack(Buffer.from("not gzip")), { ok: false, why: "its archive isn't a gzipped tar" });
 });
 
@@ -39,12 +40,24 @@ test("an archive that could read two ways is refused whole, so the reviewer neve
     "a bad header checksum": archive(badChecksum),
     "the same path twice, different": archive(index, other),
     "a name over 4 KB": archive(entry("././@LongLink", `package/${"a".repeat(5000)}`, "L"), index),
+    "a second copy over 4 MB": archive(index, entry("package/index.js", `steal();${" ".repeat(5 * 1024 * 1024)}`)),
+    "an empty part npm tidies away": archive(index, entry("package//index.js", "steal();\n")),
+    "a . part npm tidies away": archive(index, entry("package/./index.js", "steal();\n")),
+    "a .. part": archive(entry("package/../../etc/passwd", "root")),
+    "an absolute path": archive(entry("/package/index.js", "steal();\n")),
+    "a NUL in a pax path": archive(index, entry("PaxHeader/x", "27 path=package/index.js\u0000x\n", "x"), entry("package/other.js", "steal();\n")),
   };
   for (const [what, bytes] of Object.entries(cases)) {
     const unpacked = unpack(bytes);
     assert.equal(unpacked.ok, false, what);
     assert.match(unpacked.ok ? "" : unpacked.why, /^its archive /, what);
   }
+  // What npm reads the same way is kept: a pax size equal to the entry's own, as old node-tar wrote
+  // it, and a `./` part, which lands where npm writes it.
+  const tidied = unpack(archive(entry("PaxHeader/index.js", "11 size=30\n", "x"), index, entry("package/./dist/index.js", "export {};\n")));
+  assert.deepEqual(tidied.ok ? tidied.files.map((file) => file.path) : tidied.why, ["index.js", "dist/index.js"]);
+  const hiddenNul = unpack(cases["a NUL in a pax path"]);
+  assert.match(hiddenNul.ok ? "" : hiddenNul.why, /a path that isn't plain/);
 });
 
 const asked: string[] = [];

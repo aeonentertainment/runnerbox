@@ -42,22 +42,26 @@ function paxRecords(data: Buffer) {
   return records;
 }
 
-// A path inside the package, without the archive's top directory (`package/` for npm,
-// `<name>-<version>/` for a crate), or null for one that could point outside it or can't be shown
-// as a plain path: absolute, with `.` or `..`, a backslash, a control character, or a leading quote.
-function insidePath(name: string) {
-  if (name.startsWith("/")) return null;
-  const parts = name.split("/").slice(1).filter((part, index, all) => part !== "" || index < all.length - 1);
-  if (parts.length === 0 || parts.some((part) => part === "" || part === "." || part === ".." || part.includes("\\"))) return null;
-  const path = parts.join("/");
-  return path.length <= MAX_PATH && !/[\u0000-\u001f\u007f]/.test(path) && !path.startsWith('"') ? path : null;
+// A path inside the package as npm and Cargo write it: the archive's top directory (`package/` for
+// npm, `<name>-<version>/` for a crate) dropped first, as npm's `strip: 1` does, then empty and `.`
+// parts tidied away, as writing the file does, so `package/./dist/index.js` and `package//index.js`
+// land where npm puts them, and a second copy of a path is caught by the caller. Null for a name npm
+// would read differently or not write at all: absolute, with `..`, a backslash, a control character
+// (NUL included), a leading quote, or a file name ending in a slash.
+function installedPath(name: string) {
+  if (name.startsWith("/") || name.endsWith("/") || /[\u0000-\u001f\u007f\\]/.test(name)) return null;
+  const parts = name.split("/").slice(1);
+  if (parts.includes("..")) return null;
+  const path = parts.filter((part) => part !== "" && part !== ".").join("/");
+  return path === "" || path.startsWith('"') ? null : path;
 }
 
 // The plain files in a gzipped tar archive, read in memory and never written out as they are. An
 // archive that could read two ways, so that the reviewer would see one file while npm or Cargo
 // installs another, is refused whole: data after its end, a bad header checksum, an entry of any kind
-// but a file, a directory, a pax header or a GNU long name (so no link of either kind), a pax `size`,
-// or the same path twice with different contents. It unpacks to at most MAX_UNPACKED_BYTES and
+// but a file, a directory, a pax header or a GNU long name (so no link of either kind), a pax `size`
+// other than the entry's own, a path npm would read differently, or the same path twice, as npm
+// writes it, with different contents. It unpacks to at most MAX_UNPACKED_BYTES and
 // MAX_FILES; past either it's refused.
 export function unpack(archive: Uint8Array): Unpacked {
   let tar: Buffer;
@@ -68,8 +72,14 @@ export function unpack(archive: Uint8Array): Unpacked {
   }
   const refuse = (why: string): Unpacked => ({ ok: false, why: `its archive ${why}, which could read differently from how it's installed` });
   const files = new Map<string, Buffer>();
+  // Every file's contents by path, those left out for their size too, so a second copy of a path is
+  // compared whatever its size.
+  const seen = new Map<string, Buffer>();
   let skipped = 0;
   let longName: string | null = null;
+  // The size a pax header gave the next entry, which must be its header's own size, as old node-tar
+  // wrote it, so the two can't be read apart.
+  let paxSize: number | null = null;
   for (let at = 0; at + 512 <= tar.length; ) {
     const header = tar.subarray(at, at + 512);
     if (header.every((byte) => byte === 0)) {
@@ -93,7 +103,11 @@ export function unpack(archive: Uint8Array): Unpacked {
       if (size > MAX_PAX_BYTES) return refuse("has a pax header longer than 64 KB");
       const records = paxRecords(data);
       if (records === null) return refuse("has a pax header that isn't well formed");
-      if (records.has("size")) return refuse("sets an entry's size in a pax header");
+      const sized = records.get("size");
+      if (sized !== undefined) {
+        if (!/^\d{1,15}$/.test(sized)) return refuse("sets an entry's size in a pax header that isn't a size");
+        paxSize = Number(sized);
+      }
       const path = records.get("path");
       if (path !== undefined) {
         if (Buffer.byteLength(path) > MAX_NAME_BYTES) return refuse("has a name longer than 4 KB");
@@ -102,17 +116,21 @@ export function unpack(archive: Uint8Array): Unpacked {
       continue;
     }
     if (type !== "0" && type !== "\0" && type !== "5") return refuse(`has an entry of type ${JSON.stringify(type)}`);
+    if (paxSize !== null && paxSize !== size) return refuse("gives an entry one size in a pax header and another in its own");
+    paxSize = null;
     const prefix = header.subarray(257, 262).toString("latin1") === "ustar" ? field(header, 345, 155) : "";
     const name = longName ?? (prefix === "" ? field(header, 0, 100) : `${prefix}/${field(header, 0, 100)}`);
     longName = null;
     if (type === "5") continue;
-    const path = insidePath(name);
-    if (path === null || size > MAX_FILE_BYTES) {
-      skipped += 1;
+    const path = installedPath(name);
+    if (path === null) return refuse("has a path that isn't plain");
+    const earlier = seen.get(path);
+    if (earlier !== undefined && !earlier.equals(data)) return refuse(`holds ${path} twice with different contents`);
+    seen.set(path, data);
+    if (path.length > MAX_PATH || size > MAX_FILE_BYTES) {
+      if (earlier === undefined) skipped += 1;
       continue;
     }
-    const earlier = files.get(path);
-    if (earlier !== undefined && !earlier.equals(data)) return refuse(`holds ${path} twice with different contents`);
     files.set(path, data);
     if (files.size > MAX_FILES) return { ok: false, why: `it holds more than ${MAX_FILES.toLocaleString("en-US")} files` };
   }

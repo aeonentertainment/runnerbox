@@ -60,6 +60,19 @@ test("with no address in the lockfile, a scope the repository sends elsewhere is
   assert.equal(publicFor({ pnpmWorkspace: ["registries:\n  default: https://registry.npmjs.org/\n  '@corp': https://npm.corp.example\n"] })(corp), false);
   assert.equal(publicFor({ pnpmWorkspace: ["registries: { '@corp': https://npm.corp.example }\n"] })(corp), false);
   assert.equal(publicFor({ pnpmWorkspace: ["registries:\n  default: https://registry.npmjs.org/\n"] })("left-pad"), true);
+  // YAML read as YAML: a comment at the margin inside the map changes nothing.
+  assert.equal(publicFor({ pnpmWorkspace: ["registries:\n# ours\n  '@corp': https://npm.corp.example\n"] })(corp), false);
+  // Only the plain form can say public: pnpm's address-first form, a merge or an alias isn't understood.
+  for (const workspace of ['registries: { "https://npm.corp.example/": "@corp" }\n', "base: &base\n  '@corp': https://npm.corp.example\nregistries:\n  <<: *base\n", "registries: *nothing\n", "npmRegistries:\n  default: https://npm.corp.example\n"]) {
+    assert.equal(publicFor({ pnpmWorkspace: [workspace] })("left-pad"), false, workspace);
+  }
+  // .npmrc: a scope written with a variable, a section, or old Mac line endings.
+  assert.equal(publicFor({ npmrc: ["@${ORG}:registry=https://npm.corp.example"] })("left-pad"), false);
+  assert.equal(publicFor({ npmrc: ["[corp]\nregistry=https://registry.npmjs.org/"] })("left-pad"), false);
+  assert.equal(publicFor({ npmrc: ["registry=https://registry.npmjs.org/\r@corp:registry=https://npm.corp.example"] })(corp), false);
+  // Two settings that give one scope different addresses make it private.
+  assert.equal(publicFor({ npmrc: ["registry=https://registry.npmjs.org/"], pnpmWorkspace: ["registry: https://npm.corp.example\n"] })("left-pad"), false);
+  assert.equal(publicFor({ npmrc: ["registry=https://registry.npmjs.org/"], pnpmWorkspace: ["registry: https://registry.npmjs.org\n"] })("left-pad"), true);
   // A file that's there but couldn't be read or understood keeps every such package back.
   for (const settings of [{ npmrc: [null] }, { npmrc: ["this is not a setting"] }, { pnpmWorkspace: ["registries: !!map [weird]\n"] }]) assert.equal(publicFor(settings)("left-pad"), false, JSON.stringify(settings));
   // bun's scopes can point anywhere, whatever the address says.
