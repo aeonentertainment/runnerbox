@@ -1,5 +1,5 @@
 import { listDirectory } from "./gitObjects.ts";
-import { count, readTold } from "./toldFiles.ts";
+import { BRIEF_LIMITS, count, readTold } from "./toldFiles.ts";
 
 // A repository's own review brief: the Markdown files in `.runnerbox/review/`, read in name order
 // at the commit a pull request targets, never at its head, so a pull request can't rewrite what
@@ -25,7 +25,7 @@ export async function readBrief(dir: string, commit: string, signal?: AbortSigna
   if (names.length === 0) return null;
   const plain = names.filter((name) => PLAIN_NAME.test(name)).toSorted();
   const unplain = names.length - plain.length;
-  const read = await readTold(dir, commit, plain.map((name) => ({ name, path: `${BRIEF_DIR}/${name}` })), "the brief", signal);
+  const read = await readTold(dir, commit, plain.map((name) => ({ name, path: `${BRIEF_DIR}/${name}` })), "the brief", BRIEF_LIMITS, signal);
   return {
     commit,
     files: read.files,

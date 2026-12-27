@@ -1,5 +1,5 @@
 import { entriesNamed, MAX_NAMED_BYTES } from "./gitObjects.ts";
-import { readTold } from "./toldFiles.ts";
+import { RULE_LIMITS, readTold } from "./toldFiles.ts";
 
 // A repository's rules for the code a pull request changes: AGENTS.md and CLAUDE.md at the root and
 // in each directory above a changed file, read at the commit the pull request targets, never at its
@@ -32,7 +32,7 @@ export async function readRuleFiles(dir: string, commit: string, changed: Readon
   ];
   const files = covering.filter((entry) => entry.file).map(({ path }) => ({ name: path, path }));
   if (files.length === 0 && cut.length === 0) return null;
-  const read = await readTold(dir, commit, files, "the rules", signal);
+  const read = await readTold(dir, commit, files, "the rules", RULE_LIMITS, signal);
   return { commit, files: read.files.map(({ name, text }) => ({ path: name, text })), cut: [...cut, ...read.cut] };
 }
 
