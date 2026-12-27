@@ -35,6 +35,13 @@ test("the rule files searched are the base's, so directories a pull request adds
   assert.deepEqual([read?.files.map((file) => file.path), read?.cut], [["AGENTS.md", "src/AGENTS.md", "src/auth/AGENTS.md"], []]);
 });
 
+test("a rule file of 19,000 characters is read whole, and rule files are cut at their own, larger limits", async (t) => {
+  const base = await committed(t, { "AGENTS.md": "a".repeat(19_000), "src/AGENTS.md": "b".repeat(40_000), "src/x/AGENTS.md": "c".repeat(1_000), "src/x/y.ts": "" });
+  const read = await readRuleFiles(base.repo, base.commit, ["src/x/y.ts"]);
+  assert.deepEqual(read?.files.map((file) => [file.path, file.text.length]), [["AGENTS.md", 19_000], ["src/AGENTS.md", 29_000]]);
+  assert.deepEqual(read?.cut, ["src/AGENTS.md was cut to 32,000 characters.", "src/AGENTS.md was cut where the rules reached 48,000 characters.", "src/x/AGENTS.md was left out: the rules reached 48,000 characters."]);
+});
+
 test("rule files under any directory name are read, and a repository without them has nothing to say", async (t) => {
   const named = await committed(t, { ".github/AGENTS.md": RULE, "@scope/pkg/CLAUDE.md": RULE, "sp ace/AGENTS.md": RULE });
   const read = await readRuleFiles(named.repo, named.commit, [".github/workflows/ci.yml", "@scope/pkg/index.ts", "sp ace/x.ts"]);

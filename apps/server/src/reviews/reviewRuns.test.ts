@@ -32,7 +32,7 @@ import { readBrief } from "./reviewBrief.ts";
 import { reviewableDiff } from "./reviewableDiff.ts";
 import { reviewComment } from "./reviewComment.ts";
 import { REVIEW_SYSTEM_PROMPT, reviewPrompt, reviewSystemPrompt } from "./reviewPrompt.ts";
-import { MAX_TOLD_CHARS, MAX_TOLD_FILE_CHARS } from "./toldFiles.ts";
+import { BRIEF_LIMITS } from "./toldFiles.ts";
 
 const TIMING = { pollMs: 50, slowMs: 300, maxBackoffMs: 400, idleMs: 200, checkMs: 20 };
 // Waits up to five seconds for what a review does in the background.
@@ -373,9 +373,9 @@ test("a brief too long, or with too many files, is cut, and the review keeps wha
   try {
     const at = (name: string) => `.runnerbox/review/${name}`;
     const base = {
-      [at("a.md")]: "a".repeat(MAX_TOLD_FILE_CHARS + 1000),
-      [at("b.md")]: "b".repeat(MAX_TOLD_FILE_CHARS),
-      [at("c.md")]: "c".repeat(MAX_TOLD_FILE_CHARS),
+      [at("a.md")]: "a".repeat(BRIEF_LIMITS.perFile + 1000),
+      [at("b.md")]: "b".repeat(BRIEF_LIMITS.perFile),
+      [at("c.md")]: "c".repeat(BRIEF_LIMITS.perFile),
       ...Object.fromEntries(["d", "e", "f", "g", "h", "i", "j"].map((name) => [at(`${name}.md`), name])),
       [at("not plain.md")]: "x",
       [at("notes.txt")]: "not Markdown",
@@ -386,7 +386,7 @@ test("a brief too long, or with too many files, is cut, and the review keeps wha
     await fetchCommits(dir, `${code.gitBase}/owner/name.git`, null, [code.baseSha]);
     const read = await readBrief(dir, code.baseSha);
     assert.ok(read !== null);
-    assert.deepEqual(read.files.map((file) => [file.name, file.text.length]), [["a.md", MAX_TOLD_FILE_CHARS], ["b.md", MAX_TOLD_FILE_CHARS], ["c.md", MAX_TOLD_CHARS - 2 * MAX_TOLD_FILE_CHARS]]);
+    assert.deepEqual(read.files.map((file) => [file.name, file.text.length]), [["a.md", BRIEF_LIMITS.perFile], ["b.md", BRIEF_LIMITS.perFile], ["c.md", BRIEF_LIMITS.total - 2 * BRIEF_LIMITS.perFile]]);
     assert.deepEqual(read.cut, [
       "1 file was left out for a name other than letters, digits, dots, dashes and underscores.",
       "2 files past the first 8 were left out.",
