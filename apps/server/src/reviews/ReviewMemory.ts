@@ -36,8 +36,8 @@ export class ReviewMemory extends Context.Service<
     // the rule takes the marks of the finding it was drafted from there (MemoryRule.linkedFrom).
     readonly remember: (repo: string, text: string, caller: Caller, from?: MemoryRuleFrom) => Effect.Effect<ReadonlyArray<RepoMemory>, ReviewError>;
     readonly forget: (repo: string, id: string, caller: Caller) => Effect.Effect<ReadonlyArray<RepoMemory>, ReviewError>;
-    // A rule's words changed in place, keeping its ID, when it was added and where from. A rule
-    // that's gone changes nothing.
+    // A rule's words changed in place, keeping its ID, when it was added, where from and its marks,
+    // whatever the new words are. A rule that's gone changes nothing.
     readonly reword: (repo: string, id: string, text: string, caller: Caller) => Effect.Effect<ReadonlyArray<RepoMemory>, ReviewError>;
   }
 >()("runnerbox/server/reviews/ReviewMemory") {}
@@ -73,10 +73,12 @@ const make = Effect.gen(function* () {
     yield* reviews.approved(repo, caller);
     if (repo.length > MAX_REPO_NAME || !(yield* reviews.settings).repos.includes(repo)) return yield* new ReviewError({ reason: "reviews_off" });
     const addedAt = new Date(yield* Clock.currentTimeMillis).toISOString();
-    // A rule drafted from a finding carries its marks, from any of the pull request's reviews.
-    const drafted = from === undefined ? () => false : draftedFrom(text.trim());
-    const found = from === undefined ? [] : (yield* store.list(repo, from.number)).flatMap((review) => [...review.findings, ...(review.fixed ?? []), ...(review.dismissed ?? [])]);
-    const marks = [...new Set(found.filter(drafted).flatMap((finding) => finding.linkedFrom ?? []))];
+    // A rule drafted from a finding carries its marks, from any of the pull request's reviews. One
+    // whose words match no finding's draft, such as one edited before it was kept, may still copy a
+    // title, so it carries the marks of every marked finding there.
+    const found = from === undefined ? [] : (yield* store.list(repo, from.number)).flatMap((review) => [...review.findings, ...(review.carried ?? []), ...(review.fixed ?? []), ...(review.dismissed ?? [])]);
+    const drafted = found.filter(draftedFrom(text.trim()));
+    const marks = [...new Set((drafted.length > 0 ? drafted : found).flatMap((finding) => finding.linkedFrom ?? []))];
     return yield* change((file) => {
       const rules = file.repos[repo] ?? [];
       if (rules.length >= MAX_MEMORY_RULES) return Effect.fail(new ReviewError({ reason: "memory_full" }));

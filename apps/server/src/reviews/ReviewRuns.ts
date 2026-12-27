@@ -465,8 +465,10 @@ const make = Effect.gen(function* () {
     // through `repost`, comes through here, and asks again right before each write.
     const own = ownReachOf(run.review);
     const marks = linkedReachOf(run.review).filter((each) => !own.some((mine) => mine.id === each.id));
-    const failing = yield* Effect.forEach(marks, (each) => links.allowedNow(repo, [each]).pipe(Effect.map((why) => (why === null ? [] : [each.id]))));
-    const shown = leaveOut(run.review, new Set(failing.flat()));
+    const refused = yield* links.refusedOf(repo, marks);
+    // GitHub not answering leaves nothing out: the whole comment waits, and is asked again (`repost`).
+    if ([...refused.values()].includes(ReviewLinks.SKIPPED.unanswered)) return yield* new LinkedUnshown({ why: ReviewLinks.SKIPPED.unanswered });
+    const shown = leaveOut(run.review, new Set(refused.keys()));
     const unshown = links.allowedNow(repo, linkedReachOf(shown.review));
     const stillShown = unshown.pipe(Effect.flatMap((why) => (why === null ? Effect.void : Effect.fail(new LinkedUnshown({ why })))));
     // Building the comment is the one step here that runs over the reviewer's own words, so
@@ -621,7 +623,9 @@ const make = Effect.gen(function* () {
       const earlier = yield* openBefore(run.review, remembered);
       // A rule drafted from a marked finding copies its title, so it's told only while the rule for
       // each of its marks holds. It still dismisses that finding either way.
-      const told = (yield* Effect.forEach(remembered, (rule) => (rule.linkedFrom === undefined ? Effect.succeed([rule]) : links.allowedNow(pull.repo, rule.linkedFrom.map((id) => ({ id }))).pipe(Effect.map((why) => (why === null ? [rule] : [])))))).flat();
+      const ruleMarks = [...new Set(remembered.flatMap((rule) => rule.linkedFrom ?? []))];
+      const refusedMarks = yield* links.refusedOf(pull.repo, ruleMarks.map((id) => ({ id })));
+      const told = remembered.filter((rule) => !(rule.linkedFrom ?? []).some((id) => refusedMarks.has(id)));
       // The repositories linked to this one, each checked again now and fetched at its default
       // branch's head. One that can't be read is skipped, with why, which only the app shows. A
       // local model reads the pull request alone.

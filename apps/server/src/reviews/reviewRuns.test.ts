@@ -2831,6 +2831,38 @@ test("a later review shown a marked finding keeps the mark on it when it reports
   }
 });
 
+test("a review that's clean but lists a marked finding GitHub doesn't answer about at posting time waits, leaving nothing out, and posts whole once GitHub answers", async () => {
+  const quiet = { ...REVIEW_SCRIPT[3]!, input: { ...REVIEW_SCRIPT[3]!.input, findings: [] } };
+  const { code, github, server, session, ended, close } = await start((turn: number) => (turn === 0 ? READS_OTHER : [quiet]));
+  try {
+    github.script.otherHead = makeOther(code.gitBase);
+    await session(ALL_SCOPES, (client) => client["reviews.setLinks"]({ repo: "owner/name", links: [{ repo: "owner/other", note: "", sameReaders: true }] }));
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    const found = (await ended()).findings[0]!;
+    // Dismissed, so the next review isn't shown it and is clean, but lists it.
+    await session(ALL_SCOPES, (client) => client["reviews.remember"]({ repo: "owner/name", text: notAProblemRule(found), from: { number: 7 } }));
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    github.script.head = code.baseSha;
+    // The review asks about owner/name three times, for the rule, the links and after the fetch; then GitHub stops answering.
+    github.script.nameLookups = 0;
+    github.script.downAfter = 3;
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    const waiting = await ended();
+    assert.equal(waiting.linkedFrom, undefined, "it was shown nothing marked");
+    assert.deepEqual([waiting.commentWaits, waiting.commentProblem, github.comments.length], [true, "Not posted yet: GitHub didn't answer about a linked repository. It's tried again on the next pass.", 0]);
+    github.script.downAfter = null;
+    await server.checkReviews();
+    const posted = (await ended());
+    const body = github.comments[0]?.body ?? "";
+    assert.deepEqual([posted.commentWaits, github.comments.length], [undefined, 1]);
+    assert.ok(!/left out here/.test(body));
+    assert.match(body, /^#### Dismissed by the owner$/m);
+    assert.ok(body.includes(found.title));
+  } finally {
+    await close();
+  }
+});
+
 test("a rule drafted from a marked finding carries its mark and isn't told to a reviewer once the rule fails, and the finding it dismissed doesn't hold back the next comment", async () => {
   const quiet = { ...REVIEW_SCRIPT[3]!, input: { ...REVIEW_SCRIPT[3]!.input, findings: [] } };
   const { code, github, provider, session, ended, close } = await start((turn: number) => (turn === 0 ? READS_OTHER : [quiet]));
@@ -2842,6 +2874,14 @@ test("a rule drafted from a marked finding carries its mark and isn't told to a 
     const kept = await session(ALL_SCOPES, (client) => client["reviews.remember"]({ repo: "owner/name", text: notAProblemRule(found), from: { number: 7 } }));
     assert.ok(Exit.isSuccess(kept));
     assert.deepEqual(kept.value[0]?.rules[0]?.linkedFrom, [2]);
+    // One edited before it was kept matches no draft, but may still hold the title: it takes every
+    // marked finding's marks there. Rewording in place keeps them, whatever the new words.
+    const edited = await session(ALL_SCOPES, (client) => client["reviews.remember"]({ repo: "owner/name", text: `Fine: ${found.title}`, from: { number: 7 } }));
+    assert.ok(Exit.isSuccess(edited));
+    assert.deepEqual(edited.value[0]?.rules[1]?.linkedFrom, [2]);
+    const reworded = await session(ALL_SCOPES, (client) => client["reviews.reword"]({ repo: "owner/name", id: edited.value[0]!.rules[1]!.id, text: "Nothing to do with it." }));
+    assert.ok(Exit.isSuccess(reworded));
+    assert.deepEqual(reworded.value[0]?.rules[1]?.linkedFrom, [2]);
     // The owner unlinks owner/other, turns posting on, and the pull request is reviewed again.
     await session(ALL_SCOPES, (client) => client["reviews.setLinks"]({ repo: "owner/name", links: [] }));
     await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
