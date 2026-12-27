@@ -23,7 +23,7 @@ function withoutTrailingCommas(body: string) {
   return out;
 }
 
-// The registry packages in a bun.lock: each `packages` entry an npm package is is
+// The registry packages in a bun.lock: each `packages` entry that is an npm package is
 // `["name@version", "<registry>", {...}, "<integrity>"]`, with the registry empty for the default one,
 // which the repository's own settings decide through `publicFor`. Workspace, git and file packages
 // have other shapes, and are left out.
@@ -37,6 +37,6 @@ export function bunLock(lockfile: string, body: string, publicFor: (name: string
     const at = spec.lastIndexOf("@");
     if (at <= 0) return [];
     const name = spec.slice(0, at);
-    return [npmEntry(lockfile, name, spec.slice(at + 1), { resolved: registry === "" ? null : registry, publicRegistry: publicFor(name) }, sri)];
+    return [npmEntry(lockfile, name, spec.slice(at + 1), registry === "" ? { publicRegistry: publicFor(name) } : { registry }, sri)];
   });
 }

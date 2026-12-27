@@ -4,58 +4,72 @@ import { bunLock } from "./bunLock.ts";
 import { cargoLock } from "./cargoLock.ts";
 import type { LockedPackage } from "./lockedPackage.ts";
 import { npmLock } from "./npmLock.ts";
-import { publicRegistryFor } from "./npmrc.ts";
 import { pnpmLock } from "./pnpmLock.ts";
+import { publicRegistryFor, type RepositorySettings } from "./registrySettings.ts";
 import { yarnLock } from "./yarnLock.ts";
 
 const READERS = {
   "package-lock.json": (path: string, body: string) => npmLock(path, body),
   "npm-shrinkwrap.json": (path: string, body: string) => npmLock(path, body),
   "yarn.lock": (path: string, body: string) => yarnLock(path, body),
-  "pnpm-lock.yaml": (path: string, body: string, publicFor: (name: string) => boolean) => pnpmLock(path, body, publicFor),
-  "bun.lock": (path: string, body: string, publicFor: (name: string) => boolean) => bunLock(path, body, publicFor),
+  "pnpm-lock.yaml": (path: string, body: string, settings: RepositorySettings) => pnpmLock(path, body, publicRegistryFor(settings, false)),
+  "bun.lock": (path: string, body: string, settings: RepositorySettings) => bunLock(path, body, publicRegistryFor(settings, true)),
   "Cargo.lock": (path: string, body: string) => cargoLock(path, body),
 } as const;
 const isLockfile = (name: string): name is keyof typeof READERS => name in READERS;
-const SETTINGS = [".npmrc", "bunfig.toml"];
+const SETTINGS = [".npmrc", "pnpm-workspace.yaml", "bunfig.toml"] as const;
 const MAX_LOCKFILE_BYTES = 32 * 1024 * 1024;
+const MAX_SETTINGS_CHARS = 256 * 1024;
 const MAX_LOCKFILES = 50;
+const MAX_MANIFESTS = 200;
 
 export type Lockfiles = { readonly packages: ReadonlyArray<LockedPackage>; readonly read: ReadonlyArray<string>; readonly unread: ReadonlyArray<string> };
 
 // Every package the lockfiles at one commit pin, the lockfiles read, and those that couldn't be: too
 // big, cut short, not what their name says, or bun's binary one. Lockfiles under node_modules are
 // someone else's, so they're skipped. pnpm and bun record no address for a package from the
-// registry they were set up with, so the repository's .npmrc at its root and beside the lockfile
-// decide whether that's the public one, and a bunfig.toml that names any registry keeps bun's from it.
-export async function readLockfiles(dir: string, commit: string, signal?: AbortSignal): Promise<Lockfiles> {
-  const listed = await entriesNamed(dir, commit, [...Object.keys(READERS), "bun.lockb", ...SETTINGS], signal);
+// registry they were set up with, so the repository's settings at its root and beside the lockfile
+// decide (registrySettings.ts), with the scopes its own package.json files publish under, and
+// `owner`'s, kept from the public registry.
+export async function readLockfiles(dir: string, commit: string, owner: string, signal?: AbortSignal): Promise<Lockfiles> {
+  const listed = await entriesNamed(dir, commit, [...Object.keys(READERS), "bun.lockb", ...SETTINGS, "package.json"], signal);
   if (!listed.ok) return { packages: [], read: [], unread: [] };
-  const files = listed.value.entries.filter((entry) => entry.file && !entry.path.split("/").includes("node_modules"));
-  const text = async (path: string) => {
-    const found = await readText(dir, commit, path, MAX_LOCKFILE_BYTES, signal, MAX_LOCKFILE_BYTES);
+  const entries = listed.value.entries.filter((entry) => !entry.path.split("/").includes("node_modules"));
+  const text = async (path: string, maxChars: number, maxBytes: number) => {
+    const found = await readText(dir, commit, path, maxChars, signal, maxBytes);
     return found.ok && !found.value.cut ? found.value.text : null;
   };
-  const settingsIn = async (folder: string, name: string) => (files.some((file) => file.path === (folder === "." ? name : `${folder}/${name}`)) ? text(folder === "." ? name : `${folder}/${name}`) : null);
+  // A setting file that's there as anything but a plain file, as a link is, counts as unreadable.
+  const settingsAt = async (name: string, folders: ReadonlyArray<string>) =>
+    Promise.all(
+      [...new Set(folders)].flatMap((folder) => {
+        const path = folder === "." ? name : `${folder}/${name}`;
+        const entry = entries.find((each) => each.path === path);
+        return entry === undefined ? [] : [entry.file ? text(path, MAX_SETTINGS_CHARS, MAX_SETTINGS_CHARS) : Promise.resolve(null)];
+      }),
+    );
+  const manifests = await Promise.all(entries.filter((entry) => entry.file && posix.basename(entry.path) === "package.json").slice(0, MAX_MANIFESTS).map((entry) => text(entry.path, MAX_SETTINGS_CHARS, MAX_SETTINGS_CHARS)));
+  const ownScopes = new Set([`@${owner.toLowerCase()}`]);
+  for (const manifest of manifests) {
+    const name = manifest === null ? null : /"name"\s*:\s*"(@[^/"]+)\//.exec(manifest)?.[1];
+    if (name) ownScopes.add(name.toLowerCase());
+  }
   const packages: LockedPackage[] = [];
   const read: string[] = [];
   const unread: string[] = [];
-  for (const { path } of files.slice(0, MAX_LOCKFILES * 3)) {
+  for (const { path, file } of entries) {
     const name = posix.basename(path);
     if (name === "bun.lockb") {
       unread.push(path);
       continue;
     }
     if (!isLockfile(name) || read.length + unread.length >= MAX_LOCKFILES) continue;
-    const body = await text(path);
-    const folder = posix.dirname(path);
-    const npmrcs = (await Promise.all([settingsIn(".", ".npmrc"), folder === "." ? null : settingsIn(folder, ".npmrc")])).filter((each) => each !== null);
-    const bunfigs = (await Promise.all([settingsIn(".", "bunfig.toml"), folder === "." ? null : settingsIn(folder, "bunfig.toml")])).filter((each) => each !== null);
-    const fromNpmrc = publicRegistryFor(npmrcs);
-    const publicFor = name === "bun.lock" && bunfigs.some((each) => /registry/i.test(each)) ? () => false : fromNpmrc;
+    const folders = [".", posix.dirname(path)];
+    const settings: RepositorySettings = { npmrc: await settingsAt(".npmrc", folders), pnpmWorkspace: await settingsAt("pnpm-workspace.yaml", folders), bunfig: await settingsAt("bunfig.toml", folders), ownScopes };
+    const body = file ? await text(path, MAX_LOCKFILE_BYTES, MAX_LOCKFILE_BYTES) : null;
     try {
       if (body === null) throw new Error("unreadable");
-      packages.push(...READERS[name](path, body, publicFor));
+      packages.push(...READERS[name](path, body, settings));
       read.push(path);
     } catch {
       unread.push(path);

@@ -7,7 +7,6 @@ import * as Reviews from "../reviews/Reviews.ts";
 import { McpSession } from "./McpSession.ts";
 import { ReviewToolkit } from "./reviewTool.ts";
 
-const answer = <A>(result: GitResult<A>): Effect.Effect<A, { readonly message: string }> => (result.ok ? Effect.succeed(result.value) : Effect.fail({ message: result.why }));
 
 // Each tool answers for the review whose turn token made the call, which the route already
 // authenticated. Any other token is refused: it names no review, so it has no code to read. A
@@ -22,27 +21,31 @@ export const layer = ReviewToolkit.toLayer(
     );
     const opened = (ask: { readonly package: string; readonly version?: string; readonly ecosystem?: "npm" | "crates" }) =>
       Effect.gen(function* () {
-        const code = yield* runs.reviewed(yield* session);
+        const id = yield* session;
+        const code = yield* runs.reviewed(id);
         const { rules } = yield* reviews.settings.pipe(Effect.mapError(() => ({ message: "The review settings couldn't be read, so no package is." })));
         if (!rules.packages) return yield* Effect.fail({ message: "The owner turned off reading packages in reviews." });
         const wanted: PackageAsk = { name: ask.package, version: ask.version, ecosystem: ask.ecosystem };
-        const found = yield* packages.open(code, wanted);
-        return { found, pinned: { package: found.name, version: found.version, lockfile: found.lockfile } };
+        const found = yield* packages.open({ ...code, session: id }, wanted);
+        // A read that fails says why in the package's terms, or to try again when the store was emptied under it.
+        const answer = <A>(result: GitResult<A>): Effect.Effect<A, { readonly message: string }> =>
+          result.ok ? Effect.succeed(result.value) : packages.whyUnread(found, result.why).pipe(Effect.flatMap((message) => Effect.fail({ message })));
+        return { found, answer, pinned: { package: found.name, version: found.version, lockfile: found.lockfile } };
       });
     return {
       read_file: ({ path, startLine, endLine }) => session.pipe(Effect.flatMap((id) => runs.readFile(id, path, startLine, endLine))),
       search_code: ({ pattern, glob, ignoreCase }) => session.pipe(Effect.flatMap((id) => runs.search(id, pattern, { glob, ignoreCase }))),
       list_files: ({ glob }) => session.pipe(Effect.flatMap((id) => runs.listFiles(id, glob))),
       list_package_files: ({ glob, ...ask }) =>
-        opened(ask).pipe(Effect.flatMap(({ found, pinned }) => Effect.promise((signal) => listPaths(found.dir, found.commit, glob, signal)).pipe(Effect.flatMap(answer), Effect.map((listed) => ({ ...pinned, ...listed }))))),
+        opened(ask).pipe(Effect.flatMap(({ found, answer, pinned }) => Effect.promise((signal) => listPaths(found.dir, found.commit, glob, signal)).pipe(Effect.flatMap(answer), Effect.map((listed) => ({ ...pinned, ...listed, leftOut: found.leftOut }))))),
       read_package_file: ({ path, startLine, endLine, ...ask }) =>
         opened(ask).pipe(
-          Effect.flatMap(({ found, pinned }) =>
+          Effect.flatMap(({ found, answer, pinned }) =>
             Effect.promise((signal) => readLines(found.dir, found.commit, path, startLine ?? 1, endLine ?? (startLine ?? 1) + MAX_READ_LINES - 1, signal)).pipe(Effect.flatMap(answer), Effect.map((lines) => ({ ...pinned, ...lines }))),
           ),
         ),
       search_package: ({ pattern, glob, ignoreCase, ...ask }) =>
-        opened(ask).pipe(Effect.flatMap(({ found, pinned }) => Effect.promise((signal) => searchLines(found.dir, found.commit, pattern, { glob, ignoreCase }, signal)).pipe(Effect.flatMap(answer), Effect.map((matches) => ({ ...pinned, ...matches }))))),
+        opened(ask).pipe(Effect.flatMap(({ found, answer, pinned }) => Effect.promise((signal) => searchLines(found.dir, found.commit, pattern, { glob, ignoreCase }, signal)).pipe(Effect.flatMap(answer), Effect.map((matches) => ({ ...pinned, ...matches }))))),
       submit_review: (review) => session.pipe(Effect.flatMap((id) => runs.submit(id, review)), Effect.as({ kept: true })),
     };
   }),

@@ -28,7 +28,7 @@ export type Reading = { readonly opened: Set<string>; submitted: SubmittedReview
 // its tool calls fill in, for as long as the scope lasts.
 type Deps<E> = {
   readonly runTurn: ProviderAdapter["Service"]["runTurn"];
-  readonly open: (code: { readonly dir: string; readonly commit: string }) => Effect.Effect<{ readonly mcp: { readonly url: string; readonly token: string }; readonly reading: Reading }, E, Scope.Scope>;
+  readonly open: (code: { readonly dir: string; readonly commit: string; readonly repo: string }) => Effect.Effect<{ readonly mcp: { readonly url: string; readonly token: string }; readonly reading: Reading }, E, Scope.Scope>;
 };
 
 // One Claude turn with the diff, the brief, the rule files and earlier findings in its message,

@@ -18,7 +18,7 @@ export type ReviewMaterial = {
   readonly earlier: ReadonlyArray<ReviewFinding>;
   readonly rules: ReviewRules;
   readonly remembered: ReadonlyArray<string>;
-  readonly code: { readonly dir: string; readonly commit: string };
+  readonly code: { readonly dir: string; readonly commit: string; readonly repo: string };
   readonly account: TurnAccount;
   // How long the review may take. A strategy that reads the change in parts stops politely by then,
   // keeping what it proved, and says what it didn't read.

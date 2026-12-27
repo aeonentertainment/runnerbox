@@ -79,9 +79,9 @@ export const ReviewToolkit = Toolkit.make(
   }).annotateMerge(READ_ONLY),
   Tool.make("list_package_files", {
     ...shared,
-    description: `Paths of the files in an installed package, ${ABOUT_PACKAGES} At most 500 a call; \`more\` counts the rest, so add a glob.`,
+    description: `Paths of the files in an installed package, ${ABOUT_PACKAGES} At most 500 a call; \`more\` counts the rest, so add a glob. \`leftOut\` counts files the package holds that can't be read here: over 4 MB, or at a path outside the package.`,
     parameters: Schema.Struct({ ...pkg, glob: Schema.optionalKey(glob) }),
-    success: Schema.Struct({ ...pinned, paths: Schema.Array(Schema.String), more: Schema.Int }),
+    success: Schema.Struct({ ...pinned, paths: Schema.Array(Schema.String), more: Schema.Int, leftOut: Schema.Int }),
   }).annotateMerge(READ_ONLY),
   Tool.make("read_package_file", {
     ...shared,

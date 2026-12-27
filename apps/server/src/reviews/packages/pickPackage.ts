@@ -1,5 +1,13 @@
 import type { Lockfiles } from "./lockfiles.ts";
-import type { Ecosystem, LockedPackage } from "./lockedPackage.ts";
+import { type Ecosystem, type LockedPackage, VERSION } from "./lockedPackage.ts";
+
+const SHOWN_VERSIONS = 10;
+// Versions as the reviewer is told them: only ones a registry could have, so a lockfile can't put
+// words in the server's answer, and at most SHOWN_VERSIONS.
+const listed = (versions: ReadonlyArray<string>) => {
+  const valid = versions.filter((version) => VERSION.test(version));
+  return `${valid.slice(0, SHOWN_VERSIONS).join(", ")}${valid.length > SHOWN_VERSIONS ? ` and ${valid.length - SHOWN_VERSIONS} more` : ""}`;
+};
 
 export type PackageAsk = { readonly name: string; readonly version?: string | undefined; readonly ecosystem?: Ecosystem | undefined };
 export type Picked = { readonly ok: true; readonly locked: LockedPackage } | { readonly ok: false; readonly why: string };
@@ -17,11 +25,11 @@ export function pickPackage(lockfiles: Lockfiles, ask: PackageAsk): Picked {
   const ecosystems = [...new Set(named.map((each) => each.ecosystem))];
   if (ecosystems.length > 1) return { ok: false, why: `${ask.name} is both an npm package and a crate here. Name one with ecosystem.` };
   const versions = [...new Set(named.map((each) => each.version))];
-  if (ask.version !== undefined && !versions.includes(ask.version)) return { ok: false, why: `${ask.name} is pinned at ${versions.join(", ")}, not ${ask.version}.` };
-  if (ask.version === undefined && versions.length > 1) return { ok: false, why: `${ask.name} is pinned at ${versions.length} versions: ${versions.join(", ")}. Name one with version.` };
+  if (ask.version !== undefined && !versions.includes(ask.version)) return { ok: false, why: `${ask.name} is pinned at ${listed(versions)}, not that version.` };
+  if (ask.version === undefined && versions.length > 1) return { ok: false, why: `${ask.name} is pinned at ${versions.filter((version) => VERSION.test(version)).length} versions: ${listed(versions)}. Name one with version.` };
   const version = ask.version ?? versions[0]!;
   const candidates = named.filter((each) => each.version === version);
   const readable = candidates.find((each) => each.refused === null);
   if (readable !== undefined) return { ok: true, locked: readable };
-  return { ok: false, why: `${ask.name} ${version} can't be read: ${candidates[0]!.refused}.` };
+  return { ok: false, why: `${ask.name} ${VERSION.test(version) ? version : "at that version"} can't be read: ${candidates[0]!.refused}.` };
 }

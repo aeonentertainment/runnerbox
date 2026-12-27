@@ -1,20 +1,19 @@
-import { PUBLIC_NPM } from "./lockedPackage.ts";
-
-// Whether a repository's own .npmrc files leave a package to the public npm registry: neither a
-// `registry=` nor its scope's `@scope:registry=` names another. Settings outside the repository,
-// in its users' own .npmrc, can't be seen, so a scope set to a private registry only there is
-// taken as public (threat model, row on packages a review reads).
-export function publicRegistryFor(files: ReadonlyArray<string>) {
-  const settings = new Map<string, string>();
-  for (const file of files) {
-    for (const raw of file.split("\n")) {
-      const match = /^\s*(@[^:\s=]+:)?registry\s*=\s*(\S+)\s*$/.exec(raw);
-      if (match) settings.set(match[1] ?? "", match[2]!.replace(/\/?$/, "/"));
-    }
+// The registry settings in one .npmrc, read the way npm reads it (its `ini` format): `key=value`
+// lines, `;` and `#` starting a comment at a line's start or after a space, either side quoted or
+// not, `[section]` lines ignored. Only `registry` and `@scope:registry` matter here, by scope ("" for
+// the default). Null when a line is neither a setting, a comment nor a section, so a file runnerbox
+// doesn't understand is never taken to leave everything to the public registry.
+export function npmrcRegistries(body: string): Map<string, string> | null {
+  const registries = new Map<string, string>();
+  const unquote = (value: string) => value.trim().replace(/^(["'])(.*)\1$/, "$2").trim();
+  for (const raw of body.split(/\r?\n/)) {
+    const line = raw.replace(/(^|\s)[;#].*$/, "").trim();
+    if (line === "" || /^\[.*\]$/.test(line)) continue;
+    const at = line.indexOf("=");
+    if (at <= 0) return null;
+    const key = unquote(line.slice(0, at));
+    const match = /^(@[^:\s]+:)?registry$/.exec(key);
+    if (match) registries.set(match[1]?.slice(0, -1) ?? "", unquote(line.slice(at + 1)));
   }
-  const isPublic = (url: string | undefined) => url === undefined || PUBLIC_NPM.includes(url);
-  return (name: string) => {
-    const scope = name.startsWith("@") ? `${name.slice(0, name.indexOf("/"))}:` : null;
-    return scope !== null && settings.has(scope) ? isPublic(settings.get(scope)) : isPublic(settings.get(""));
-  };
+  return registries;
 }

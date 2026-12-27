@@ -17,14 +17,14 @@ export function yarnLock(lockfile: string, body: string): ReadonlyArray<LockedPa
   if (lines.some((line) => line.startsWith("__metadata:"))) {
     return lines.flatMap((line) => {
       const match = /^ {2}resolution: "?(@?[^@"]+)@npm:([^"]+)"?$/.exec(line);
-      return match ? [{ ...npmEntry(lockfile, match[1]!, match[2]!, { resolved: null, publicRegistry: true }, null), refused: "Yarn 2 and later lockfiles hash Yarn's own cache, which can't check the registry's archive" }] : [];
+      return match ? [{ ...npmEntry(lockfile, match[1]!, match[2]!, { publicRegistry: true }, null), refused: "Yarn 2 and later lockfiles hash Yarn's own cache, which can't check the registry's archive" }] : [];
     });
   }
   const found: LockedPackage[] = [];
   let name: string | null = null;
   let fields: Record<string, string> = {};
   const close = () => {
-    if (name !== null && fields.version !== undefined && fields.resolved !== undefined) found.push(npmEntry(lockfile, name, fields.version, { resolved: fields.resolved, publicRegistry: false }, fields.integrity));
+    if (name !== null && fields.version !== undefined && fields.resolved !== undefined) found.push(npmEntry(lockfile, name, fields.version, { address: fields.resolved }, fields.integrity));
     name = null;
     fields = {};
   };

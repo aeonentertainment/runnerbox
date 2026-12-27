@@ -13,7 +13,7 @@ export function npmLock(lockfile: string, body: string): ReadonlyArray<LockedPac
   const entry = (name: string, value: Record<string, unknown>) => {
     const version = text(value.version);
     const resolved = text(value.resolved);
-    return value.link === true || version === undefined || resolved === undefined ? [] : [npmEntry(lockfile, name, version, { resolved, publicRegistry: false }, text(value.integrity))];
+    return value.link === true || version === undefined || resolved === undefined ? [] : [npmEntry(lockfile, name, version, { address: resolved }, text(value.integrity))];
   };
   if (isRecord(parsed.packages)) {
     return Object.entries(parsed.packages).flatMap(([path, value]) => {

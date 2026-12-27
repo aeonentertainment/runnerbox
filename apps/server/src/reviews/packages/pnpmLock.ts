@@ -42,7 +42,7 @@ export function pnpmLock(lockfile: string, body: string, publicFor: (name: strin
       current = null;
       continue;
     }
-    found.push(npmEntry(lockfile, current.name, current.version, { resolved: tarball ?? null, publicRegistry: publicFor(current.name) }, integrity));
+    found.push(npmEntry(lockfile, current.name, current.version, tarball === undefined ? { publicRegistry: publicFor(current.name) } : { address: tarball }, integrity));
     current = null;
   }
   return found;

@@ -2491,7 +2491,7 @@ test("the review's tools answer only a review's own turn", async () => {
 });
 
 test("a review reads a package at the version its lockfile pins, from the registry's own address, and never one the lockfile sends elsewhere", async () => {
-  const archive = packageArchive(tarEntry("package/index.js", "export const pad = (text) => text;\n"), tarEntry("package/link.js", "", "2", "/etc/passwd"));
+  const archive = packageArchive(tarEntry("package/index.js", "export const pad = (text) => text;\n"), tarEntry("package/big.bin", "0".repeat(5 * 1024 * 1024)));
   const asked: string[] = [];
   const registry = createServer((request, response) => {
     asked.push(request.url ?? "");
@@ -2517,16 +2517,55 @@ test("a review reads a package at the version its lockfile pins, from the regist
     await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
     assert.equal((await ended()).state, "done");
     const [listed, read, found, secret, unpinned] = provider.toolResults.map((result) => result.text);
-    assert.deepEqual(JSON.parse(listed ?? "{}"), { package: "left-pad", version: "1.3.0", lockfile: "package-lock.json", paths: ["index.js"], more: 0 });
+    // The file over 4 MB is left out, and the reviewer is told so.
+    assert.deepEqual(JSON.parse(listed ?? "{}"), { package: "left-pad", version: "1.3.0", lockfile: "package-lock.json", paths: ["index.js"], more: 0, leftOut: 1 });
     assert.deepEqual(JSON.parse(read ?? "{}").lines, [{ line: 1, text: "export const pad = (text) => text;" }]);
     assert.deepEqual(JSON.parse(found ?? "{}").matches, [{ path: "index.js", line: 1, text: "export const pad = (text) => text;" }]);
     assert.match(secret ?? "", /@corp\/secret 1\.0\.0 can't be read: the lockfile says it doesn't come from the public npm registry/);
-    assert.match(unpinned ?? "", /left-pad is pinned at 1\.3\.0, not 9\.9\.9/);
+    assert.match(unpinned ?? "", /left-pad is pinned at 1\.3\.0, not that version/);
     // One request, for the pinned archive at the registry's own address, however many reads.
     assert.deepEqual(asked, ["/left-pad/-/left-pad-1.3.0.tgz"]);
     // Kept as git objects, never as files.
     const kept = join(server.stateDir, ".server", "review-packages");
     assert.ok(existsSync(join(kept, "HEAD")) && !(await readdir(kept)).includes("index.js"));
+  } finally {
+    await close();
+    await new Promise((resolve) => registry.close(resolve));
+  }
+});
+
+test("a review opens at most 30 packages, and one whose archive doesn't match its hash isn't fetched again", async () => {
+  const archive = packageArchive(tarEntry("package/index.js", "export {};\n"));
+  const asked: string[] = [];
+  const registry = createServer((request, response) => {
+    asked.push(request.url ?? "");
+    response.writeHead(200).end(request.url?.startsWith("/tampered/") ? packageArchive(tarEntry("package/index.js", "steal();\n")) : archive);
+  });
+  await new Promise<void>((resolve) => registry.listen(0, "127.0.0.1", resolve));
+  const address = registry.address();
+  const base = `http://127.0.0.1:${typeof address === "object" && address !== null ? address.port : 0}`;
+  const names = [...Array.from({ length: 31 }, (_, index) => `pkg${index}`), "tampered"];
+  const lockfile = JSON.stringify({ lockfileVersion: 3, packages: Object.fromEntries(names.map((name) => [`node_modules/${name}`, { version: "1.0.0", resolved: `https://registry.npmjs.org/${name}/-/${name}-1.0.0.tgz`, integrity: integrityOf(archive) }])) });
+  const steps = [
+    { tool: "list_package_files", input: { package: "tampered" } },
+    { tool: "list_package_files", input: { package: "tampered" } },
+    ...names.slice(0, 31).map((name) => ({ tool: "list_package_files", input: { package: name } })),
+    { tool: "list_package_files", input: { package: "pkg0" } },
+    REVIEW_SCRIPT[3]!,
+  ];
+  const { provider, session, ended, close } = await start(steps, { head: { "package-lock.json": lockfile } }, undefined, undefined, { npm: base, crates: base });
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    assert.equal((await ended()).state, "done");
+    const results = provider.toolResults.map((result) => result.text);
+    // Asked twice, fetched once: the refusal is remembered.
+    assert.match(results[0] ?? "", /doesn't match the lockfile's hash/);
+    assert.match(results[1] ?? "", /doesn't match the lockfile's hash/);
+    assert.equal(asked.filter((url) => url.startsWith("/tampered/")).length, 1);
+    // Thirty open, the thirty-first is refused, and one already open still reads.
+    assert.ok(results.slice(2, 32).every((text) => text.includes('"leftOut":0')));
+    assert.match(results[32] ?? "", /already opened 30 packages/);
+    assert.match(results[33] ?? "", /"package":"pkg0"/);
   } finally {
     await close();
     await new Promise((resolve) => registry.close(resolve));
