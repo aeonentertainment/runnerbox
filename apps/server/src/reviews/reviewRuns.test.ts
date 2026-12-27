@@ -68,7 +68,7 @@ const forkHead = (index: number) => (0x1000 + index).toString(16).padStart(40, "
 // `fetchedHead`, when set, is the head pull request 7 is fetched on, as after a push since it was
 // listed. It answers only the signed-in user's token.
 async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
-  const script = { head: code.headSha, base: code.baseSha, baseRef: "main", openedAt: "2020-01-01T10:00:00Z", draft: false, bot: false, fork: false, twin: null as string | null, twinFork: true, forks: 0, commentGone: false, statusRefused: false, statusDown: false, statusAsks: 0, onDiff: null as (() => void) | null, listed: 0, listDown: false, updatedAt: "2020-01-02T10:00:00Z", state: "open" as "open" | "merged" | "closed", listedAnyway: false, linesRefused: false, mergedAt: "2020-01-03T10:00:00Z", closedDown: false, closedLags: false, eight: null as "open" | "merged" | null, eightMergedAt: "2020-01-03T10:00:00Z", fetchedHead: null as string | null, repos: { "owner/name": { id: 1, visibility: "private" }, "owner/other": { id: 2, visibility: "private" } } as Record<string, { id: number; visibility: string }>, otherHead: null as string | null, nameLookups: 0, publicAfter: null as number | null };
+  const script = { head: code.headSha, base: code.baseSha, baseRef: "main", openedAt: "2020-01-01T10:00:00Z", draft: false, bot: false, fork: false, twin: null as string | null, twinFork: true, forks: 0, commentGone: false, statusRefused: false, statusDown: false, statusAsks: 0, onDiff: null as (() => void) | null, listed: 0, listDown: false, updatedAt: "2020-01-02T10:00:00Z", state: "open" as "open" | "merged" | "closed", listedAnyway: false, linesRefused: false, mergedAt: "2020-01-03T10:00:00Z", closedDown: false, closedLags: false, eight: null as "open" | "merged" | null, eightMergedAt: "2020-01-03T10:00:00Z", fetchedHead: null as string | null, repos: { "owner/name": { id: 1, visibility: "private" }, "owner/other": { id: 2, visibility: "private" } } as Record<string, { id: number; visibility: string }>, otherHead: null as string | null, nameLookups: 0, publicAfter: null as number | null, downAfter: null as number | null };
   // Every comment written to pull request 7, as GitHub would see them: made, or rewritten by its ID.
   const comments: Array<{ readonly wrote: string; readonly body: string }> = [];
   // Every review left on pull request 7's lines, as sent.
@@ -140,6 +140,8 @@ async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
     // the owner made it public while a review ran.
     if (named === "owner/name") script.nameLookups += 1;
     const turnedPublic = repository?.[0] === "owner/name" && script.publicAfter !== null && script.nameLookups > script.publicAfter;
+    // `downAfter` is the same, for GitHub giving no answer about owner/name from then on.
+    if (named === "owner/name" && script.downAfter !== null && script.nameLookups > script.downAfter) return json(502, {});
     if ((named !== undefined || byId !== undefined) && repository !== undefined) return json(200, { id: repository[1].id, full_name: repository[0], visibility: turnedPublic ? "public" : repository[1].visibility, default_branch: "main" });
     if (path === "/repos/owner/other/commits/main" && script.otherHead !== null) return json(200, { sha: script.otherHead });
     if (path === "/repos/owner/name/pulls/7") return json(200, script.fetchedHead === null ? pull : { ...pull, head: { ...pull.head, sha: script.fetchedHead } });
@@ -2705,7 +2707,7 @@ test("a link follows the repository it was made to, by GitHub's ID, never a late
 const READS_OTHER = [{ tool: "read_file", input: { repository: "owner/other", path: "lib/shared.ts" } }, REVIEW_SCRIPT[3]!];
 
 test("a review that read a private linked repository posts nothing once owner/name turns public while it runs, and says why in the app", async () => {
-  const { code, github, session, ended, close } = await start(READS_OTHER);
+  const { code, github, server, session, ended, close } = await start(READS_OTHER);
   try {
     github.script.otherHead = makeOther(code.gitBase);
     await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
@@ -2719,6 +2721,61 @@ test("a review that read a private linked repository posts nothing once owner/na
     assert.deepEqual(github.comments, []);
     assert.deepEqual(github.lineReviews, []);
     assert.match(review.commentProblem ?? "", /^Not posted: what it read in a linked repository may not be shown here now\. Who can see it has changed since it was linked\.$/);
+    // A refusal is final: no pass tries it again.
+    assert.equal(review.commentWaits, undefined);
+    await server.checkReviews();
+    assert.deepEqual(github.comments, []);
+  } finally {
+    await close();
+  }
+});
+
+test("a review whose link rule GitHub doesn't answer about at posting time waits, and a later pass posts it once GitHub answers, asking the rule again", async () => {
+  const { code, github, server, session, ended, close } = await start(READS_OTHER);
+  try {
+    github.script.otherHead = makeOther(code.gitBase);
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    await session(ALL_SCOPES, (client) => client["reviews.setLinks"]({ repo: "owner/name", links: [{ repo: "owner/other", note: "", sameReaders: true }] }));
+    // Answered at the start and after the fetch, not by the time it would post.
+    github.script.nameLookups = 0;
+    github.script.downAfter = 2;
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    const waiting = await ended();
+    assert.deepEqual([waiting.commentWaits, waiting.commentProblem, github.comments.length], [true, "Not posted yet: GitHub didn't answer about a linked repository. It's tried again on the next pass.", 0]);
+    await server.checkReviews();
+    assert.deepEqual([(await ended()).commentWaits, github.comments.length], [true, 0]);
+    // GitHub answers again, and the rule is asked again: still private, so the pass posts it.
+    const asked = github.script.nameLookups;
+    github.script.downAfter = null;
+    await server.checkReviews();
+    const posted = await ended();
+    assert.ok(github.script.nameLookups > asked);
+    assert.deepEqual([posted.commentWaits, posted.commentProblem, github.comments.length, github.lineReviews.length], [undefined, undefined, 1, 1]);
+  } finally {
+    await close();
+  }
+});
+
+test("a review waiting on GitHub's answer about a link stops waiting once the answer is a refusal, and says why", async () => {
+  const { code, github, server, session, ended, close } = await start(READS_OTHER);
+  try {
+    github.script.otherHead = makeOther(code.gitBase);
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    await session(ALL_SCOPES, (client) => client["reviews.setLinks"]({ repo: "owner/name", links: [{ repo: "owner/other", note: "", sameReaders: true }] }));
+    github.script.nameLookups = 0;
+    github.script.downAfter = 2;
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    assert.equal((await ended()).commentWaits, true);
+    // GitHub answers again, and owner/name has turned public meanwhile.
+    github.script.downAfter = null;
+    github.script.repos["owner/name"]!.visibility = "public";
+    await server.checkReviews();
+    const stopped = await ended();
+    assert.equal(stopped.commentWaits, undefined);
+    assert.match(stopped.commentProblem ?? "", /^Not posted: what it read in a linked repository may not be shown here now\. Who can see it has changed since it was linked\.$/);
+    const asked = github.script.nameLookups;
+    await server.checkReviews();
+    assert.deepEqual([github.script.nameLookups, github.comments.length], [asked, 0]);
   } finally {
     await close();
   }
