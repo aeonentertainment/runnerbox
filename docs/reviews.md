@@ -61,6 +61,10 @@ On a repository that posts, anyone who can write to it can ask for a review by c
 - A command that can't start a review yet, because reviews are paused for the Claude account or one of that pull request is running, waits and is tried again for up to an hour. One made while a review of the pull request runs is answered by that review, unless a push has moved the pull request on since.
 - With the daily limit spent, a command is used up: ask again once there's room.
 
+## Answers to replies
+
+When someone who can write replies to a finding's comment on its lines, RunnerBox answers in that thread: whether the finding still holds at the latest commit, or what was asked. It never withdraws or changes a finding; you can mark one as not a problem in the app. Each answer counts toward the daily limit, at most 5 a pull request a day. Turn it off with "Answer replies" in Settings, Reviews.
+
 ## Whose name it posts under
 
 Reviews post under your name, through your GitHub sign-in. They post as the App instead when the machine is linked to a [Connect relay](connect-setup.md) that hands out bot passes, short-lived tokens for one repository, and you let it check GitHub access (`runnerbox link --relay https://… --relay-checks-github`). That sends your GitHub sign-in's token to the relay, so only do it with a relay you trust. Reviews still read through your sign-in.

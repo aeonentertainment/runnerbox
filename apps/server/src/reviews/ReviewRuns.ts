@@ -198,6 +198,9 @@ export class ReviewRuns extends Context.Service<
     // packages that commit's lockfiles pin.
     readonly reviewed: (sessionId: string) => Effect.Effect<{ readonly dir: string; readonly commit: string; readonly repo: string }, ToolRefused>;
     readonly submit: (sessionId: string, review: SubmittedReview) => Effect.Effect<void, ToolRefused>;
+    // One turn answering a reply to a finding, as ReviewAnswers.ts asks it: what it last wrote, or
+    // null when it couldn't run or failed.
+    readonly answerTurn: (repo: string, headSha: string, systemPrompt: string, prompt: string) => Effect.Effect<string | null>;
   }
 >()("runnerbox/server/reviews/ReviewRuns") {}
 
@@ -248,19 +251,17 @@ const make = Effect.gen(function* () {
   const readings = new Map<string, Reading>();
   // How every review runs: a Claude turn with runnerbox's review tools over the head commit, which
   // reach its code through `readings` for as long as it runs.
-  const strategy = claudeStrategy({
-    runTurn: claude.runTurn,
-    open: (code) =>
-      Effect.gen(function* () {
-        const grant = yield* Effect.acquireRelease(auth.mintMcpToken("review", { ttlMs: TOKEN_TTL_MS }), ({ session }) => auth.revoke(session.id).pipe(Effect.ignore));
-        const reading: Reading = { ...code, opened: new Set(), submitted: null };
-        yield* Effect.acquireRelease(
-          Effect.sync(() => readings.set(grant.session.id, reading)),
-          () => Effect.sync(() => readings.delete(grant.session.id)),
-        );
-        return { mcp: { url: `${yield* endpoint.baseUrl}/mcp`, token: grant.token }, reading };
-      }),
-  });
+  const openTools = (code: ReviewedCode) =>
+    Effect.gen(function* () {
+      const grant = yield* Effect.acquireRelease(auth.mintMcpToken("review", { ttlMs: TOKEN_TTL_MS }), ({ session }) => auth.revoke(session.id).pipe(Effect.ignore));
+      const reading: Reading = { ...code, opened: new Set(), submitted: null };
+      yield* Effect.acquireRelease(
+        Effect.sync(() => readings.set(grant.session.id, reading)),
+        () => Effect.sync(() => readings.delete(grant.session.id)),
+      );
+      return { mcp: { url: `${yield* endpoint.baseUrl}/mcp`, token: grant.token }, reading };
+    });
+  const strategy = claudeStrategy({ runTurn: claude.runTurn, open: openTools });
   const lock = yield* Semaphore.make(1);
   const oneAtATime = yield* Semaphore.make(1);
 
@@ -938,6 +939,34 @@ const make = Effect.gen(function* () {
     );
   });
 
+  // One short turn answering a reply to a finding (ReviewAnswers.ts), in the one-at-a-time queue, on
+  // the Claude account and model reviews run on, with the review's read-only tools at `headSha` and
+  // no linked repository. What it last wrote, or null when it can't run now (reviews paused, a local
+  // model, the commit not fetched) or its turn failed.
+  const answerTurn = (repo: string, headSha: string, systemPrompt: string, prompt: string) =>
+    oneAtATime.withPermits(1)(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const now = yield* chosen;
+          if (now._tag === "Paused" || now.account.local !== undefined || (yield* pauses.current) !== null || !(yield* readyOn(now.account)).available) return null;
+          const reached = yield* reach;
+          if (reached === null || !reached.repos.includes(repo)) return null;
+          const dir = yield* repoDirectory(join(serverDir, "review-code"), repo);
+          if (!(yield* Effect.promise((signal) => fetchCommits(dir, `${gitBase}/${repo}.git`, reached.token, [headSha], signal))).ok) return null;
+          const { mcp } = yield* openTools({ dir, commit: headSha, repo, linked: [], linkedOpened: new Set() });
+          const { account, model } = now;
+          let said = "";
+          const exit = yield* claude
+            .runTurn({ systemPrompt, prompt, images: [], mcp, reproduce: false, propose: false, review: true, effort: null, account: { label: account.label, model, apiKey: account.apiKey, home: account.home } })
+            .pipe(
+              Stream.runForEach((event) => Effect.sync(() => void (event._tag === "Text" && (said = event.text)))),
+              Effect.exit,
+            );
+          return Exit.isSuccess(exit) ? said : null;
+        }),
+      ),
+    ).pipe(Effect.orElseSucceed(() => null));
+
   const stop = Effect.fn("ReviewRuns.stop")(function* (repo: string, number: number) {
     const run = runs.get(keyOf(repo, number));
     if (run === undefined) return yield* new ReviewError({ reason: "no_review" });
@@ -1086,7 +1115,7 @@ const make = Effect.gen(function* () {
   const reviewed = (sessionId: string) => reading(sessionId).pipe(Effect.map(({ dir, commit, repo }) => ({ dir, commit, repo })));
   const submit = (sessionId: string, review: SubmittedReview) => reading(sessionId).pipe(Effect.map((found) => void (found.submitted = review)));
 
-  return ReviewRuns.of({ read, diff, start, stop, running, busy, paused, account, chooseAccount, choosing, setLocalPosting, accountChanged: choiceFile.changed, uncounted, uncountedChanged: SubscriptionRef.changes(dropped), repost, readFile, search, listFiles, linkedOf, reviewed, submit });
+  return ReviewRuns.of({ read, diff, start, stop, running, busy, paused, account, chooseAccount, choosing, setLocalPosting, accountChanged: choiceFile.changed, uncounted, uncountedChanged: SubscriptionRef.changes(dropped), repost, readFile, search, listFiles, linkedOf, reviewed, submit, answerTurn });
 });
 
 export const layer = Layer.effect(ReviewRuns, make);

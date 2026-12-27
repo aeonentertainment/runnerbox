@@ -75,6 +75,7 @@ import * as ReviewPause from "./reviews/ReviewPause.ts";
 import * as ReviewStatus from "./reviews/ReviewStatus.ts";
 import * as PullSummaries from "./reviews/PullSummaries.ts";
 import * as ReviewReplies from "./reviews/ReviewReplies.ts";
+import * as ReviewAnswers from "./reviews/ReviewAnswers.ts";
 import * as ReviewStore from "./reviews/ReviewStore.ts";
 import * as ReviewWatch from "./reviews/ReviewWatch.ts";
 import * as UpSocket from "./reproduce/UpSocket.ts";
@@ -123,7 +124,7 @@ type ServicesInput = {
 
 // Every service, shared by the RPC socket and MCP. Built outside `HttpRouter.serve` so all routes
 // see the same instances.
-export const layerServices = (input: ServicesInput) => Layer.mergeAll(Monitors.layer, Layer.mergeAll(ReviewWatch.layer, RunnerQueueEvents.layer).pipe(Layer.provideMerge(GitHubEvents.layer.pipe(Layer.provideMerge(GitHubEventSubscriptions.layer)))), RuleFixes.layer, FlakyTests.layer, AlertDelivery.layer.pipe(Layer.provideMerge(Alerts.layer))).pipe(Layer.provideMerge(layerCore(input)));
+export const layerServices = (input: ServicesInput) => Layer.mergeAll(Monitors.layer, Layer.mergeAll(ReviewWatch.layer.pipe(Layer.provide(ReviewAnswers.layer)), RunnerQueueEvents.layer).pipe(Layer.provideMerge(GitHubEvents.layer.pipe(Layer.provideMerge(GitHubEventSubscriptions.layer)))), RuleFixes.layer, FlakyTests.layer, AlertDelivery.layer.pipe(Layer.provideMerge(Alerts.layer))).pipe(Layer.provideMerge(layerCore(input)));
 
 // Everything but the monitor, the GitHub event subscriptions and what reacts to the events, which
 // sit on top so a test can run them on a fake clock.

@@ -20,6 +20,7 @@ import { pausedSaid } from "./accountPause.ts";
 import { ACCOUNT_PAUSED, type CommitStatus, dayLimit, LOCAL_SETS_NONE, OWED, OWED_ENDED, QUEUED, REVIEWING, refusedStatus, settledStatus, skippedStatus } from "./pullStatus.ts";
 import { runEventPasses } from "../github/eventPasses.ts";
 import * as ReviewPause from "./ReviewPause.ts";
+import * as ReviewAnswers from "./ReviewAnswers.ts";
 import * as ReviewReplies from "./ReviewReplies.ts";
 import * as ReviewRuns from "./ReviewRuns.ts";
 import * as Reviews from "./Reviews.ts";
@@ -84,6 +85,7 @@ const make = Effect.gen(function* () {
   const github = yield* GitHub.GitHub;
   const events = yield* GitHubEvents.GitHubEvents;
   const replies = yield* ReviewReplies.ReviewReplies;
+  const answers = yield* ReviewAnswers.ReviewAnswers;
   const path = join(serverDir, "review-auto.json");
   const checking = yield* Semaphore.make(1);
 
@@ -112,14 +114,15 @@ const make = Effect.gen(function* () {
       Effect.mapError(() => new ReviewError({ reason: "unreadable" })),
     );
   // Read again under the lock, so a start dropped since the pass weighed its room isn't written back.
-  const count = (review: Review) =>
+  const countAt = (at: string) =>
     counting.withPermits(1)(
       Effect.gen(function* () {
         const uncounted = yield* runs.uncounted;
         const { recent } = autoBudget((yield* started).filter((at) => !uncounted.has(at)), yield* Clock.currentTimeMillis, REVIEW_AUTO_PER_DAY.maximum);
-        yield* writeStarts([...recent, review.startedAt]);
+        yield* writeStarts([...recent, at]);
       }),
     );
+  const count = (review: Review) => countAt(review.startedAt);
   // A start that wasn't a review leaves the file at once, not at the next count, so a restart, which
   // forgets which they were, doesn't count them again. A long queue dropped at a usage limit is many.
   const forgetUncounted = counting.withPermits(1)(
@@ -150,6 +153,14 @@ const make = Effect.gen(function* () {
         Effect.catch((error) => Effect.succeed<ReviewReplies.Asked>(NOT_REVIEWABLE.includes(error.reason) ? { kind: "gone" } : ASK_AGAIN)),
       );
     }).pipe(Effect.orElseSucceed(() => ASK_AGAIN));
+  // An answer's turn (ReviewAnswers.ts) is counted toward the day's limit like a review, and isn't
+  // taken without room. None on a local model.
+  const chargeAnswer = Effect.gen(function* () {
+    if ((yield* onLocal).local || !(yield* budget).room) return false;
+    yield* countAt(new Date(yield* Clock.currentTimeMillis).toISOString());
+    return true;
+  }).pipe(Effect.orElseSucceed(() => false));
+
   // Owed reviews set aside, by pull request, until when. In memory, so a restart tries each again.
   const setAside = new Map<string, number>();
 
@@ -314,7 +325,7 @@ const make = Effect.gen(function* () {
         }),
       ),
     };
-    if (token !== null && pause === null && !quiet) yield* replies.poll(token, asking, startAsked);
+    if (token !== null && pause === null && !quiet && !local) yield* replies.poll(token, asking, startAsked, (reply, marking) => answers.answer(token, reply, chargeAnswer, marking));
     return soonest;
   });
   // A pass that fails, with GitHub down or a file unreadable, is tried again in a minute.

@@ -13,6 +13,9 @@ import * as GitHub from "../github/GitHub.ts";
 import { createGitHubReader } from "../github/githubReader.ts";
 import { githubRequest } from "../github/githubRequest.ts";
 import { QueueConfig } from "../runners/QueueConfig.ts";
+import { ANY_ANSWER_MARKER } from "./answerMarker.ts";
+import type { Answered, KeptReply } from "./ReviewAnswers.ts";
+import * as PostingCredential from "./PostingCredential.ts";
 import { asksForReview } from "./reviewCommand.ts";
 
 // What people say back on GitHub, read once a pass, and the line comments reviews left, by finding.
@@ -38,6 +41,11 @@ import { asksForReview } from "./reviewCommand.ts";
 //   one the review couldn't start for now (reviews paused, one running, GitHub away) waits again.
 //   The account may turn its review away once, and it waits again; the second time it's done.
 //   One the day's limit refuses is done.
+// A person's reply to a line comment a review left, never a bot's or one holding an answer's marker,
+// is kept, one waiting a person a finding, and asked about like a command. A writer's is answered
+// (ReviewAnswers.ts) within its hour, at most 5 answers a pull request a day, one at a time and
+// apart from the pass, which never waits for a turn. A line-comment command that started a review
+// gets an eyes reaction.
 // Kept in `.server/review-replies.json`, owner-only, and in memory as last written, since nothing
 // else writes it. Past 500 commands, the oldest that are done go
 // first, those of people GitHub said can't write before the rest. One waiting, one started in the
@@ -60,6 +68,9 @@ const POSTED_KEPT = 2_000;
 const ASKED_PER_PASS = 20;
 const FAILURES_PER_PASS = 3;
 const ASKING_MS = 30_000;
+const REPLY_WAITS_MS = 3_600_000;
+const ANSWERS_PER_DAY = 5;
+const REPLIES_KEPT = 500;
 // Write access, as GitHub names it: maintain reads as write.
 const WRITES = new Set(["admin", "write"]);
 // Who GitHub says a commenter is to the repository, which only orders the asks.
@@ -90,23 +101,42 @@ const Command = Schema.Struct({
   failed: Schema.optionalKey(Schema.Boolean),
 });
 type Command = typeof Command.Type;
+// A person's reply to line comment `inReplyTo`, which holds the finding `key`, by GitHub's numeric
+// `userId`. Waiting to be asked about, ready to answer, answering (posted, or about to be, as `as`),
+// answered (at `answered`), or done with.
+const Reply = Schema.Struct({
+  repo: Schema.String,
+  number: Schema.Int,
+  id: Schema.Int,
+  inReplyTo: Schema.Int,
+  key: Schema.String,
+  userId: Schema.Int,
+  login: Schema.String,
+  at: Schema.String,
+  state: Schema.Literals(["waiting", "ready", "answering", "answered", "done"]),
+  as: Schema.optionalKey(Schema.String),
+  answered: Schema.optionalKey(Schema.String),
+});
+type Reply = typeof Reply.Type;
 const RepliesFile = Schema.Struct({
   v: Schema.Literal(VERSION),
   read: Schema.Record(Schema.String, Schema.Struct({ review: Schema.String, issue: Schema.String })),
   posted: Schema.Array(Posted),
   commands: Schema.Array(Command),
+  replies: Schema.Array(Reply).pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
 });
 type State = Omit<typeof RepliesFile.Type, "v">;
 const decodeFile = Schema.decodeUnknownOption(Schema.fromJsonString(RepliesFile));
 const decodeVersion = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ v: Schema.Number })));
-const EMPTY: State = { read: {}, posted: [], commands: [] };
+const EMPTY: State = { read: {}, posted: [], commands: [], replies: [] };
 
 // A comment as GitHub lists it, line comment or conversation. Anything else it holds is ignored.
 const Comment = Schema.Struct({
   id: Schema.Int,
   body: Schema.String,
-  user: Schema.NullOr(Schema.Struct({ login: Schema.String, type: Schema.String })),
+  user: Schema.NullOr(Schema.Struct({ id: Schema.optionalKey(Schema.Int), login: Schema.String, type: Schema.String })),
   author_association: Schema.optionalKey(Schema.String),
+  in_reply_to_id: Schema.optionalKey(Schema.Int),
   created_at: Schema.String,
   updated_at: Schema.String,
   html_url: Schema.String,
@@ -168,8 +198,9 @@ export class ReviewReplies extends Context.Service<
     // answer to making it, and `placed` each finding's key and the body sent for it. Asks GitHub
     // once, with the owner's sign-in, whoever posted; one that can't be read keeps nothing.
     readonly left: (repo: string, number: number, review: unknown, placed: ReadonlyArray<{ readonly key: string; readonly body: string }>) => Effect.Effect<void>;
-    // One read with `token`, and the commands acted on. `start` starts a review someone asked for.
-    readonly poll: (token: string, asking: Asking, start: (repo: string, number: number) => Effect.Effect<Asked>) => Effect.Effect<void>;
+    // One read with `token`, and the commands acted on. `start` starts a review someone asked for;
+    // `answer` answers a kept reply, after the pass. A repository left out keeps its place.
+    readonly poll: (token: string, asking: Asking, start: (repo: string, number: number) => Effect.Effect<Asked>, answer: (reply: KeptReply, marking: (as: string) => Effect.Effect<void, unknown>) => Effect.Effect<Answered>) => Effect.Effect<void>;
   }
 >()("runnerbox/server/reviews/ReviewReplies") {}
 
@@ -180,7 +211,10 @@ const make = Effect.gen(function* () {
   const github = yield* GitHub.GitHub;
   const slug = config.app?.slug ?? null;
   const path = join(serverDir, "review-replies.json");
+  const credential = yield* PostingCredential.PostingCredential;
   const lock = yield* Semaphore.make(1);
+  const answering = yield* Semaphore.make(1);
+  const scope = yield* Effect.scope;
   const reader = createGitHubReader(config.apiBase);
 
   // The state as last read or written, once read.
@@ -200,7 +234,7 @@ const make = Effect.gen(function* () {
         ),
   );
   const save = (state: State, now: number) => {
-    const kept: State = { ...state, posted: state.posted.slice(-POSTED_KEPT), commands: pruned(state.commands, now) };
+    const kept: State = { ...state, posted: state.posted.slice(-POSTED_KEPT), commands: pruned(state.commands, now), replies: state.replies.slice(-REPLIES_KEPT) };
     return fs.makeDirectory(serverDir, { recursive: true, mode: 0o700 }).pipe(
       Effect.andThen(writeFileAtomic(fs, path, `${JSON.stringify({ v: VERSION, ...kept })}\n`)),
       Effect.tap(() => Effect.sync(() => void (held = { state: kept }))),
@@ -220,6 +254,7 @@ const make = Effect.gen(function* () {
       }),
     );
   const setCommand = (comment: string, to: (command: Command) => Command) => change((state) => [{ ...state, commands: state.commands.map((each) => (each.comment === comment ? to(each) : each)) }, null]);
+  const setReply = (id: number, to: (reply: Reply) => Reply) => change((state) => [{ ...state, replies: state.replies.map((each) => (each.id === id ? to(each) : each)) }, null]);
 
   const left = (repo: string, number: number, review: unknown, placed: ReadonlyArray<{ readonly key: string; readonly body: string }>) =>
     Effect.gen(function* () {
@@ -277,6 +312,27 @@ const make = Effect.gen(function* () {
     });
   };
 
+  // The replies among line comments `comments` to those a review left, not kept before: a person's,
+  // never a bot's, a command or one holding an answer's marker. One from someone who already has
+  // one waiting on that finding is kept as done.
+  const repliesIn = (state: State, repo: string, comments: ReadonlyArray<Comment>, now: number) => {
+    const keyOf = new Map(state.posted.filter((each) => each.repo === repo).map((each) => [each.id, each.key]));
+    const seen = new Set(state.replies.map((each) => each.id));
+    const waits = new Set(state.replies.filter((each) => each.state === "waiting" || each.state === "ready").map((each) => `${each.repo} ${each.key} ${each.userId}`));
+    return comments.flatMap((comment): ReadonlyArray<Reply> => {
+      const number = pullOf(comment);
+      const key = comment.in_reply_to_id === undefined ? undefined : keyOf.get(comment.in_reply_to_id);
+      const author = comment.user;
+      if (number === null || key === undefined || comment.in_reply_to_id === undefined || author === null || author.id === undefined || author.type === "Bot" || seen.has(comment.id)) return [];
+      if (asksForReview(comment.body, slug) || ANY_ANSWER_MARKER.test(comment.body) || !LOGIN.test(author.login)) return [];
+      seen.add(comment.id);
+      const who = `${repo} ${key} ${author.id}`;
+      const state = waits.has(who) ? "done" : "waiting";
+      waits.add(who);
+      return [{ repo, number, id: comment.id, inReplyTo: comment.in_reply_to_id, key, userId: author.id, login: author.login, at: new Date(now).toISOString(), state }];
+    });
+  };
+
   const read = (repo: string, token: string) =>
     Effect.gen(function* () {
       const begun = yield* change((state, now) => (state.read[repo] !== undefined ? [null, false] : [{ ...state, read: { ...state.read, [repo]: { review: iso(now), issue: iso(now) } } }, true]));
@@ -289,12 +345,13 @@ const make = Effect.gen(function* () {
         const { comments, full } = yield* listed(repo, kind, since, token);
         yield* change((state, now) => {
           const commands = commandsIn(state, repo, kind, comments, now);
+          const replies = kind === "review" ? repliesIn(state, repo, comments, now) : [];
           const newest = comments.reduce((last, comment) => (Date.parse(comment.updated_at) > Date.parse(last) ? comment.updated_at : last), since);
           // 300 changes at one second would be read again for ever: the next read starts past it.
           const next = full && Date.parse(newest) <= Date.parse(since) ? iso(Date.parse(since) + 1_000) : newest;
           const place = state.read[repo] ?? { review: since, issue: since };
-          if (next === place[kind] && commands.length === 0) return [null, null];
-          return [{ ...state, read: { ...state.read, [repo]: { ...place, [kind]: next } }, commands: [...state.commands.filter((each) => now - Date.parse(each.at) <= COMMAND_KEPT_MS), ...commands] }, null];
+          if (next === place[kind] && commands.length === 0 && replies.length === 0) return [null, null];
+          return [{ ...state, read: { ...state.read, [repo]: { ...place, [kind]: next } }, commands: [...state.commands.filter((each) => now - Date.parse(each.at) <= COMMAND_KEPT_MS), ...commands], replies: [...state.replies, ...replies] }, null];
         });
       }
     });
@@ -321,19 +378,58 @@ const make = Effect.gen(function* () {
       return commands.every((each, index) => each === state.commands[index]) ? [null, null] : [{ ...state, commands }, null];
     });
 
+  // Asks GitHub, for one pass, whether people can write: once a person a repository, at most 20
+  // people and ASKING_MS of asking. A limit, or a token GitHub no longer takes, ends the asking; any
+  // other failure skips that person, and three end it, so slow failures can't hold the pass long.
+  // Gives whether they can, or null when they weren't asked or the answer failed: what's left waits.
+  const askerFor = (token: string) => {
+    const askingMs = config.timing.askWritersMs ?? ASKING_MS;
+    const asked = new Map<string, boolean | null>();
+    let spent = 0;
+    let stopped = false;
+    let failures = 0;
+    return (repo: string, login: string, failed: Effect.Effect<unknown, unknown>) =>
+      Effect.gen(function* () {
+        const who = `${repo} ${login}`;
+        const known = asked.get(who);
+        if (known !== undefined) return known;
+        if (stopped || asked.size >= ASKED_PER_PASS || spent >= askingMs) return null;
+        const began = yield* Clock.currentTimeMillis;
+        const reply = yield* Effect.promise(() => githubRequest(config.apiBase, "GET", `repos/${repo}/collaborators/${encodeURIComponent(login)}/permission`, token));
+        spent += (yield* Clock.currentTimeMillis) - began;
+        if ((reply.kind === "error" && (reply.status === 403 || reply.status === 429)) || (reply.kind === "refused" && reply.status === 401)) {
+          stopped = true;
+          return null;
+        }
+        if (reply.kind === "error") {
+          asked.set(who, null);
+          yield* failed;
+          failures += 1;
+          if (failures >= FAILURES_PER_PASS) stopped = true;
+          return null;
+        }
+        const writes = reply.kind === "ok" && Option.match(decodePermission(reply.body), { onNone: () => false, onSome: ({ permission }) => WRITES.has(permission) });
+        asked.set(who, writes);
+        return writes;
+      });
+  };
+
+  // An eyes reaction on a line comment that asked for a review and got one: fixed words, so no
+  // check of what a review read applies.
+  const react = (repo: string, comment: string, token: string) =>
+    Effect.gen(function* () {
+      if (!comment.startsWith("review:")) return;
+      const poster = yield* credential.of(repo, token);
+      yield* Effect.promise(() => githubRequest(config.apiBase, "POST", `repos/${repo}/pulls/comments/${comment.slice("review:".length)}/reactions`, poster.token, { content: "eyes" }));
+    });
+
   const act = (token: string, asking: Asking, start: (repo: string, number: number) => Effect.Effect<Asked>, from: number) =>
     Effect.gen(function* () {
       yield* settle(asking, from);
       const queue = ((yield* load)?.commands ?? []).filter((each) => each.state === "waiting" && asking.reading.includes(each.repo)).toSorted((a, b) => Number(a.failed === true) - Number(b.failed === true) || Number(b.own) - Number(a.own) || a.at.localeCompare(b.at));
       // Sets every waiting command of the person who made `command`, in one write.
       const theirs = (command: Command, to: (each: Command) => Command) => change((state) => [{ ...state, commands: state.commands.map((each) => (each.state === "waiting" && each.repo === command.repo && each.login === command.login ? to(each) : each)) }, null]);
-      const askingMs = config.timing.askWritersMs ?? ASKING_MS;
-      let spent = 0;
-      // Who was asked this pass, by repository and login, and whether they can write; null when
-      // GitHub's answer failed, which skips them until the next pass.
-      const asked = new Map<string, boolean | null>();
-      let stopped = false;
-      let failures = 0;
+      const ask = askerFor(token);
       for (const command of queue) {
         const now = yield* Clock.currentTimeMillis;
         const current = (yield* load)?.commands ?? [];
@@ -342,31 +438,8 @@ const make = Effect.gen(function* () {
           yield* setCommand(command.comment, (each) => ({ ...each, state: "done" }));
           continue;
         }
-        const who = `${command.repo} ${command.login}`;
-        let writes = asked.get(who);
+        const writes = yield* ask(command.repo, command.login, theirs(command, (each) => ({ ...each, failed: true })));
         if (writes === null) continue;
-        if (writes === undefined) {
-          if (stopped || asked.size >= ASKED_PER_PASS || spent >= askingMs) continue;
-          const began = yield* Clock.currentTimeMillis;
-          const reply = yield* Effect.promise(() => githubRequest(config.apiBase, "GET", `repos/${command.repo}/collaborators/${encodeURIComponent(command.login)}/permission`, token));
-          spent += (yield* Clock.currentTimeMillis) - began;
-          // A limit, or a token GitHub no longer takes, ends the asking for this pass; another
-          // failure skips this person, and three end it, so slow failures can't hold the pass long.
-          // What's left waits.
-          if ((reply.kind === "error" && (reply.status === 403 || reply.status === 429)) || (reply.kind === "refused" && reply.status === 401)) {
-            stopped = true;
-            continue;
-          }
-          if (reply.kind === "error") {
-            asked.set(who, null);
-            yield* theirs(command, (each) => ({ ...each, failed: true }));
-            failures += 1;
-            if (failures >= FAILURES_PER_PASS) stopped = true;
-            continue;
-          }
-          writes = reply.kind === "ok" && Option.match(decodePermission(reply.body), { onNone: () => false, onSome: ({ permission }) => WRITES.has(permission) });
-          asked.set(who, writes);
-        }
         if (!writes) {
           yield* theirs(command, ({ failed: _, ...each }) => ({ ...each, state: "done", refused: true }));
           continue;
@@ -374,10 +447,36 @@ const make = Effect.gen(function* () {
         yield* setCommand(command.comment, ({ failed: _, ...each }) => ({ ...each, state: "started", started: new Date(now).toISOString(), allowed: true }));
         const outcome = yield* start(command.repo, command.number);
         yield* setCommand(command.comment, (each) => (outcome.kind === "started" ? { ...each, review: outcome.at } : outcome.kind === "wait" ? waiting(each) : { ...each, state: "done" }));
+        if (outcome.kind === "started") yield* react(command.repo, command.comment, token).pipe(Effect.ignore);
+      }
+      // Replies past their hour are done with; those waiting are asked about, after every command.
+      yield* change((state, now) => {
+        const replies = state.replies.map((each): Reply => ((each.state === "waiting" || each.state === "ready") && now - Date.parse(each.at) > REPLY_WAITS_MS ? { ...each, state: "done" } : each));
+        return replies.every((each, index) => each === state.replies[index]) ? [null, null] : [{ ...state, replies }, null];
+      });
+      for (const reply of ((yield* load)?.replies ?? []).filter((each) => each.state === "waiting" && asking.reading.includes(each.repo))) {
+        const writes = yield* ask(reply.repo, reply.login, Effect.void);
+        if (writes !== null) yield* setReply(reply.id, (each) => ({ ...each, state: writes ? "ready" : "done" }));
       }
     });
 
-  const poll = (token: string, asking: Asking, start: (repo: string, number: number) => Effect.Effect<Asked>) =>
+  // Answers the replies kept ready, and any a crash left answering, one at a time, at most
+  // ANSWERS_PER_DAY a pull request in any 24 hours.
+  const answerAll = (asking: Asking, answer: (reply: KeptReply, marking: (as: string) => Effect.Effect<void, unknown>) => Effect.Effect<Answered>) =>
+    Effect.gen(function* () {
+      const ready = ((yield* load)?.replies ?? []).filter((each) => (each.state === "ready" || each.state === "answering") && asking.reading.includes(each.repo));
+      for (const reply of ready) {
+        const now = yield* Clock.currentTimeMillis;
+        const today = ((yield* load)?.replies ?? []).filter((each) => each.repo === reply.repo && each.number === reply.number && each.answered !== undefined && now - Date.parse(each.answered) < DAY_MS).length;
+        if (today >= ANSWERS_PER_DAY) continue;
+        const kept: KeptReply = { repo: reply.repo, number: reply.number, id: reply.id, inReplyTo: reply.inReplyTo, key: reply.key, userId: reply.userId, login: reply.login, ...(reply.as === undefined ? {} : { as: reply.as }) };
+        const outcome = yield* answer(kept, (as) => setReply(reply.id, (each) => ({ ...each, state: "answering", as })).pipe(Effect.asVoid));
+        const at = new Date(yield* Clock.currentTimeMillis).toISOString();
+        yield* setReply(reply.id, (each) => (outcome === "answered" ? { ...each, state: "answered", answered: at } : outcome === "none" ? { ...each, state: "done" } : each));
+      }
+    });
+
+  const poll = (token: string, asking: Asking, start: (repo: string, number: number) => Effect.Effect<Asked>, answer: (reply: KeptReply, marking: (as: string) => Effect.Effect<void, unknown>) => Effect.Effect<Answered>) =>
     Effect.gen(function* () {
       const from = yield* Clock.currentTimeMillis;
       // A repository that stopped posting loses its place, so reading starts from now when it posts
@@ -392,6 +491,8 @@ const make = Effect.gen(function* () {
       yield* act(token, asking, start, from);
       // The ETags kept are this read's.
       reader.prune();
+      // Answers go on after the pass, one run at a time; a pass while one runs starts none.
+      yield* answerAll(asking, answer).pipe(answering.withPermitsIfAvailable(1), Effect.ignore, Effect.forkIn(scope));
     }).pipe(Effect.ignore);
 
   return ReviewReplies.of({ left, poll });
