@@ -74,6 +74,7 @@ import * as ReviewLinks from "./reviews/links/ReviewLinks.ts";
 import * as ReviewPause from "./reviews/ReviewPause.ts";
 import * as ReviewStatus from "./reviews/ReviewStatus.ts";
 import * as PullSummaries from "./reviews/PullSummaries.ts";
+import * as ReviewReplies from "./reviews/ReviewReplies.ts";
 import * as ReviewStore from "./reviews/ReviewStore.ts";
 import * as ReviewWatch from "./reviews/ReviewWatch.ts";
 import * as UpSocket from "./reproduce/UpSocket.ts";
@@ -128,7 +129,8 @@ export const layerServices = (input: ServicesInput) => Layer.mergeAll(Monitors.l
 // sit on top so a test can run them on a fake clock.
 export const layerCore = (input: ServicesInput) =>
   ServerUpdate.layer((input.updates ?? releaseUpdates).source, (input.updates ?? releaseUpdates).keys).pipe(
-    Layer.provideMerge(Layer.mergeAll(Threads.layer, Providers.layer, ReviewRuns.layer, ReviewPackages.layer, LocalModels.layerWith(input.localPorts))),
+    // ReviewReplies, what people say back on GitHub, holds the line comments ReviewRuns leaves.
+    Layer.provideMerge(Layer.mergeAll(Threads.layer, Providers.layer, ReviewRuns.layer, ReviewPackages.layer, LocalModels.layerWith(input.localPorts)).pipe(Layer.provideMerge(ReviewReplies.layer))),
     // Statuses go out with the credential PostingCredential picks, which needs the link and the sign-in.
     Layer.provideMerge(ReviewStatus.layer.pipe(Layer.provideMerge(PostingCredential.layer), Layer.provideMerge(RelayGitHub.layer))),
     Layer.provideMerge(AccountStore.layer),

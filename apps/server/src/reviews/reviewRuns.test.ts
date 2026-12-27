@@ -66,9 +66,11 @@ const forkHead = (index: number) => (0x1000 + index).toString(16).padStart(40, "
 // merge; `closedDown` fails that list with 502. `eight`, when set, makes pull
 // request 8 the same author's, on the fixture's base commit, open or merged at `eightMergedAt`.
 // `fetchedHead`, when set, is the head pull request 7 is fetched on, as after a push since it was
-// listed. It answers only the signed-in user's token.
+// listed. `issueComments` and `reviewComments` are what's been said on owner/name, as GitHub
+// lists them since a time, and `writers` who can write there; `permissionAsks` counts the times that's asked.
+// It answers only the signed-in user's token.
 async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
-  const script = { head: code.headSha, base: code.baseSha, baseRef: "main", openedAt: "2020-01-01T10:00:00Z", draft: false, bot: false, fork: false, twin: null as string | null, twinFork: true, forks: 0, commentGone: false, statusRefused: false, statusDown: false, statusAsks: 0, onDiff: null as (() => void) | null, listed: 0, listDown: false, updatedAt: "2020-01-02T10:00:00Z", state: "open" as "open" | "merged" | "closed", listedAnyway: false, linesRefused: false, mergedAt: "2020-01-03T10:00:00Z", closedDown: false, closedLags: false, eight: null as "open" | "merged" | null, eightMergedAt: "2020-01-03T10:00:00Z", fetchedHead: null as string | null, repos: { "owner/name": { id: 1, visibility: "private" }, "owner/other": { id: 2, visibility: "private" } } as Record<string, { id: number; visibility: string }>, otherHead: null as string | null, nameLookups: 0, publicAfter: null as number | null, downAfter: null as number | null };
+  const script = { head: code.headSha, base: code.baseSha, baseRef: "main", openedAt: "2020-01-01T10:00:00Z", draft: false, bot: false, fork: false, twin: null as string | null, twinFork: true, forks: 0, commentGone: false, statusRefused: false, statusDown: false, statusAsks: 0, onDiff: null as (() => void) | null, listed: 0, listDown: false, updatedAt: "2020-01-02T10:00:00Z", state: "open" as "open" | "merged" | "closed", listedAnyway: false, linesRefused: false, mergedAt: "2020-01-03T10:00:00Z", closedDown: false, closedLags: false, eight: null as "open" | "merged" | null, eightMergedAt: "2020-01-03T10:00:00Z", fetchedHead: null as string | null, repos: { "owner/name": { id: 1, visibility: "private" }, "owner/other": { id: 2, visibility: "private" } } as Record<string, { id: number; visibility: string }>, otherHead: null as string | null, nameLookups: 0, publicAfter: null as number | null, downAfter: null as number | null, issueComments: [] as Array<SaidComment>, reviewComments: [] as Array<SaidComment>, writers: [] as Array<string>, permissionAsks: 0 };
   // Every comment written to pull request 7, as GitHub would see them: made, or rewritten by its ID.
   const comments: Array<{ readonly wrote: string; readonly body: string }> = [];
   // Every review left on pull request 7's lines, as sent.
@@ -115,6 +117,18 @@ async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
       });
       return;
     }
+    const lineComments = /^\/repos\/owner\/name\/pulls\/7\/reviews\/(\d+)\/comments\?/.exec(path);
+    if (lineComments) return json(200, (lineReviews[Number(lineComments[1]) - 501]?.comments ?? []).map((comment, index) => ({ id: 7001 + index, body: comment.body })));
+    const said = /^\/repos\/owner\/name\/(pulls|issues)\/comments\?(.*)$/.exec(path);
+    if (said) {
+      const since = Date.parse(new URLSearchParams(said[2]).get("since") ?? "");
+      return json(200, (said[1] === "pulls" ? script.reviewComments : script.issueComments).filter((comment) => Date.parse(comment.updated_at) >= since).toSorted((a, b) => a.updated_at.localeCompare(b.updated_at)));
+    }
+    const permission = /^\/repos\/owner\/name\/collaborators\/([^/]+)\/permission$/.exec(path);
+    if (permission) {
+      script.permissionAsks += 1;
+      return json(200, { permission: script.writers.includes(decodeURIComponent(permission[1] ?? "")) ? "write" : "read" });
+    }
     if (path.startsWith("/user/installations?")) return json(200, { installations: [{ id: 11, repository_selection: "selected", account: { login: "owner" } }] });
     if (path.startsWith("/user/installations/11/repositories?")) return json(200, { total_count: 2, repositories: [{ full_name: "owner/name" }, { full_name: "owner/other" }] });
     if (path.startsWith("/repos/owner/other/pulls?")) return json(200, []);
@@ -156,6 +170,23 @@ async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
   const address = server.address();
   return { apiBase: `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`, script, comments, lineReviews, statuses, close: () => new Promise((resolve) => server.close(resolve)) };
 }
+
+// A comment on pull request 7 as GitHub lists it, said after the read it follows and after every
+// comment said or edited before it.
+type SaidComment = { id: number; body: string; user: { login: string; type: string }; created_at: string; updated_at: string; html_url: string; in_reply_to_id?: number };
+let saidCount = 0;
+let saidLast = 0;
+const saidNow = () => {
+  saidLast = Math.max(Date.now() + 1_000, saidLast + 1_000);
+  return new Date(saidLast).toISOString().replace(/\.\d{3}Z$/, "Z");
+};
+const said = (body: string, { login = "maintainer", bot = false, inReplyTo }: { readonly login?: string; readonly bot?: boolean; readonly inReplyTo?: number } = {}): SaidComment => {
+  saidCount += 1;
+  const at = saidNow();
+  const id = 80_000 + saidCount;
+  const where = inReplyTo === undefined ? `issuecomment-${id}` : `discussion_r${id}`;
+  return { id, body, user: { login, type: bot ? "Bot" : "User" }, created_at: at, updated_at: at, html_url: `https://github.com/owner/name/pull/7#${where}`, ...(inReplyTo === undefined ? {} : { in_reply_to_id: inReplyTo }) };
+};
 
 // `relay`, when given, is the stand-in relay the server is linked to, with the owner's consent to its GitHub checks.
 // `available`, when given, says at each status whether Claude Code reads as signed in.
@@ -3510,6 +3541,114 @@ test("reviews paused while Claude Code reads as signed out stay paused and say t
     assert.equal((await ended()).state, "done");
     assert.equal(provider.inputs.length, 2);
     assert.equal(await pausedItem(), undefined);
+  } finally {
+    await close();
+  }
+});
+
+// Reviews of pull request 7 asked for in comments: the pass skips its author, so only a command starts one.
+async function commanded() {
+  const started = await start(REVIEW_SCRIPT);
+  const { github, server, session } = started;
+  await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+  await session(ALL_SCOPES, (client) => client["reviews.setRules"]({ rules: { ...DEFAULT_REVIEW_RULES, skipAuthors: ["someone"] } }));
+  // The first read starts from now.
+  github.script.issueComments.push(said("runnerbox review"));
+  await server.checkReviews();
+  github.script.issueComments.length = 0;
+  github.script.writers = ["maintainer"];
+  return started;
+}
+// Long enough for a review a pass started to have reached the reviewer, had one been going to.
+const passSettles = () => new Promise((resolve) => setTimeout(resolve, 300));
+
+test("a comment that's only a review command, from someone GitHub says can write, starts a review counted toward the day's limit; a reader's, a bot's or other words start none", async () => {
+  const { github, provider, server, session, ended, close } = await commanded();
+  try {
+    assert.equal(provider.inputs.length, 0);
+    github.script.issueComments.push(said("runnerbox review", { login: "reader" }), said("runnerbox review", { login: "helper", bot: true }), said("Could runnerbox review this?"));
+    await server.checkReviews();
+    await passSettles();
+    // Only the reader's was worth asking GitHub about.
+    assert.deepEqual([provider.inputs.length, github.script.permissionAsks], [0, 1]);
+    await session(ALL_SCOPES, (client) => client["reviews.setLimits"]({ limits: { ...DEFAULT_REVIEW_LIMITS, autoPerDay: 1 } }));
+    github.script.issueComments.push(said("  @Example-App   review "));
+    await server.checkReviews();
+    await until(() => provider.inputs.length === 1);
+    assert.equal((await ended()).state, "done");
+    assert.equal(await startedToday(server.stateDir), 1);
+    // With the day's one review spent, a writer's command starts none.
+    github.script.issueComments.push(said("runnerbox review", { login: "maintainer" }));
+    await server.checkReviewsLater(11 * 60_000);
+    await passSettles();
+    assert.equal(provider.inputs.length, 1);
+  } finally {
+    await close();
+  }
+});
+
+test("a review command is acted on once: not again when it's edited, after a restart, or for a second within minutes, and never on a closed pull request", async () => {
+  const { code, github, provider, server, ended, close } = await commanded();
+  let back: Awaited<ReturnType<typeof startTestServer>> | null = null;
+  try {
+    const first = said("runnerbox review");
+    github.script.issueComments.push(first, said("runnerbox review"));
+    await server.checkReviews();
+    await until(() => provider.inputs.length === 1);
+    await ended();
+    // Edited, it's listed again, and still acted on once, past the ten minutes too; and after a restart.
+    const edit = () => {
+      first.body = "Runnerbox review";
+      first.updated_at = saidNow();
+    };
+    edit();
+    await server.checkReviewsLater(11 * 60_000);
+    await passSettles();
+    assert.equal(provider.inputs.length, 1);
+    await server.close(false);
+    back = await startTestServer({ stateDir: server.stateDir, provider, queue: { apiBase: github.apiBase, gitBase: code.gitBase, app: TEST_APP, reportEnvPath: "/nonexistent/report.env", timing: TIMING } });
+    edit();
+    await back.checkReviewsLater(11 * 60_000);
+    await passSettles();
+    assert.equal(provider.inputs.length, 1);
+    // A new one within ten minutes of the last review a command started starts none.
+    github.script.issueComments.push(said("runnerbox review"));
+    await back.checkReviews();
+    await passSettles();
+    assert.equal(provider.inputs.length, 1);
+    // Past that, on a closed pull request, none; once it's open again, one.
+    github.script.state = "closed";
+    github.script.issueComments.push(said("runnerbox review"));
+    await back.checkReviewsLater(11 * 60_000);
+    await passSettles();
+    assert.equal(provider.inputs.length, 1);
+    github.script.state = "open";
+    github.script.issueComments.push(said("runnerbox review"));
+    await back.checkReviewsLater(11 * 60_000);
+    await until(() => provider.inputs.length === 2);
+    await idle(back, 7);
+  } finally {
+    await back?.close(false);
+    await close();
+  }
+});
+
+test("the comments a review leaves on lines are kept by finding, and a person's reply to one is kept for answering", async () => {
+  const { github, server, session, ended, close } = await start(REVIEW_SCRIPT);
+  const kept = async () => JSON.parse(await readFile(join(server.stateDir, ".server", "review-replies.json"), "utf8")) as { readonly posted: ReadonlyArray<{ readonly id: number; readonly key: string }>; readonly replies: ReadonlyArray<{ readonly id: number; readonly inReplyTo: number; readonly key: string; readonly author: string }> };
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    // The first read starts from now.
+    await server.checkReviews();
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    const review = await ended();
+    assert.equal(github.lineReviews.length, 1);
+    const key = review.postedInline?.[0];
+    assert.deepEqual((await kept()).posted.map(({ id, key }) => [id, key]), [[7001, key]]);
+    const reply = said("Why is this a problem?", { login: "someone", inReplyTo: 7001 });
+    github.script.reviewComments.push(reply, said("Fixed.", { login: "helper", bot: true, inReplyTo: 7001 }), said("Unrelated.", { login: "someone", inReplyTo: 1234 }));
+    await server.checkReviews();
+    assert.deepEqual((await kept()).replies.map(({ id, inReplyTo, key, author }) => [id, inReplyTo, key, author]), [[reply.id, 7001, key, "someone"]]);
   } finally {
     await close();
   }

@@ -53,6 +53,10 @@ The line comments, the suggested fixes and the status can each be turned off.
 
 To block merging on it, a branch rule must require the status for its own branch's name, such as `RunnerBox review / main`. A rule for a pattern such as `release/*` can't require one status for every branch it matches. After a branch is renamed, change its rule to the new name.
 
+## Ask for a review from GitHub
+
+On a repository that posts, anyone who can write to it can ask for a review by commenting `runnerbox review`, or `@` and the App's name and `review`, as the whole comment. The server reads new comments once a minute, checks with GitHub that the commenter can write, and starts a review of the pull request, counted toward the daily limit. A bot's comment, or one from someone who can't write, does nothing, and so does a second command on the same pull request within ten minutes. Each comment counts once, even if it's edited.
+
 ## Whose name it posts under
 
 Reviews post under your name, through your GitHub sign-in. They post as the App instead when the machine is linked to a [Connect relay](connect-setup.md) that hands out bot passes, short-lived tokens for one repository, and you let it check GitHub access (`runnerbox link --relay https://… --relay-checks-github`). That sends your GitHub sign-in's token to the relay, so only do it with a relay you trust. Reviews still read through your sign-in.

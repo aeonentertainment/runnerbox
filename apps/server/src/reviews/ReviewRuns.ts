@@ -36,6 +36,7 @@ import { pullDiff } from "./pullDiff.ts";
 import { type Poster, PostingCredential, refusesToken } from "./PostingCredential.ts";
 import { type PullToReview, pullToReview } from "./pullRequests.ts";
 import * as PullSummaries from "./PullSummaries.ts";
+import * as ReviewReplies from "./ReviewReplies.ts";
 import { repoDirectory } from "./repoDirectory.ts";
 import { readBrief, unreadBrief } from "./reviewBrief.ts";
 import { reviewableDiff } from "./reviewableDiff.ts";
@@ -217,6 +218,7 @@ const make = Effect.gen(function* () {
   const reviews = yield* Reviews.Reviews;
   const store = yield* ReviewStore.ReviewStore;
   const summaries = yield* PullSummaries.PullSummaries;
+  const replies = yield* ReviewReplies.ReviewReplies;
   const statuses = yield* ReviewStatus.ReviewStatus;
   const credential = yield* PostingCredential;
   const memory = yield* ReviewMemory.ReviewMemory;
@@ -447,6 +449,8 @@ const make = Effect.gen(function* () {
     if (why !== null) return { commentProblem: `Not posted on the changed lines: what it read in a linked repository may not be shown here now. ${why}` };
     const reply = yield* Effect.promise(() => githubRequest(config.apiBase, "POST", `repos/${repo}/pulls/${number}/reviews`, poster.token, body));
     if (poster.by === "bot" && refusesToken(reply)) yield* credential.refused(repo, poster);
+    // Which comment holds which finding, so a reply to one can be told apart (ReviewReplies.ts).
+    if (reply.kind === "ok") yield* replies.left(repo, number, reply.body, placed.map(({ key, comment }) => ({ key, body: comment.body })));
     return reply.kind === "ok" ? { postedInline: placed.map(({ key }) => key) } : { commentProblem: COULD_NOT_POST_INLINE };
   });
 
