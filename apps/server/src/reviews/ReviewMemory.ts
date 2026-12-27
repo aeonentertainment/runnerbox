@@ -12,7 +12,9 @@ import * as Semaphore from "effect/Semaphore";
 import type { Session } from "../auth/AuthStore.ts";
 import { writeFileAtomic } from "../config/atomicWrite.ts";
 import * as ServerPaths from "../config/ServerPaths.ts";
+import { draftedFrom } from "./openFindings.ts";
 import * as Reviews from "./Reviews.ts";
+import * as ReviewStore from "./ReviewStore.ts";
 
 // Each repository's rules for its reviewer, in `.server/review-memory.json`.
 const MemoryFile = Schema.Struct({ v: Schema.Literal(1), repos: Schema.Record(Schema.String, Schema.Array(MemoryRule)) });
@@ -30,7 +32,8 @@ export class ReviewMemory extends Context.Service<
     // The rules a review of `repo` is told, oldest first.
     readonly rulesOf: (repo: string) => Effect.Effect<ReadonlyArray<MemoryRule>, ReviewError>;
     // Through Connect, both need the repository's account approved for it (Reviews.approved).
-    // `from` is the pull request a rule was kept from by "Not a problem", which it may dismiss on.
+    // `from` is the pull request a rule was kept from by "Not a problem", which it may dismiss on;
+    // the rule takes the marks of the finding it was drafted from there (MemoryRule.linkedFrom).
     readonly remember: (repo: string, text: string, caller: Caller, from?: MemoryRuleFrom) => Effect.Effect<ReadonlyArray<RepoMemory>, ReviewError>;
     readonly forget: (repo: string, id: string, caller: Caller) => Effect.Effect<ReadonlyArray<RepoMemory>, ReviewError>;
     // A rule's words changed in place, keeping its ID, when it was added and where from. A rule
@@ -46,6 +49,7 @@ const make = Effect.gen(function* () {
   const unreadable = () => new ReviewError({ reason: "unreadable" });
   const lock = yield* Semaphore.make(1);
   const reviews = yield* Reviews.Reviews;
+  const store = yield* ReviewStore.ReviewStore;
 
   const read = fs.readFileString(path).pipe(
     Effect.map(Option.some),
@@ -69,10 +73,14 @@ const make = Effect.gen(function* () {
     yield* reviews.approved(repo, caller);
     if (repo.length > MAX_REPO_NAME || !(yield* reviews.settings).repos.includes(repo)) return yield* new ReviewError({ reason: "reviews_off" });
     const addedAt = new Date(yield* Clock.currentTimeMillis).toISOString();
+    // A rule drafted from a finding carries its marks, from any of the pull request's reviews.
+    const drafted = from === undefined ? () => false : draftedFrom(text.trim());
+    const found = from === undefined ? [] : (yield* store.list(repo, from.number)).flatMap((review) => [...review.findings, ...(review.fixed ?? []), ...(review.dismissed ?? [])]);
+    const marks = [...new Set(found.filter(drafted).flatMap((finding) => finding.linkedFrom ?? []))];
     return yield* change((file) => {
       const rules = file.repos[repo] ?? [];
       if (rules.length >= MAX_MEMORY_RULES) return Effect.fail(new ReviewError({ reason: "memory_full" }));
-      return Effect.succeed({ ...file, repos: { ...file.repos, [repo]: [...rules, { id: randomUUID(), text: text.trim(), addedAt, ...(from === undefined ? {} : { from }) }] } });
+      return Effect.succeed({ ...file, repos: { ...file.repos, [repo]: [...rules, { id: randomUUID(), text: text.trim(), addedAt, ...(from === undefined ? {} : { from }), ...(marks.length > 0 ? { linkedFrom: marks } : {}) }] } });
     });
   });
 

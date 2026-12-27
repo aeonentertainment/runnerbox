@@ -411,7 +411,10 @@ export const MemoryRuleText = Schema.String.check(Schema.isMinLength(1), Schema.
 // The pull request a rule was kept from, by "Not a problem" on one of its findings.
 export const MemoryRuleFrom = Schema.Struct({ number: PullNumber });
 export type MemoryRuleFrom = typeof MemoryRuleFrom.Type;
-export const MemoryRule = Schema.Struct({ id: Schema.String.check(Schema.isMaxLength(40)), text: MemoryRuleText, addedAt: Schema.String, from: Schema.optionalKey(MemoryRuleFrom) });
+// `linkedFrom` are the marks (ReviewFinding.linkedFrom) of the finding a rule was drafted from,
+// whose title it copies: it's told to a reviewer only while the rule for each holds. Rules kept
+// before marks were have none.
+export const MemoryRule = Schema.Struct({ id: Schema.String.check(Schema.isMaxLength(40)), text: MemoryRuleText, addedAt: Schema.String, from: Schema.optionalKey(MemoryRuleFrom), linkedFrom: Schema.optionalKey(Schema.Array(Schema.Int)) });
 export type MemoryRule = typeof MemoryRule.Type;
 export const RepoMemory = Schema.Struct({ repo: RepoName, rules: Schema.Array(MemoryRule) });
 export type RepoMemory = typeof RepoMemory.Type;

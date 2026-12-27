@@ -2781,7 +2781,7 @@ test("a review waiting on GitHub's answer about a link stops waiting once the an
   }
 });
 
-test("a finding kept from a private linked repository isn't shown to a later reviewer or posted once the rule stops holding", async () => {
+test("a finding kept from a private linked repository isn't shown to a later reviewer once the rule stops holding, and that review posts with it left out, still to fix", async () => {
   const quiet = { ...REVIEW_SCRIPT[3]!, input: { ...REVIEW_SCRIPT[3]!.input, findings: [] } };
   const { code, github, provider, session, ended, close } = await start((turn: number) => (turn === 0 ? READS_OTHER : [quiet]));
   try {
@@ -2800,8 +2800,14 @@ test("a finding kept from a private linked repository isn't shown to a later rev
     assert.equal(second.state, "done");
     assert.ok(!(provider.inputs[1]?.prompt ?? "").includes(title), "not shown to the later reviewer");
     assert.ok(second.findings.some((finding) => finding.linkedFrom?.[0] === 2), "carried, with its mark");
-    assert.deepEqual(github.comments, []);
-    assert.match(second.commentProblem ?? "", /^Not posted: what it read in a linked repository may not be shown here now\./);
+    // It neither opened owner/other nor was shown the finding, so it posts, with none of that finding's words.
+    assert.equal(second.commentProblem, undefined);
+    assert.equal(github.comments.length, 1);
+    const posted = github.comments[0]?.body ?? "";
+    assert.ok(!posted.includes(title) && !posted.includes(first.findings[0]!.body.slice(0, 20)));
+    assert.match(posted, /^### Fix 1 before merging$/m);
+    assert.match(posted, /^1 finding is left out here: what it rests on may not be shown on this pull request now\.$/m);
+    assert.deepEqual(github.lineReviews, []);
   } finally {
     await close();
   }
@@ -2820,6 +2826,35 @@ test("a later review shown a marked finding keeps the mark on it when it reports
     assert.equal(second.linked, undefined, "it never opened owner/other");
     assert.deepEqual(second.linkedFrom, [2]);
     assert.ok(second.findings.length > 0 && second.findings.every((finding) => finding.linkedFrom?.includes(2)));
+  } finally {
+    await close();
+  }
+});
+
+test("a rule drafted from a marked finding carries its mark and isn't told to a reviewer once the rule fails, and the finding it dismissed doesn't hold back the next comment", async () => {
+  const quiet = { ...REVIEW_SCRIPT[3]!, input: { ...REVIEW_SCRIPT[3]!.input, findings: [] } };
+  const { code, github, provider, session, ended, close } = await start((turn: number) => (turn === 0 ? READS_OTHER : [quiet]));
+  try {
+    github.script.otherHead = makeOther(code.gitBase);
+    await session(ALL_SCOPES, (client) => client["reviews.setLinks"]({ repo: "owner/name", links: [{ repo: "owner/other", note: "", sameReaders: true }] }));
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    const found = (await ended()).findings[0]!;
+    const kept = await session(ALL_SCOPES, (client) => client["reviews.remember"]({ repo: "owner/name", text: notAProblemRule(found), from: { number: 7 } }));
+    assert.ok(Exit.isSuccess(kept));
+    assert.deepEqual(kept.value[0]?.rules[0]?.linkedFrom, [2]);
+    // The owner unlinks owner/other, turns posting on, and the pull request is reviewed again.
+    await session(ALL_SCOPES, (client) => client["reviews.setLinks"]({ repo: "owner/name", links: [] }));
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    github.script.head = code.baseSha;
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    const second = await ended();
+    const told = `${provider.inputs[1]?.systemPrompt ?? ""}${provider.inputs[1]?.prompt ?? ""}`;
+    assert.ok(told !== "" && !told.includes(found.title), "the rule isn't told");
+    assert.deepEqual(second.dismissed?.map((finding) => finding.linkedFrom), [[2]], "it still dismisses");
+    const posted = github.comments[0]?.body ?? "";
+    assert.ok(posted !== "" && !posted.includes(found.title));
+    assert.match(posted, /^### No problems found$/m);
+    assert.match(posted, /^1 finding is left out here/m);
   } finally {
     await close();
   }
