@@ -164,10 +164,13 @@ const coverageLines = (review: Review) => {
 const droppedLine = (review: Review) =>
   review.dropped === undefined ? [] : [`${review.dropped} more open ${review.dropped === 1 ? "finding" : "findings"} from earlier reviews ${review.dropped === 1 ? "was" : "were"} dropped and ${review.dropped === 1 ? "isn't" : "aren't"} counted here or in the status: a review keeps at most ${MAX_OPEN}, the highest priority and newest first.`, ""];
 
+const NO_FILE = "Its file can't be named here.";
+
 // `withCode` leaves the excerpt out, for a finding that wouldn't fit with it.
 const detail = (site: string, review: Review, finding: ReviewFinding, withCode: boolean) => {
   const url = linesUrl(site, review, finding);
-  const where = asText(`${finding.path}${range(finding, "-") ? `:${range(finding, "-")}` : ""}`);
+  // Only a finding left out for a linked repository (leaveOut.ts) has no path.
+  const where = finding.path === "" ? NO_FILE : asText(`${finding.path}${range(finding, "-") ? `:${range(finding, "-")}` : ""}`);
   return [
     `<details><summary><b>${label(finding)}</b> ${asHtml(finding.title)}</summary>`,
     "",
