@@ -123,6 +123,10 @@ class NotTried extends Schema.TaggedError<NotTried>()("NotTried", {}) {}
 const PRESSED_AGAIN_MS = 60_000;
 const DAY_MS = 24 * 3_600_000;
 export type ToolRefused = { readonly message: string };
+// What an answer's turn came to: what it last wrote; not run now, to try again; `skipped` when the
+// checks made once it had its place in the queue stopped it; or failed.
+export type AnswerTurn = { readonly kind: "said"; readonly text: string } | { readonly kind: "unrun" | "skipped" | "failed" };
+const ANSWER_TURN_MS = 3 * 60_000;
 
 // What a review's turn may read, and what it handed in.
 type Reading = ClaudeReading & ReviewedCode;
@@ -198,9 +202,8 @@ export class ReviewRuns extends Context.Service<
     // packages that commit's lockfiles pin.
     readonly reviewed: (sessionId: string) => Effect.Effect<{ readonly dir: string; readonly commit: string; readonly repo: string }, ToolRefused>;
     readonly submit: (sessionId: string, review: SubmittedReview) => Effect.Effect<void, ToolRefused>;
-    // One turn answering a reply to a finding, as ReviewAnswers.ts asks it: what it last wrote, or
-    // null when it couldn't run or failed.
-    readonly answerTurn: (repo: string, headSha: string, systemPrompt: string, prompt: string) => Effect.Effect<string | null>;
+    // One turn answering a reply to a finding, as ReviewAnswers.ts asks it.
+    readonly answerTurn: (repo: string, headSha: string, systemPrompt: string, prompt: string, ready: Effect.Effect<boolean>) => Effect.Effect<AnswerTurn>;
   }
 >()("runnerbox/server/reviews/ReviewRuns") {}
 
@@ -941,31 +944,43 @@ const make = Effect.gen(function* () {
 
   // One short turn answering a reply to a finding (ReviewAnswers.ts), in the one-at-a-time queue, on
   // the Claude account and model reviews run on, with the review's read-only tools at `headSha` and
-  // no linked repository. What it last wrote, or null when it can't run now (reviews paused, a local
-  // model, the commit not fetched) or its turn failed.
-  const answerTurn = (repo: string, headSha: string, systemPrompt: string, prompt: string) =>
+  // no linked repository, for at most ANSWER_TURN_MS so it never holds reviews up long. `ready` runs
+  // once it has its place in the queue, and a false stops it. What it last wrote; `unrun` when it
+  // can't run now (reviews paused, a local model, the commit not fetched, the account turning it
+  // away, which pauses reviews as a review's turn does), to try again; `failed` when it ran out of
+  // time or failed otherwise.
+  const answerTurnMs = config.timing.answerTurnMs ?? ANSWER_TURN_MS;
+  const answerTurn = (repo: string, headSha: string, systemPrompt: string, prompt: string, ready: Effect.Effect<boolean>) =>
     oneAtATime.withPermits(1)(
       Effect.scoped(
         Effect.gen(function* () {
+          const unrun: AnswerTurn = { kind: "unrun" };
+          if (!(yield* ready)) return { kind: "skipped" } satisfies AnswerTurn;
           const now = yield* chosen;
-          if (now._tag === "Paused" || now.account.local !== undefined || (yield* pauses.current) !== null || !(yield* readyOn(now.account)).available) return null;
+          if (now._tag === "Paused" || now.account.local !== undefined || (yield* pauses.current) !== null || !(yield* readyOn(now.account)).available) return unrun;
           const reached = yield* reach;
-          if (reached === null || !reached.repos.includes(repo)) return null;
+          if (reached === null || !reached.repos.includes(repo)) return unrun;
           const dir = yield* repoDirectory(join(serverDir, "review-code"), repo);
-          if (!(yield* Effect.promise((signal) => fetchCommits(dir, `${gitBase}/${repo}.git`, reached.token, [headSha], signal))).ok) return null;
+          if (!(yield* Effect.promise((signal) => fetchCommits(dir, `${gitBase}/${repo}.git`, reached.token, [headSha], signal))).ok) return unrun;
           const { mcp } = yield* openTools({ dir, commit: headSha, repo, linked: [], linkedOpened: new Set() });
           const { account, model } = now;
           let said = "";
-          const exit = yield* claude
+          const ran = yield* claude
             .runTurn({ systemPrompt, prompt, images: [], mcp, reproduce: false, propose: false, review: true, effort: null, account: { label: account.label, model, apiKey: account.apiKey, home: account.home } })
             .pipe(
               Stream.runForEach((event) => Effect.sync(() => void (event._tag === "Text" && (said = event.text)))),
               Effect.exit,
+              Effect.timeoutOption(answerTurnMs),
             );
-          return Exit.isSuccess(exit) ? said : null;
+          if (Option.isNone(ran)) return { kind: "failed" } satisfies AnswerTurn;
+          if (Exit.isSuccess(ran.value)) return { kind: "said", text: said } satisfies AnswerTurn;
+          const error = Cause.squash(ran.value.cause);
+          if (!(error instanceof ProviderError) || error.account === undefined) return { kind: "failed" } satisfies AnswerTurn;
+          yield* pauses.failed(error.account, accountKey(account));
+          return unrun;
         }),
       ),
-    ).pipe(Effect.orElseSucceed(() => null));
+    ).pipe(Effect.orElseSucceed((): AnswerTurn => ({ kind: "unrun" })));
 
   const stop = Effect.fn("ReviewRuns.stop")(function* (repo: string, number: number) {
     const run = runs.get(keyOf(repo, number));

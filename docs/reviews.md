@@ -63,7 +63,7 @@ On a repository that posts, anyone who can write to it can ask for a review by c
 
 ## Answers to replies
 
-When someone who can write replies to a finding's comment on its lines, RunnerBox answers in that thread: whether the finding still holds at the latest commit, or what was asked. It never withdraws or changes a finding; you can mark one as not a problem in the app. Each answer counts toward the daily limit, at most 5 a pull request a day. Turn it off with "Answer replies" in Settings, Reviews.
+When someone who can write replies to a finding's comment on its lines, RunnerBox answers in that thread: whether the finding still holds at the latest commit, or what was asked. It never withdraws or changes a finding; you can mark one as not a problem in the app. When the latest review no longer reports the finding, or you marked it as not a problem, the answer says so. Each answer's turn counts toward the daily limit, at most 5 a pull request a day. The answer reads the pull request's code only, not linked repositories, and isn't told your rules or extra instructions. Turn it off with "Answer replies" in Settings, Reviews.
 
 ## Whose name it posts under
 

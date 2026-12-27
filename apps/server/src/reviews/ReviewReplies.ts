@@ -14,7 +14,7 @@ import { createGitHubReader } from "../github/githubReader.ts";
 import { githubRequest } from "../github/githubRequest.ts";
 import { QueueConfig } from "../runners/QueueConfig.ts";
 import { ANY_ANSWER_MARKER } from "./answerMarker.ts";
-import type { Answered, KeptReply } from "./ReviewAnswers.ts";
+import type { AnswerHooks, Answered, KeptReply } from "./ReviewAnswers.ts";
 import * as PostingCredential from "./PostingCredential.ts";
 import { asksForReview } from "./reviewCommand.ts";
 
@@ -44,8 +44,11 @@ import { asksForReview } from "./reviewCommand.ts";
 // A person's reply to a line comment a review left, never a bot's or one holding an answer's marker,
 // is kept, one waiting a person a finding, and asked about like a command. A writer's is answered
 // (ReviewAnswers.ts) within its hour, at most 5 answers a pull request a day, one at a time and
-// apart from the pass, which never waits for a turn. A line-comment command that started a review
-// gets an eyes reaction.
+// apart from the pass, which never waits for a turn. One that couldn't be answered for now (the
+// account, no room under the day's limit, GitHub away) is tried once more, then left. Replies are
+// kept by the same rule as commands: past 500, the oldest done with go, a refused person's first,
+// and never a writer's, nor one waiting or being answered. A line-comment command that started a
+// review gets an eyes reaction.
 // Kept in `.server/review-replies.json`, owner-only, and in memory as last written, since nothing
 // else writes it. Past 500 commands, the oldest that are done go
 // first, those of people GitHub said can't write before the rest. One waiting, one started in the
@@ -103,7 +106,10 @@ const Command = Schema.Struct({
 type Command = typeof Command.Type;
 // A person's reply to line comment `inReplyTo`, which holds the finding `key`, by GitHub's numeric
 // `userId`. Waiting to be asked about, ready to answer, answering (posted, or about to be, as `as`),
-// answered (at `answered`), or done with.
+// answered (at `answered`), or done with; `turned` when a turn about it last ran, toward the 5
+// a day. `allowed` once GitHub said its author can write,
+// `refused` once it said they can't, `failed` while the last ask about them failed; `tries` the
+// answers that couldn't be made for now.
 const Reply = Schema.Struct({
   repo: Schema.String,
   number: Schema.Int,
@@ -116,6 +122,11 @@ const Reply = Schema.Struct({
   state: Schema.Literals(["waiting", "ready", "answering", "answered", "done"]),
   as: Schema.optionalKey(Schema.String),
   answered: Schema.optionalKey(Schema.String),
+  turned: Schema.optionalKey(Schema.String),
+  allowed: Schema.optionalKey(Schema.Boolean),
+  refused: Schema.optionalKey(Schema.Boolean),
+  failed: Schema.optionalKey(Schema.Boolean),
+  tries: Schema.optionalKey(Schema.Int),
 });
 type Reply = typeof Reply.Type;
 const RepliesFile = Schema.Struct({
@@ -177,6 +188,23 @@ const pruned = (commands: ReadonlyArray<Command>, now: number) => {
   );
   return commands.filter((_, index) => !dropped.has(index));
 };
+// The replies kept, by the rule commands have: at most REPLIES_KEPT unless more are a writer's or
+// not done with; the oldest done with go first, a refused person's before anyone else's.
+const prunedReplies = (replies: ReadonlyArray<Reply>) => {
+  const excess = replies.length - REPLIES_KEPT;
+  if (excess <= 0) return replies;
+  const who = (reply: Reply) => `${reply.repo} ${reply.userId}`;
+  const refused = new Set(replies.filter((each) => each.refused === true).map(who));
+  const dropped = new Set(
+    replies
+      .map((reply, index) => ({ reply, index }))
+      .filter(({ reply }) => reply.state === "done" && reply.allowed !== true)
+      .toSorted((a, b) => Number(!refused.has(who(a.reply))) - Number(!refused.has(who(b.reply))) || a.index - b.index)
+      .slice(0, excess)
+      .map(({ index }) => index),
+  );
+  return replies.filter((_, index) => !dropped.has(index));
+};
 const waiting = (command: Command): Command => {
   const { started: _, review: __, ...rest } = command;
   return { ...rest, state: "waiting" };
@@ -200,7 +228,7 @@ export class ReviewReplies extends Context.Service<
     readonly left: (repo: string, number: number, review: unknown, placed: ReadonlyArray<{ readonly key: string; readonly body: string }>) => Effect.Effect<void>;
     // One read with `token`, and the commands acted on. `start` starts a review someone asked for;
     // `answer` answers a kept reply, after the pass. A repository left out keeps its place.
-    readonly poll: (token: string, asking: Asking, start: (repo: string, number: number) => Effect.Effect<Asked>, answer: (reply: KeptReply, marking: (as: string) => Effect.Effect<void, unknown>) => Effect.Effect<Answered>) => Effect.Effect<void>;
+    readonly poll: (token: string, asking: Asking, start: (repo: string, number: number) => Effect.Effect<Asked>, answer: (reply: KeptReply, own: Pick<AnswerHooks, "turning" | "marking">) => Effect.Effect<Answered>) => Effect.Effect<void>;
   }
 >()("runnerbox/server/reviews/ReviewReplies") {}
 
@@ -234,7 +262,7 @@ const make = Effect.gen(function* () {
         ),
   );
   const save = (state: State, now: number) => {
-    const kept: State = { ...state, posted: state.posted.slice(-POSTED_KEPT), commands: pruned(state.commands, now), replies: state.replies.slice(-REPLIES_KEPT) };
+    const kept: State = { ...state, posted: state.posted.slice(-POSTED_KEPT), commands: pruned(state.commands, now), replies: prunedReplies(state.replies) };
     return fs.makeDirectory(serverDir, { recursive: true, mode: 0o700 }).pipe(
       Effect.andThen(writeFileAtomic(fs, path, `${JSON.stringify({ v: VERSION, ...kept })}\n`)),
       Effect.tap(() => Effect.sync(() => void (held = { state: kept }))),
@@ -323,7 +351,7 @@ const make = Effect.gen(function* () {
       const number = pullOf(comment);
       const key = comment.in_reply_to_id === undefined ? undefined : keyOf.get(comment.in_reply_to_id);
       const author = comment.user;
-      if (number === null || key === undefined || comment.in_reply_to_id === undefined || author === null || author.id === undefined || author.type === "Bot" || seen.has(comment.id)) return [];
+      if (number === null || key === undefined || comment.in_reply_to_id === undefined || author === null || author.id === undefined || author.type === "Bot" || seen.has(comment.id) || now - Date.parse(comment.created_at) > COMMAND_KEPT_MS) return [];
       if (asksForReview(comment.body, slug) || ANY_ANSWER_MARKER.test(comment.body) || !LOGIN.test(author.login)) return [];
       seen.add(comment.id);
       const who = `${repo} ${key} ${author.id}`;
@@ -351,7 +379,7 @@ const make = Effect.gen(function* () {
           const next = full && Date.parse(newest) <= Date.parse(since) ? iso(Date.parse(since) + 1_000) : newest;
           const place = state.read[repo] ?? { review: since, issue: since };
           if (next === place[kind] && commands.length === 0 && replies.length === 0) return [null, null];
-          return [{ ...state, read: { ...state.read, [repo]: { ...place, [kind]: next } }, commands: [...state.commands.filter((each) => now - Date.parse(each.at) <= COMMAND_KEPT_MS), ...commands], replies: [...state.replies, ...replies] }, null];
+          return [{ ...state, read: { ...state.read, [repo]: { ...place, [kind]: next } }, commands: [...state.commands.filter((each) => now - Date.parse(each.at) <= COMMAND_KEPT_MS), ...commands], replies: [...state.replies.filter((each) => now - Date.parse(each.at) <= COMMAND_KEPT_MS), ...replies] }, null];
         });
       }
     });
@@ -449,34 +477,41 @@ const make = Effect.gen(function* () {
         yield* setCommand(command.comment, (each) => (outcome.kind === "started" ? { ...each, review: outcome.at } : outcome.kind === "wait" ? waiting(each) : { ...each, state: "done" }));
         if (outcome.kind === "started") yield* react(command.repo, command.comment, token).pipe(Effect.ignore);
       }
-      // Replies past their hour are done with; those waiting are asked about, after every command.
+      // Replies past their hour are done with; those waiting are asked about, after every command,
+      // and those whose author's ask failed last time after the rest.
       yield* change((state, now) => {
-        const replies = state.replies.map((each): Reply => ((each.state === "waiting" || each.state === "ready") && now - Date.parse(each.at) > REPLY_WAITS_MS ? { ...each, state: "done" } : each));
+        const replies = state.replies.map((each): Reply => ((each.state === "waiting" || each.state === "ready" || each.state === "answering") && now - Date.parse(each.at) > REPLY_WAITS_MS ? { ...each, state: "done" } : each));
         return replies.every((each, index) => each === state.replies[index]) ? [null, null] : [{ ...state, replies }, null];
       });
-      for (const reply of ((yield* load)?.replies ?? []).filter((each) => each.state === "waiting" && asking.reading.includes(each.repo))) {
-        const writes = yield* ask(reply.repo, reply.login, Effect.void);
-        if (writes !== null) yield* setReply(reply.id, (each) => ({ ...each, state: writes ? "ready" : "done" }));
+      const replyQueue = ((yield* load)?.replies ?? []).filter((each) => each.state === "waiting" && asking.reading.includes(each.repo)).toSorted((a, b) => Number(a.failed === true) - Number(b.failed === true) || a.at.localeCompare(b.at));
+      // Sets every waiting reply of the person who made `reply`, in one write.
+      const theirReplies = (reply: Reply, to: (each: Reply) => Reply) => change((state) => [{ ...state, replies: state.replies.map((each) => (each.state === "waiting" && each.repo === reply.repo && each.userId === reply.userId ? to(each) : each)) }, null]);
+      for (const reply of replyQueue) {
+        const writes = yield* ask(reply.repo, reply.login, theirReplies(reply, (each) => ({ ...each, failed: true })));
+        if (writes !== null) yield* setReply(reply.id, ({ failed: _, ...each }) => (writes ? { ...each, state: "ready", allowed: true } : { ...each, state: "done", refused: true }));
       }
     });
 
   // Answers the replies kept ready, and any a crash left answering, one at a time, at most
-  // ANSWERS_PER_DAY a pull request in any 24 hours.
-  const answerAll = (asking: Asking, answer: (reply: KeptReply, marking: (as: string) => Effect.Effect<void, unknown>) => Effect.Effect<Answered>) =>
+  // ANSWERS_PER_DAY turns a pull request in any 24 hours.
+  const answerAll = (asking: Asking, answer: (reply: KeptReply, own: Pick<AnswerHooks, "turning" | "marking">) => Effect.Effect<Answered>) =>
     Effect.gen(function* () {
       const ready = ((yield* load)?.replies ?? []).filter((each) => (each.state === "ready" || each.state === "answering") && asking.reading.includes(each.repo));
       for (const reply of ready) {
         const now = yield* Clock.currentTimeMillis;
-        const today = ((yield* load)?.replies ?? []).filter((each) => each.repo === reply.repo && each.number === reply.number && each.answered !== undefined && now - Date.parse(each.answered) < DAY_MS).length;
+        const today = ((yield* load)?.replies ?? []).filter((each) => each.repo === reply.repo && each.number === reply.number && each.turned !== undefined && now - Date.parse(each.turned) < DAY_MS).length;
         if (today >= ANSWERS_PER_DAY) continue;
         const kept: KeptReply = { repo: reply.repo, number: reply.number, id: reply.id, inReplyTo: reply.inReplyTo, key: reply.key, userId: reply.userId, login: reply.login, ...(reply.as === undefined ? {} : { as: reply.as }) };
-        const outcome = yield* answer(kept, (as) => setReply(reply.id, (each) => ({ ...each, state: "answering", as })).pipe(Effect.asVoid));
+        const turning = Clock.currentTimeMillis.pipe(Effect.flatMap((at) => setReply(reply.id, (each) => ({ ...each, turned: new Date(at).toISOString() }))), Effect.asVoid);
+        const outcome = yield* answer(kept, { turning, marking: (as) => setReply(reply.id, (each) => ({ ...each, state: "answering", as })).pipe(Effect.asVoid) });
         const at = new Date(yield* Clock.currentTimeMillis).toISOString();
-        yield* setReply(reply.id, (each) => (outcome === "answered" ? { ...each, state: "answered", answered: at } : outcome === "none" ? { ...each, state: "done" } : each));
+        // Not now: tried once more on a later pass, then left.
+        const later = (each: Reply): Reply => ((each.tries ?? 0) >= 1 ? { ...each, state: "done" } : { ...each, tries: (each.tries ?? 0) + 1 });
+        yield* setReply(reply.id, (each) => (outcome === "answered" ? { ...each, state: "answered", answered: at } : outcome === "none" ? { ...each, state: "done" } : later(each)));
       }
     });
 
-  const poll = (token: string, asking: Asking, start: (repo: string, number: number) => Effect.Effect<Asked>, answer: (reply: KeptReply, marking: (as: string) => Effect.Effect<void, unknown>) => Effect.Effect<Answered>) =>
+  const poll = (token: string, asking: Asking, start: (repo: string, number: number) => Effect.Effect<Asked>, answer: (reply: KeptReply, own: Pick<AnswerHooks, "turning" | "marking">) => Effect.Effect<Answered>) =>
     Effect.gen(function* () {
       const from = yield* Clock.currentTimeMillis;
       // A repository that stopped posting loses its place, so reading starts from now when it posts

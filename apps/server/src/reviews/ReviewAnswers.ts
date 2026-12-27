@@ -7,13 +7,12 @@ import * as Schema from "effect/Schema";
 import { githubRequest } from "../github/githubRequest.ts";
 import { QueueConfig } from "../runners/QueueConfig.ts";
 import { answerMarker } from "./answerMarker.ts";
-import { answerOf, answerPrompt, answerSystemPrompt } from "./answerPrompt.ts";
+import { ANSWER_SYSTEM_PROMPT, answerOf, answerPrompt } from "./answerPrompt.ts";
 import * as ReviewLinks from "./links/ReviewLinks.ts";
 import { findingKey } from "./openFindings.ts";
 import * as PostingCredential from "./PostingCredential.ts";
 import { pullToReview } from "./pullRequests.ts";
 import { asText } from "./reviewComment.ts";
-import * as ReviewMemory from "./ReviewMemory.ts";
 import * as ReviewRuns from "./ReviewRuns.ts";
 import * as Reviews from "./Reviews.ts";
 import * as ReviewStore from "./ReviewStore.ts";
@@ -38,6 +37,30 @@ const WRITES = new Set(["admin", "write"]);
 export type KeptReply = { readonly repo: string; readonly number: number; readonly id: number; readonly inReplyTo: number; readonly key: string; readonly userId: number; readonly login: string; readonly as?: string };
 // What answering came to: posted, or found posted; nothing to post; or not now, to try again.
 export type Answered = "answered" | "none" | "later";
+// What answering asks of its callers: `room` under the day's limit, then `count` once a turn ran;
+// `turning` records a turn about to run, toward the 5 a day; `marking` records, just before an
+// answer is posted, whom it's posted as, and when it can't, nothing is posted.
+export type AnswerHooks = { readonly room: Effect.Effect<boolean>; readonly count: Effect.Effect<void>; readonly turning: Effect.Effect<void, unknown>; readonly marking: (as: string) => Effect.Effect<void, unknown> };
+type Standing = { readonly kind: "open" | "fixed" | "dismissed"; readonly finding: ReviewFinding } | { readonly kind: "gone" };
+// A thread's comments are cut to this each, and the comments between the finding's own and the
+// reply to this in all, newest kept, so no thread makes a turn's message large.
+const COMMENT_CHARS = 2_000;
+const THREAD_CHARS = 20_000;
+const cut = <C extends { readonly body: string }>(comment: C): C => (comment.body.length > COMMENT_CHARS ? { ...comment, body: `${comment.body.slice(0, COMMENT_CHARS)}…` } : comment);
+// The finding's own comment, the reply, and as many of the newest comments between as fit.
+function threadKept<C extends { readonly body: string }>(thread: ReadonlyArray<C>): ReadonlyArray<C> {
+  const [root, ...rest] = thread.map(cut);
+  const reply = rest.pop();
+  if (root === undefined || reply === undefined) return root === undefined ? [] : [root];
+  let room = THREAD_CHARS;
+  const between: C[] = [];
+  for (const comment of rest.toReversed()) {
+    if (comment.body.length > room) break;
+    room -= comment.body.length;
+    between.unshift(comment);
+  }
+  return [root, ...between, reply];
+}
 
 const ReviewComment = Schema.Struct({
   id: Schema.Int,
@@ -54,10 +77,8 @@ const decodeViewer = Schema.decodeUnknownOption(Schema.Struct({ login: Schema.St
 export class ReviewAnswers extends Context.Service<
   ReviewAnswers,
   {
-    // Answers `reply` with the owner's `token`. `charge` takes one off the day's limit and says
-    // whether there was room. `marking` records, just before the answer is posted, whom it's posted
-    // as; when it can't, nothing is posted.
-    readonly answer: (token: string, reply: KeptReply, charge: Effect.Effect<boolean>, marking: (as: string) => Effect.Effect<void, unknown>) => Effect.Effect<Answered>;
+    // Answers `reply` with the owner's `token`.
+    readonly answer: (token: string, reply: KeptReply, hooks: AnswerHooks) => Effect.Effect<Answered>;
   }
 >()("runnerbox/server/reviews/ReviewAnswers") {}
 
@@ -67,16 +88,26 @@ const make = Effect.gen(function* () {
   const links = yield* ReviewLinks.ReviewLinks;
   const credential = yield* PostingCredential.PostingCredential;
   const reviews = yield* Reviews.Reviews;
-  const memory = yield* ReviewMemory.ReviewMemory;
   const store = yield* ReviewStore.ReviewStore;
   const appLogin = config.app === undefined ? null : `${config.app.slug}[bot]`;
   const get = (path: string, token: string) => Effect.promise(() => githubRequest(config.apiBase, "GET", path, token));
 
-  // The finding a line comment holds, from the newest kept review of the pull request that has it.
-  const findingOf = (repo: string, number: number, key: string) =>
+  // What the newest finished review of the pull request says of the finding `key`: still open
+  // (reported or carried), fixed, dismissed by the owner, or nothing.
+  const standingOf = (repo: string, number: number, key: string) =>
     store.list(repo, number).pipe(
-      Effect.map((kept) => kept.flatMap((review): ReadonlyArray<ReviewFinding> => [...review.findings, ...(review.carried ?? [])]).find((finding) => findingKey(finding) === key)),
-      Effect.orElseSucceed(() => undefined),
+      Effect.map((kept): Standing => {
+        const newest = kept.filter((review) => review.state === "done").toSorted((a, b) => b.startedAt.localeCompare(a.startedAt))[0];
+        const is = (finding: ReviewFinding) => findingKey(finding) === key;
+        if (newest === undefined) return { kind: "gone" };
+        const open = [...newest.findings, ...(newest.carried ?? [])].find(is);
+        if (open !== undefined) return { kind: "open", finding: open };
+        const fixed = (newest.fixed ?? []).find(is);
+        if (fixed !== undefined) return { kind: "fixed", finding: fixed };
+        const dismissed = (newest.dismissed ?? []).find(is);
+        return dismissed === undefined ? { kind: "gone" } : { kind: "dismissed", finding: dismissed };
+      }),
+      Effect.orElseSucceed((): Standing => ({ kind: "gone" })),
     );
 
   // The comments of the thread under line comment `root`, oldest first, or null when GitHub didn't give them.
@@ -93,46 +124,83 @@ const make = Effect.gen(function* () {
       return found.toSorted((a, b) => a.created_at.localeCompare(b.created_at) || a.id - b.id);
     });
 
-  const answer = (token: string, reply: KeptReply, charge: Effect.Effect<boolean>, marking: (as: string) => Effect.Effect<void, unknown>) =>
+  // Everything an answer rests on, read now: the owner's switches and posting; the reply, still
+  // there and its author's by GitHub's numeric ID, and their login as it is now, which is the one
+  // asked about; their write access; the pull request, open, and its head; what the newest finished
+  // review says of the finding; and whether what it rests on may be shown here. A failure from
+  // GitHub is `later`, anything else that stops it `none`.
+  const check = (token: string, reply: KeptReply) =>
     Effect.gen(function* () {
-      const { rules } = yield* reviews.settings;
-      if (!rules.inline || !rules.answers) return "none" as const;
-      // The reply, still there and still its author's.
+      const settings = yield* reviews.settings;
+      if (!settings.rules.inline || !settings.rules.answers || !settings.post.includes(reply.repo)) return "none" as const;
       const now = yield* get(`repos/${reply.repo}/pulls/comments/${reply.id}`, token);
       if (now.kind === "error") return "later" as const;
       const read = now.kind === "ok" ? decodeComment(now.body) : Option.none();
-      if (Option.isNone(read) || read.value.user?.id !== reply.userId || read.value.in_reply_to_id !== reply.inReplyTo) return "none" as const;
-      const access = yield* get(`repos/${reply.repo}/collaborators/${encodeURIComponent(reply.login)}/permission`, token);
+      const user = Option.isSome(read) ? read.value.user : null;
+      if (Option.isNone(read) || user === null || user.id !== reply.userId || read.value.in_reply_to_id !== reply.inReplyTo) return "none" as const;
+      const access = yield* get(`repos/${reply.repo}/collaborators/${encodeURIComponent(user.login)}/permission`, token);
       if (access.kind === "error") return "later" as const;
       if (!(access.kind === "ok" && Option.match(decodePermission(access.body), { onNone: () => false, onSome: ({ permission }) => WRITES.has(permission) }))) return "none" as const;
-      const thread = yield* threadOf(reply.repo, reply.number, reply.inReplyTo, token);
-      if (thread === null) return "later" as const;
-      // An answer a crash left unrecorded is there already, by the account it went out under.
-      if (reply.as !== undefined) {
-        const as = reply.as === "owner" ? yield* get("user", token).pipe(Effect.map((viewer) => (viewer.kind === "ok" ? Option.getOrUndefined(decodeViewer(viewer.body))?.login : undefined))) : reply.as;
-        if (as === undefined) return "later" as const;
-        if (thread.some((comment) => comment.body.includes(answerMarker(reply.id)) && comment.user?.login === as)) return "answered" as const;
-      }
-      const finding = yield* findingOf(reply.repo, reply.number, reply.key);
       const pull = yield* get(`repos/${reply.repo}/pulls/${reply.number}`, token);
       if (pull.kind === "error") return "later" as const;
       const open = pull.kind === "ok" ? pullToReview(reply.repo, pull.body) : null;
-      if (finding === undefined || open === null || open.state !== "open") return "none" as const;
-      if (!(yield* charge)) return "later" as const;
-      const remembered = yield* memory.rulesOf(reply.repo).pipe(Effect.orElseSucceed(() => []));
-      const said = yield* runs.answerTurn(reply.repo, open.headSha, answerSystemPrompt(rules, remembered.map((rule) => rule.text)), answerPrompt(finding, thread.map((comment) => ({ author: comment.user?.login ?? "ghost", body: comment.body }))));
-      const answered = said === null ? Option.none() : answerOf(said);
-      if (Option.isNone(answered)) return "none" as const;
-      // What the finding rests on must still be fit to show here, as for a review's own words.
-      if ((yield* links.allowedNow(reply.repo, (finding.linkedFrom ?? []).map((id) => ({ id })))) !== null) return "none" as const;
-      const { verdict, words } = answered.value;
-      const lead = verdict === "answered" ? [] : [finding.priority === "P1" ? "**Still open.**" : "**Noted, still open.**", ""];
-      const body = [...lead, asText(words), "", `<sub>Answered by RunnerBox. It can't withdraw a finding; the owner can mark it as not a problem.</sub>`, answerMarker(reply.id)].join("\n");
+      if (open === null || open.state !== "open") return "none" as const;
+      const standing = yield* standingOf(reply.repo, reply.number, reply.key);
+      if (standing.kind === "gone") return "none" as const;
+      if ((yield* links.allowedNow(reply.repo, (standing.finding.linkedFrom ?? []).map((id) => ({ id })))) !== null) return "none" as const;
+      return { headSha: open.headSha, standing };
+    });
+
+  // Posts `words` as a reply in the thread, after the last check, marked first as about to go out.
+  const post = (token: string, reply: KeptReply, words: ReadonlyArray<string>, marking: (as: string) => Effect.Effect<void, unknown>) =>
+    Effect.gen(function* () {
+      const last = yield* check(token, reply);
+      if (typeof last === "string") return last;
+      const body = [...words, "", "<sub>Answered by RunnerBox.</sub>", answerMarker(reply.id)].join("\n");
       const poster = yield* credential.of(reply.repo, token);
       yield* marking(poster.by === "bot" && appLogin !== null ? appLogin : "owner");
       const posted = yield* Effect.promise(() => githubRequest(config.apiBase, "POST", `repos/${reply.repo}/pulls/${reply.number}/comments/${reply.inReplyTo}/replies`, poster.token, { body }));
       if (poster.by === "bot" && PostingCredential.refusesToken(posted)) yield* credential.refused(reply.repo, poster);
       return posted.kind === "ok" ? ("answered" as const) : ("none" as const);
+    });
+
+  const answer = (token: string, reply: KeptReply, hooks: AnswerHooks) =>
+    Effect.gen(function* () {
+      const first = yield* check(token, reply);
+      if (typeof first === "string") return first;
+      const listed = yield* threadOf(reply.repo, reply.number, reply.inReplyTo, token);
+      if (listed === null) return "later" as const;
+      // An answer a crash left unrecorded is there already, by the account it went out under.
+      if (reply.as !== undefined) {
+        const as = reply.as === "owner" ? yield* get("user", token).pipe(Effect.map((viewer) => (viewer.kind === "ok" ? Option.getOrUndefined(decodeViewer(viewer.body))?.login : undefined))) : reply.as;
+        if (as === undefined) return "later" as const;
+        if (listed.some((comment) => comment.body.includes(answerMarker(reply.id)) && comment.user?.login === as)) return "answered" as const;
+      }
+      // The newest review no longer reports it, or the owner dismissed it: said in the server's
+      // own words, with no turn.
+      if (first.standing.kind === "fixed") return yield* post(token, reply, ["**No longer reported.** The latest review of this pull request doesn't report this finding."], hooks.marking);
+      if (first.standing.kind === "dismissed") return yield* post(token, reply, ["**Marked as not a problem** by the repository's owner."], hooks.marking);
+      // The thread up to the reply, the one answered; what came after isn't asked. One past what was
+      // read, on a pull request with more than 300 line comments, isn't answered on part of it.
+      const at = listed.findIndex((comment) => comment.id === reply.id);
+      if (at === -1) return "none" as const;
+      const thread = threadKept(listed.slice(0, at + 1));
+      const finding = first.standing.finding;
+      // Checked again once the turn has its place in the queue, which may come after a review.
+      const ready = Effect.gen(function* () {
+        const again = yield* check(token, reply);
+        if (typeof again === "string" || again.standing.kind !== "open" || !(yield* hooks.room)) return false;
+        yield* hooks.turning;
+        return true;
+      }).pipe(Effect.orElseSucceed(() => false));
+      const said = yield* runs.answerTurn(reply.repo, first.headSha, ANSWER_SYSTEM_PROMPT, answerPrompt(finding, thread.map((comment) => ({ author: comment.user?.login ?? "ghost", body: comment.body }))), ready);
+      if (said.kind === "unrun" || said.kind === "skipped") return "later" as const;
+      yield* hooks.count;
+      const answered = said.kind === "said" ? answerOf(said.text) : Option.none();
+      if (Option.isNone(answered)) return "none" as const;
+      // The server's own line leads either kind: the finding is still open, whatever the words say.
+      const lead = finding.priority === "P1" ? "**Still open.**" : "**Noted, still open.**";
+      return yield* post(token, reply, [lead, "", asText(answered.value.words)], hooks.marking);
     }).pipe(Effect.orElseSucceed(() => "later" as const));
 
   return ReviewAnswers.of({ answer });

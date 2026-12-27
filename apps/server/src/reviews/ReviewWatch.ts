@@ -153,13 +153,12 @@ const make = Effect.gen(function* () {
         Effect.catch((error) => Effect.succeed<ReviewReplies.Asked>(NOT_REVIEWABLE.includes(error.reason) ? { kind: "gone" } : ASK_AGAIN)),
       );
     }).pipe(Effect.orElseSucceed(() => ASK_AGAIN));
-  // An answer's turn (ReviewAnswers.ts) is counted toward the day's limit like a review, and isn't
-  // taken without room. None on a local model.
-  const chargeAnswer = Effect.gen(function* () {
-    if ((yield* onLocal).local || !(yield* budget).room) return false;
-    yield* countAt(new Date(yield* Clock.currentTimeMillis).toISOString());
-    return true;
+  // An answer's turn (ReviewAnswers.ts) isn't taken without room under the day's limit, and once it
+  // has run is counted toward it like a review. None on a local model.
+  const answerRoom = Effect.gen(function* () {
+    return !(yield* onLocal).local && (yield* budget).room;
   }).pipe(Effect.orElseSucceed(() => false));
+  const countAnswer = Clock.currentTimeMillis.pipe(Effect.flatMap((now) => countAt(new Date(now).toISOString())), Effect.ignore);
 
   // Owed reviews set aside, by pull request, until when. In memory, so a restart tries each again.
   const setAside = new Map<string, number>();
@@ -325,7 +324,8 @@ const make = Effect.gen(function* () {
         }),
       ),
     };
-    if (token !== null && pause === null && !quiet && !local) yield* replies.poll(token, asking, startAsked, (reply, marking) => answers.answer(token, reply, chargeAnswer, marking));
+    // On a local model with posting on, commands still start its reviews, uncounted; replies get no answers.
+    if (token !== null && pause === null && !quiet) yield* replies.poll(token, asking, startAsked, (reply, own) => (local ? Effect.succeed("none" as const) : answers.answer(token, reply, { room: answerRoom, count: countAnswer, ...own })));
     return soonest;
   });
   // A pass that fails, with GitHub down or a file unreadable, is tried again in a minute.
