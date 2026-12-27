@@ -41,7 +41,7 @@ export const claudeStrategy =
       const { pull, diff, brief, ruleFiles, earlier, rules, remembered, account } = material;
       const { mcp, reading } = yield* open(material.code);
       let costUsd: number | null = null;
-      const systemPrompt = reviewSystemPrompt(rules, remembered, { brief: brief !== null && brief.files.length > 0, rules: ruleFiles !== null && ruleFiles.files.length > 0, earlier: earlier.length > 0, merged: pull.state === "merged" });
+      const systemPrompt = reviewSystemPrompt(rules, remembered, { brief: brief !== null && brief.files.length > 0, rules: ruleFiles !== null && ruleFiles.files.length > 0, earlier: earlier.length > 0, merged: pull.state === "merged", linked: material.code.linked.length > 0 });
       const prompt = reviewPrompt(pull, diff, brief, ruleFiles, earlier);
       // How the turn ended, and the last text it wrote.
       const turn = (message: string) => {
