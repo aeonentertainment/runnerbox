@@ -29,9 +29,12 @@ export const ReviewRules = Schema.Struct({
   // Rules added later fill in their default, so settings saved before them still read.
   inline: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(true))),
   status: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(true))),
+  // Whether the reviewer may read the installed packages the repository's lockfiles pin, fetched
+  // from the public registry by name and version.
+  packages: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(true))),
 });
 export type ReviewRules = typeof ReviewRules.Type;
-export const DEFAULT_REVIEW_RULES: ReviewRules = { onPush: true, drafts: false, skipAuthors: [], skipTitles: [], skipLabels: [], ignoreFiles: [], strictness: "medium", instructions: "", inline: true, status: true };
+export const DEFAULT_REVIEW_RULES: ReviewRules = { onPush: true, drafts: false, skipAuthors: [], skipTitles: [], skipLabels: [], ignoreFiles: [], strictness: "medium", instructions: "", inline: true, status: true, packages: true };
 // A pattern list as clients edit it: one line, comma separated.
 export const patternsText = (patterns: ReadonlyArray<string>) => patterns.join(", ");
 export const patternsFromText = (text: string) => [...new Set(text.split(",").map((part) => part.trim().slice(0, 200)).filter((part) => part !== ""))].slice(0, 50);

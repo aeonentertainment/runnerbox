@@ -179,6 +179,9 @@ export class ReviewRuns extends Context.Service<
     readonly readFile: (sessionId: string, path: string, from: number | undefined, to: number | undefined) => Effect.Effect<FileLines, ToolRefused>;
     readonly search: (sessionId: string, pattern: string, options: { readonly glob?: string | undefined; readonly ignoreCase?: boolean | undefined }) => Effect.Effect<Matches, ToolRefused>;
     readonly listFiles: (sessionId: string, glob: string | undefined) => Effect.Effect<Listed, ToolRefused>;
+    // The commit a review's own turn reads, for what else it may read through it, such as the
+    // packages that commit's lockfiles pin.
+    readonly reviewed: (sessionId: string) => Effect.Effect<{ readonly dir: string; readonly commit: string }, ToolRefused>;
     readonly submit: (sessionId: string, review: SubmittedReview) => Effect.Effect<void, ToolRefused>;
   }
 >()("runnerbox/server/reviews/ReviewRuns") {}
@@ -953,9 +956,10 @@ const make = Effect.gen(function* () {
     reading(sessionId).pipe(Effect.flatMap((found) => Effect.promise((signal) => searchLines(found.dir, found.commit, pattern, options, signal))), Effect.flatMap(answer));
   const listFiles = (sessionId: string, glob: string | undefined) =>
     reading(sessionId).pipe(Effect.flatMap((found) => Effect.promise((signal) => listPaths(found.dir, found.commit, glob, signal))), Effect.flatMap(answer));
+  const reviewed = (sessionId: string) => reading(sessionId).pipe(Effect.map(({ dir, commit }) => ({ dir, commit })));
   const submit = (sessionId: string, review: SubmittedReview) => reading(sessionId).pipe(Effect.map((found) => void (found.submitted = review)));
 
-  return ReviewRuns.of({ read, diff, start, stop, running, busy, paused, account, chooseAccount, choosing, setLocalPosting, accountChanged: choiceFile.changed, uncounted, uncountedChanged: SubscriptionRef.changes(dropped), repost, readFile, search, listFiles, submit });
+  return ReviewRuns.of({ read, diff, start, stop, running, busy, paused, account, chooseAccount, choosing, setLocalPosting, accountChanged: choiceFile.changed, uncounted, uncountedChanged: SubscriptionRef.changes(dropped), repost, readFile, search, listFiles, reviewed, submit });
 });
 
 export const layer = Layer.effect(ReviewRuns, make);

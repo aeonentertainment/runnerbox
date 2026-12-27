@@ -65,6 +65,7 @@ import * as Proposals from "./proposals/Proposals.ts";
 import * as Reproduces from "./reproduce/Reproduces.ts";
 import * as PullChecks from "./reviews/PullChecks.ts";
 import * as ReviewRuns from "./reviews/ReviewRuns.ts";
+import * as ReviewPackages from "./reviews/packages/ReviewPackages.ts";
 import * as Reviews from "./reviews/Reviews.ts";
 import * as MoveCi from "./moveCi/MoveCi.ts";
 import * as PostingCredential from "./reviews/PostingCredential.ts";
@@ -126,7 +127,7 @@ export const layerServices = (input: ServicesInput) => Layer.mergeAll(Monitors.l
 // sit on top so a test can run them on a fake clock.
 export const layerCore = (input: ServicesInput) =>
   ServerUpdate.layer((input.updates ?? releaseUpdates).source, (input.updates ?? releaseUpdates).keys).pipe(
-    Layer.provideMerge(Layer.mergeAll(Threads.layer, Providers.layer, ReviewRuns.layer, LocalModels.layerWith(input.localPorts))),
+    Layer.provideMerge(Layer.mergeAll(Threads.layer, Providers.layer, ReviewRuns.layer, ReviewPackages.layer, LocalModels.layerWith(input.localPorts))),
     // Statuses go out with the credential PostingCredential picks, which needs the link and the sign-in.
     Layer.provideMerge(ReviewStatus.layer.pipe(Layer.provideMerge(PostingCredential.layer), Layer.provideMerge(RelayGitHub.layer))),
     Layer.provideMerge(AccountStore.layer),

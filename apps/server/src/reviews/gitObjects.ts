@@ -22,7 +22,7 @@ const fine = <A>(value: A): GitResult<A> => ({ ok: true, value });
 const failed = (why: string): GitResult<never> => ({ ok: false, why });
 
 // The owner's and the system's git config are never read, and git never stops to ask for a password.
-const baseEnv = () => ({
+export const baseEnv = () => ({
   PATH: process.env.PATH ?? "/usr/bin:/bin",
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_CONFIG_GLOBAL: "/dev/null",
@@ -136,10 +136,11 @@ export async function entriesNamed(dir: string, commit: string, names: ReadonlyA
   return fine({ entries, cut: listed.code === "too_big" });
 }
 
-// One file's text at one commit, its first `maxChars` characters, and whether it had more.
-export async function readText(dir: string, commit: string, path: string, maxChars: number, signal?: AbortSignal): Promise<GitResult<{ readonly text: string; readonly cut: boolean }>> {
+// One file's text at one commit, its first `maxChars` characters, and whether it had more. git hands
+// over at most `maxBytes` of it.
+export async function readText(dir: string, commit: string, path: string, maxChars: number, signal?: AbortSignal, maxBytes = MAX_FILE_BYTES): Promise<GitResult<{ readonly text: string; readonly cut: boolean }>> {
   if (!COMMIT_ID.test(commit) || path.includes("\0")) return failed("That isn't a path in the repository.");
-  const shown = await git(dir, ["cat-file", "blob", `${commit}:${path}`], { signal });
+  const shown = await git(dir, ["cat-file", "blob", `${commit}:${path}`], { signal, maxBytes });
   // A file past what git is let to hand over is cut like any other long one.
   if (shown.code !== 0 && shown.code !== "too_big") return failed(`No file at ${path} in this commit.`);
   if (shown.stdout.slice(0, 8000).includes("\0")) return failed("That file isn't text.");

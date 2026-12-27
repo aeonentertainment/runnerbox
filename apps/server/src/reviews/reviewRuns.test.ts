@@ -20,6 +20,8 @@ import { mcpSession } from "../testing/mcpClient.ts";
 import { TEST_APP, USER_TOKEN, writeGitHubSession } from "../testing/githubSession.ts";
 import { firedAlerts } from "../alerts/firedAlerts.ts";
 import { makeReviewFixture, REVIEW_SCRIPT } from "../testing/reviewFixture.ts";
+import { integrityOf, packageArchive, tarEntry } from "../testing/packageArchive.ts";
+import type { Registries } from "./packages/registry.ts";
 import { startFakeModelServer } from "../testing/fakeModelServer.ts";
 import { startStandInRelay } from "../testing/standInRelay.ts";
 import { startTestServer } from "../testing/testServer.ts";
@@ -153,7 +155,7 @@ const sessionOn =
     return Effect.runPromise(Effect.scoped(Effect.flatMap(openSession(server.baseUrl, token), ({ client }) => Effect.exit(use(client)))));
   };
 
-async function start(steps: NonNullable<Parameters<typeof makeFakeProvider>[0]["review"]>, files: Parameters<typeof makeReviewFixture>[1] = {}, relay?: Awaited<ReturnType<typeof startStandInRelay>>, available?: () => boolean) {
+async function start(steps: NonNullable<Parameters<typeof makeFakeProvider>[0]["review"]>, files: Parameters<typeof makeReviewFixture>[1] = {}, relay?: Awaited<ReturnType<typeof startStandInRelay>>, available?: () => boolean, registries?: Registries) {
   const root = await mkdtemp(join(tmpdir(), "runnerbox-review-test-"));
   const code = makeReviewFixture(root, files);
   const github = await fakeGitHub(code);
@@ -162,7 +164,7 @@ async function start(steps: NonNullable<Parameters<typeof makeFakeProvider>[0]["
     await writeGitHubSession(stateDir);
     await relay?.linkTo(stateDir, { relayChecksGitHubAccess: true });
   };
-  const server = await startTestServer({ provider, prepare, queue: { apiBase: github.apiBase, gitBase: code.gitBase, app: TEST_APP, reportEnvPath: "/nonexistent/report.env", timing: TIMING } });
+  const server = await startTestServer({ provider, prepare, queue: { apiBase: github.apiBase, gitBase: code.gitBase, ...(registries === undefined ? {} : { registries }), app: TEST_APP, reportEnvPath: "/nonexistent/report.env", timing: TIMING } });
   const session = sessionOn(server);
   await session(ALL_SCOPES, (client) => client["reviews.setRepo"]({ repo: "owner/name", review: true }));
   // The newest review of pull request 7, once it has ended and the server has let it go. A review
@@ -2483,6 +2485,62 @@ test("the review's tools answer only a review's own turn", async () => {
       assert.equal(body.result.isError, true, name);
       assert.match(body.result.content[0].text, /Only a review's own turn/);
     }
+  } finally {
+    await close();
+  }
+});
+
+test("a review reads a package at the version its lockfile pins, from the registry's own address, and never one the lockfile sends elsewhere", async () => {
+  const archive = packageArchive(tarEntry("package/index.js", "export const pad = (text) => text;\n"), tarEntry("package/link.js", "", "2", "/etc/passwd"));
+  const asked: string[] = [];
+  const registry = createServer((request, response) => {
+    asked.push(request.url ?? "");
+    response.writeHead(request.url === "/left-pad/-/left-pad-1.3.0.tgz" ? 200 : 404).end(request.url === "/left-pad/-/left-pad-1.3.0.tgz" ? archive : "");
+  });
+  await new Promise<void>((resolve) => registry.listen(0, "127.0.0.1", resolve));
+  const address = registry.address();
+  const base = `http://127.0.0.1:${typeof address === "object" && address !== null ? address.port : 0}`;
+  const lockfile = JSON.stringify({ lockfileVersion: 3, packages: {
+    "node_modules/left-pad": { version: "1.3.0", resolved: "https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz", integrity: integrityOf(archive) },
+    "node_modules/@corp/secret": { version: "1.0.0", resolved: `${base}/@corp/secret/-/secret-1.0.0.tgz`, integrity: integrityOf(archive) },
+  } });
+  const steps = [
+    { tool: "list_package_files", input: { package: "left-pad" } },
+    { tool: "read_package_file", input: { package: "left-pad", path: "index.js" } },
+    { tool: "search_package", input: { package: "left-pad", pattern: "pad =" } },
+    { tool: "read_package_file", input: { package: "@corp/secret", path: "index.js" } },
+    { tool: "read_package_file", input: { package: "left-pad", version: "9.9.9", path: "index.js" } },
+    REVIEW_SCRIPT[3]!,
+  ];
+  const { provider, server, session, ended, close } = await start(steps, { head: { "package-lock.json": lockfile } }, undefined, undefined, { npm: base, crates: base });
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    assert.equal((await ended()).state, "done");
+    const [listed, read, found, secret, unpinned] = provider.toolResults.map((result) => result.text);
+    assert.deepEqual(JSON.parse(listed ?? "{}"), { package: "left-pad", version: "1.3.0", lockfile: "package-lock.json", paths: ["index.js"], more: 0 });
+    assert.deepEqual(JSON.parse(read ?? "{}").lines, [{ line: 1, text: "export const pad = (text) => text;" }]);
+    assert.deepEqual(JSON.parse(found ?? "{}").matches, [{ path: "index.js", line: 1, text: "export const pad = (text) => text;" }]);
+    assert.match(secret ?? "", /@corp\/secret 1\.0\.0 can't be read: the lockfile says it doesn't come from the public npm registry/);
+    assert.match(unpinned ?? "", /left-pad is pinned at 1\.3\.0, not 9\.9\.9/);
+    // One request, for the pinned archive at the registry's own address, however many reads.
+    assert.deepEqual(asked, ["/left-pad/-/left-pad-1.3.0.tgz"]);
+    // Kept as git objects, never as files.
+    const kept = join(server.stateDir, ".server", "review-packages");
+    assert.ok(existsSync(join(kept, "HEAD")) && !(await readdir(kept)).includes("index.js"));
+  } finally {
+    await close();
+    await new Promise((resolve) => registry.close(resolve));
+  }
+});
+
+test("a review doesn't read packages once the owner turns that off", async () => {
+  const steps = [{ tool: "list_package_files", input: { package: "left-pad" } }, REVIEW_SCRIPT[3]!];
+  const { provider, session, ended, close } = await start(steps);
+  try {
+    await session(ALL_SCOPES, (client) => client["reviews.setRules"]({ rules: { ...DEFAULT_REVIEW_RULES, packages: false } }));
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    assert.equal((await ended()).state, "done");
+    assert.match(provider.toolResults[0]?.text ?? "", /The owner turned off reading packages in reviews/);
   } finally {
     await close();
   }
