@@ -658,6 +658,29 @@ test("a pairing reports what it saw as it saw it, and one cancelled before the s
   server.close();
 });
 
+test("a pairing over a numbered name whose machine proved the key known for its root's name saves the route under that name", async () => {
+  const identity = stubIdentity("env-a");
+  const server = createServer((request, response) => response.end(identity.describe(request) ?? JSON.stringify({ environmentId: "env-a", token: "rbx_x", scopes: ["history:read"] })));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const saved: SavedEnvironment[] = [];
+  const ssh = {
+    openTunnel: async (route: { readonly host: string }) => (route.host === "user@example-2.local" ? { baseUrl: url, host: "user@example.local" } : { baseUrl: url }),
+    closeTunnel: async () => {},
+    fetchPairingCode: async () => ({ code: "AAAAA-BBBBB-CCCCC-DDDDD", environmentId: "env-a" }),
+  };
+  const runtime = createClientRuntime({ catalog: { list: async () => [], save: async (environment) => void saved.push(environment), remove: async () => {} }, ssh });
+  await runtime.load();
+  try {
+    await runtime.pairSsh({ kind: "ssh", host: "user@example-2.local", sshPort: 2222, remotePort: 4517, serverCommand: "runnerbox" }, null, "test");
+    assert.deepEqual(saved[0]?.routes, [{ kind: "ssh", host: "user@example.local", sshPort: 2222, remotePort: 4517, serverCommand: "runnerbox" }]);
+  } finally {
+    await runtime.remove("env-a");
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
 test("looking for a server sends no credential, and finds one only once it proves its key", async () => {
   const seen: string[] = [];
   const identity = stubIdentity("env-a");

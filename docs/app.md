@@ -30,6 +30,8 @@ The app also lists the `Host` names in your `~/.ssh/config` and the runnerbox ma
 
 **If SSH refuses.** A new computer usually isn't let in yet. The app then gives the one command that fixes it, `ssh-copy-id <host>`, to run once in a terminal, only for a machine you know, since it gets the password you type there. A host key that changed or was revoked gets a warning and no fix. The SSH port, the server's port, its command and a code of your own are offered if the first try fails, and in Settings, Environments.
 
+**A machine that changed its name.** A machine on the network by cable and Wi-Fi can restart as `example-2.local`. When a saved machine's `.local` name stops resolving, the app tries the names announced on the network, and connects to the one that proves the host key your `known_hosts` already trusts for the old name. The machine stays saved under its old name. Typing or picking `example-2.local` connects the same way when its own key isn't known but `example.local`'s is, and saves it as `example.local`. Nothing is copied into `known_hosts`. A name that isn't found shows the machines the app can see instead.
+
 **Local Network on macOS.** macOS asks once for access, which the app needs both to find machines and to reach them over SSH. If it was refused, the app opens that setting and connects once runnerbox is turned on there.
 
 ## Being found on the network

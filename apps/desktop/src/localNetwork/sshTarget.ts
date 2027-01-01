@@ -14,11 +14,12 @@ export function targetFromConfig(output: string): ProbeTarget | null {
   return { host, port };
 }
 
-export type RunConfig = (args: ReadonlyArray<string>) => Promise<string>;
+// `signal` stops it early.
+export type RunConfig = (args: ReadonlyArray<string>, signal?: AbortSignal) => Promise<string>;
 const MOST = 64 * 1024;
-const runConfig: RunConfig = (args) =>
+export const runConfig: RunConfig = (args, signal) =>
   new Promise((resolve, reject) => {
-    const child = spawn(process.platform === "win32" ? "ssh.exe" : "ssh", args, { stdio: ["ignore", "pipe", "ignore"], timeout: 5_000 });
+    const child = spawn(process.platform === "win32" ? "ssh.exe" : "ssh", args, { stdio: ["ignore", "pipe", "ignore"], timeout: 5_000, ...(signal ? { signal } : {}) });
     let out = "";
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => (out = (out + chunk).slice(0, MOST)));

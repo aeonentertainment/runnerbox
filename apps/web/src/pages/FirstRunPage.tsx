@@ -48,7 +48,7 @@ function moveFocus(event: KeyboardEvent<HTMLElement>) {
 function ConnectMachine() {
   const paired = useFirstRunPaired((state) => state.paired);
   const found = useFoundMachines({ thisMachine: PAGE.input.thisMachine, sshConfig: PAGE.sshConfig, network: PAGE.network });
-  const field = usePairingField(PAGE.input, found.sshHosts);
+  const field = usePairingField(PAGE.input, found.sshHosts, found.networkHosts);
   const [settingUp, setSettingUp] = useState(false);
   const connecting = field.phase.kind === "connecting" ? field.phase : null;
   const anything = found.thisMachine !== null || found.sshHosts.length > 0 || found.networkHosts.length > 0 || PAGE.connect === "sign-in";
@@ -89,8 +89,8 @@ function ConnectMachine() {
             {/* An unreadable saved machines file looks like a first run: say so, with the way out. */}
             <CatalogProblem className="pb-4" />
             <ConnectField field={field} rules={PAGE.input} />
-            {/* While asking for a code, showing the SSH options or offering Local Network settings, the field is the one job. */}
-            {field.phase.kind === "typing" && field.options === null && field.failure?.localNetwork === undefined && anything ? (
+            {/* While asking for a code, showing the SSH options or offering Local Network settings, the field is the one job, unless a name wasn't found and the list holds what's there. */}
+            {field.phase.kind === "typing" && (field.options === null || field.failure?.notFound?.pointing) && field.failure?.localNetwork === undefined && anything ? (
               <div className="pt-4">
                 <FoundList found={found} field={field} connect={PAGE.connect === "sign-in"} />
               </div>

@@ -12,6 +12,7 @@ import { ConnectionError, fetchProvenDescriptor, pairWithCode, type ProveRequest
 import { isConnectRouteThrough, linkOrganization } from "./linkOwner.ts";
 import { pinConflict } from "./pinConflict.ts";
 import { orderedRoutes } from "./routeOrder.ts";
+import { isSshHost } from "./sshHost.ts";
 import { openSession, type RunnerboxClient } from "./session.ts";
 
 // `scopes` are what the session holds, as its server says: over Connect, only what a key-bound
@@ -296,15 +297,17 @@ export function createClientRuntime(platform: ClientPlatform) {
   // spent code is never left with a session nobody keeps.
   // A pairing over SSH that ends with nothing saved, cancelled or failed, closes the forward it
   // opened, unless a saved environment reaches its server through the same one.
+  // A forward that says the machine proved the key known for another name saves the route under it.
   const pair = async (route: Exclude<Route, { kind: "connect" }>, code: string, label: string, watch: PairWatch = {}) => {
     const reached = Effect.gen(function* () {
-      const baseUrl = yield* baseUrlFor(route);
-      return { baseUrl, descriptor: yield* fetchProvenDescriptor(baseUrl) };
+      const opened = route.kind === "direct" ? { baseUrl: route.url } : yield* tunnel(route);
+      const saveAs = route.kind === "ssh" && "host" in opened && opened.host !== undefined && isSshHost(opened.host) ? { ...route, host: opened.host } : route;
+      return { baseUrl: opened.baseUrl, saveAs, descriptor: yield* fetchProvenDescriptor(opened.baseUrl) };
     });
     try {
-      const { baseUrl, descriptor } = await Effect.runPromise(reached, { signal: watch.signal });
+      const { baseUrl, saveAs, descriptor } = await Effect.runPromise(reached, { signal: watch.signal });
       watch.onProgress?.({ step: "found", serverVersion: descriptor.serverVersion });
-      return await Effect.runPromise(spend(route, baseUrl, descriptor, code, label)).then(save);
+      return await Effect.runPromise(spend(saveAs, baseUrl, descriptor, code, label)).then(save);
     } catch (failure) {
       if (route.kind === "ssh" && !forwardInUse(route)) await platform.ssh?.closeTunnel(route).catch(() => undefined);
       throw failure;
