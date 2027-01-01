@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Review, ReviewFinding } from "@runnerbox/contracts";
+import { SKIPPED } from "../reviews/links/ReviewLinks.ts";
 
 const DAY_MS = 24 * 60 * 60_000;
 const finding = (priority: "P1" | "P2", title: string, path: string, startLine: number): ReviewFinding => ({ priority, title, path, startLine, endLine: startLine + 2, body: "What goes wrong, the case that shows it, and which way to fix it.", rule: null, code: [] });
@@ -49,10 +50,14 @@ export async function writeReviewHistory(stateDir: string, now: number) {
     [retries.number, afterMerge(retries, 18, [finding("P1", "A job retried by hand is never counted", "src/retries.ts", 52)])],
     [slots.number, afterMerge(slots, 28, [])],
   ]);
+  // 36's newest review read owner/lib, and wasn't given owner/infra. Neither is linked unless
+  // linked under Settings, Repositories.
+  const readLinked = (each: Review): Review =>
+    each.id === "history-36-1" ? { ...each, linked: [{ repo: "owner/lib", commit: "4e1c2a9".padEnd(40, "0"), id: 3, public: false }], linkedSkipped: [{ repo: "owner/infra", why: SKIPPED.changed }] } : each;
   const dir = join(stateDir, ".server", "reviews", "owner", "name");
   await mkdir(dir, { recursive: true, mode: 0o700 });
   for (const [number, title, runs] of pulls) {
-    const reviews = [...[late.get(number)].filter((each) => each !== undefined), ...runs.map(([daysAgo, findings], index) => review(number, title, daysAgo, findings, index)).toReversed()];
+    const reviews = [...[late.get(number)].filter((each) => each !== undefined), ...runs.map(([daysAgo, findings], index) => readLinked(review(number, title, daysAgo, findings, index))).toReversed()];
     await writeFile(join(dir, `${number}.json`), `${JSON.stringify({ v: 1, reviews })}\n`, { mode: 0o600 });
   }
 }

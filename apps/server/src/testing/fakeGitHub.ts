@@ -7,7 +7,7 @@ import { MERGED_FIXTURE } from "./reviewHistory.ts";
 // A stand-in for GitHub's Actions and releases API, for the fake server: owner/name has two runs queued, one
 // holding a job for example-linux and one for example-docker, and one job for a hosted label. It
 // answers with ETags like GitHub, so a repeated look is a 304. It also answers as GitHub with the
-// App installed on owner/name and owner/other, with three pull requests open on owner/name, the
+// App installed on owner/name, owner/other and the repositories below, with three pull requests open on owner/name, the
 // second with a run going, and the ones reviewHistory.ts says merged lately, and owner/name's and owner/other's workflows and variables for Move CI, to any token, and signs a server in as octocat a few seconds after it
 // asks for a code. owner/other isn't set up for Move CI until something POSTs `/fake/commit`, which
 // commits its patch as someone would; posting again takes it back out.
@@ -36,6 +36,16 @@ const SAMPLE_LOG = [
   "2026-11-20T10:00:32.0000000Z Cleaning up orphan processes",
   "",
 ].join("\n");
+
+// The repositories the App is installed on. owner/lib, owner/docs and owner/infra are only there
+// to be linked to owner/name's reviews.
+const REPOSITORIES = [
+  { name: "owner/name", visibility: "private" },
+  { name: "owner/other", visibility: "private" },
+  { name: "owner/lib", visibility: "private" },
+  { name: "owner/docs", visibility: "public" },
+  { name: "owner/infra", visibility: "private" },
+] as const;
 
 // `own` is a branch whose open pull request is the signed-in user's, at the commit its check fails on.
 // `history` is the job records its Actions history is made of (actionsHistory.ts).
@@ -90,7 +100,17 @@ export async function startFakeGitHub(
   const replies: Record<string, unknown> = {
     "/user": { login: "octocat" },
     "/user/installations?per_page=100": { installations: [{ id: 1, repository_selection: "selected", account: { login: "owner" }, html_url: "https://github.com/settings/installations/1", permissions: { contents: "read", actions_variables: "write" } }] },
-    "/user/installations/1/repositories?per_page=100&page=1": { total_count: 2, repositories: [{ full_name: "owner/name" }, { full_name: "owner/other" }] },
+    "/user/installations/1/repositories?per_page=100&page=1": { total_count: REPOSITORIES.length, repositories: REPOSITORIES.map(({ name }) => ({ full_name: name })) },
+    // Each by name and by GitHub's ID, with who can see it, for linking one to another.
+    ...Object.fromEntries(
+      REPOSITORIES.flatMap((repository, index) => {
+        const answer = { id: index + 1, full_name: repository.name, visibility: repository.visibility, default_branch: "main" };
+        return [
+          [`/repos/${repository.name}`, answer],
+          [`/repositories/${index + 1}`, answer],
+        ];
+      }),
+    ),
     "/repos/owner/name/pulls?state=open&sort=updated&direction=desc&per_page=100&page=1": [
       first,
       ...(own ? [{ ...pull(42, "Gate merges on the queue check", own.branch, 2900, 300), user: { login: "octocat" }, head: { ref: own.branch, sha: own.headSha, repo: { full_name: "owner/name" } } }] : []),

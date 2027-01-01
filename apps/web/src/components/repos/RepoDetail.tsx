@@ -5,6 +5,7 @@ import type { RootSearch } from "../../lib/search.ts";
 import { SectionTitle } from "../runners/SectionTitle.tsx";
 import { Switch } from "../ui/switch.tsx";
 import { RepoLastReviews } from "./RepoLastReviews.tsx";
+import { RepoLinks } from "./RepoLinks.tsx";
 
 const keep = (previous: RootSearch) => previous;
 const link = "text-foreground underline underline-offset-4 hover:text-muted-foreground";
@@ -43,11 +44,12 @@ function Row({ title, description, control }: { title: string; description?: Rea
   );
 }
 
-// One repository: whether it's reviewed and its reviews posted, and under whose name, the limits
-// every review runs under, and the newest review of each of its open pull requests. `posting` is
-// false on a server older than posting reviews. `pending` and `refused` are its switches' requests,
-// from useRepoChanges.
+// One repository: whether it's reviewed and its reviews posted, and under whose name, the other
+// repositories its reviewer also reads, the limits every review runs under, and the newest review
+// of each of its open pull requests. `posting` is false on a server older than posting reviews.
+// `pending` and `refused` are its switches' requests, from useRepoChanges.
 export function RepoDetail({
+  environmentId,
   repo,
   view,
   posting,
@@ -58,6 +60,7 @@ export function RepoDetail({
   onReview,
   onPost,
 }: {
+  environmentId: string;
   repo: ReviewRepo;
   view: ReviewsView;
   posting: boolean;
@@ -108,6 +111,7 @@ export function RepoDetail({
           ) : null}
         </section>
       ) : null}
+      {repo.review ? <RepoLinks key={repo.repo} environmentId={environmentId} repo={repo.repo} canConfigure={canConfigure} /> : null}
       <section>
         <SectionTitle note={<RulesLink />}>Limits</SectionTitle>
         <dl className="grid grid-cols-[7rem_minmax(0,1fr)] gap-x-4 gap-y-2">

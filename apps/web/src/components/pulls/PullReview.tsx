@@ -14,6 +14,7 @@ import { Menu, MenuItem, MenuItemDetail, MenuPopup, MenuTrigger } from "../ui/me
 import { PullChecks } from "./PullChecks.tsx";
 import { ReviewFindings } from "./ReviewFindings.tsx";
 import { ReviewFlow } from "./ReviewFlow.tsx";
+import { ReviewLinkedRead } from "./ReviewLinkedRead.tsx";
 
 type Props = {
   readonly pull: PullRequest;
@@ -183,6 +184,7 @@ export function PullReview({ pull, environmentId, view, start, stop, notOpen = f
               </p>
             )}
             <ReviewFacts review={review} view={view} />
+            <ReviewLinkedRead review={review} />
             <Carried review={review} />
           </div>
         ) : (
