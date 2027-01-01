@@ -318,6 +318,17 @@ export function createClientRuntime(platform: ClientPlatform) {
     }
   };
 
+  // A code fetched over SSH, numbered so a cancel can name it to the platform, which then stops its
+  // ssh. One cancelled before it starts never starts; a cancel after it ends is never sent.
+  let fetches = 0;
+  const fetchCode = (route: SshRoute, signal: AbortSignal | undefined) => {
+    if (signal?.aborted) return Promise.reject(signal.reason);
+    const fetchId = ++fetches;
+    const cancel = () => void platform.ssh!.cancelPairingCode?.(fetchId).catch(() => undefined);
+    signal?.addEventListener("abort", cancel, { once: true });
+    return untilAborted(platform.ssh!.fetchPairingCode(route, fetchId), signal).finally(() => signal?.removeEventListener("abort", cancel));
+  };
+
   // Whether a saved environment's SSH route uses the forward `route` opens: the same host and ports.
   const forwardInUse = (route: SshRoute) =>
     store.getState().environments.some((environment) =>
@@ -438,7 +449,7 @@ export function createClientRuntime(platform: ClientPlatform) {
     // With no code, fetches one by running the server's `pair` command over SSH. A cancel while ssh
     // runs stops the wait, and the platform's ssh with it where it can.
     async pairSsh(route: SshRoute, code: string | null, label: string, watch: PairWatch = {}) {
-      const fetched = code ?? (await untilAborted(platform.ssh!.fetchPairingCode(route, watch.signal), watch.signal)).code;
+      const fetched = code ?? (await fetchCode(route, watch.signal)).code;
       if (code === null) watch.onProgress?.({ step: "code" });
       return pair(route, fetched, label, watch);
     },

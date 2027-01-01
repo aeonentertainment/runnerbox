@@ -687,26 +687,46 @@ test("a pairing over a numbered name whose machine proved the key known for its 
   }
 });
 
-test("cancelling a pairing while its code is fetched over SSH tells the platform to stop that fetch", async () => {
-  let stopped = false;
+test("cancelling a pairing while its code is fetched over SSH cancels that fetch by its number; one cancelled first never fetches, and a cancel after it ends sends nothing", async () => {
+  const fetched: number[] = [];
+  const cancelled: number[] = [];
+  let answer: (() => void) | null = null;
   const ssh = {
-    openTunnel: async () => assert.fail("not asked"),
+    // Past the fetch, the forward waits until the pairing is cancelled.
+    openTunnel: () => new Promise<never>(() => {}),
     closeTunnel: async () => {},
-    fetchPairingCode: (_route: unknown, signal?: AbortSignal) =>
-      new Promise<never>((_, reject) =>
-        signal?.addEventListener("abort", () => {
-          stopped = true;
-          reject(new Error("stopped"));
-        }),
-      ),
+    // Plain data only: this crosses the desktop app's bridge.
+    fetchPairingCode: (_route: unknown, fetchId?: number) =>
+      new Promise<{ code: string; environmentId: string }>((resolve) => {
+        fetched.push(fetchId ?? -1);
+        answer = () => resolve({ code: "AAAAA-BBBBB-CCCCC-DDDDD", environmentId: "env-a" });
+      }),
+    cancelPairingCode: async (fetchId: number) => void cancelled.push(fetchId),
   };
   const runtime = createClientRuntime({ catalog: { list: async () => [], save: async () => {}, remove: async () => {} }, ssh });
   await runtime.load();
-  const controller = new AbortController();
-  const pairing = runtime.pairSsh({ kind: "ssh", host: "example.local", sshPort: null, remotePort: 4517, serverCommand: "runnerbox" }, null, "test", { signal: controller.signal });
-  controller.abort();
+  const route = { kind: "ssh", host: "example.local", sshPort: null, remotePort: 4517, serverCommand: "runnerbox" } as const;
+
+  const during = new AbortController();
+  const pairing = runtime.pairSsh(route, null, "test", { signal: during.signal });
+  during.abort();
   await assert.rejects(pairing);
-  assert.equal(stopped, true);
+  assert.deepEqual([fetched, cancelled], [[1], [1]]);
+
+  const before = new AbortController();
+  before.abort();
+  await assert.rejects(runtime.pairSsh(route, null, "test", { signal: before.signal }));
+  assert.deepEqual(fetched, [1], "never fetched");
+
+  // The code comes back, then the pairing is cancelled while its forward opens.
+  const afterwards = new AbortController();
+  const next = runtime.pairSsh(route, null, "test", { signal: afterwards.signal });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  answer!();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  afterwards.abort();
+  await assert.rejects(next);
+  assert.deepEqual([fetched, cancelled], [[1, 2], [1]]);
 });
 
 test("looking for a server sends no credential, and finds one only once it proves its key", async () => {

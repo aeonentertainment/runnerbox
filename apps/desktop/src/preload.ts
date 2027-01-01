@@ -9,8 +9,6 @@ const invoke = <T>(channel: string, ...args: unknown[]): Promise<T> =>
     const message = error instanceof Error ? error.message : String(error);
     throw new Error(message.replace(/^Error invoking remote method '[^']+': (\w*Error: )?/, ""));
   });
-// Code fetches this page started, counted, so a cancel names its own.
-let fetches = 0;
 
 // Each Local Network wait's number, so an end that crosses a stop in flight is never taken for the next wait's.
 let waits = 0;
@@ -50,12 +48,8 @@ const bridge: ClientPlatform = {
   ssh: {
     openTunnel: (route) => invoke(CHANNELS.sshOpenTunnel, route),
     closeTunnel: (route) => invoke(CHANNELS.sshCloseTunnel, route),
-    // Numbered, so a cancel names the one fetch it stops.
-    fetchPairingCode: (route, signal) => {
-      const id = ++fetches;
-      signal?.addEventListener("abort", () => void invoke(CHANNELS.sshCancelFetch, id).catch(() => undefined), { once: true });
-      return invoke(CHANNELS.sshFetchPairingCode, route, id);
-    },
+    fetchPairingCode: (route, fetchId) => invoke(CHANNELS.sshFetchPairingCode, route, fetchId),
+    cancelPairingCode: (fetchId) => invoke(CHANNELS.sshCancelFetch, fetchId),
     configHosts: () => invoke(CHANNELS.sshConfigHosts),
     // Main browses only between a start and a stop, so it stops when the page stops listening.
     browseNetwork: (listener) => {

@@ -91,7 +91,8 @@ const browseLocalOnly = () => !app.isPackaged && process.env.RUNNERBOX_DESKTOP_B
 const tunnels = createTunnels(undefined, undefined, renamedSearch({ look: shortLook((onHosts) => browse(onHosts, { platform: process.platform, localOnly: browseLocalOnly() })) }));
 // Each window's life, which stops the work main does for it.
 const pageSignal = pageSignals();
-// Code fetches under way, by page and the page's own number for each, for the page to cancel.
+// Code fetches under way, by page and the page's own number for each, for the page to cancel. A
+// cancel for one that has ended, or never started, finds nothing.
 const fetching = new Map<string, AbortController>();
 const decodeFetchId = Schema.decodeUnknownSync(Schema.Int);
 // The window floated over System Settings while a page's wait runs. It's a guide and nothing
