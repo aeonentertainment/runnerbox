@@ -446,6 +446,8 @@ const REVIEW_ERROR_SAYS = {
   memory_full: "That repository already has as many rules as it can keep. Remove one first.",
   account_not_approved: "The machine's owner hasn't approved that repository's account for Connect.",
   link_refused: "That repository can't be linked to this one.",
+  // Both repositories aren't public, and the one being linked anew lacks the owner's tick, which an app offers then.
+  link_unconfirmed: "Neither repository is public. Link it only once you confirm everyone who can read this one may see what's in the other.",
   rules_reach_unapproved: "Rules apply to every repository with reviews on, and one of them is in an account the machine's owner hasn't approved for Connect. Only the machine's owner can approve it or turn its reviews off.",
 } as const;
 export type ReviewErrorReason = keyof typeof REVIEW_ERROR_SAYS;

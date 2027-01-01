@@ -25,6 +25,17 @@ Settings, Reviews, Reviews run on, picks the account and, for Claude, the model.
 
 `serve` fetches the pull request's head commit as git objects, with nothing checked out, and runs a Claude turn on your account that can read that commit and nothing else on the machine. The score and findings stay on the server and show in the app. The diff and the files it reads go to Anthropic, as they do when you use Claude Code.
 
+## Other repositories a review reads
+
+A review can also read repositories you link to the one it reviews, such as a shared library, each at its default branch's head. On the repository's page under Settings, Repositories, Also reads, type one as `owner/name`, say what it is for the reviewer if you like, and press Link. Only repositories the App is installed on can be linked.
+
+- A public repository can always be linked. One that isn't public is never linked to a public one.
+- Between two that aren't public, the server asks you to tick that everyone who can read the reviewed one may see what's in the linked one. Outside collaborators on the reviewed one would see it too.
+- Only a session that may change access links one that isn't public, so never a Connect session.
+- The rule is checked again at every review and before anything is posted. One linked while public that has turned private must be removed and linked again, with the tick.
+- A finished review's page says which it read, at which commit, and which it wasn't given, and why, in the app only. One it was given but didn't open isn't named.
+- Reviews on a local model, and answers to replies, don't read linked repositories.
+
 ## Instructions in a repository
 
 A repository can commit review instructions as Markdown files in `.runnerbox/review/`. Every review reads them from the branch the pull request targets, never from the pull request itself, so a change can't rewrite what it's reviewed under. A file can apply to some paths only, with front matter in the syntax of "Ignore files":

@@ -43,7 +43,7 @@ export const SKIPPED = {
 } as const;
 
 const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-const refused = (said: string) => new ReviewError({ reason: "link_refused", said: said.slice(0, 500) });
+const refused = (said: string, reason: "link_refused" | "link_unconfirmed" = "link_refused") => new ReviewError({ reason, said: said.slice(0, 500) });
 
 // The repositories a repository's reviewer may also read, which the owner links and the server
 // checks when they're linked, at every review, and again just before anything a review read in one
@@ -54,7 +54,8 @@ export class ReviewLinks extends Context.Service<
   {
     readonly of: (repo: string) => Effect.Effect<ReviewLinksView, ReviewError>;
     // The links of a repository with reviews on, put in place whole. Each is looked up by name, kept
-    // by GitHub's ID, and refused, saying why, when the rule doesn't allow it. One that isn't public
+    // by GitHub's ID, and refused, saying why, when the rule doesn't allow it: `link_unconfirmed` when
+    // all it lacks is the owner's tick on one not linked before. One that isn't public
     // needs `nonPublic`, a session that may change access, which a Connect session never is. Through
     // Connect, the reviewed and every linked repository's account must be approved (Reviews.approved).
     // A repository no longer linked has its fetched code removed, unless it's reviewed itself.
@@ -108,6 +109,7 @@ const make = Effect.gen(function* () {
     if (reached === null) return yield* new ReviewError({ reason: "not_connected" });
     const reviewed = yield* Effect.promise(() => lookUpRepository(apiBase, reached.token, { name: repo }));
     if (!reviewed.ok) return yield* refused(`Couldn't tell who can see ${repo}: ${reviewed.why}.`);
+    const known = (yield* entryOf(repo))?.links ?? [];
     const links: ReviewLink[] = [];
     for (const ask of asks) {
       if (sameName(ask.repo, repo) || links.some((link) => sameName(link.repo, ask.repo))) continue;
@@ -117,7 +119,10 @@ const make = Effect.gen(function* () {
       const isPublic = linked.value.visibility === "public";
       if (!isPublic && !may.nonPublic) return yield* refused(`${linked.value.fullName} isn't public, and only a session that may change access can link one that isn't, which a Connect session never is.`);
       const why = linkRefused(visibility(reviewed.value), visibility(linked.value), ask.sameReaders);
-      if (why !== null) return yield* refused(why);
+      // Only the owner's tick is missing, on a repository being linked anew, so an app can offer it.
+      // One already linked without it was public then, and is unlinked and linked again to be ticked.
+      const unconfirmed = reviewed.value.visibility !== "public" && !known.some((link) => link.id === linked.value.id);
+      if (why !== null) return yield* refused(why, unconfirmed ? "link_unconfirmed" : "link_refused");
       // The owner's word is kept only for a repository that needs it, so a public one that later
       // turns private doesn't arrive already confirmed.
       links.push({ repo: linked.value.fullName, id: linked.value.id, note: ask.note.trim(), sameReaders: isPublic ? false : ask.sameReaders });

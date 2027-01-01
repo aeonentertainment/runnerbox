@@ -62,6 +62,9 @@ export type Capabilities = {
   readonly reviewDiff: boolean;
   // `reviews.memory`: each repository's rules for its reviewer.
   readonly reviewMemory: boolean;
+  // `reviews.links`: the other repositories a repository's reviewer also reads. Changing them goes
+  // by the reviews view's `canConfigure`, as its switches do.
+  readonly reviewLinks: boolean;
   // Changing a rule's words in place, which "Not a problem" keeps a reason with.
   readonly reviewReword: boolean;
   // `history.rerunJob`: running a job again on GitHub.
@@ -78,7 +81,7 @@ export type Capabilities = {
   readonly machineSetup: boolean;
 };
 
-export const NO_CAPABILITIES: Capabilities = { threads: false, models: false, attachments: false, references: false, queue: false, deleteThread: false, providers: false, jobResources: false, waitingJobs: false, serverUpdate: false, speed: false, checkRelease: false, restartRunners: false, reviews: false, reviewRuns: false, github: false, moveCi: false, moveCiSwitch: false, whereRan: false, moveCiPush: false, reviewsPush: false, githubPush: false, chat: false, reviewBot: false, reviewPosting: false, reviewRules: false, reviewInsights: false, jobLog: false, jobFailure: false, reviewDiff: false, reviewMemory: false, reviewReword: false, rerun: false, alerts: false, flakyTests: false, machineSetup: false, historySync: false, ciSummary: false };
+export const NO_CAPABILITIES: Capabilities = { threads: false, models: false, attachments: false, references: false, queue: false, deleteThread: false, providers: false, jobResources: false, waitingJobs: false, serverUpdate: false, speed: false, checkRelease: false, restartRunners: false, reviews: false, reviewRuns: false, github: false, moveCi: false, moveCiSwitch: false, whereRan: false, moveCiPush: false, reviewsPush: false, githubPush: false, chat: false, reviewBot: false, reviewPosting: false, reviewRules: false, reviewInsights: false, jobLog: false, jobFailure: false, reviewDiff: false, reviewMemory: false, reviewLinks: false, reviewReword: false, rerun: false, alerts: false, flakyTests: false, machineSetup: false, historySync: false, ciSummary: false };
 
 // A control is offered when the server answers its method and the session may call it, so a
 // read-only session sees none it would only be refused. `scopes` left out asks what the server
@@ -123,6 +126,7 @@ export function capabilitiesOf(methods: ReadonlyArray<string> | null, scopes: Re
     jobFailure: has(RPC_METHODS.historyJobFailure),
     reviewDiff: has(RPC_METHODS.reviewsDiff),
     reviewMemory: has(RPC_METHODS.reviewsMemory),
+    reviewLinks: has(RPC_METHODS.reviewsLinks),
     reviewReword: has(RPC_METHODS.reviewsReword),
     rerun: has(RPC_METHODS.historyRerunJob),
     alerts: has(RPC_METHODS.alertsStatus),

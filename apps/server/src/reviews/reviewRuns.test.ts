@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { openSession, pairWithCode } from "@runnerbox/client-runtime";
-import { ALL_SCOPES, type AuthScope, DEFAULT_REVIEW_LIMITS, DEFAULT_REVIEW_RULES, type GitHubEvent, notAProblemRule, receivedReviews, type Review, type ReviewRules } from "@runnerbox/contracts";
+import { ALL_SCOPES, type AuthScope, DEFAULT_REVIEW_LIMITS, DEFAULT_REVIEW_RULES, type GitHubEvent, notAProblemRule, receivedReviews, type Review, ReviewError, type ReviewRules } from "@runnerbox/contracts";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -2751,8 +2751,12 @@ test("a private repository is never linked to a public one, two private ones onl
   const { github, session, close } = await start([REVIEW_SCRIPT[3]!]);
   const link = (repo: string, sameReaders: boolean) => session(ALL_SCOPES, (client) => client["reviews.setLinks"]({ repo: "owner/name", links: [{ repo, note: "", sameReaders }] }));
   const said = (exit: Awaited<ReturnType<typeof link>>) => (Exit.isFailure(exit) ? String(Cause.squash(exit.cause) instanceof Error ? (Cause.squash(exit.cause) as Error).message : "") : "linked");
+  const reason = (exit: Awaited<ReturnType<typeof link>>) => (Exit.isFailure(exit) ? Cause.findErrorOption(exit.cause).pipe(Option.filter((error) => error instanceof ReviewError), Option.match({ onNone: () => "", onSome: (error) => error.reason })) : "linked");
   try {
-    assert.match(said(await link("owner/other", false)), /owner\/other and owner\/name aren't public\. Link it only once you confirm/);
+    const unticked = await link("owner/other", false);
+    assert.match(said(unticked), /owner\/other and owner\/name aren't public\. Link it only once you confirm/);
+    // All it lacks is the tick, which the app offers on this reason alone.
+    assert.equal(reason(unticked), "link_unconfirmed");
     assert.equal(said(await link("owner/other", true)), "linked");
     github.script.repos["owner/name"]!.visibility = "public";
     assert.match(said(await link("owner/other", true)), /owner\/other isn't public and owner\/name is/);
@@ -2761,6 +2765,10 @@ test("a private repository is never linked to a public one, two private ones onl
     assert.match(said(await link("owner/other", true)), /owner\/other isn't public and owner\/name is/);
     github.script.repos["owner/other"]!.visibility = "public";
     assert.equal(said(await link("owner/other", false)), "linked");
+    // Linked while public, it turned private: that one is refused, and no tick is offered for it.
+    github.script.repos["owner/name"]!.visibility = "private";
+    github.script.repos["owner/other"]!.visibility = "private";
+    assert.equal(reason(await link("owner/other", false)), "link_refused");
     assert.match(said(await link("owner/missing", true)), /The App isn't installed on owner\/missing/);
   } finally {
     await close();

@@ -130,6 +130,7 @@ export function RepositoriesPage() {
           {view.problem ? <p className="pb-4 text-warning">{view.problem}</p> : null}
           {shown ? (
             <RepoDetail
+              environmentId={environmentId}
               repo={shown}
               view={view}
               posting={posting}
