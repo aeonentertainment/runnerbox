@@ -2,7 +2,7 @@ import type { PairProgress } from "@runnerbox/client-runtime";
 import { useEffect, useRef, useState } from "react";
 import { type ChosenHost, readField } from "../lib/fieldReading.ts";
 import { type FirstRunInput, type InputRules, readCode } from "../lib/firstRunInput.ts";
-import { type Failure, pairingFailure } from "../lib/pairingFailure.ts";
+import { type Failure, pairingFailure, pointToFound } from "../lib/pairingFailure.ts";
 import type { PairTarget } from "../lib/pairTarget.ts";
 import { optionsAfterFailure, optionsAfterTyping, planSsh, type SshOptions } from "../lib/sshPlan.ts";
 import { thisMachine } from "../platform.ts";
@@ -30,11 +30,15 @@ const linkPhase = (): FieldPhase => {
 
 // The first-run field: what's typed, what it's taken for, and pairing with it. Rows the page found
 // start a pairing here too, so the field always shows what's under way.
-export function usePairingField(rules: InputRules, knownHosts: ReadonlyArray<string>) {
+// `networkHosts`, the machines the page sees announced, are what a name that wasn't found points to.
+export function usePairingField(rules: InputRules, knownHosts: ReadonlyArray<string>, networkHosts: ReadonlyArray<string> = []) {
   const { show, hold } = useFirstRunPaired.getState();
   const [text, setText] = useState(() => pendingPairing()?.code ?? "");
   const [phase, setPhase] = useState<FieldPhase>(linkPhase);
   const [failure, setFailure] = useState<Failure | null>(null);
+  // Read when a pairing fails, which is after the render that started it.
+  const seenOnNetwork = useRef(networkHosts);
+  seenOnNetwork.current = networkHosts;
   // Null until an SSH pairing fails, then the options it used, for that host's next try.
   const [options, setOptions] = useState<SshOptions | null>(null);
   // The pairing under way, and whether it can still stop, read when Escape lands, which can be
@@ -83,8 +87,10 @@ export function usePairingField(rules: InputRules, knownHosts: ReadonlyArray<str
         if (run.controller.signal.aborted && !found(seen)) return;
         const failed = pairingFailure(target, seen, error);
         setFailure(failed);
-        // ssh kept off the network has nothing to do with its options, so they stay closed.
-        if (target.kind === "ssh" && failed.localNetwork === undefined) setOptions((open) => open ?? optionsAfterFailure(target.route));
+        // ssh kept off the network has nothing to do with its options, so they stay closed, as they
+        // do for a name not found while the found list shows what's there instead.
+        const pointing = pointToFound(failed, seenOnNetwork.current).notFound?.pointing === true;
+        if (target.kind === "ssh" && failed.localNetwork === undefined && !pointing) setOptions((open) => open ?? optionsAfterFailure(target.route));
       },
     );
   };
@@ -143,7 +149,7 @@ export function usePairingField(rules: InputRules, knownHosts: ReadonlyArray<str
   return {
     text,
     phase,
-    failure,
+    failure: failure === null ? null : pointToFound(failure, networkHosts),
     options,
     input,
     // The SSH pairing Enter would start, for the line under the field to name.

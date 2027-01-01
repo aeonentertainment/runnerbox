@@ -164,10 +164,16 @@ export interface ClientPlatform {
   };
   readonly ssh?: {
     // Forwards a local port to the route's server and returns the URL to use, reusing a live forward.
-    readonly openTunnel: (route: SshRoute) => Promise<{ readonly baseUrl: string }>;
+    // `host` is set when the machine at a numbered name (`example-2.local`) proved the key known for
+    // its root's name (`example.local`): the name a pairing saves the route under.
+    readonly openTunnel: (route: SshRoute) => Promise<{ readonly baseUrl: string; readonly host?: string }>;
     readonly closeTunnel: (route: SshRoute) => Promise<void>;
     // Runs `<serverCommand> pair --json` over SSH, so pairing needs no code typed by hand.
-    readonly fetchPairingCode: (route: SshRoute) => Promise<{ readonly code: string; readonly environmentId: string }>;
+    // `fetchId`, the caller's own number for this fetch, is what `cancelPairingCode` names to stop
+    // it and any search for the machine under another name. A number, not a signal: the desktop
+    // app's bridge carries plain data and functions only, and drops a signal's methods.
+    readonly fetchPairingCode: (route: SshRoute, fetchId?: number) => Promise<{ readonly code: string; readonly environmentId: string }>;
+    readonly cancelPairingCode?: (fetchId: number) => Promise<void>;
     // The host names in the user's `~/.ssh/config`, for the first-run page to offer. Names only,
     // read on asking; no host is contacted.
     readonly configHosts?: () => Promise<ReadonlyArray<string>>;

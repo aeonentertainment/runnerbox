@@ -12,6 +12,7 @@ import { ConnectionError, fetchProvenDescriptor, pairWithCode, type ProveRequest
 import { isConnectRouteThrough, linkOrganization } from "./linkOwner.ts";
 import { pinConflict } from "./pinConflict.ts";
 import { orderedRoutes } from "./routeOrder.ts";
+import { isSshHost } from "./sshHost.ts";
 import { openSession, type RunnerboxClient } from "./session.ts";
 
 // `scopes` are what the session holds, as its server says: over Connect, only what a key-bound
@@ -296,19 +297,42 @@ export function createClientRuntime(platform: ClientPlatform) {
   // spent code is never left with a session nobody keeps.
   // A pairing over SSH that ends with nothing saved, cancelled or failed, closes the forward it
   // opened, unless a saved environment reaches its server through the same one.
+  // A forward that says the machine proved the key known for another name saves the route under it.
+  // Desktop main lists such a forward under both names, and a close drops one listing, ending the
+  // forward once none is left: so each listing no saved route uses goes, and a forward the saved
+  // route shares stays while one that was this pairing's own ends.
   const pair = async (route: Exclude<Route, { kind: "connect" }>, code: string, label: string, watch: PairWatch = {}) => {
+    const listed: SshRoute[] = route.kind === "ssh" ? [route] : [];
     const reached = Effect.gen(function* () {
-      const baseUrl = yield* baseUrlFor(route);
-      return { baseUrl, descriptor: yield* fetchProvenDescriptor(baseUrl) };
+      const opened = route.kind === "direct" ? { baseUrl: route.url } : yield* tunnel(route);
+      const saveAs = route.kind === "ssh" && "host" in opened && opened.host !== undefined && isSshHost(opened.host) ? { ...route, host: opened.host } : route;
+      if (saveAs.kind === "ssh" && saveAs !== route) listed.push(saveAs);
+      return { baseUrl: opened.baseUrl, saveAs, descriptor: yield* fetchProvenDescriptor(opened.baseUrl) };
     });
+    const unlist = async () => {
+      for (const each of listed) if (!forwardInUse(each)) await platform.ssh?.closeTunnel(each).catch(() => undefined);
+    };
     try {
-      const { baseUrl, descriptor } = await Effect.runPromise(reached, { signal: watch.signal });
+      const { baseUrl, saveAs, descriptor } = await Effect.runPromise(reached, { signal: watch.signal });
       watch.onProgress?.({ step: "found", serverVersion: descriptor.serverVersion });
-      return await Effect.runPromise(spend(route, baseUrl, descriptor, code, label)).then(save);
+      const saved = await Effect.runPromise(spend(saveAs, baseUrl, descriptor, code, label)).then(save);
+      if (saveAs !== route) await unlist();
+      return saved;
     } catch (failure) {
-      if (route.kind === "ssh" && !forwardInUse(route)) await platform.ssh?.closeTunnel(route).catch(() => undefined);
+      await unlist();
       throw failure;
     }
+  };
+
+  // A code fetched over SSH, numbered so a cancel can name it to the platform, which then stops its
+  // ssh. One cancelled before it starts never starts; a cancel after it ends is never sent.
+  let fetches = 0;
+  const fetchCode = (route: SshRoute, signal: AbortSignal | undefined) => {
+    if (signal?.aborted) return Promise.reject(signal.reason);
+    const fetchId = ++fetches;
+    const cancel = () => void platform.ssh!.cancelPairingCode?.(fetchId).catch(() => undefined);
+    signal?.addEventListener("abort", cancel, { once: true });
+    return untilAborted(platform.ssh!.fetchPairingCode(route, fetchId), signal).finally(() => signal?.removeEventListener("abort", cancel));
   };
 
   // Whether a saved environment's SSH route uses the forward `route` opens: the same host and ports.
@@ -429,9 +453,9 @@ export function createClientRuntime(platform: ClientPlatform) {
     pairDirect: (url: string, code: string, label: string, watch?: PairWatch) => pair({ kind: "direct", url }, code, label, watch),
 
     // With no code, fetches one by running the server's `pair` command over SSH. A cancel while ssh
-    // runs stops the wait; the code it then prints goes unused and expires.
+    // runs stops the wait, and the platform's ssh with it where it can.
     async pairSsh(route: SshRoute, code: string | null, label: string, watch: PairWatch = {}) {
-      const fetched = code ?? (await untilAborted(platform.ssh!.fetchPairingCode(route), watch.signal)).code;
+      const fetched = code ?? (await fetchCode(route, watch.signal)).code;
       if (code === null) watch.onProgress?.({ step: "code" });
       return pair(route, fetched, label, watch);
     },

@@ -85,9 +85,23 @@ try {
   }
   // An effect or a lazy chunk can still throw just after the first render, so listen a little longer.
   if (children > 0 && thrown.length === 0) await sleep(2000);
+  // The preload's bridge carries plain data and functions only. A code fetch and its cancel, each
+  // by number, reach main and come back through it: the fetch for a host main refuses before any
+  // ssh runs, the cancel for a fetch that isn't running.
+  const bridged = await send("Runtime.evaluate", {
+    expression: `(async () => {
+      const ssh = window.runnerbox.ssh;
+      const fetched = await ssh.fetchPairingCode({ kind: "ssh", host: "-invalid", sshPort: null, remotePort: 4517, serverCommand: "runnerbox" }, 1).then(() => "fetched", (error) => String(error.message));
+      await ssh.cancelPairingCode(1);
+      return fetched;
+    })()`,
+    awaitPromise: true,
+    returnByValue: true,
+  });
   close();
   if (thrown.length > 0) throw new Error(`The page threw: ${thrown.join("\n")}`);
   if (children === 0) throw new Error("The page rendered nothing in 30 seconds.");
+  if (bridged?.result?.value !== "Not an SSH host: -invalid") throw new Error(`A code fetch through the bridge answered: ${String(bridged?.result?.value)}`);
   console.log(`The app's page loaded and rendered, at ${page.url}.`);
 } finally {
   // The app writes to its profile until it has exited, so the profile goes only after.

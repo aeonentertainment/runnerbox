@@ -12,6 +12,9 @@ export type Failure = {
   readonly command?: string;
   readonly after?: string;
   readonly localNetwork?: { readonly name: string };
+  // The host ssh couldn't find by name, and once `pointToFound` has, that the page points to the
+  // machines it sees on the network.
+  readonly notFound?: { readonly host: string; readonly pointing?: true };
 };
 
 const messageOf = (failure: unknown) => (failure instanceof Error ? failure.message : "Pairing failed.");
@@ -42,7 +45,7 @@ export function sshPairingFailure(name: string, route: Pick<SshRoute, "host" | "
     case "jump_host":
       return { message: `SSH couldn't get through to ${name}.`, detail: "Check the jump host in ~/.ssh/config." };
     case "unresolved":
-      return { message: `No machine called ${name} was found.`, detail: "Check the name, and that the machine is on and on this network." };
+      return { message: `No machine called ${name} was found.`, detail: "Check the name, and that the machine is on and on this network.", notFound: { host: route.host } };
     case "refused":
       return { message: `${name} isn't taking SSH connections.`, detail: "Turn on SSH there, or check the port." };
     case "unreachable":
@@ -68,6 +71,15 @@ export function sshPairingFailure(name: string, route: Pick<SshRoute, "host" | "
     case "app":
       return fetching ? { message: `Couldn't get a pairing code from ${name} over SSH.`, detail: read.line || null, mono: true } : { message: read.line || "SSH failed.", detail: null };
   }
+}
+
+// A name ssh couldn't find, and the app couldn't find as the same machine under another, while the
+// page sees other machines on the network: the words point to them, in the found list under it.
+export function pointToFound(failure: Failure, networkHosts: ReadonlyArray<string>): Failure {
+  if (failure.notFound === undefined) return failure;
+  const typed = failure.notFound.host.slice(failure.notFound.host.lastIndexOf("@") + 1).toLowerCase();
+  if (!networkHosts.some((host) => host.toLowerCase() !== typed)) return failure;
+  return { ...failure, detail: "Check the name, or pick one of the machines below.", notFound: { ...failure.notFound, pointing: true } };
 }
 
 // Why a pairing failed, in words, from how far it got: the code over SSH, then the server's proof.

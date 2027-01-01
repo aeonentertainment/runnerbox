@@ -23,10 +23,13 @@ import { waitUntilReachable } from "./localNetwork/reachProbe.ts";
 import { sshTarget } from "./localNetwork/sshTarget.ts";
 import { localNetworkWaits } from "./localNetwork/waits.ts";
 import { browse } from "./network/browser.ts";
+import { shortLook } from "./network/shortLook.ts";
 import { configHosts } from "./ssh/configHosts.ts";
+import { renamedSearch } from "./ssh/renamedSearch.ts";
 import { createTunnels } from "./ssh/tunnels.ts";
 import { DesktopUpdates, layer as desktopUpdatesLayer } from "./updates/DesktopUpdates.ts";
 import { layer as electronUpdaterLayer } from "./updates/electronUpdaterLive.ts";
+import { pageSignals } from "./window/pageSignals.ts";
 import { pageTasks } from "./window/pageTasks.ts";
 import { isRecoverable, reloadSchedule } from "./window/rendererRecovery.ts";
 
@@ -73,7 +76,6 @@ const decodeRoute = Schema.decodeUnknownSync(SshRoute);
 const decodeProofRequest = Schema.decodeUnknownSync(Schema.Struct({ method: Schema.String, url: Schema.String }));
 // The longest copy is a workflow patch or a chat message; a million characters is far past either.
 const decodeClipboardText = Schema.decodeUnknownSync(Schema.String.check(Schema.isMaxLength(1_000_000)));
-const tunnels = createTunnels();
 // The config ssh itself reads: it takes the home from the passwd entry, never `$HOME`, so the names
 // listed are ones ssh resolves the same way. A run from a checkout may name a fixture config
 // instead, so a hand test never shows the real one; a packaged app ignores that. Asked when the
@@ -83,6 +85,16 @@ const sshConfigPath = () => (!app.isPackaged && process.env.RUNNERBOX_DESKTOP_SS
 // checkout may see only this machine's own registrations, so a hand test never browses a real network.
 const browsing = pageTasks();
 const browseLocalOnly = () => !app.isPackaged && process.env.RUNNERBOX_DESKTOP_BROWSE_LOCAL_ONLY === "1";
+// An SSH route whose `.local` name stops resolving, as when its machine came back as `<name>-2.local`,
+// is tried under the names announced now, each proving the key already known for the route's
+// name. Main browses briefly for those itself, since the first-run page may not be open.
+const tunnels = createTunnels(undefined, undefined, renamedSearch({ look: shortLook((onHosts) => browse(onHosts, { platform: process.platform, localOnly: browseLocalOnly() })) }));
+// Each window's life, which stops the work main does for it.
+const pageSignal = pageSignals();
+// Code fetches under way, by page and the page's own number for each, for the page to cancel. A
+// cancel for one that has ended, or never started, finds nothing.
+const fetching = new Map<string, AbortController>();
+const decodeFetchId = Schema.decodeUnknownSync(Schema.Int);
 // The window floated over System Settings while a page's wait runs. It's a guide and nothing
 // more: when it can't show, the pane is still open and the wait still runs.
 const helper = localNetworkHelper({ makeWindow: makeHelperWindow, watch: watchSettingsWindow, page: () => helperPage(appIcon(), listHasAdd()), area: workArea });
@@ -238,16 +250,28 @@ function registerIpc() {
   ipcMain.handle(CHANNELS.sshOpenTunnel, (event, route: unknown) => {
     fromApp(event);
     const decoded = decodeRoute(route);
-    return keepingOff(event, decoded, () => tunnels.open(decoded));
+    return keepingOff(event, decoded, () => tunnels.open(decoded, pageSignal(event.sender)));
   });
   ipcMain.handle(CHANNELS.sshCloseTunnel, (event, route: unknown) => {
     fromApp(event);
     tunnels.close(decodeRoute(route));
   });
-  ipcMain.handle(CHANNELS.sshFetchPairingCode, (event, route: unknown) => {
+  // A fetch stops when the page cancels it or goes, with any search it started.
+  ipcMain.handle(CHANNELS.sshFetchPairingCode, async (event, route: unknown, id: unknown) => {
     fromApp(event);
     const decoded = decodeRoute(route);
-    return keepingOff(event, decoded, () => tunnels.fetchPairingCode(decoded));
+    const key = id === undefined ? null : `${event.sender.id}:${decodeFetchId(id)}`;
+    const cancel = new AbortController();
+    if (key !== null) fetching.set(key, cancel);
+    try {
+      return await keepingOff(event, decoded, () => tunnels.fetchPairingCode(decoded, AbortSignal.any([pageSignal(event.sender), cancel.signal])));
+    } finally {
+      if (key !== null) fetching.delete(key);
+    }
+  });
+  ipcMain.handle(CHANNELS.sshCancelFetch, (event, id: unknown) => {
+    fromApp(event);
+    fetching.get(`${event.sender.id}:${decodeFetchId(id)}`)?.abort();
   });
   // The names on the user's ssh config's Host lines and nothing else from it, read only when the
   // first-run page asks. No config is no names.

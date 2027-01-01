@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ConnectionError, sshRefusalMessage } from "@runnerbox/client-runtime";
-import { pairingFailure } from "./pairingFailure.ts";
+import { pairingFailure, pointToFound } from "./pairingFailure.ts";
 import type { PairTarget } from "./pairTarget.ts";
 
 const thisMachine: PairTarget = { kind: "direct", address: "http://127.0.0.1:4517", host: "this machine", code: "ABCDE-FGHJK-LMNPQ-RSTUV", by: "this-machine" };
@@ -37,4 +37,21 @@ test("ssh kept off the network names the machine, for the screen's own words", (
   });
   // Out of reach for another reason offers no settings.
   assert.equal(pairingFailure(overSsh, [], new Error(sshRefusalMessage({ kind: "unreachable", line: "" }))).localNetwork, undefined);
+});
+
+test("a name not found points to the machines the page sees on the network, and with none keeps today's words", () => {
+  const route = { kind: "ssh", host: "user@example.local", sshPort: null, remotePort: 4517, serverCommand: "runnerbox" } as const;
+  const failed = pairingFailure({ kind: "ssh", route, name: "user@example.local", code: null }, [], new Error(sshRefusalMessage({ kind: "unresolved", line: "" })));
+  const today = "Check the name, and that the machine is on and on this network.";
+  assert.equal(failed.message, "No machine called user@example.local was found.");
+  assert.equal(pointToFound(failed, []).detail, today);
+  // The name itself, announced but not reached, is nothing else to point to.
+  assert.equal(pointToFound(failed, ["example.local"]).detail, today);
+  const pointing = pointToFound(failed, ["example-2.local"]);
+  assert.equal(pointing.message, failed.message);
+  assert.equal(pointing.detail, "Check the name, or pick one of the machines below.");
+  assert.equal(pointing.notFound?.pointing, true);
+  // Any other failure is left alone.
+  const denied = pairingFailure({ kind: "ssh", route, name: "user@example.local", code: null }, [], new Error(sshRefusalMessage({ kind: "denied", line: "" })));
+  assert.equal(pointToFound(denied, ["example-2.local"]), denied);
 });

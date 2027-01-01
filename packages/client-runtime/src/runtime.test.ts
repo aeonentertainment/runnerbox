@@ -658,6 +658,129 @@ test("a pairing reports what it saw as it saw it, and one cancelled before the s
   server.close();
 });
 
+test("a pairing over a numbered name whose machine proved the key known for its root's name saves the route under that name, and drops the forward's listing under the numbered name", async () => {
+  const identity = stubIdentity("env-a");
+  const server = createServer((request, response) => response.end(identity.describe(request) ?? JSON.stringify({ environmentId: "env-a", token: "rbx_x", scopes: ["history:read"] })));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const saved: SavedEnvironment[] = [];
+  const ssh = {
+    openTunnel: async (route: { readonly host: string }) => (route.host === "user@example-2.local" ? { baseUrl: url, host: "user@example.local" } : { baseUrl: url }),
+    closeTunnel: async (route: { readonly host: string }) => void closed.push(route.host),
+    fetchPairingCode: async () => ({ code: "AAAAA-BBBBB-CCCCC-DDDDD", environmentId: "env-a" }),
+  };
+  const closed: string[] = [];
+  const runtime = createClientRuntime({ catalog: { list: async () => [], save: async (environment) => void saved.push(environment), remove: async () => {} }, ssh });
+  await runtime.load();
+  const numbered = { kind: "ssh", host: "user@example-2.local", sshPort: 2222, remotePort: 4517, serverCommand: "runnerbox" } as const;
+  try {
+    await runtime.pairSsh(numbered, null, "test");
+    assert.deepEqual(saved[0]?.routes, [{ ...numbered, host: "user@example.local" }]);
+    // Desktop main keeps a forward while any name lists it, so the saved route's stays.
+    assert.deepEqual(closed, ["user@example-2.local"]);
+    await assert.rejects(runtime.pairSsh(numbered, null, "test"));
+    assert.deepEqual(closed, ["user@example-2.local", "user@example-2.local"]);
+  } finally {
+    await runtime.remove("env-a");
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+test("a first pairing over a numbered name that fails closes its forward under both names it's listed by", async () => {
+  const identity = stubIdentity("env-a");
+  // The server proves itself, then refuses the code.
+  const server = createServer((request, response) => {
+    const described = identity.describe(request);
+    response.statusCode = described === null || described === undefined ? 401 : 200;
+    response.end(described ?? "{}");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const closed: string[] = [];
+  const ssh = {
+    openTunnel: async () => ({ baseUrl: url, host: "example.local" }),
+    closeTunnel: async (route: { readonly host: string }) => void closed.push(route.host),
+    fetchPairingCode: async () => ({ code: "AAAAA-BBBBB-CCCCC-DDDDD", environmentId: "env-a" }),
+  };
+  const runtime = createClientRuntime({ catalog: { list: async () => [], save: async () => {}, remove: async () => {} }, ssh });
+  await runtime.load();
+  try {
+    await assert.rejects(runtime.pairSsh({ kind: "ssh", host: "example-2.local", sshPort: null, remotePort: 4517, serverCommand: "runnerbox" }, null, "test"));
+    assert.deepEqual(closed.toSorted(), ["example-2.local", "example.local"]);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+test("pairing a saved machine again by its numbered name, over a forward of its own, closes that forward when it fails", async () => {
+  const identity = stubIdentity("env-a");
+  const server = createServer((request, response) => response.end(identity.describe(request) ?? JSON.stringify({ environmentId: "env-a", token: "rbx_x", scopes: ["history:read"] })));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const base = { kind: "ssh", host: "example.local", sshPort: null, remotePort: 4517, serverCommand: "runnerbox" } as const;
+  const closed: string[] = [];
+  const ssh = {
+    openTunnel: async (route: { readonly host: string }) => (route.host === "example-2.local" ? { baseUrl: url, host: "example.local" } : { baseUrl: url }),
+    closeTunnel: async (route: { readonly host: string }) => void closed.push(route.host),
+    fetchPairingCode: async () => ({ code: "AAAAA-BBBBB-CCCCC-DDDDD", environmentId: "env-a" }),
+  };
+  const saved = { environmentId: "env-a", label: "example", routes: [base], token: "rbx_x", scopes: ["history:read"], pairedAt: "2027-01-01T00:00:00.000Z" } satisfies SavedEnvironment;
+  const runtime = createClientRuntime({ catalog: { list: async () => [saved], save: async () => {}, remove: async () => {} }, ssh });
+  await runtime.load();
+  try {
+    await assert.rejects(runtime.pairSsh({ ...base, host: "example-2.local" }, null, "test"));
+    assert.ok(closed.includes("example-2.local"));
+  } finally {
+    await runtime.remove("env-a");
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+test("cancelling a pairing while its code is fetched over SSH cancels that fetch by its number; one cancelled first never fetches, and a cancel after it ends sends nothing", async () => {
+  const fetched: number[] = [];
+  const cancelled: number[] = [];
+  let answer: (() => void) | null = null;
+  const ssh = {
+    // Past the fetch, the forward waits until the pairing is cancelled.
+    openTunnel: () => new Promise<never>(() => {}),
+    closeTunnel: async () => {},
+    // Plain data only: this crosses the desktop app's bridge.
+    fetchPairingCode: (_route: unknown, fetchId?: number) =>
+      new Promise<{ code: string; environmentId: string }>((resolve) => {
+        fetched.push(fetchId ?? -1);
+        answer = () => resolve({ code: "AAAAA-BBBBB-CCCCC-DDDDD", environmentId: "env-a" });
+      }),
+    cancelPairingCode: async (fetchId: number) => void cancelled.push(fetchId),
+  };
+  const runtime = createClientRuntime({ catalog: { list: async () => [], save: async () => {}, remove: async () => {} }, ssh });
+  await runtime.load();
+  const route = { kind: "ssh", host: "example.local", sshPort: null, remotePort: 4517, serverCommand: "runnerbox" } as const;
+
+  const during = new AbortController();
+  const pairing = runtime.pairSsh(route, null, "test", { signal: during.signal });
+  during.abort();
+  await assert.rejects(pairing);
+  assert.deepEqual([fetched, cancelled], [[1], [1]]);
+
+  const before = new AbortController();
+  before.abort();
+  await assert.rejects(runtime.pairSsh(route, null, "test", { signal: before.signal }));
+  assert.deepEqual(fetched, [1], "never fetched");
+
+  // The code comes back, then the pairing is cancelled while its forward opens.
+  const afterwards = new AbortController();
+  const next = runtime.pairSsh(route, null, "test", { signal: afterwards.signal });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  answer!();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  afterwards.abort();
+  await assert.rejects(next);
+  assert.deepEqual([fetched, cancelled], [[1, 2], [1]]);
+});
+
 test("looking for a server sends no credential, and finds one only once it proves its key", async () => {
   const seen: string[] = [];
   const identity = stubIdentity("env-a");

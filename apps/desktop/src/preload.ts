@@ -48,7 +48,8 @@ const bridge: ClientPlatform = {
   ssh: {
     openTunnel: (route) => invoke(CHANNELS.sshOpenTunnel, route),
     closeTunnel: (route) => invoke(CHANNELS.sshCloseTunnel, route),
-    fetchPairingCode: (route) => invoke(CHANNELS.sshFetchPairingCode, route),
+    fetchPairingCode: (route, fetchId) => invoke(CHANNELS.sshFetchPairingCode, route, fetchId),
+    cancelPairingCode: (fetchId) => invoke(CHANNELS.sshCancelFetch, fetchId),
     configHosts: () => invoke(CHANNELS.sshConfigHosts),
     // Main browses only between a start and a stop, so it stops when the page stops listening.
     browseNetwork: (listener) => {
