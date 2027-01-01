@@ -9,6 +9,7 @@ export const CHANNELS = {
   sshOpenTunnel: "runnerbox:ssh:open-tunnel",
   sshCloseTunnel: "runnerbox:ssh:close-tunnel",
   sshFetchPairingCode: "runnerbox:ssh:fetch-pairing-code",
+  sshCancelFetch: "runnerbox:ssh:cancel-fetch",
   sshConfigHosts: "runnerbox:ssh:config-hosts",
   networkBrowseStart: "runnerbox:network:browse-start",
   networkBrowseStop: "runnerbox:network:browse-stop",

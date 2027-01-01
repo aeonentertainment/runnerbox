@@ -21,7 +21,10 @@ const SERVER_COMMAND = `printf '%s\\n' '${CODE}' #`;
 
 let dir = "";
 let port = 0;
+// A second sshd, holding another key: a machine that announced a name it isn't.
+let impostorPort = 0;
 let sshd: ChildProcess | null = null;
+let impostor: ChildProcess | null = null;
 let skip: string | false = SSHD === undefined ? "no sshd here" : false;
 
 const hostKey = (name: string) => readFileSync(join(dir, `${name}.pub`), "utf8").split(" ").slice(0, 2).join(" ");
@@ -39,19 +42,30 @@ before(async () => {
   const config = [`Port ${port}`, "ListenAddress 127.0.0.1", `HostKey ${join(dir, "host_a")}`, `HostKey ${join(dir, "host_rsa")}`, `AuthorizedKeysFile ${join(dir, "authorized_keys")}`, `PidFile ${join(dir, "sshd.pid")}`, "PasswordAuthentication no", "KbdInteractiveAuthentication no", "StrictModes no", "UsePAM no"];
   writeFileSync(join(dir, "sshd_config"), `${config.join("\n")}\n`);
   sshd = spawn(SSHD!, ["-f", join(dir, "sshd_config"), "-D", "-e"], { stdio: "ignore" });
+  impostorPort = port + 1;
+  const impostorConfig = config.map((line) => line.replace(`Port ${port}`, `Port ${impostorPort}`).replace(join(dir, "host_a"), join(dir, "host_b")).replace("sshd.pid", "impostor.pid")).filter((line) => !line.includes("host_rsa"));
+  writeFileSync(join(dir, "impostor_config"), `${impostorConfig.join("\n")}\n`);
+  impostor = spawn(SSHD!, ["-f", join(dir, "impostor_config"), "-D", "-e"], { stdio: "ignore" });
+  // Pipes stdin and stdout to a port on loopback, as a ProxyCommand.
+  writeFileSync(join(dir, "proxy.js"), 'const socket = require("node:net").connect(Number(process.argv[2]), "127.0.0.1"); process.stdin.pipe(socket); socket.pipe(process.stdout);\n');
   // Up when a connection with the right key works; anything else here is this machine, not the app.
   writeFileSync(join(dir, "config"), baseConfig());
   knownHosts([`[example.local]:${port} ${hostKey("host_a")}`]);
+  // The impostor is up when it shows its key, which no known_hosts line trusts.
+  const up = (sshPort: number, works: (probe: ReturnType<typeof spawnSync>) => boolean) => {
+    const probe = spawnSync("ssh", ["-F", join(dir, "config"), "-p", String(sshPort), "-o", "HostName=127.0.0.1", "-o", `HostKeyAlias=[example.local]:${sshPort}`, "--", "example.local", "true"], { timeout: 5_000, encoding: "utf8" });
+    return works(probe);
+  };
   for (let tries = 0; tries < 25; tries++) {
-    const probe = spawnSync("ssh", ["-F", join(dir, "config"), "-p", String(port), "-o", "HostName=127.0.0.1", "-o", `HostKeyAlias=[example.local]:${port}`, "--", "example.local", "true"], { timeout: 5_000 });
-    if (probe.status === 0) return;
+    if (up(port, (probe) => probe.status === 0) && up(impostorPort, (probe) => String(probe.stderr).includes("Host key verification failed"))) return;
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
-  skip = "the throwaway sshd took no connection";
+  skip = "the throwaway sshds took no connection";
 });
 
 after(() => {
   sshd?.kill();
+  impostor?.kill();
   if (dir) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -143,4 +157,54 @@ test("real OpenSSH: a numbered name whose own key isn't known connects on provin
   knownHosts([`[example.local]:${port} ${hostKey("host_b")}`]);
   assert.equal(kindOf(await tunnels.fetchPairingCode(route("example-2.local")).catch((error: unknown) => error)), "unknown_host");
   assert.equal(readFileSync(join(dir, "known_hosts"), "utf8"), `[example.local]:${port} ${hostKey("host_b")}\n`);
+});
+
+test("real OpenSSH: a Match block for the name tried can't bring in a proxy that skips the check, or key files that trust another key", async (t) => {
+  if (skip) return t.skip(skip);
+  // The name tried reaches this sshd, which holds key B, while key A is trusted for example.local.
+  knownHosts([`[example.local]:${impostorPort} ${hostKey("host_a")}`]);
+  writeFileSync(join(dir, "trusts_any"), `* ${hostKey("host_b")}\n`);
+  // Each try swaps the name it's given for 127.0.0.1, so a block for that address is a block for
+  // the announced name, which anyone on the network chooses.
+  const proxy = `  ProxyCommand ${process.execPath} ${join(dir, "proxy.js")} %p\n  NoHostAuthenticationForProxyCommand yes\n`;
+  for (const [label, block] of Object.entries({
+    proxy: `Match host 127.0.0.1\n${proxy}`,
+    exec: `Match exec "test %h = 127.0.0.1"\n${proxy}`,
+    jump: `Match host 127.0.0.1\n  ProxyJump ${userInfo().username}@127.0.0.1:${impostorPort}\n  NoHostAuthenticationForProxyCommand yes\n`,
+    knownHosts: `Match host 127.0.0.1\n  UserKnownHostsFile ${join(dir, "trusts_any")}\n`,
+    globalKnownHosts: `Match host 127.0.0.1\n  GlobalKnownHostsFile ${join(dir, "trusts_any")}\n`,
+  })) {
+    writeFileSync(join(dir, "config"), block + baseConfig());
+    const failure = await tunnelsFor(realSsh("example.local")).fetchPairingCode({ ...route("example.local"), sshPort: impostorPort }).then(
+      () => assert.fail(`${label}: the impostor paired`),
+      (error: unknown) => error,
+    );
+    assert.equal(kindOf(failure), "unresolved", label);
+  }
+});
+
+test("real OpenSSH: a numbered name is saved under its root only where ssh's config for the root leads to the same place", async (t) => {
+  if (skip) return t.skip(skip);
+  knownHosts([`[example.local]:${port} ${hostKey("host_a")}`]);
+  writeFileSync(join(dir, "config"), baseConfig());
+  const same = tunnelsFor(realSsh(null));
+  assert.equal((await same.open(route("example-2.local"))).host, "example.local");
+  same.closeAll();
+  writeFileSync(join(dir, "config"), `Host example.local\n  HostName other.example\n${baseConfig()}`);
+  const elsewhere = tunnelsFor(realSsh(null));
+  assert.deepEqual(Object.keys(await elsewhere.open(route("example-2.local"))), ["baseUrl"]);
+  elsewhere.closeAll();
+});
+
+test("real OpenSSH: a key revoked for the route's name stays revoked, whatever a Match block for the name tried says", async (t) => {
+  if (skip) return t.skip(skip);
+  // Key A is trusted and revoked, as after it was stolen; the sshd holding it answers the name tried.
+  knownHosts([`[example.local]:${port} ${hostKey("host_a")}`]);
+  writeFileSync(join(dir, "revoked"), `${hostKey("host_a")}\n`);
+  writeFileSync(join(dir, "config"), `Match host 127.0.0.1\n  RevokedHostKeys none\nHost *\n  RevokedHostKeys ${join(dir, "revoked")}\n${baseConfig()}`);
+  const failure = await tunnelsFor(realSsh("example.local")).fetchPairingCode(route("example.local")).then(
+    () => assert.fail("a revoked key paired"),
+    (error: unknown) => error,
+  );
+  assert.equal(kindOf(failure), "unresolved");
 });

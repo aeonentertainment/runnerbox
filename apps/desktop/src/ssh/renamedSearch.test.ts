@@ -47,11 +47,12 @@ function standIn(network: Network) {
   return { run, runs };
 }
 
-// `ssh -G` as a config with nothing of its own for the host would print it.
+// `ssh -G` as a config with nothing of its own for the host would print it, key files expanded.
+const FILES = "userknownhostsfile /home/example/.ssh/known_hosts\nglobalknownhostsfile /etc/ssh/ssh_known_hosts\nrevokedhostkeys none\n";
 const plainConfig = async (args: ReadonlyArray<string>) => {
   const dest = args.at(-1)!;
   const port = args.includes("-p") ? args[args.indexOf("-p") + 1] : "22";
-  return `user example\nhostname ${dest.slice(dest.lastIndexOf("@") + 1).toLowerCase()}\nport ${port}\n`;
+  return `user example\nhostname ${dest.slice(dest.lastIndexOf("@") + 1).toLowerCase()}\nport ${port}\n${FILES}`;
 };
 
 function looking(hosts: ReadonlyArray<string>) {
@@ -124,13 +125,15 @@ test("a config that allows any new key can't let a candidate in: each try forces
   const tunnels = createTunnels(ssh.run, {}, renamedSearch({ look: looking(["example-2.local"]).look, config: acceptNew }));
   assert.equal(await kindOf(tunnels.open(route("example.local"))), "unresolved");
   const trial = ssh.runs[1]!.args;
-  for (const forced of ["StrictHostKeyChecking=yes", "UpdateHostKeys=no", "ControlPath=none", "ControlMaster=no", "KnownHostsCommand=none"]) {
+  // The key files are the ones ssh's config gives the route's own name, whatever it says for the name tried.
+  const pinned = ["UserKnownHostsFile=/home/example/.ssh/known_hosts", "GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts", "RevokedHostKeys=none", "Port=22"];
+  for (const forced of ["StrictHostKeyChecking=yes", "ProxyCommand=none", "ProxyJump=none", "UpdateHostKeys=no", "ControlPath=none", "ControlMaster=no", "KnownHostsCommand=none", ...pinned]) {
     assert.ok(trial.indexOf(forced) !== -1 && trial.indexOf(forced) < trial.indexOf("--"), forced);
   }
 });
 
 test("a config with its own HostName or a jump host, or a failure other than a name not found, tries no other name", async () => {
-  const own = (lines: string) => async () => `user example\n${lines}`;
+  const own = (lines: string) => async () => `user example\n${lines}${FILES}`;
   for (const [label, config] of Object.entries({ hostName: own("hostname 192.0.2.7\nport 22\n"), jump: own("hostname example.local\nport 22\nproxyjump example-jump\n"), proxy: own("hostname example.local\nport 22\nproxycommand nc %h %p\n") })) {
     const ssh = standIn({ at: { "example-2.local": "KEY-A" }, known: { "example.local": "KEY-A" } });
     const { look, looks } = looking(["example-2.local"]);
@@ -155,6 +158,10 @@ test("a config with its own HostName or a jump host, or a failure other than a n
   assert.equal(await kindOf(other.open(route("example.local"))), "refused");
   assert.equal(await kindOf(other.fetchPairingCode(route("example.local"))), "refused");
   assert.equal(configs, 0);
+  // Nor does a name that isn't `.local` failing as not found.
+  const plain = createTunnels(standIn({ at: {}, known: {} }).run, {}, renamedSearch({ look: looking(["example-2.local"]).look, config: async (args) => (configs++, plainConfig(args)) }));
+  assert.equal(await kindOf(plain.open(route("example.invalid"))), "unresolved");
+  assert.equal(configs, 0);
 });
 
 test("a flood of announcements is tried a few at a time, and names that showed another key rest", async () => {
@@ -167,6 +174,30 @@ test("a flood of announcements is tried a few at a time, and names that showed a
   // The next reconnect skips the four that refused and tries the next four.
   assert.equal(await kindOf(tunnels.open(route("example.local"))), "unresolved");
   assert.deepEqual(hostNames(ssh.runs).slice(5), [null, "example-6.local", "example-7.local", "example-8.local", "example-9.local"]);
+});
+
+test("names that are gone or out of reach rest too, so dead names don't take every try on each reconnect", async () => {
+  // Announced, but none of them answers.
+  const dead = Array.from({ length: 8 }, (_, index) => `example-${index + 2}.local`);
+  const ssh = standIn({ at: {}, known: { "example.local": "KEY-A" } });
+  const tunnels = createTunnels(ssh.run, {}, renamedSearch({ look: looking(dead).look, config: plainConfig }));
+  assert.equal(await kindOf(tunnels.open(route("example.local"))), "unresolved");
+  assert.equal(await kindOf(tunnels.open(route("example.local"))), "unresolved");
+  assert.deepEqual(hostNames(ssh.runs).filter((host) => host !== null), dead);
+});
+
+test("the name that last proved the key is tried on every search, even after one answer with another key", async () => {
+  const network = { at: { "example-2.local": "KEY-A" } as Record<string, string>, known: { "example.local": "KEY-A" } };
+  const ssh = standIn(network);
+  const tunnels = createTunnels(ssh.run, {}, renamedSearch({ look: looking(["example-2.local"]).look, config: plainConfig }));
+  await tunnels.open(route("example.local"));
+  tunnels.close(route("example.local"));
+  network.at["example-2.local"] = "KEY-EVIL";
+  assert.equal(await kindOf(tunnels.open(route("example.local"))), "unresolved");
+  network.at["example-2.local"] = "KEY-A";
+  await tunnels.open(route("example.local"));
+  assert.deepEqual(hostNames(ssh.runs), [null, "example-2.local", null, "example-2.local", null, "example-2.local"]);
+  tunnels.closeAll();
 });
 
 test("the name that proved the key is tried first on the next open, before any browse", async () => {
@@ -235,6 +266,13 @@ test("a numbered name whose key isn't known connects on proving its root's key, 
   assert.equal(ssh.runs.length, 2);
   tunnels.close(route("user@example.local", 2222));
   await exited(ssh.runs[1]!.child);
+
+  // Where ssh's config sends the root's name elsewhere, it still connects, under the name typed.
+  const elsewhere = standIn({ at: { "example-2.local": "KEY-A" }, known: { "example.local": "KEY-A" } });
+  const rootElsewhere = async (args: ReadonlyArray<string>) => (args.at(-1) === "example.local" ? `user example\nhostname other.example\nport 22\n${FILES}` : plainConfig(args));
+  const kept = createTunnels(elsewhere.run, {}, renamedSearch({ look, config: rootElsewhere }));
+  assert.deepEqual(Object.keys(await kept.open(route("example-2.local"))), ["baseUrl"]);
+  kept.closeAll();
 
   // One that proves another key keeps today's failure.
   const impostor = standIn({ at: { "example-2.local": "KEY-EVIL" }, known: { "example.local": "KEY-A" } });

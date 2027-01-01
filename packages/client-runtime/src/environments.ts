@@ -168,8 +168,9 @@ export interface ClientPlatform {
     // its root's name (`example.local`): the name a pairing saves the route under.
     readonly openTunnel: (route: SshRoute) => Promise<{ readonly baseUrl: string; readonly host?: string }>;
     readonly closeTunnel: (route: SshRoute) => Promise<void>;
-    // Runs `<serverCommand> pair --json` over SSH, so pairing needs no code typed by hand.
-    readonly fetchPairingCode: (route: SshRoute) => Promise<{ readonly code: string; readonly environmentId: string }>;
+    // Runs `<serverCommand> pair --json` over SSH, so pairing needs no code typed by hand. `signal`
+    // stops it, and any search for the machine under another name.
+    readonly fetchPairingCode: (route: SshRoute, signal?: AbortSignal) => Promise<{ readonly code: string; readonly environmentId: string }>;
     // The host names in the user's `~/.ssh/config`, for the first-run page to offer. Names only,
     // read on asking; no host is contacted.
     readonly configHosts?: () => Promise<ReadonlyArray<string>>;

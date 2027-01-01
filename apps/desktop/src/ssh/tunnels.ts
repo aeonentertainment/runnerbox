@@ -7,7 +7,7 @@ import type { RenamedSearch } from "./renamedSearch.ts";
 
 // How long a forward has to listen, and the pairing command to finish. A try under another name
 // (`renamedSearch`) gets less, since it's one of several.
-const TIMEOUTS = { readyMs: 15_000, pairMs: 30_000, trialReadyMs: 10_000 };
+const TIMEOUTS = { readyMs: 15_000, pairMs: 30_000, trialReadyMs: 5_000 };
 const SSH = process.platform === "win32" ? "ssh.exe" : "ssh";
 
 // A forward that listens: its ssh, its URL, and the host to save the route under when the machine

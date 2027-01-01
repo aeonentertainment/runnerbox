@@ -91,6 +91,9 @@ const browseLocalOnly = () => !app.isPackaged && process.env.RUNNERBOX_DESKTOP_B
 const tunnels = createTunnels(undefined, undefined, renamedSearch({ look: shortLook((onHosts) => browse(onHosts, { platform: process.platform, localOnly: browseLocalOnly() })) }));
 // Each window's life, which stops the work main does for it.
 const pageSignal = pageSignals();
+// Code fetches under way, by page and the page's own number for each, for the page to cancel.
+const fetching = new Map<string, AbortController>();
+const decodeFetchId = Schema.decodeUnknownSync(Schema.Int);
 // The window floated over System Settings while a page's wait runs. It's a guide and nothing
 // more: when it can't show, the pane is still open and the wait still runs.
 const helper = localNetworkHelper({ makeWindow: makeHelperWindow, watch: watchSettingsWindow, page: () => helperPage(appIcon(), listHasAdd()), area: workArea });
@@ -252,10 +255,22 @@ function registerIpc() {
     fromApp(event);
     tunnels.close(decodeRoute(route));
   });
-  ipcMain.handle(CHANNELS.sshFetchPairingCode, (event, route: unknown) => {
+  // A fetch stops when the page cancels it or goes, with any search it started.
+  ipcMain.handle(CHANNELS.sshFetchPairingCode, async (event, route: unknown, id: unknown) => {
     fromApp(event);
     const decoded = decodeRoute(route);
-    return keepingOff(event, decoded, () => tunnels.fetchPairingCode(decoded, pageSignal(event.sender)));
+    const key = id === undefined ? null : `${event.sender.id}:${decodeFetchId(id)}`;
+    const cancel = new AbortController();
+    if (key !== null) fetching.set(key, cancel);
+    try {
+      return await keepingOff(event, decoded, () => tunnels.fetchPairingCode(decoded, AbortSignal.any([pageSignal(event.sender), cancel.signal])));
+    } finally {
+      if (key !== null) fetching.delete(key);
+    }
+  });
+  ipcMain.handle(CHANNELS.sshCancelFetch, (event, id: unknown) => {
+    fromApp(event);
+    fetching.get(`${event.sender.id}:${decodeFetchId(id)}`)?.abort();
   });
   // The names on the user's ssh config's Host lines and nothing else from it, read only when the
   // first-run page asks. No config is no names.
