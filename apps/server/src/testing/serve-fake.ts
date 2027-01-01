@@ -1,6 +1,6 @@
 // Serves fixture logs with a scripted agent, for driving the app's threads by hand without a
 // Claude login:
-//   node apps/server/src/testing/serve-fake.ts <empty dir> [--port 4517] [--no-provider] [--older] [--codex] [--updates commit|rollback|unsigned] [--runners <case>] [--account-down] [--unsynced] [--local-models] [--github-only] [--signed-out]
+//   node apps/server/src/testing/serve-fake.ts <empty dir> [--port 4517] [--no-provider] [--older] [--codex] [--updates commit|rollback|unsigned] [--runners <case>] [--account-down] [--unsynced] [--local-models] [--github-only] [--signed-out] [--renamed]
 // `--older` answers as a server from before the composer's model menu, attachments, references,
 // queue and delete, to see the app hold back what such a server can't do. `--codex` runs the real
 // Codex adapter beside the scripted Claude one, with a Codex home under <dir>, signed in with
@@ -23,6 +23,8 @@
 // under Settings, Reviews, it finds the fixture's bug, and the pull request gains a file too big to
 // read. Without it, looking finds nothing: the fixture server never asks this machine's real model
 // servers.
+// `--renamed` has the machine's mDNS responder answer for `example-2`, as after a name conflict, to
+// see Settings, Access say so.
 // It writes fixtures under <dir>, prints a pairing code, and runs until stopped. Never point it
 // at a real state directory. Keep <dir> short: the reproduce socket's path must fit in about
 // 100 characters.
@@ -55,7 +57,7 @@ import { makeReviewFixture, QUEUE_PAGE, SHOWCASE_SCRIPT } from "./reviewFixture.
 import { RUNNER_SCENARIOS, writeRunnerScenario } from "./runnerScenarios.ts";
 
 
-const { values, positionals } = parseArgs({ allowPositionals: true, options: { port: { type: "string", default: "4517" }, "no-provider": { type: "boolean", default: false }, older: { type: "boolean", default: false }, codex: { type: "boolean", default: false }, updates: { type: "string" }, runners: { type: "string" }, "account-down": { type: "boolean", default: false }, unsynced: { type: "boolean", default: false }, "local-models": { type: "boolean", default: false }, "github-only": { type: "boolean", default: false }, "signed-out": { type: "boolean", default: false } } });
+const { values, positionals } = parseArgs({ allowPositionals: true, options: { port: { type: "string", default: "4517" }, "no-provider": { type: "boolean", default: false }, older: { type: "boolean", default: false }, codex: { type: "boolean", default: false }, updates: { type: "string" }, runners: { type: "string" }, "account-down": { type: "boolean", default: false }, unsynced: { type: "boolean", default: false }, "local-models": { type: "boolean", default: false }, "github-only": { type: "boolean", default: false }, "signed-out": { type: "boolean", default: false }, renamed: { type: "boolean", default: false } } });
 // What a server from before the composer work doesn't answer.
 const OLDER_SERVER_LACKS = [
   "server.methods",
@@ -189,7 +191,7 @@ const serve = (first: boolean) =>
   Effect.scoped(
     Effect.gen(function* () {
       const context = yield* Layer.build(
-        layerApp({ host: "127.0.0.1", port: Number(values.port), tunnelPort: null, stateDir, label: "example", provider: fake.layer, ...(values.codex ? { codex: CodexAdapter.layer } : {}), withoutMethods: values.older ? OLDER_SERVER_LACKS : [], queue: QueueConfig.layerTest(FAKE_GITHUB), announce: fakeAnnounceWiring, localPorts, ...(updates ? { updates } : {}) }),
+        layerApp({ host: "127.0.0.1", port: Number(values.port), tunnelPort: null, stateDir, label: "example", provider: fake.layer, ...(values.codex ? { codex: CodexAdapter.layer } : {}), withoutMethods: values.older ? OLDER_SERVER_LACKS : [], queue: QueueConfig.layerTest(FAKE_GITHUB), announce: fakeAnnounceWiring(values.renamed), localPorts, ...(updates ? { updates } : {}) }),
       );
       if (first) {
         const { code } = yield* Context.get(context, AuthStore.AuthStore).createPairingCode(ALL_SCOPES);

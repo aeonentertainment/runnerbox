@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { type Announcement as AnnouncementView, AnnouncementError, type AnnouncementState } from "@runnerbox/contracts";
+import { type Announcement as AnnouncementView, AnnouncementError, type AnnouncementRenamed, type AnnouncementState } from "@runnerbox/contracts";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -14,6 +14,7 @@ import * as ServerPaths from "../config/ServerPaths.ts";
 import { mdnsPublisher, type Published, type Publisher } from "./announcer.ts";
 import { readHostFacts } from "./hostFacts.ts";
 import { announcePlan, type HostFacts, planKey } from "./plan.ts";
+import { responderRenamed } from "./renamed.ts";
 
 // Announces this machine on the local network while `serve` runs, so the desktop app on another
 // computer there lists it, unless the owner turned it off (`.server/announce.json`) or `serve`
@@ -35,6 +36,9 @@ export class Announcement extends Context.Service<
   }
 >()("runnerbox/server/announce/Announcement") {}
 
+// A machine that couldn't be read: nothing to announce, or to say about its name.
+const NO_HOST: HostFacts = { inContainer: false, hostName: null, responderName: null, responder: null, interfaces: [] };
+
 // What a server announces with. `serve` uses the machine and its own sockets; tests and the fixture server
 // pass stand-ins, so nothing they run reaches a real network.
 export type AnnounceWiring = { readonly optionOff: boolean; readonly host: () => Promise<HostFacts>; readonly publisher: Publisher };
@@ -42,7 +46,7 @@ export const serveWiring = (optionOff: boolean): AnnounceWiring => ({ optionOff,
 // Announces nothing and says so as `--no-announce` would.
 export const quietWiring: AnnounceWiring = {
   optionOff: true,
-  host: async () => ({ inContainer: false, responderName: null, interfaces: [] }),
+  host: async () => NO_HOST,
   publisher: () => {
     throw new Error("never published");
   },
@@ -70,6 +74,9 @@ const make = (wiring: AnnounceWiring) =>
     let state: AnnouncementState = "off";
     // Ports chosen that couldn't be used while it announces on the rest.
     let notOn: ReadonlyArray<string> = [];
+    // The name the responder answers for, when it added a number to the host name. Read on every
+    // pass whether or not it announces, since the machine is reached by that name either way.
+    let renamed: AnnouncementRenamed | null = null;
     const logged = new Set<string>();
     const logOnce = (cause: string, where = "the local network") => {
       const line = `Not announcing on ${where}: ${cause}`;
@@ -91,9 +98,11 @@ const make = (wiring: AnnounceWiring) =>
         if (Option.isNone(enabled)) {
           yield* withdraw;
           state = "unreadable";
+          renamed = null;
           return yield* logOnce("the setting couldn't be read, so it counts as off.");
         }
-        const host = yield* Effect.tryPromise(() => wiring.host()).pipe(Effect.orElseSucceed((): HostFacts => ({ inContainer: false, responderName: null, interfaces: [] })));
+        const host = yield* Effect.tryPromise(() => wiring.host()).pipe(Effect.orElseSucceed((): HostFacts => NO_HOST));
+        renamed = responderRenamed(host);
         const plan = announcePlan({ enabled: enabled.value, optionOff: wiring.optionOff, host });
         const key = planKey(plan);
         // A socket that failed since is withdrawn and tried again on this pass.
@@ -133,7 +142,7 @@ const make = (wiring: AnnounceWiring) =>
     const view = Effect.gen(function* () {
       yield* Deferred.await(planned);
       const enabled = yield* readEnabled.pipe(Effect.orElseSucceed(() => false));
-      return { enabled, state, ...(notOn.length === 0 ? {} : { notOn }) } satisfies AnnouncementView;
+      return { enabled, state, ...(notOn.length === 0 ? {} : { notOn }), ...(renamed === null ? {} : { renamed }) } satisfies AnnouncementView;
     });
 
     const setEnabled = Effect.fn("Announcement.setEnabled")(function* (enabled: boolean) {

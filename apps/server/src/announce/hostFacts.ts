@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { connect } from "node:net";
-import { networkInterfaces } from "node:os";
+import { hostname, networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { announceInterfaces, type LinkFacts } from "./interfaces.ts";
 import type { HostFacts } from "./plan.ts";
@@ -67,5 +67,6 @@ export const readHostFacts = async (): Promise<HostFacts> => {
   const interfaces = announceInterfaces(process.platform, networkInterfaces(), linuxLink);
   const first = interfaces[0];
   const responderName = process.platform === "darwin" ? await askMacOs() : process.platform === "linux" && first !== undefined ? await askAvahi(first.address) : null;
-  return { inContainer: inContainer(), responderName, interfaces };
+  const responder = responderName === null ? null : process.platform === "darwin" ? "mdnsresponder" : "avahi";
+  return { inContainer: inContainer(), hostName: hostname() || null, responderName, responder, interfaces };
 };
