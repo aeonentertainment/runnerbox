@@ -52,8 +52,14 @@ export async function writeReviewHistory(stateDir: string, now: number) {
   ]);
   // 36's newest review read owner/lib, and wasn't given owner/infra. Neither is linked unless
   // linked under Settings, Repositories.
+  // 37's review was checked against issue 29, which it closes, and 21, which it's part of, and its
+  // P2 is what 29 asks.
   const readLinked = (each: Review): Review =>
-    each.id === "history-36-1" ? { ...each, linked: [{ repo: "owner/lib", commit: "4e1c2a9".padEnd(40, "0"), id: 3, public: false }], linkedSkipped: [{ repo: "owner/infra", why: SKIPPED.changed }] } : each;
+    each.id === "history-36-1"
+      ? { ...each, linked: [{ repo: "owner/lib", commit: "4e1c2a9".padEnd(40, "0"), id: 3, public: false }], linkedSkipped: [{ repo: "owner/infra", why: SKIPPED.changed }] }
+      : each.id === "history-37-0"
+        ? { ...each, issues: { read: [{ number: 29, relation: "closes" }, { number: 21, relation: "part-of" }] }, findings: each.findings.map((one) => (one.priority === "P2" ? { ...one, issue: { number: 29, quote: "A long line wraps between characters, never inside one." } } : one)) }
+        : each;
   const dir = join(stateDir, ".server", "reviews", "owner", "name");
   await mkdir(dir, { recursive: true, mode: 0o700 });
   for (const [number, title, runs] of pulls) {

@@ -31,18 +31,18 @@ type Deps<E> = {
   readonly open: (code: ReviewedCode) => Effect.Effect<{ readonly mcp: { readonly url: string; readonly token: string }; readonly reading: Reading }, E, Scope.Scope>;
 };
 
-// One Claude turn with the diff, the brief, the rule files and earlier findings in its message,
+// One Claude turn with the diff, the brief, the rule files, the issues and earlier findings in its message,
 // tools that read the head commit, and `submit_review` to hand the review in; once more, told so,
 // if it ends without handing one in.
 export const claudeStrategy =
   <E>({ runTurn, open }: Deps<E>): ReviewStrategy<ReviewFailed | ProviderError | E> =>
   (material, hooks) =>
     Effect.gen(function* () {
-      const { pull, diff, brief, ruleFiles, earlier, rules, remembered, account } = material;
+      const { pull, diff, brief, ruleFiles, issues, earlier, rules, remembered, account } = material;
       const { mcp, reading } = yield* open(material.code);
       let costUsd: number | null = null;
-      const systemPrompt = reviewSystemPrompt(rules, remembered, { brief: brief !== null && brief.files.length > 0, rules: ruleFiles !== null && ruleFiles.files.length > 0, earlier: earlier.length > 0, merged: pull.state === "merged", linked: material.code.linked.length > 0 });
-      const prompt = reviewPrompt(pull, diff, brief, ruleFiles, earlier);
+      const systemPrompt = reviewSystemPrompt(rules, remembered, { brief: brief !== null && brief.files.length > 0, rules: ruleFiles !== null && ruleFiles.files.length > 0, earlier: earlier.length > 0, merged: pull.state === "merged", linked: material.code.linked.length > 0, issues: issues.length > 0 });
+      const prompt = reviewPrompt(pull, diff, brief, ruleFiles, earlier, issues);
       // How the turn ended, and the last text it wrote.
       const turn = (message: string) => {
         let said = "";

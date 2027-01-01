@@ -131,6 +131,15 @@ const label = (finding: ReviewFinding) => (finding.rule === null ? finding.prior
 const ruleLine = (finding: ReviewFinding) =>
   finding.rule === null ? [] : [`Rule it breaks${finding.ruleFile === undefined ? "" : `, from ${asText(finding.ruleFile)}`}: ${asText(finding.rule)}`, ""];
 
+// What an issue asks that a finding says the change misses or contradicts, in the issue's own words.
+// The issue is the pull request's repository's, so its number links to what readers can already see.
+const issueLine = (finding: ReviewFinding) => (finding.issue === undefined ? [] : [`Asked in #${finding.issue.number}: ${asText(finding.issue.quote)}`, ""]);
+// The issues the review checked the change against, by number. Why none could be read is the app's alone.
+const issuesNote = (review: Review) => {
+  const read = review.issues?.read ?? [];
+  return read.length === 0 ? [] : [`Checked against ${read.map(({ number }) => `#${number}`).join(", ")}.`, ""];
+};
+
 // The first few of what was cut or left out of the rule files, in the server's own words, so a
 // reader of the pull request knows which rules weren't all checked. Nothing when nothing was:
 // a repository without rule files has nothing to say. Bounded, since a path in it can be any length.
@@ -178,6 +187,7 @@ const detail = (site: string, review: Review, finding: ReviewFinding, withCode: 
     "",
     ...finding.body.split(/\n{2,}/).flatMap((paragraph) => (clean(paragraph) === "" ? [] : [asText(paragraph), ""])),
     ...ruleLine(finding),
+    ...issueLine(finding),
     ...(!withCode || finding.code.length === 0 ? [] : [fenced(finding.code.map((line) => line.text)), ""]),
     "</details>",
   ].join("\n");
@@ -191,6 +201,7 @@ export function findingComment(finding: ReviewFinding, suggestion: string | null
     "",
     ...finding.body.split(/\n{2,}/).flatMap((paragraph) => (clean(paragraph) === "" ? [] : [asText(paragraph), ""])),
     ...ruleLine(finding),
+    ...issueLine(finding),
     ...(suggestion === null ? [] : [suggestion, ""]),
     `<sub>${FOOTER}.</sub>`,
   ].join("\n");
@@ -216,6 +227,7 @@ export function reviewComment(review: Review, site = "https://github.com") {
     ...uncheckedLine(review),
     ...droppedLine(review),
     ...rulesNote(review),
+    ...issuesNote(review),
   ];
   // The model's name is the account's, so it's text; the rest is the server's own words.
   const by = review.local === undefined ? "" : ` Reviewed by ${asText(review.local.model)} on the owner's machine.`;

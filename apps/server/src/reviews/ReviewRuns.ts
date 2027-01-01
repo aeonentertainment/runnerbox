@@ -42,6 +42,7 @@ import { readBrief, unreadBrief } from "./reviewBrief.ts";
 import { reviewableDiff } from "./reviewableDiff.ts";
 import { changedPaths } from "./diffPaths.ts";
 import { readRuleFiles, unreadRuleFiles } from "./ruleFiles.ts";
+import { readPullIssues } from "./issues/pullIssues.ts";
 import { quotedRule } from "./ruleQuotes.ts";
 import { findingComment, reviewComment } from "./reviewComment.ts";
 import { suggestedFix } from "./suggestedFix.ts";
@@ -72,9 +73,9 @@ import * as ReviewStatus from "./ReviewStatus.ts";
 // Runs a review: fetches the pull request's head and base commits into a bare repository on this
 // machine, gives a review strategy (ReviewStrategy.ts; a Claude turn, claudeStrategy.ts) the diff,
 // the repository's brief and the rule files covering the change, both from the base
-// (reviewBrief.ts, ruleFiles.ts), the findings earlier reviews left open and the head commit's
-// code, and keeps what it hands in, with every open finding it
-// didn't say no longer holds and the owner didn't dismiss, so its summary and status agree with
+// (reviewBrief.ts, ruleFiles.ts), the issues it names (issues/pullIssues.ts), the findings earlier
+// reviews left open and the head commit's code, and keeps what it hands in, with every open finding
+// it didn't say no longer holds and the owner didn't dismiss, so its summary and status agree with
 // the findings left on the pull request's lines. A pull request that merged is reviewed too, at the
 // head and base it merged with, when Review is pressed on it or the once-a-minute pass owes it one.
 // The agent gets no checkout, no shell and none of runnerbox's other tools. A finished review is posted
@@ -636,6 +637,11 @@ const make = Effect.gen(function* () {
         ? yield* Effect.tryPromise((signal) => readRuleFiles(dir, pull.baseSha, changedPaths(shown.diff), signal)).pipe(Effect.orElseSucceed(() => unreadRuleFiles(pull.baseSha, "Couldn't read the rule files at the base commit.")))
         : unreadRuleFiles(pull.baseSha, "Couldn't fetch the base commit.");
       if (ruleFiles !== null) yield* keep(run, { ruleFiles: { commit: ruleFiles.commit, files: ruleFiles.files.map((file) => file.path), cut: ruleFiles.cut } });
+      // The issues it closes or is part of, read now, so a later push reads them again. A local model
+      // reads the pull request alone. Whatever GitHub says, the review goes on, without them if need be.
+      const issuesRead = rules.issues && !run.local ? yield* Effect.promise((signal) => readPullIssues(config.apiBase, pull, token, signal)) : null;
+      if (issuesRead !== null && (issuesRead.issues.length > 0 || issuesRead.problem !== null)) yield* keep(run, { issues: { read: issuesRead.issues.map(({ number, relation }) => ({ number, relation })), ...(issuesRead.problem === null ? {} : { problem: issuesRead.problem }) } });
+      const issues = issuesRead?.issues ?? [];
       const remembered = yield* memory.rulesOf(pull.repo);
       const earlier = yield* openBefore(run.review, remembered);
       // A rule drafted from a marked finding may copy its title, and a review told it isn't marked, so
@@ -672,7 +678,7 @@ const make = Effect.gen(function* () {
       }
       if (linkedSkipped.length > 0) yield* keep(run, { linkedSkipped });
       const code: ReviewedCode = { dir, commit: pull.headSha, repo: pull.repo, linked, linkedOpened: new Set() };
-      const material = { pull, diff: shown.diff, brief, ruleFiles, earlier: earlier.shown, rules, remembered: told.map((rule) => rule.text), code, account, limitMs: LOCAL_LIMIT_MS };
+      const material = { pull, diff: shown.diff, brief, ruleFiles, issues, earlier: earlier.shown, rules, remembered: told.map((rule) => rule.text), code, account, limitMs: LOCAL_LIMIT_MS };
       const hooks = { asked: Effect.sync(() => void (run.asked = true)), progress: (read: number, of: number) => keep(run, { progress: { read, of } }).pipe(Effect.ignore) };
       const submitted = yield* (run.local ? localStrategy(material, hooks) : strategy(material, hooks));
       // The prompt already asks for P1s only; a P2 the reviewer reports anyway is still left out.
@@ -682,11 +688,18 @@ const make = Effect.gen(function* () {
       // reviewer's. One that quotes anything else, or a file it wasn't given, is kept as an ordinary
       // finding, so a real defect is never lost for the rule it named.
       // `earlier` is named, not spread, so a change here that drops it fails at `openFindings`.
-      const grounded = asked.map(({ ruleFile, earlier: was, replacement, shows, ...rest }) => {
+      // A finding about what an issue asks stands on the issue's words, checked the same way against
+      // the title and text the reviewer was told, and keeps the server's text of them. One whose quote
+      // isn't there is a request made up, and is dropped, unless it's a P1: a break stands without it.
+      const issueTexts = issues.map((issue) => ({ path: `#${issue.number}`, text: `${issue.title}\n\n${issue.text}` }));
+      const grounded = asked.flatMap(({ ruleFile, earlier: was, replacement, shows, issue, ...rest }) => {
         const shown = plainReplacement(replacement);
         const finding = { ...rest, ...(shown === undefined ? {} : { replacement: shown }), ...(shows ? { shows: shows.trim() } : {}) };
         const quoted = finding.rule === null || ruleFile === undefined || ruleFile === null ? null : quotedRule(ruleFiles?.files ?? [], ruleFile, finding.rule);
-        return quoted === null ? { ...finding, earlier: was, rule: null } : { ...finding, earlier: was, rule: quoted.rule, ruleFile: quoted.path };
+        const asks = issue === undefined || issue === null ? null : quotedRule(issueTexts, `#${issue.number}`, issue.quote);
+        if (issue !== undefined && issue !== null && asks === null && finding.priority === "P2") return [];
+        const onIssue = issue === undefined || issue === null || asks === null ? {} : { issue: { number: issue.number, quote: asks.rule } };
+        return [quoted === null ? { ...finding, ...onIssue, earlier: was, rule: null } : { ...finding, ...onIssue, earlier: was, rule: quoted.rule, ruleFile: quoted.path }];
       });
       // A local model isn't asked about earlier findings: those whose file or quoted code is gone
       // from the head are closed, and the rest are carried apart, not checked again, outside its count.

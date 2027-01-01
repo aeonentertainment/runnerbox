@@ -44,6 +44,11 @@ export function InlineFinding({ id, finding, merged, where, selected, onSelect, 
         </p>
       ) : null}
       {finding.rule ? <p className="max-w-[86ch] text-muted-foreground">Rule: "{finding.rule}"</p> : null}
+      {finding.issue ? (
+        <p className="max-w-[86ch] text-muted-foreground">
+          Asked in #{finding.issue.number}: "{finding.issue.quote}"
+        </p>
+      ) : null}
       {code && finding.code.length > 0 ? (
         <pre className="mt-1 max-w-[680px] overflow-x-auto rounded-md bg-surface px-3 py-2 font-mono text-xs leading-relaxed">
           {finding.code.map(({ line, text }) => (

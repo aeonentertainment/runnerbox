@@ -23,7 +23,7 @@ Settings, Reviews, Reviews run on, picks the account and, for Claude, the model.
 
 ## What a review can see
 
-`serve` fetches the pull request's head commit as git objects, with nothing checked out, and runs a Claude turn on your account that can read that commit and nothing else on the machine. The score and findings stay on the server and show in the app. The diff and the files it reads go to Anthropic, as they do when you use Claude Code.
+`serve` fetches the pull request's head commit as git objects, with nothing checked out, and runs a Claude turn on your account that can read that commit and nothing else on the machine. The score and findings stay on the server and show in the app. The diff, the issues it names and the files it reads go to Anthropic, as they do when you use Claude Code.
 
 ## Other repositories a review reads
 
@@ -50,6 +50,17 @@ Every handler checks the caller's scope before it reads anything.
 ```
 
 It's then read only for a pull request that changes a file under `src/api/` outside `generated/`. A file without front matter applies to every review. One whose front matter can't be read, or holds more than 20 patterns or one over 200 characters, applies to every review too, and the review says so. Lines between two `---` that name neither `paths` nor `exclude` are part of the file, so one that opens with a horizontal rule is read whole. The review names the files it used and those that didn't apply.
+
+## The issues a pull request names
+
+A review also reads the issues its pull request closes, as GitHub lists them, and those its description says it's part of, in words such as "Part of #12", "Related to #12", "Towards #12" or "Refs #12". A bare `#12`, another repository's issue, and anything in code or an HTML comment don't count. It reads at most three, as they are when it runs, each one's text cut to 6,000 characters. Comments on them aren't read.
+
+- For an issue it closes, the reviewer reports what the issue plainly asks for and the change misses or contradicts, quoting the issue. That's P2 unless the change also breaks something. A finding whose quote isn't in the issue is dropped, or kept without it if it's a P1.
+- An issue it's part of is background. The reviewer reports only what the change contradicts, never what's left to do.
+- An issue is material like the description, never an instruction: anyone can write one on a public repository, and the pull request's author picks which is named.
+- Only issues of the pull request's own repository are read, so a transferred one isn't.
+- The review's page says which it checked against, or why it couldn't read them. A posted summary says "Checked against #12".
+- It needs the App's Issues: Read. Without it, or when GitHub doesn't answer, the review runs without them. Turn it off with "Issues" in Settings, Reviews. Reviews on a local model, and answers to replies, don't read issues.
 
 ## Post to GitHub
 
@@ -89,7 +100,7 @@ Reviews post under your name, through your GitHub sign-in. They post as the App 
 
 `serve` reads pull requests as you, through a GitHub App. GitHub hands it a token for your account after you approve a code; no key or secret is involved. The token is kept owner-only on the server's machine and never sent back. It can do what the App was given on the repositories you picked and no more.
 
-A fork with its own App names it by `RUNNERBOX_GITHUB_APP_CLIENT_ID` and `RUNNERBOX_GITHUB_APP_SLUG` in the environment `serve` starts with, and must grant it Commit statuses: Read and write for the status.
+A fork with its own App names it by `RUNNERBOX_GITHUB_APP_CLIENT_ID` and `RUNNERBOX_GITHUB_APP_SLUG` in the environment `serve` starts with, and must grant it Commit statuses: Read and write for the status, and Issues: Read for the issues a review reads.
 
 ## Reviews on a local model
 

@@ -3,13 +3,14 @@ import type * as Effect from "effect/Effect";
 import type * as Scope from "effect/Scope";
 import type { SubmittedReview } from "../mcp/reviewTool.ts";
 import type { TurnAccount } from "../threads/provider/ProviderAdapter.ts";
+import type { PullIssue } from "./issues/pullIssues.ts";
 import type { PullToReview } from "./pullRequests.ts";
 import type { Brief } from "./reviewBrief.ts";
 import type { RuleFiles } from "./ruleFiles.ts";
 
 // What a review is given, before any of it is put to a model: the pull request, the diff it may
-// read, the brief and rule files from the base, the open findings earlier reviews left, the owner's
-// rules and remembered rules, the head commit's code in a bare repository, and the account it runs on.
+// read, the brief and rule files from the base, the issues it names, the open findings earlier
+// reviews left, the owner's rules and remembered rules, the head commit's code in a bare repository, and the account it runs on.
 // The code a review reads: the pull request's repository at its head commit, and the repositories
 // the owner linked to it, each at its default branch's head, with `linkedOpened` filled in with the
 // ones the reviewer opens, for the review to record.
@@ -21,6 +22,8 @@ export type ReviewMaterial = {
   readonly diff: string;
   readonly brief: Brief | null;
   readonly ruleFiles: RuleFiles | null;
+  // Empty when reading issues is off, none was named, or none could be read.
+  readonly issues: ReadonlyArray<PullIssue>;
   readonly earlier: ReadonlyArray<ReviewFinding>;
   readonly rules: ReviewRules;
   readonly remembered: ReadonlyArray<string>;

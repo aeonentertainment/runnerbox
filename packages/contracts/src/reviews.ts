@@ -37,9 +37,11 @@ export const ReviewRules = Schema.Struct({
   suggestions: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(true))),
   // Whether a reply to a finding left on its lines, from someone who can write, gets an answer.
   answers: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(true))),
+  // Whether the reviewer reads the issues the pull request closes or says it's part of, to check the change against.
+  issues: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(true))),
 });
 export type ReviewRules = typeof ReviewRules.Type;
-export const DEFAULT_REVIEW_RULES: ReviewRules = { onPush: true, drafts: false, skipAuthors: [], skipTitles: [], skipLabels: [], ignoreFiles: [], strictness: "medium", instructions: "", inline: true, status: true, packages: true, suggestions: true, answers: true };
+export const DEFAULT_REVIEW_RULES: ReviewRules = { onPush: true, drafts: false, skipAuthors: [], skipTitles: [], skipLabels: [], ignoreFiles: [], strictness: "medium", instructions: "", inline: true, status: true, packages: true, suggestions: true, answers: true, issues: true };
 // A pattern list as clients edit it: one line, comma separated.
 export const patternsText = (patterns: ReadonlyArray<string>) => patterns.join(", ");
 export const patternsFromText = (text: string) => [...new Set(text.split(",").map((part) => part.trim().slice(0, 200)).filter((part) => part !== ""))].slice(0, 50);
@@ -90,6 +92,9 @@ export const ReviewFinding = Schema.Struct({
   // bug's. One from before rule files were read at the base leaves the path out.
   rule: Schema.NullOr(Schema.String),
   ruleFile: Schema.optionalKey(Schema.String),
+  // The issue of its own repository whose request it says the change misses or contradicts, and the
+  // words that ask, in the server's text of that issue.
+  issue: Schema.optionalKey(Schema.Struct({ number: Schema.Int, quote: Schema.String })),
   // The lines it points at, as they are at the reviewed commit. Empty when they couldn't be read.
   code: Schema.Array(Schema.Struct({ line: Schema.Int, text: Schema.String })),
   // The reviewer's own lines to put in place of startLine to endLine, when a few would fix it. Code
@@ -122,6 +127,10 @@ export const notAProblemRule = (finding: Pick<ReviewFinding, "priority" | "path"
 };
 
 // One step of how a change flows, from one part of the system to another, as the reviewer read it.
+// How a pull request names an issue: GitHub says it closes it, or its description says it's part of it.
+export const ReviewIssueRelation = Schema.Literals(["closes", "part-of"]);
+export type ReviewIssueRelation = typeof ReviewIssueRelation.Type;
+
 export const ReviewFlowStep = Schema.Struct({ from: Schema.String, to: Schema.String, says: Schema.String });
 export type ReviewFlowStep = typeof ReviewFlowStep.Type;
 
@@ -203,6 +212,9 @@ export const Review = Schema.Struct({
   // commit, and what was cut or left out, in the server's words. Left out when the repository has
   // none and nothing was left out.
   ruleFiles: Schema.optionalKey(Schema.Struct({ commit: Schema.String, files: Schema.Array(Schema.String), cut: Schema.Array(Schema.String) })),
+  // The issues of its own repository it checked the change against, and why it couldn't read them,
+  // in the server's words. Left out when the pull request names none, or reading issues is off.
+  issues: Schema.optionalKey(Schema.Struct({ read: Schema.Array(Schema.Struct({ number: Schema.Int, relation: ReviewIssueRelation })), problem: Schema.optionalKey(Schema.String) })),
   // The linked repositories the reviewer opened, each at the commit it read, and those it couldn't be
   // given at this review, with why, for the owner only: never posted. Left out when there were none.
   linked: Schema.optionalKey(Schema.Array(LinkedRead)),

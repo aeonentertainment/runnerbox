@@ -80,8 +80,10 @@ async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
-  const writes = () => asked.filter(({ method }) => method !== "GET");
-  return { apiBase: `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`, script, asked, writes, comments, close: () => new Promise((resolve) => server.close(resolve)) };
+  // A GraphQL query, as for a pull request's issues, is a read.
+  const reads = () => asked.filter(({ method, path }) => method === "GET" || path === "/graphql");
+  const writes = () => asked.filter((each) => !reads().includes(each));
+  return { apiBase: `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`, script, asked, reads, writes, comments, close: () => new Promise((resolve) => server.close(resolve)) };
 }
 
 // Everything written to stdout and stderr while a test runs, as the server's log.
@@ -177,7 +179,7 @@ test("a review posts its comment, findings and status with a bot pass for its re
     // the pass is asked for; the comment waits for that ask, and the rest go out with the pass.
     const writes = github.writes().map(({ method, path, by }) => `${by} ${method} ${path.replace(/[0-9a-f]{40}/, "<sha>")}`);
     assert.deepEqual(writes, ["owner POST /repos/owner/name/statuses/<sha>", "bot POST /repos/owner/name/issues/7/comments", "bot POST /repos/owner/name/pulls/7/reviews", "bot POST /repos/owner/name/statuses/<sha>"]);
-    assert.ok(github.asked.filter(({ method }) => method === "GET").every(({ by }) => by === "owner"));
+    assert.ok(github.reads().some(({ path }) => path === "/graphql") && github.reads().every(({ by }) => by === "owner"));
 
     // The next review rewrites the App's comment with the pass it already holds.
     const second = await posted();
