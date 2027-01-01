@@ -29,7 +29,7 @@ const standIn = (start: () => Promise<Unused> = async () => []) => {
 };
 
 const port = (name: string): AnnounceInterface => ({ name, address: "192.168.1.10", netmask: "255.255.255.0" });
-const LAN: HostFacts = { inContainer: false, responderName: "example", interfaces: [port("eth0")] };
+const LAN: HostFacts = { inContainer: false, hostName: "example", responderName: "example", responder: "avahi", interfaces: [port("eth0")] };
 
 const run = async <A>(wiring: Announcement.AnnounceWiring, use: (service: Announcement.Announcement["Service"]) => Effect.Effect<A, unknown>, dir?: string) => {
   const stateDir = dir ?? (await mkdtemp(join(tmpdir(), "rbx-announce-")));
@@ -194,4 +194,26 @@ test("the announced name is the one the responder answers for, and one SSH can't
   const { result, logs } = await run({ optionOff: false, host: async () => ({ ...LAN, responderName: "localhost" }), publisher: net.publisher }, (service) => service.status);
   assert.equal(result.state, "no_name");
   assert.match(logs[0] ?? "", /name isn't one SSH could reach/);
+});
+
+test("a responder answering for the host name with a number it added is in the view, announcing or not, and goes once the name is back", async () => {
+  const net = standIn();
+  let responderName = "example-2";
+  const wiring = { optionOff: false, host: async () => ({ ...LAN, responderName }), publisher: net.publisher };
+  const renamed = { name: "example-2", usual: "example", responder: "avahi" } as const;
+  const { result } = await run(wiring, (service) =>
+    Effect.gen(function* () {
+      const first = yield* service.status;
+      const off = yield* service.setEnabled(false);
+      responderName = "example";
+      // Setting the switch plans again, as the half-minute pass would.
+      const back = yield* service.setEnabled(true);
+      return [first, off, back];
+    }),
+  );
+  assert.deepEqual(result, [
+    { enabled: true, state: "announcing", renamed },
+    { enabled: false, state: "off", renamed },
+    { enabled: true, state: "announcing" },
+  ]);
 });

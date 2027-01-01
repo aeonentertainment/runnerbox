@@ -10,7 +10,19 @@ import * as Schema from "effect/Schema";
 export const AnnouncementState = Schema.Literals(["announcing", "off", "serve_option", "container", "no_network", "no_responder", "no_name", "failed", "unreadable"]);
 export type AnnouncementState = typeof AnnouncementState.Type;
 
-export const Announcement = Schema.Struct({ enabled: Schema.Boolean, state: AnnouncementState, notOn: Schema.optionalKey(Schema.Array(Schema.String)) });
+// When the machine's own mDNS responder answers for `name`, its host name `usual` with a number the
+// responder added on a conflict, as `example-2` for `example`, so the machine is reached as
+// `<name>.local` until the name is back. `responder` says which one, so the owner is told how to get
+// the name back where there's a way. Absent from older servers, and while the names match.
+export const AnnouncementRenamed = Schema.Struct({ name: Schema.String, usual: Schema.String, responder: Schema.Literals(["avahi", "mdnsresponder"]) });
+export type AnnouncementRenamed = typeof AnnouncementRenamed.Type;
+
+export const Announcement = Schema.Struct({
+  enabled: Schema.Boolean,
+  state: AnnouncementState,
+  notOn: Schema.optionalKey(Schema.Array(Schema.String)),
+  renamed: Schema.optionalKey(AnnouncementRenamed),
+});
 export type Announcement = typeof Announcement.Type;
 
 export class AnnouncementError extends Schema.TaggedError<AnnouncementError>()("AnnouncementError", { reason: Schema.Literal("unreadable") }) {

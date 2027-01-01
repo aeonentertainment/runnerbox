@@ -3,8 +3,10 @@ import type { AnnouncementState } from "@runnerbox/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
 import { useState } from "react";
+import { renamedNotice } from "../../lib/renamedNotice.ts";
 import { runtime } from "../../runtime.ts";
 import { announcementAtom } from "../../state/announcement.ts";
+import { CommandToCopy } from "../CommandToCopy.tsx";
 import { Switch } from "../ui/switch.tsx";
 import { SettingsRow, SettingsSection } from "./settingsLayout.tsx";
 
@@ -36,6 +38,7 @@ export function AnnouncementSetting({ environmentId, label }: { environmentId: s
       .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "That didn't work."))
       .finally(() => setSaving(false));
   };
+  const renamed = renamedNotice(view);
   return (
     <SettingsSection title="Local network">
       <SettingsRow
@@ -43,7 +46,15 @@ export function AnnouncementSetting({ environmentId, label }: { environmentId: s
         description={view.notOn === undefined ? SAID[view.state] : `${SAID[view.state]} Not on ${view.notOn.join(", ")}: it couldn't be used.`}
         status={error ? <span className="text-destructive">{error}</span> : undefined}
         control={<Switch checked={view.enabled} disabled={saving || view.state === "serve_option"} onCheckedChange={turn} aria-label={`Show ${label} on this network`} />}
-      />
+      >
+        {/* Gone by itself once the responder answers for the usual name again. */}
+        {renamed === null ? null : (
+          <div className="flex max-w-2xl flex-col gap-2 pt-2 pb-2">
+            <p className="text-pretty text-muted-foreground text-xs leading-normal">{renamed.words}</p>
+            {renamed.command === null ? null : <CommandToCopy command={renamed.command} name="the command to get the name back" oneLine />}
+          </div>
+        )}
+      </SettingsRow>
     </SettingsSection>
   );
 }

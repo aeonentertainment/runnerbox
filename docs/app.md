@@ -41,6 +41,7 @@ While it runs, `serve` announces its machine over mDNS as `_runnerbox._tcp`: the
 - Any network with a private address counts as local, a cafe's as much as your own. `serve --no-announce` turns it off for one run, and Settings, Access turns it off for good.
 - It sends only on network ports backed by a device that hold private addresses alone, never a VM or container bridge, a bond, VLAN or bridged port, a VPN or a tailnet.
 - It uses the name the machine's own mDNS responder answers for: `scutil --get LocalHostName` on macOS, Avahi's on Linux. On Linux, install `avahi-daemon` to be found; systemd-resolved's mDNS isn't asked.
+- When that name is the host name with a number the responder added, as `example-2` after something on the network already had `example`, Settings, Access says so, and on Linux gives `sudo systemctl restart avahi-daemon` to get the name back. runnerbox never runs it. The note goes once the name is back.
 
 ## Keep the server running
 

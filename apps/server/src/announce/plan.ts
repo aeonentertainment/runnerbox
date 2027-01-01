@@ -6,10 +6,13 @@ import { type AnnounceRecord, announceRecord } from "./record.ts";
 // what the machine looks like. Re-planned every half minute, since a laptop changes networks.
 // `responderName` is the name this machine's own mDNS responder answers for, as it says itself
 // (Avahi on Linux, mDNSResponder on macOS), or null when there's none to ask: that name, as
-// `<name>.local`, is what the app connects to.
+// `<name>.local`, is what the app connects to. `responder` says which answered, and `hostName` is
+// the machine's own host name, which the responder's name usually is.
 export type HostFacts = {
   readonly inContainer: boolean;
+  readonly hostName: string | null;
   readonly responderName: string | null;
+  readonly responder: "avahi" | "mdnsresponder" | null;
   readonly interfaces: ReadonlyArray<AnnounceInterface>;
 };
 
