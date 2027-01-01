@@ -52,7 +52,11 @@ export function RepoLinks({ environmentId, repo, canConfigure }: { environmentId
     setRefusal(null);
     work
       .then(done, (cause: unknown) => {
-        if (what === "link" && cause instanceof ReviewError && cause.reason === "link_unconfirmed") setAsksWord(name);
+        if (what === "link" && cause instanceof ReviewError && cause.reason === "link_unconfirmed") {
+          // Unticked each time it's offered, so a tick given for one repository never stands for another.
+          setAsksWord(name);
+          setTicked(false);
+        }
         setRefusal(words(cause));
       })
       .finally(() => setSaving(null));
