@@ -38,7 +38,7 @@ test("a browse stops as soon as no look waits for it, and a look already stopped
   const look = shortLook(fake.browse, { lookMs: 60_000, freshMs: 60_000 });
   const [one, two] = [new AbortController(), new AbortController()];
   const looks = [look(one.signal), look(two.signal)];
-  while (fake.started.length === 0) await new Promise((resolve) => setTimeout(resolve, 20));
+  for (const at = Date.now(); fake.started.length === 0; await new Promise((resolve) => setTimeout(resolve, 20))) if (Date.now() - at > 10_000) assert.fail("no browse started");
   one.abort();
   assert.equal(fake.started[0]!.exitCode, null, "another look still waits");
   two.abort();

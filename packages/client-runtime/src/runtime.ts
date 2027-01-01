@@ -298,22 +298,26 @@ export function createClientRuntime(platform: ClientPlatform) {
   // A pairing over SSH that ends with nothing saved, cancelled or failed, closes the forward it
   // opened, unless a saved environment reaches its server through the same one.
   // A forward that says the machine proved the key known for another name saves the route under it.
-  // That forward is then the one the route saved under that name uses too, so it stays when a saved
-  // environment has that route.
+  // Desktop main lists such a forward under both names, and a close drops one listing, ending the
+  // forward once none is left: so the numbered name's listing always goes, and a forward the saved
+  // route shares stays while one that was this pairing's own ends.
   const pair = async (route: Exclude<Route, { kind: "connect" }>, code: string, label: string, watch: PairWatch = {}) => {
-    const listed: { as: SshRoute | null } = { as: null };
     const reached = Effect.gen(function* () {
       const opened = route.kind === "direct" ? { baseUrl: route.url } : yield* tunnel(route);
       const saveAs = route.kind === "ssh" && "host" in opened && opened.host !== undefined && isSshHost(opened.host) ? { ...route, host: opened.host } : route;
-      if (saveAs.kind === "ssh" && saveAs !== route) listed.as = saveAs;
       return { baseUrl: opened.baseUrl, saveAs, descriptor: yield* fetchProvenDescriptor(opened.baseUrl) };
     });
+    const unlist = async () => {
+      if (route.kind === "ssh" && !forwardInUse(route)) await platform.ssh?.closeTunnel(route).catch(() => undefined);
+    };
     try {
       const { baseUrl, saveAs, descriptor } = await Effect.runPromise(reached, { signal: watch.signal });
       watch.onProgress?.({ step: "found", serverVersion: descriptor.serverVersion });
-      return await Effect.runPromise(spend(saveAs, baseUrl, descriptor, code, label)).then(save);
+      const saved = await Effect.runPromise(spend(saveAs, baseUrl, descriptor, code, label)).then(save);
+      if (saveAs !== route) await unlist();
+      return saved;
     } catch (failure) {
-      if (route.kind === "ssh" && !forwardInUse(route) && (listed.as === null || !forwardInUse(listed.as))) await platform.ssh?.closeTunnel(route).catch(() => undefined);
+      await unlist();
       throw failure;
     }
   };

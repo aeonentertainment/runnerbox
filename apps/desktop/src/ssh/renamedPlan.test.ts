@@ -48,8 +48,8 @@ test("the key files, revocations and port a try pins are ssh's own for the route
   assert.deepEqual(pins("userknownhostsfile /k\nglobalknownhostsfile /g\n")?.slice(-1), ["RevokedHostKeys=none"]);
   // A path holding a space prints as two; where the joined path is a file, it can't be told apart.
   assert.equal(pins("userknownhostsfile /home/example/my /keys\nglobalknownhostsfile /g\n", (path) => path === "/home/example/my /keys"), null);
-  // Not absolute (a space split it), a token ssh would expand again, quotes, or a file missing: nothing.
-  for (const files of ["/home/example/my keys", "/home/example/%h", "~/.ssh/known_hosts", '"/k"']) assert.equal(pins(`userknownhostsfile ${files}\nglobalknownhostsfile /g\n`), null, files);
+  // Not absolute (a space split it), a token or variable ssh would expand again, quotes, or a file missing: nothing.
+  for (const files of ["/home/example/my keys", "/home/example/%h", "/home/example/${HOME}", "~/.ssh/known_hosts", '"/k"']) assert.equal(pins(`userknownhostsfile ${files}\nglobalknownhostsfile /g\n`), null, files);
   assert.equal(pins("globalknownhostsfile /g\n"), null);
   assert.equal(pinsFrom(readConfig(FILES), nothingThere), null, "no port");
 });

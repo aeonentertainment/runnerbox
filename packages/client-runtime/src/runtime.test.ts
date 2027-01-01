@@ -658,7 +658,7 @@ test("a pairing reports what it saw as it saw it, and one cancelled before the s
   server.close();
 });
 
-test("a pairing over a numbered name whose machine proved the key known for its root's name saves the route under that name, and pairing it again that way leaves the forward", async () => {
+test("a pairing over a numbered name whose machine proved the key known for its root's name saves the route under that name, and drops the forward's listing under the numbered name", async () => {
   const identity = stubIdentity("env-a");
   const server = createServer((request, response) => response.end(identity.describe(request) ?? JSON.stringify({ environmentId: "env-a", token: "rbx_x", scopes: ["history:read"] })));
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -676,10 +676,35 @@ test("a pairing over a numbered name whose machine proved the key known for its 
   try {
     await runtime.pairSsh(numbered, null, "test");
     assert.deepEqual(saved[0]?.routes, [{ ...numbered, host: "user@example.local" }]);
-    // Desktop main lists that forward under both names, so closing it for the numbered name would
-    // close the saved environment's.
+    // Desktop main keeps a forward while any name lists it, so the saved route's stays.
+    assert.deepEqual(closed, ["user@example-2.local"]);
     await assert.rejects(runtime.pairSsh(numbered, null, "test"));
-    assert.deepEqual(closed, []);
+    assert.deepEqual(closed, ["user@example-2.local", "user@example-2.local"]);
+  } finally {
+    await runtime.remove("env-a");
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+test("pairing a saved machine again by its numbered name, over a forward of its own, closes that forward when it fails", async () => {
+  const identity = stubIdentity("env-a");
+  const server = createServer((request, response) => response.end(identity.describe(request) ?? JSON.stringify({ environmentId: "env-a", token: "rbx_x", scopes: ["history:read"] })));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const base = { kind: "ssh", host: "example.local", sshPort: null, remotePort: 4517, serverCommand: "runnerbox" } as const;
+  const closed: string[] = [];
+  const ssh = {
+    openTunnel: async (route: { readonly host: string }) => (route.host === "example-2.local" ? { baseUrl: url, host: "example.local" } : { baseUrl: url }),
+    closeTunnel: async (route: { readonly host: string }) => void closed.push(route.host),
+    fetchPairingCode: async () => ({ code: "AAAAA-BBBBB-CCCCC-DDDDD", environmentId: "env-a" }),
+  };
+  const saved = { environmentId: "env-a", label: "example", routes: [base], token: "rbx_x", scopes: ["history:read"], pairedAt: "2027-01-01T00:00:00.000Z" } satisfies SavedEnvironment;
+  const runtime = createClientRuntime({ catalog: { list: async () => [saved], save: async () => {}, remove: async () => {} }, ssh });
+  await runtime.load();
+  try {
+    await assert.rejects(runtime.pairSsh({ ...base, host: "example-2.local" }, null, "test"));
+    assert.ok(closed.includes("example-2.local"));
   } finally {
     await runtime.remove("env-a");
     server.closeAllConnections();

@@ -10,7 +10,7 @@ import { createTunnels } from "./tunnels.ts";
 // known_hosts trusts under each name. The stand-in ssh reads its own arguments as ssh would:
 // HostName where to connect, HostKeyAlias the name to check the key under, with `[name]:port`
 // for a port other than 22. A machine that proves the key forwards (`-L`) or prints a pairing code.
-type Network = { readonly at: Record<string, string>; readonly known: Record<string, string>; readonly hangs?: boolean };
+type Network = { readonly at: Record<string, string>; readonly known: Record<string, string>; readonly hangs?: boolean; readonly pairMs?: number; readonly pairFails?: boolean };
 
 const STAND_IN = `
 const argv = process.argv;
@@ -27,7 +27,8 @@ else {
   const alias = option("HostKeyAlias") ?? (port === 22 ? name : "[" + name + "]:" + port);
   if (net.known[alias] !== net.at[hostName]) fail("Host key verification failed.");
   else if (argv.includes("-L")) require("node:net").createServer((socket) => socket.end()).listen(Number(argv[argv.indexOf("-L") + 1].split(":")[1]), "127.0.0.1");
-  else process.stdout.write('{"code":"ABCDE-FGHJK-LMNPQ-RSTUV","environmentId":"env_example"}\\n', () => process.exit(0));
+  else if (net.pairFails) process.stderr.write("Error: no state directory\\n", () => process.exit(1));
+  else setTimeout(() => process.stdout.write('{"code":"ABCDE-FGHJK-LMNPQ-RSTUV","environmentId":"env_example"}\\n', () => process.exit(0)), net.pairMs ?? 0);
 }`;
 
 // Every stand-in started, stopped after each test, so one that fails leaves nothing running.
@@ -64,6 +65,10 @@ function looking(hosts: ReadonlyArray<string>) {
   return { look, looks };
 }
 
+// Waits for `check`, failing after 10 seconds rather than waiting for ever.
+const until = async (check: () => boolean) => {
+  for (const at = Date.now(); !check(); await new Promise((resolve) => setTimeout(resolve, 20))) if (Date.now() - at > 10_000) assert.fail("waited 10 seconds");
+};
 const route = (host: string, sshPort: number | null = null): SshRoute => ({ kind: "ssh", host, sshPort, remotePort: 4517, serverCommand: "runnerbox" });
 const exited = (child: ChildProcess) => new Promise<void>((resolve) => (child.exitCode !== null || child.signalCode !== null ? resolve() : child.once("exit", () => resolve())));
 const kindOf = async (attempt: Promise<unknown>) => {
@@ -104,6 +109,49 @@ test("a pairing code comes from the announced name that proves the key, and from
   assert.equal(await kindOf(other.fetchPairingCode(route("example.local"))), "unresolved");
   assert.equal(await kindOf(other.open(route("example.local"))), "unresolved");
   assert.deepEqual(hostNames(impostor.runs), [null, "example-2.local", null]);
+});
+
+test("a machine whose pairing command is slow still pairs under its new name: the search only proves the key, with nothing run there", async () => {
+  const ssh = standIn({ ...renamed, pairMs: 6_000 });
+  const tunnels = createTunnels(ssh.run, {}, renamedSearch({ look: looking(["example-2.local"]).look, config: plainConfig }));
+  assert.deepEqual(await tunnels.fetchPairingCode(route("example.local")), { code: "ABCDE-FGHJK-LMNPQ-RSTUV", environmentId: "env_example" });
+  // The normal try, a forward that proves the key and runs nothing, then the command once under that name.
+  assert.deepEqual(hostNames(ssh.runs), [null, "example-2.local", "example-2.local"]);
+  assert.ok(ssh.runs[1]!.args.includes("-N") && !ssh.runs[1]!.args.some((value) => value.includes("pair --json")));
+  assert.ok(ssh.runs[2]!.args.at(-1)!.endsWith("pair --json"));
+});
+
+test("a numbered name with a slow pairing command pairs too, once its root's key is proved", async () => {
+  const ssh = standIn({ at: { "example-2.local": "KEY-A" }, known: { "example.local": "KEY-A" }, pairMs: 6_000 });
+  const tunnels = createTunnels(ssh.run, {}, renamedSearch({ look: looking([]).look, config: plainConfig }));
+  assert.deepEqual(await tunnels.fetchPairingCode(route("example-2.local")), { code: "ABCDE-FGHJK-LMNPQ-RSTUV", environmentId: "env_example" });
+});
+
+test("when the command fails under the name that proved the key, its own failure is told, and that name doesn't rest", async () => {
+  const ssh = standIn({ ...renamed, pairFails: true });
+  const tunnels = createTunnels(ssh.run, {}, renamedSearch({ look: looking(["example-2.local"]).look, config: plainConfig }));
+  for (let round = 0; round < 2; round++) {
+    const failure = await tunnels.fetchPairingCode(route("example.local")).then(
+      () => assert.fail("paired"),
+      (error: unknown) => error,
+    );
+    assert.deepEqual(readSshRefusal(failure instanceof Error ? failure.message : ""), { kind: "remote", line: "Error: no state directory" });
+  }
+  // Each round: the normal try, the forward that proves the key, the command under that name.
+  assert.deepEqual(hostNames(ssh.runs), [null, "example-2.local", "example-2.local", null, "example-2.local", "example-2.local"]);
+});
+
+test("a cancel while the command runs under the name that proved the key stops it at once", async () => {
+  const ssh = standIn({ ...renamed, pairMs: 60_000 });
+  const tunnels = createTunnels(ssh.run, {}, renamedSearch({ look: looking(["example-2.local"]).look, config: plainConfig }));
+  const cancel = new AbortController();
+  const fetching = tunnels.fetchPairingCode(route("example.local"), cancel.signal);
+  await until(() => ssh.runs.length >= 3);
+  const at = Date.now();
+  cancel.abort();
+  await kindOf(fetching);
+  await exited(ssh.runs[2]!.child);
+  assert.ok(Date.now() - at < 2_000, `${Date.now() - at} ms`);
 });
 
 test("with a port other than 22 the key is checked under [name]:port, as known_hosts files it", async () => {
@@ -228,7 +276,7 @@ test("two opens of one route share one search, and closing it mid-search stops e
   const tunnels = createTunnels(run, {}, renamedSearch({ look, config: async (args) => (configs++, plainConfig(args)) }));
   const first = tunnels.open(route("example.local"));
   const second = tunnels.open(route("example.local"));
-  while (hanging.runs.length === 0) await new Promise((resolve) => setTimeout(resolve, 20));
+  await until(() => hanging.runs.length > 0);
   tunnels.close(route("example.local"));
   assert.equal(await kindOf(first), "unresolved");
   assert.equal(await kindOf(second), "unresolved");
@@ -244,7 +292,7 @@ test("a window that goes mid-search stops it once no other window waits, and its
   const window = new AbortController();
   const opening = tunnels.open(route("example.local"), window.signal);
   const fetching = tunnels.fetchPairingCode(route("example.local"), window.signal);
-  while (hanging.runs.length < 2) await new Promise((resolve) => setTimeout(resolve, 20));
+  await until(() => hanging.runs.length >= 2);
   const left = Date.now();
   window.abort();
   await Promise.all([kindOf(opening), kindOf(fetching)]);
@@ -264,8 +312,25 @@ test("a numbered name whose key isn't known connects on proving its root's key, 
   assert.equal(looks.length, 0, "the same address, so nothing is browsed");
   assert.equal((await tunnels.open(route("user@example.local", 2222))).baseUrl, opened.baseUrl);
   assert.equal(ssh.runs.length, 2);
+  // Closing it under the numbered name, as a pairing does, leaves it for the root's name.
+  tunnels.close(route("user@example-2.local", 2222));
+  assert.equal((await tunnels.open(route("user@example.local", 2222))).baseUrl, opened.baseUrl);
+  assert.equal(ssh.runs.length, 2);
   tunnels.close(route("user@example.local", 2222));
   await exited(ssh.runs[1]!.child);
+
+  // With the root's name already on a forward of its own, the numbered name's is its own too, and
+  // closing it ends it while the root's stays.
+  const both = standIn({ at: { "example.local": "KEY-A", "example-2.local": "KEY-A" }, known: { "example.local": "KEY-A" } });
+  const separate = createTunnels(both.run, {}, renamedSearch({ look, config: plainConfig }));
+  const own = await separate.open(route("example.local"));
+  const second = await separate.open(route("example-2.local"));
+  assert.notEqual(second.baseUrl, own.baseUrl);
+  separate.close(route("example-2.local"));
+  await exited(both.runs[2]!.child);
+  assert.equal(both.runs[0]!.child.exitCode, null, "the root's own forward stays");
+  assert.equal((await separate.open(route("example.local"))).baseUrl, own.baseUrl);
+  separate.closeAll();
 
   // Where ssh's config sends the root's name elsewhere, it still connects, under the name typed.
   const elsewhere = standIn({ at: { "example-2.local": "KEY-A" }, known: { "example.local": "KEY-A" } });

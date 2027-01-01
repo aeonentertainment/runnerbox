@@ -13,9 +13,10 @@ const LOCAL = new RegExp(`^${LABEL}\\.local$`);
 // with no leading zero, as they number.
 const NUMBERED = new RegExp(`^(${LABEL})-([2-9]|[1-9]\\d{1,3})\\.local$`);
 // What ssh's config may set as a key's name and be handed back to ssh unchanged.
-const ALIAS = /^[^\s%"'\\]+$/;
-// A file `ssh -G` printed, already expanded, that can be handed back unchanged.
-const FILE = /^\/[^\s%"'\\]*$/;
+const ALIAS = /^[^\s%$"'\\]+$/;
+// A file `ssh -G` printed, already expanded, that can be handed back unchanged: nothing ssh would
+// expand again on the way back (`%` tokens, `${VAR}`).
+const FILE = /^\/[^\s%$"'\\]*$/;
 // Where ssh's config says the host keys are trusted and revoked, by `ssh -G`'s key and the option.
 const KEY_FILES = [
   ["userknownhostsfile", "UserKnownHostsFile"],

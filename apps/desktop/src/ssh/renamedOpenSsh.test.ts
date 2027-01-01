@@ -107,7 +107,8 @@ test("real OpenSSH: an announced name proving the key on file for [name]:port pa
   knownHosts([`[example.local]:${port} ${hostKey("host_a")}`]);
   const ssh = realSsh("example.local");
   assert.deepEqual(await tunnelsFor(ssh).fetchPairingCode(route("example.local")), JSON.parse(CODE));
-  assert.deepEqual(ssh.asked, [null, "example-2.local"]);
+  // The normal try, the forward that proves the key, then the command under that name.
+  assert.deepEqual(ssh.asked, [null, "example-2.local", "example-2.local"]);
   assert.equal(readFileSync(join(dir, "known_hosts"), "utf8"), `[example.local]:${port} ${hostKey("host_a")}\n`, "the sshd's other key isn't written");
 
   for (const [label, lines] of Object.entries({
@@ -207,4 +208,14 @@ test("real OpenSSH: a key revoked for the route's name stays revoked, whatever a
     (error: unknown) => error,
   );
   assert.equal(kindOf(failure), "unresolved");
+});
+
+test("real OpenSSH: a pairing command that takes 6 seconds pairs under the announced name, and the try that found it ran nothing there", async (t) => {
+  if (skip) return t.skip(skip);
+  writeFileSync(join(dir, "config"), baseConfig());
+  knownHosts([`[example.local]:${port} ${hostKey("host_a")}`]);
+  const ssh = realSsh("example.local");
+  const slow = { ...route("example.local"), serverCommand: `sleep 6; ${SERVER_COMMAND}` };
+  assert.deepEqual(await tunnelsFor(ssh).fetchPairingCode(slow), JSON.parse(CODE));
+  assert.deepEqual(ssh.asked, [null, "example-2.local", "example-2.local"]);
 });

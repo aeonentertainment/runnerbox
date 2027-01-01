@@ -205,22 +205,40 @@ export function createTunnels(run: SpawnSsh = spawnSsh, timeouts: Partial<typeof
         signal.removeEventListener("abort", leave);
       }
     },
+    // Drops the forward's listing under this route, and ends it, or its start, once no route lists
+    // it: one opened for a numbered name is listed under its root's name too, where a saved route
+    // may use it.
     close(route: SshRoute) {
       const entry = tunnels.get(key(route));
-      if (entry !== undefined) end(entry);
+      tunnels.delete(key(route));
+      if (entry !== undefined && ![...tunnels.values()].includes(entry)) end(entry);
     },
     closeAll() {
       for (const entry of new Set(tunnels.values())) entry.stop.abort();
       tunnels.clear();
     },
-    // `signal`, the asking window's life, stops the command and any search.
+    // `signal`, the asking window's cancel or life, stops the command and any search. Under another
+    // name the search only finds which name proves the key, with a forward that runs nothing there,
+    // so a slow command is never cut short by a try's time and no try leaves a code behind. The
+    // command then runs once under that name with its own time, and its failure is the one told.
     async fetchPairingCode(route: SshRoute, signal: AbortSignal = NEVER) {
       try {
         return await pairOnce(route, [], signal);
       } catch (failure) {
-        const found = signal.aborted ? null : await renamed?.(route, failure, (extra, trialSignal) => pairOnce(route, extra, trialSignal), signal);
+        const found =
+          signal.aborted || renamed === undefined
+            ? null
+            : await renamed(
+                route,
+                failure,
+                async (extra, trialSignal) => {
+                  (await forward(route, extra, signal, trialSignal, trialReadyMs)).child.kill();
+                  return extra;
+                },
+                signal,
+              );
         if (!found) throw failure;
-        return found.value;
+        return pairOnce(route, found.value, signal);
       }
     },
   };
