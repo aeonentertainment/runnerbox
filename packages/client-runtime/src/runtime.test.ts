@@ -687,6 +687,33 @@ test("a pairing over a numbered name whose machine proved the key known for its 
   }
 });
 
+test("a first pairing over a numbered name that fails closes its forward under both names it's listed by", async () => {
+  const identity = stubIdentity("env-a");
+  // The server proves itself, then refuses the code.
+  const server = createServer((request, response) => {
+    const described = identity.describe(request);
+    response.statusCode = described === null || described === undefined ? 401 : 200;
+    response.end(described ?? "{}");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const closed: string[] = [];
+  const ssh = {
+    openTunnel: async () => ({ baseUrl: url, host: "example.local" }),
+    closeTunnel: async (route: { readonly host: string }) => void closed.push(route.host),
+    fetchPairingCode: async () => ({ code: "AAAAA-BBBBB-CCCCC-DDDDD", environmentId: "env-a" }),
+  };
+  const runtime = createClientRuntime({ catalog: { list: async () => [], save: async () => {}, remove: async () => {} }, ssh });
+  await runtime.load();
+  try {
+    await assert.rejects(runtime.pairSsh({ kind: "ssh", host: "example-2.local", sshPort: null, remotePort: 4517, serverCommand: "runnerbox" }, null, "test"));
+    assert.deepEqual(closed.toSorted(), ["example-2.local", "example.local"]);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
 test("pairing a saved machine again by its numbered name, over a forward of its own, closes that forward when it fails", async () => {
   const identity = stubIdentity("env-a");
   const server = createServer((request, response) => response.end(identity.describe(request) ?? JSON.stringify({ environmentId: "env-a", token: "rbx_x", scopes: ["history:read"] })));

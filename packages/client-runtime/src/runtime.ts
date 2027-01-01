@@ -299,16 +299,18 @@ export function createClientRuntime(platform: ClientPlatform) {
   // opened, unless a saved environment reaches its server through the same one.
   // A forward that says the machine proved the key known for another name saves the route under it.
   // Desktop main lists such a forward under both names, and a close drops one listing, ending the
-  // forward once none is left: so the numbered name's listing always goes, and a forward the saved
+  // forward once none is left: so each listing no saved route uses goes, and a forward the saved
   // route shares stays while one that was this pairing's own ends.
   const pair = async (route: Exclude<Route, { kind: "connect" }>, code: string, label: string, watch: PairWatch = {}) => {
+    const listed: SshRoute[] = route.kind === "ssh" ? [route] : [];
     const reached = Effect.gen(function* () {
       const opened = route.kind === "direct" ? { baseUrl: route.url } : yield* tunnel(route);
       const saveAs = route.kind === "ssh" && "host" in opened && opened.host !== undefined && isSshHost(opened.host) ? { ...route, host: opened.host } : route;
+      if (saveAs.kind === "ssh" && saveAs !== route) listed.push(saveAs);
       return { baseUrl: opened.baseUrl, saveAs, descriptor: yield* fetchProvenDescriptor(opened.baseUrl) };
     });
     const unlist = async () => {
-      if (route.kind === "ssh" && !forwardInUse(route)) await platform.ssh?.closeTunnel(route).catch(() => undefined);
+      for (const each of listed) if (!forwardInUse(each)) await platform.ssh?.closeTunnel(each).catch(() => undefined);
     };
     try {
       const { baseUrl, saveAs, descriptor } = await Effect.runPromise(reached, { signal: watch.signal });
