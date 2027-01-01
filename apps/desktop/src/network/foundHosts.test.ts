@@ -24,6 +24,8 @@ test("dns-sd's browse lines become adds and removes, and its other lines nothing
     { kind: "remove", where: "4", instance: "example" },
   ]);
   assert.deepEqual(readDnsSdLine("20:48:33.185  Add        2   4 local.               _runnerbox._tcp.     Office Mac (2)"), { kind: "add", where: "4", instance: "Office Mac (2)" });
+  // Before 10:00 dns-sd pads the hour with a space.
+  assert.deepEqual(readDnsSdLine(" 6:20:31.038  Add        2  15 local.               _runnerbox._tcp.     example"), { kind: "add", where: "15", instance: "example" });
   assert.equal(readDnsSdLine("20:48:33.185  Add        2   4 local.               _ssh._tcp.           example"), null);
   // Anything out of dns-sd's columns is no line of its: a name's tail after a newline, loosely spaced.
   for (const forged of ["Add 2 4 local. _runnerbox._tcp. other", "20:48:33.185 Add 2 4 local. _runnerbox._tcp. other", "20:48:33.185  Add        2   4 local.  _runnerbox._tcp.     other", "x20:48:33.185  Add        2   4 local.               _runnerbox._tcp.     other"]) {

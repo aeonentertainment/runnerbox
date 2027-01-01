@@ -21,9 +21,10 @@ export function hostFor(instance: string) {
 
 // One line of `dns-sd -B`, in its exact columns ("%s  %-4s %8X %3d %-20s %-20s %s"):
 // "20:48:33.185  Add        2   4 local.               _runnerbox._tcp.     example". The instance
-// name is the rest of the line, spaces and all. A name holding a newline could still forge a whole
-// line, which could list or drop only what announcing that name directly could.
-const DNS_SD_LINE = /^\d\d:\d\d:\d\d\.\d{3}  (Add|Rmv) (.{8}) (.{3}) local\. {14} _runnerbox\._tcp\. {4} (.+)$/;
+// name is the rest of the line, spaces and all. An hour before 10 starts with a space. A name holding
+// a newline could still forge a whole line, which could list or drop only what announcing that name
+// directly could.
+const DNS_SD_LINE = /^[ \d]\d:\d\d:\d\d\.\d{3}  (Add|Rmv) (.{8}) (.{3}) local\. {14} _runnerbox\._tcp\. {4} (.+)$/;
 export function readDnsSdLine(line: string): BrowseEvent | null {
   const match = DNS_SD_LINE.exec(line);
   // The flags in hex and the interface index, each right-aligned in its column.
