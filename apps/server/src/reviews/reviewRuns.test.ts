@@ -117,7 +117,7 @@ async function fakeGitHub(code: ReturnType<typeof makeReviewFixture>) {
           return found === undefined ? null : { number, title: found.title, state: found.state ?? "OPEN", body: found.body, repository: { databaseId: found.repoId ?? 1 } };
         };
         if (script.issuesForbidden) return json(200, { data: { repository: { databaseId: 1, pullRequest: { closingIssuesReferences: null } } }, errors: [{ type: "FORBIDDEN", message: "Resource not accessible by integration" }] });
-        const aliases = Object.fromEntries(["i0", "i1", "i2"].filter((alias) => alias in asked.variables).map((alias) => [alias, issue(asked.variables[alias])]));
+        const aliases = Object.fromEntries(["i0", "i1", "i2", "i3", "i4", "i5"].filter((alias) => alias in asked.variables).map((alias) => [alias, issue(asked.variables[alias])]));
         json(200, { data: { repository: { databaseId: 1, pullRequest: { closingIssuesReferences: { nodes: script.closes.map(issue) } }, ...aliases } } });
       });
       return;
@@ -477,7 +477,7 @@ const ISSUES = {
   12: { title: "Another repository's", body: "Closed from here, but not this repository's.", repoId: 2 },
 };
 
-test("a review reads the issue its pull request closes and the one it's part of, as material, and keeps an issue finding only on the issue's own words", async () => {
+test("a review reads the issue its pull request closes and the one it's part of, as material, and a finding names an issue only in the issue's own words", async () => {
   const [bug] = REVIEW_SCRIPT[3].input.findings;
   const asked = (title: string, priority: "P1" | "P2", number: number, quote: string) => ({ ...bug, priority, title, startLine: 8, endLine: 8, replacement: null, issue: { number, quote } });
   const findings = [bug, asked("The label isn't shown on the page", "P2", 3, ASKS), asked("The runner isn't shown", "P2", 3, "The queue page shows every job's runner."), asked("Jobs are dropped on retry", "P1", 4, "Retried jobs are kept.")];
@@ -501,14 +501,41 @@ test("a review reads the issue its pull request closes and the one it's part of,
     assert.equal((turn?.prompt ?? "").split(`</issues-${tagCode}>`).length - 1, 1);
     assert.ok(!told.includes("Mentioned in passing") && !told.includes("Moved elsewhere") && !told.includes("Another repository's"));
     assert.match(turn?.systemPrompt ?? "", /\nThe issues this pull request names\n- The message holds an issues tag/);
-    // The quoted request is kept in the server's text; the invented P2 is dropped; the P1 stands without its issue.
+    // The quoted request is kept in the server's text; the ones quoting what the issue never said
+    // are kept as ordinary findings, so an issue can't make a real defect vanish.
     assert.deepEqual(
       review.findings.map((finding) => [finding.title, finding.issue]),
-      [[bug.title, undefined], ["The label isn't shown on the page", { number: 3, quote: ASKS }], ["Jobs are dropped on retry", undefined]],
+      [[bug.title, undefined], ["The label isn't shown on the page", { number: 3, quote: ASKS }], ["The runner isn't shown", undefined], ["Jobs are dropped on retry", undefined]],
     );
     await until(() => github.lineReviews.length > 0 && github.comments.length > 0);
     assert.match(github.comments.at(-1)?.body ?? "", /\nChecked against #3, #4\.\n/);
     assert.match(github.lineReviews[0]?.comments.map(({ body }) => String(body))[1] ?? "", /\nAsked in #3: The queue page/);
+  } finally {
+    await close();
+  }
+});
+
+test("a finding names its issue only while the review keeping it read that issue with the quote still in it, so nothing posted outlives the issue", async () => {
+  const [bug] = REVIEW_SCRIPT[3].input.findings;
+  const asked = { ...bug, priority: "P2", title: "The label isn't shown on the page", startLine: 8, endLine: 8, replacement: null, issue: { number: 3, quote: ASKS } };
+  const { github, session, handIn, posted, close } = await reviewedInTurn();
+  Object.assign(github.script, { closes: [3], issues: ISSUES });
+  try {
+    handIn({ findings: [asked] });
+    const first = await posted();
+    assert.deepEqual(first.review.findings.map((finding) => finding.issue), [{ number: 3, quote: ASKS }]);
+    assert.ok(first.summary.includes("Asked in #3: ") && first.summary.includes("Checked against #3."));
+    // With reading issues off, the finding carried open names no issue, and the summary quotes none.
+    await session(ALL_SCOPES, (client) => client["reviews.setRules"]({ rules: { ...DEFAULT_REVIEW_RULES, issues: false } }));
+    handIn({ findings: [] });
+    const off = await posted();
+    assert.deepEqual([off.review.findings.map((finding) => [finding.title, finding.issue]), off.summary.includes("Asked in"), off.summary.includes("Checked against")], [[[asked.title, undefined]], false, false]);
+    // On again, with the issue edited so it no longer asks: the finding stands, without it.
+    await session(ALL_SCOPES, (client) => client["reviews.setRules"]({ rules: DEFAULT_REVIEW_RULES }));
+    github.script.issues = { ...ISSUES, 3: { ...ISSUES[3], body: "Nothing is asked here any more." } };
+    handIn({ findings: [asked] });
+    const edited = await posted();
+    assert.deepEqual([edited.review.findings.map((finding) => [finding.title, finding.issue]), edited.summary.includes("Asked in")], [[[asked.title, undefined]], false]);
   } finally {
     await close();
   }
@@ -2963,6 +2990,30 @@ test("a review whose link rule GitHub doesn't answer about at posting time waits
   }
 });
 
+test("a review that waited to be posted is posted without the words of its issues, which may have changed since, and the app still shows them", async () => {
+  const [bug] = REVIEW_SCRIPT[3].input.findings;
+  const steps = READS_OTHER.map((step): FakeStep => (step.tool === "submit_review" ? { ...step, input: { ...step.input, findings: [{ ...bug, issue: { number: 3, quote: ASKS } }] } } : step));
+  const { code, github, server, session, ended, close } = await start(steps);
+  Object.assign(github.script, { closes: [3], issues: ISSUES });
+  try {
+    github.script.otherHead = makeOther(code.gitBase);
+    await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
+    await session(ALL_SCOPES, (client) => client["reviews.setLinks"]({ repo: "owner/name", links: [{ repo: "owner/other", note: "", sameReaders: true }] }));
+    github.script.nameLookups = 0;
+    github.script.downAfter = 2;
+    await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
+    assert.deepEqual([(await ended()).commentWaits, github.comments.length], [true, 0]);
+    github.script.downAfter = null;
+    await server.checkReviews();
+    const later = await ended();
+    assert.deepEqual([later.commentWaits, github.comments.length, github.lineReviews.length, later.findings[0]?.issue], [undefined, 1, 1, { number: 3, quote: ASKS }]);
+    const said = [github.comments[0]?.body ?? "", ...(github.lineReviews[0]?.comments.map(({ body }) => String(body)) ?? [])];
+    assert.ok(said.every((body) => !body.includes("Asked in") && !body.includes("Checked against")));
+  } finally {
+    await close();
+  }
+});
+
 test("a review whose link GitHub keeps not answering about is tried on every pass in its first half hour (githubWait.ts has the hours after)", async () => {
   const { code, github, server, session, ended, close } = await start(READS_OTHER);
   try {
@@ -4264,13 +4315,15 @@ test("a pass stops asking who can write once its asks have taken their time, how
 const isSteps = (value: FakeStep | ReadonlyArray<FakeStep>): value is ReadonlyArray<FakeStep> => Array.isArray(value);
 // A review whose one finding is left on line comment 7001, on a repository that posts; then each
 // answer turn hands back the next of `answers`, words, a step or steps of its own; turns past those review.
-async function answering(answers: ReadonlyArray<string | FakeStep | ReadonlyArray<FakeStep>>) {
+// `review` is what the review hands in, and `ready` sets GitHub up before it runs.
+async function answering(answers: ReadonlyArray<string | FakeStep | ReadonlyArray<FakeStep>>, review: ReadonlyArray<FakeStep> = REVIEW_SCRIPT, ready: (github: Awaited<ReturnType<typeof fakeGitHub>>) => void = () => {}) {
   const steps = (turn: number): ReadonlyArray<FakeStep> => {
     const next = answers[turn - 1];
-    return turn === 0 || next === undefined ? REVIEW_SCRIPT : typeof next === "string" ? [{ text: next }] : isSteps(next) ? next : [next];
+    return turn === 0 || next === undefined ? review : typeof next === "string" ? [{ text: next }] : isSteps(next) ? next : [next];
   };
   const started = await start(steps);
   const { github, server, session, ended } = started;
+  ready(github);
   await session(ALL_SCOPES, (client) => client["reviews.setPost"]({ repo: "owner/name", post: true }));
   await server.checkReviews();
   await session(ALL_SCOPES, (client) => client["reviews.start"]({ repo: "owner/name", number: 7 }));
@@ -4307,6 +4360,22 @@ test("a writer's reply to a finding on its lines gets one answer in its thread, 
     await server.checkReviews();
     await passSettles();
     assert.deepEqual([github.script.answers.length, turns()], [1, 2]);
+  } finally {
+    await close();
+  }
+});
+
+test("the turn answering a reply isn't told the issue its finding's comment quotes", async () => {
+  const [bug] = REVIEW_SCRIPT[3].input.findings;
+  const quoting = REVIEW_SCRIPT.map((step): FakeStep => (step.tool === "submit_review" ? { ...step, input: { ...step.input, findings: [{ ...bug, issue: { number: 3, quote: ASKS } }] } } : step));
+  const { github, provider, server, close } = await answering([STANDS], quoting, (github) => Object.assign(github.script, { closes: [3], issues: ISSUES }));
+  try {
+    assert.ok(String(github.lineReviews[0]?.comments[0]?.body).includes("Asked in #3: "));
+    github.script.reviewComments.push(said("Is this what the issue asked?", { inReplyTo: 7001 }));
+    await server.checkReviews();
+    await until(() => github.script.answers.length === 1);
+    const turn = provider.inputs.filter((input) => input.review)[1]?.prompt ?? "";
+    assert.ok(turn.includes("Is this what the issue asked?") && !turn.includes("Asked in") && !turn.includes("queue page shows"));
   } finally {
     await close();
   }

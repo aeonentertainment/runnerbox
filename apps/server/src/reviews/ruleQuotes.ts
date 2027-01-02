@@ -6,8 +6,8 @@ import { asAttribute } from "../prompts/asAttribute.ts";
 // to a part that says something else. What's posted is the server's own text of the rule.
 
 // A shorter rule would be a phrase almost any file holds.
-const MIN_WORDS = 4;
-const MIN_LETTERS = 20;
+export const MIN_WORDS = 4;
+export const MIN_LETTERS = 20;
 
 const LIST_ITEM = /^\s*(?:[-*+]|\d{1,9}[.)])(?:\s+|$)/;
 const HEADING = /^ {0,3}#{1,6}(?:\s|$)/;
@@ -78,11 +78,11 @@ export function rulesIn(text: string) {
 // capital or a digit. Never after an abbreviation, whose split would leave a part that says the
 // opposite: "Do not, e.g. for speed, disable it" holds no sentence "for speed, disable it".
 const SENTENCE_BREAK = /(?<=[.!?]["'’”)\]]*)(?<!\b(?:[Ee]\.g|[Ii]\.e|[Ee]tc|[Vv]s|[Cc]f)\.["'’”)\]]*)\s+(?=["'‘“(\[]*[\p{Lu}\p{N}])/u;
-const sentencesOf = (rule: string) => rule.split(SENTENCE_BREAK);
+export const sentencesOf = (rule: string) => rule.split(SENTENCE_BREAK);
 
 // Its words in one form, so a rule quoted without its markup or line breaks, or with other quote
 // marks or accents composed differently, still reads the same.
-const words = (text: string) =>
+export const words = (text: string) =>
   text
     .normalize("NFC")
     .toLowerCase()

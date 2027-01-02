@@ -30,7 +30,8 @@ export const BLANK = /[\u115f\u1160\u2800\u3164\uffa0]/g;
 // One line, with nothing invisible of the reviewer's own left in it: line breaks and tabs become
 // spaces, and control and formatting characters go, among them the ones that reverse the reading
 // order or hide text, and any gap the reviewer placed to line up with ours.
-const clean = (text: string) => text.replace(/\s+/gu, " ").replace(/[\p{Cc}\p{Cf}\p{Cs}]/gu, "").replace(BLANK, "").trim();
+// Unassigned code points and variation selectors go too: a font may draw nothing for them.
+const clean = (text: string) => text.replace(/\s+/gu, " ").replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Cn}\u180b-\u180d\u180f\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/gu, "").replace(BLANK, "").trim();
 
 // The text with a gap wherever GitHub could otherwise recognise something, each character written
 // by `write`, which escapes it for where the text is going.
@@ -133,7 +134,16 @@ const ruleLine = (finding: ReviewFinding) =>
 
 // What an issue asks that a finding says the change misses or contradicts, in the issue's own words.
 // The issue is the pull request's repository's, so its number links to what readers can already see.
-const issueLine = (finding: ReviewFinding) => (finding.issue === undefined ? [] : [`Asked in #${finding.issue.number}: ${asText(finding.issue.quote)}`, ""]);
+// A whole paragraph may be quoted, so what's posted is cut.
+const MAX_QUOTE_CHARS = 400;
+const ISSUE_LINE = "Asked in #";
+const issueLine = (finding: ReviewFinding) => {
+  if (finding.issue === undefined) return [];
+  const { number, quote } = finding.issue;
+  return [`${ISSUE_LINE}${number}: ${asText(quote.length > MAX_QUOTE_CHARS ? `${quote.slice(0, MAX_QUOTE_CHARS).toWellFormed()}…` : quote)}`, ""];
+};
+// A finding's comment as told to the turn that answers a reply to it, which reads no issue.
+export const withoutIssueLine = (body: string) => body.replace(new RegExp(`^${ISSUE_LINE}\\d+: .*(?:\\n\\n?|$)`, "gm"), "");
 // The issues the review checked the change against, by number. Why none could be read is the app's alone.
 const issuesNote = (review: Review) => {
   const read = review.issues?.read ?? [];

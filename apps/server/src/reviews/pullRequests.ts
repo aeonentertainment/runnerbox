@@ -61,7 +61,7 @@ export type PullToReview = PullRequest & {
 // whatever its author typed.
 export const oneLine = (text: string, max: number) => {
   const clean = text.replace(/[\p{Cc}\s]+/gu, " ").trim();
-  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+  return clean.length > max ? `${clean.slice(0, max - 1).toWellFormed()}…` : clean;
 };
 
 const listedOf = (repo: string, pull: ListedReply): ListedPull => ({
@@ -120,7 +120,7 @@ export function pullToReview(repo: string, body: unknown): PullToReview | null {
     draft: pull.draft ?? false,
     openedAt: pull.created_at,
     updatedAt: pull.updated_at,
-    description: (pull.body ?? "").slice(0, DESCRIPTION_CHARS),
+    description: (pull.body ?? "").slice(0, DESCRIPTION_CHARS).toWellFormed(),
     additions: pull.additions,
     deletions: pull.deletions,
     changedFiles: pull.changed_files,

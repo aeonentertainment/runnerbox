@@ -12,7 +12,7 @@ import * as ReviewLinks from "./links/ReviewLinks.ts";
 import { dismissedOn, findingKey } from "./openFindings.ts";
 import * as PostingCredential from "./PostingCredential.ts";
 import { pullToReview } from "./pullRequests.ts";
-import { asText } from "./reviewComment.ts";
+import { asText, withoutIssueLine } from "./reviewComment.ts";
 import * as ReviewMemory from "./ReviewMemory.ts";
 import * as ReviewRuns from "./ReviewRuns.ts";
 import * as Reviews from "./Reviews.ts";
@@ -233,7 +233,8 @@ const make = Effect.gen(function* () {
         if (now === null || at === -1) return null;
         finding = again.standing.finding;
         const thread = threadKept(now.slice(0, at + 1));
-        return { headSha: again.headSha, systemPrompt: ANSWER_SYSTEM_PROMPT, prompt: answerPrompt(finding, thread.map((comment) => ({ author: comment.user?.login ?? "ghost", body: comment.body }))) };
+        // The finding's own comment, RunnerBox's, quotes the issue it names, and an answer reads no issue.
+        return { headSha: again.headSha, systemPrompt: ANSWER_SYSTEM_PROMPT, prompt: answerPrompt(finding, thread.map((comment) => ({ author: comment.user?.login ?? "ghost", body: comment.id === reply.inReplyTo ? withoutIssueLine(comment.body) : comment.body }))) };
       }).pipe(Effect.orElseSucceed(() => null));
       if (listed.findIndex((comment) => comment.id === reply.id) === -1) return "none" as const;
       const said = yield* runs.answerTurn(reply.repo, prepare);

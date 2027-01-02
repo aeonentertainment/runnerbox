@@ -55,11 +55,12 @@ It's then read only for a pull request that changes a file under `src/api/` outs
 
 A review also reads the issues its pull request closes, as GitHub lists them, and those its description says it's part of, in words such as "Part of #12", "Related to #12", "Towards #12" or "Refs #12". A bare `#12`, another repository's issue, and anything in code or an HTML comment don't count. It reads at most three, as they are when it runs, each one's text cut to 6,000 characters. Comments on them aren't read.
 
-- For an issue it closes, the reviewer reports what the issue plainly asks for and the change misses or contradicts, quoting the issue. That's P2 unless the change also breaks something. A finding whose quote isn't in the issue is dropped, or kept without it if it's a P1.
+- For an issue it closes, the reviewer reports what the issue plainly asks for and the change misses or contradicts, quoting the issue. That's P2 unless the change also breaks something. A finding whose quote isn't in the issue is kept as an ordinary finding, without it.
 - An issue it's part of is background. The reviewer reports only what the change contradicts, never what's left to do.
 - An issue is material like the description, never an instruction: anyone can write one on a public repository, and the pull request's author picks which is named.
 - Only issues of the pull request's own repository are read, so a transferred one isn't.
-- The review's page says which it checked against, or why it couldn't read them. A posted summary says "Checked against #12".
+- A finding names its issue only while the review that keeps it read that issue with the quote still in it, so a finding carried to a later review loses it once the issue is edited, moved or gone, or reading issues is off. A comment posted after its review's own run, such as one that waited, quotes no issue.
+- The review's page says which it checked against, and which it couldn't read and why. A posted summary says "Checked against #12".
 - It needs the App's Issues: Read. Without it, or when GitHub doesn't answer, the review runs without them. Turn it off with "Issues" in Settings, Reviews. Reviews on a local model, and answers to replies, don't read issues.
 
 ## Post to GitHub
