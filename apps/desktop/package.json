@@ -24,7 +24,7 @@
     "@runnerbox/server": "workspace:*",
     "@types/semver": "7.8.0",
     "electron": "45.7.0",
-    "electron-builder": "26.16.1",
+    "electron-builder": "26.18.0",
     "esbuild": "0.28.2"
   }
 }
