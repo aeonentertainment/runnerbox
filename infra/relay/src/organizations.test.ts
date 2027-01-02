@@ -545,7 +545,11 @@ test("a teardown pending from before retries is finished by the sweep, and with 
 });
 
 test("40 concurrent relinks of one machine can't pass the day's limit, and Cloudflare is asked at most once per slot", async () => {
-  let clock = Date.now();
+  // The day's limit counts in UTC days and the clock moves ten minutes on below, so it starts at noon,
+  // never where those minutes would cross into a new day.
+  const noon = new Date();
+  noon.setUTCHours(12, 0, 0, 0);
+  let clock = noon.getTime();
   const { link, call, linkProof, tunnels } = await setUp({ now: () => clock });
   const first = await link("token-dave", "env-own");
   const relink = async () => {
