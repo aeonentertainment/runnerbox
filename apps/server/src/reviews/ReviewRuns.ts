@@ -42,6 +42,8 @@ import { readBrief, unreadBrief } from "./reviewBrief.ts";
 import { reviewableDiff } from "./reviewableDiff.ts";
 import { changedPaths } from "./diffPaths.ts";
 import { readRuleFiles, unreadRuleFiles } from "./ruleFiles.ts";
+import { withIssueRead, withoutIssues } from "./issues/issueQuote.ts";
+import { readPullIssues } from "./issues/pullIssues.ts";
 import { quotedRule } from "./ruleQuotes.ts";
 import { findingComment, reviewComment } from "./reviewComment.ts";
 import { suggestedFix } from "./suggestedFix.ts";
@@ -72,9 +74,9 @@ import * as ReviewStatus from "./ReviewStatus.ts";
 // Runs a review: fetches the pull request's head and base commits into a bare repository on this
 // machine, gives a review strategy (ReviewStrategy.ts; a Claude turn, claudeStrategy.ts) the diff,
 // the repository's brief and the rule files covering the change, both from the base
-// (reviewBrief.ts, ruleFiles.ts), the findings earlier reviews left open and the head commit's
-// code, and keeps what it hands in, with every open finding it
-// didn't say no longer holds and the owner didn't dismiss, so its summary and status agree with
+// (reviewBrief.ts, ruleFiles.ts), the issues it names (issues/pullIssues.ts), the findings earlier
+// reviews left open and the head commit's code, and keeps what it hands in, with every open finding
+// it didn't say no longer holds and the owner didn't dismiss, so its summary and status agree with
 // the findings left on the pull request's lines. A pull request that merged is reviewed too, at the
 // head and base it merged with, when Review is pressed on it or the once-a-minute pass owes it one.
 // The agent gets no checkout, no shell and none of runnerbox's other tools. A finished review is posted
@@ -142,7 +144,8 @@ type Reading = ClaudeReading & ReviewedCode;
 // `replaced` once a push replaced it.
 // `posts` unless it's a local model's whose posting the owner hasn't turned on: then it posts
 // nothing and sets no status.
-type Run = { review: Review; stopped: boolean; replaced?: boolean; fiber?: Fiber.Fiber<void, unknown>; checked: string | null; auto: boolean; account: string; quiet: boolean; asked: boolean; local: boolean; posts: boolean };
+// `issuesRead` once this run read the pull request's issues, so only it posts their words.
+type Run = { review: Review; stopped: boolean; replaced?: boolean; fiber?: Fiber.Fiber<void, unknown>; checked: string | null; auto: boolean; account: string; quiet: boolean; asked: boolean; local: boolean; posts: boolean; issuesRead?: true };
 
 type StartOptions = {
   readonly merged?: boolean;
@@ -480,12 +483,15 @@ const make = Effect.gen(function* () {
     // request's readers now, is left out (leaveOut.ts). Nothing is posted while what the review itself
     // read or was shown may not. Every comment, the summary and the lines', a retry and a delayed post
     // through `repost`, comes through here, and asks again right before each write.
+    // Issue words are posted only by the run that read them just now. A repost, or a comment that
+    // waited, is posted without them: the issue may have changed, moved or gone since.
+    const posting = run.issuesRead ? run.review : withoutIssues(run.review);
     const own = ownReachOf(run.review);
     const marks = linkedReachOf(run.review).filter((each) => !own.some((mine) => mine.id === each.id));
     const refused = yield* links.refusedOf(repo, marks);
     // GitHub not answering leaves nothing out: the whole comment waits, and is asked again (`repost`).
     if ([...refused.values()].includes(ReviewLinks.SKIPPED.unanswered)) return yield* new LinkedUnshown({ why: ReviewLinks.SKIPPED.unanswered });
-    const shown = leaveOut(run.review, new Set(refused.keys()));
+    const shown = leaveOut(posting, new Set(refused.keys()));
     const unshown = links.allowedNow(repo, linkedReachOf(shown.review));
     const stillShown = unshown.pipe(Effect.flatMap((why) => (why === null ? Effect.void : Effect.fail(new LinkedUnshown({ why })))));
     // Building the comment is the one step here that runs over the reviewer's own words, so
@@ -636,6 +642,12 @@ const make = Effect.gen(function* () {
         ? yield* Effect.tryPromise((signal) => readRuleFiles(dir, pull.baseSha, changedPaths(shown.diff), signal)).pipe(Effect.orElseSucceed(() => unreadRuleFiles(pull.baseSha, "Couldn't read the rule files at the base commit.")))
         : unreadRuleFiles(pull.baseSha, "Couldn't fetch the base commit.");
       if (ruleFiles !== null) yield* keep(run, { ruleFiles: { commit: ruleFiles.commit, files: ruleFiles.files.map((file) => file.path), cut: ruleFiles.cut } });
+      // The issues it closes or is part of, read now, so a later push reads them again. A local model
+      // reads the pull request alone. Whatever GitHub says, the review goes on, without them if need be.
+      const issuesRead = rules.issues && !run.local ? yield* Effect.promise((signal) => readPullIssues(config.apiBase, pull, token, signal)) : null;
+      if (issuesRead !== null && (issuesRead.issues.length > 0 || issuesRead.problem !== null)) yield* keep(run, { issues: { read: issuesRead.issues.map(({ number, relation }) => ({ number, relation })), ...(issuesRead.problem === null ? {} : { problem: issuesRead.problem }) } });
+      const issues = issuesRead?.issues ?? [];
+      if (issuesRead !== null) run.issuesRead = true;
       const remembered = yield* memory.rulesOf(pull.repo);
       const earlier = yield* openBefore(run.review, remembered);
       // A rule drafted from a marked finding may copy its title, and a review told it isn't marked, so
@@ -672,7 +684,7 @@ const make = Effect.gen(function* () {
       }
       if (linkedSkipped.length > 0) yield* keep(run, { linkedSkipped });
       const code: ReviewedCode = { dir, commit: pull.headSha, repo: pull.repo, linked, linkedOpened: new Set() };
-      const material = { pull, diff: shown.diff, brief, ruleFiles, earlier: earlier.shown, rules, remembered: told.map((rule) => rule.text), code, account, limitMs: LOCAL_LIMIT_MS };
+      const material = { pull, diff: shown.diff, brief, ruleFiles, issues, earlier: earlier.shown, rules, remembered: told.map((rule) => rule.text), code, account, limitMs: LOCAL_LIMIT_MS };
       const hooks = { asked: Effect.sync(() => void (run.asked = true)), progress: (read: number, of: number) => keep(run, { progress: { read, of } }).pipe(Effect.ignore) };
       const submitted = yield* (run.local ? localStrategy(material, hooks) : strategy(material, hooks));
       // The prompt already asks for P1s only; a P2 the reviewer reports anyway is still left out.
@@ -682,11 +694,13 @@ const make = Effect.gen(function* () {
       // reviewer's. One that quotes anything else, or a file it wasn't given, is kept as an ordinary
       // finding, so a real defect is never lost for the rule it named.
       // `earlier` is named, not spread, so a change here that drops it fails at `openFindings`.
-      const grounded = asked.map(({ ruleFile, earlier: was, replacement, shows, ...rest }) => {
+      const grounded = asked.map(({ ruleFile, earlier: was, replacement, shows, issue, ...rest }) => {
         const shown = plainReplacement(replacement);
         const finding = { ...rest, ...(shown === undefined ? {} : { replacement: shown }), ...(shows ? { shows: shows.trim() } : {}) };
         const quoted = finding.rule === null || ruleFile === undefined || ruleFile === null ? null : quotedRule(ruleFiles?.files ?? [], ruleFile, finding.rule);
-        return quoted === null ? { ...finding, earlier: was, rule: null } : { ...finding, earlier: was, rule: quoted.rule, ruleFile: quoted.path };
+        // The issue it names is checked with every finding kept, below.
+        const onIssue = issue === undefined || issue === null ? {} : { issue };
+        return quoted === null ? { ...finding, ...onIssue, earlier: was, rule: null } : { ...finding, ...onIssue, earlier: was, rule: quoted.rule, ruleFile: quoted.path };
       });
       // A local model isn't asked about earlier findings: those whose file or quoted code is gone
       // from the head are closed, and the rest are carried apart, not checked again, outside its count.
@@ -708,11 +722,16 @@ const make = Effect.gen(function* () {
       // the rule for each holds (ReviewLinks.allowedNow).
       const opened = linked.filter((each) => code.linkedOpened.has(each.repo));
       const quotable = [...new Set([...opened.filter((each) => !each.public).map((each) => each.id), ...earlier.shown.flatMap((finding) => finding.linkedFrom ?? [])])];
-      const findings = markLinked(reported, quotable);
-      const dismissedMarked = markLinked(dismissed, quotable);
+      // Every finding it keeps, its own and those carried from earlier reviews, names an issue only
+      // while this review read that issue with the quote still in it (issueQuote.ts), in the server's
+      // text. Otherwise it's kept as an ordinary finding, as a rule finding is, so an issue can't make
+      // a real defect vanish, and nothing is posted from an issue that changed, moved or went.
+      const read = (list: ReadonlyArray<ReviewFinding>) => list.map((finding) => withIssueRead(finding, issues));
+      const findings = read(markLinked(reported, quotable));
+      const dismissedMarked = read(markLinked(dismissed, quotable));
       const score = submitted.score === undefined ? null : scoreWith(submitted.score, findings);
       const verdict = score === null || score < (submitted.score ?? 0) ? null : (submitted.verdict ?? null);
-      yield* keep(run, { state: "done", finishedAt: yield* nowIso, costUsd: submitted.costUsd, filesRead: submitted.filesRead, score, impact: submitted.impact ?? null, reach: submitted.reach ?? null, verdict, findings, ...(fixed.length > 0 ? { fixed } : {}), ...(dismissedMarked.length > 0 ? { dismissed: dismissedMarked } : {}), ...(unchecked > 0 ? { unchecked } : {}), ...(dropped > 0 ? { dropped } : {}), ...(submitted.summary ? { summary: submitted.summary } : {}), ...(submitted.flow && submitted.flow.length > 0 ? { flow: submitted.flow } : {}), ...(submitted.coverage === undefined ? {} : { coverage: submitted.coverage }), ...(carried.length > 0 ? { carried } : {}), ...(opened.length > 0 ? { linked: opened.map(({ repo, commit, id, public: isPublic }) => ({ repo, commit, id, public: isPublic })) } : {}), ...(quotable.length > 0 ? { linkedFrom: quotable } : {}) });
+      yield* keep(run, { state: "done", finishedAt: yield* nowIso, costUsd: submitted.costUsd, filesRead: submitted.filesRead, score, impact: submitted.impact ?? null, reach: submitted.reach ?? null, verdict, findings, ...(fixed.length > 0 ? { fixed: read(fixed) } : {}), ...(dismissedMarked.length > 0 ? { dismissed: dismissedMarked } : {}), ...(unchecked > 0 ? { unchecked } : {}), ...(dropped > 0 ? { dropped } : {}), ...(submitted.summary ? { summary: submitted.summary } : {}), ...(submitted.flow && submitted.flow.length > 0 ? { flow: submitted.flow } : {}), ...(submitted.coverage === undefined ? {} : { coverage: submitted.coverage }), ...(carried.length > 0 ? { carried: read(carried) } : {}), ...(opened.length > 0 ? { linked: opened.map(({ repo, commit, id, public: isPublic }) => ({ repo, commit, id, public: isPublic })) } : {}), ...(quotable.length > 0 ? { linkedFrom: quotable } : {}) });
       // After the review is kept as done, so a comment that can't be posted doesn't cost the review.
       // Uninterruptible, so a stop or the time limit can't land between GitHub taking the comment
       // and its ID being kept, which would leave a second comment for the next review to make.

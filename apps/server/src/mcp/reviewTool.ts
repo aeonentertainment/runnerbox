@@ -45,6 +45,9 @@ export const SubmittedFinding = Schema.Struct({
   rule: Schema.NullOr(Schema.String.check(Schema.isMaxLength(400))),
   // The path of the rule file the rule is quoted from, as the message names it.
   ruleFile: Schema.optionalKey(Schema.NullOr(path)),
+  // The issue from the message whose request the change misses or contradicts, by number, and its
+  // words that ask.
+  issue: Schema.optionalKey(Schema.NullOr(Schema.Struct({ number: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100_000_000 })), quote: Schema.String.check(Schema.isMaxLength(400)) }))),
   // The lines to put in place of startLine to endLine, whole and indented.
   replacement: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(2_000)))),
   // The id of the earlier finding the message gave that this one is, reported again because it

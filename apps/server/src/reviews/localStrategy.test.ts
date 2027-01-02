@@ -28,6 +28,7 @@ test("a local review whose time runs out stops politely: it returns what it has 
             diff: reviewableDiff(code.diff).diff,
             brief: null,
             ruleFiles: null,
+            issues: [],
             earlier: [],
             rules: DEFAULT_REVIEW_RULES,
             remembered: [],

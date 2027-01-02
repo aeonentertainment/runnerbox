@@ -60,6 +60,11 @@ export function ReviewRulesSections({ rules, disabled, onChange }: { rules: Revi
           description="The source of the packages the repository's lockfile pins, at those versions, fetched from npm or crates.io by name and version and checked against the lockfile. One from another registry is never asked for."
           control={<Switch checked={rules.packages} disabled={disabled} onCheckedChange={(packages) => set({ packages })} aria-label="Let the reviewer read installed packages" />}
         />
+        <SettingsRow
+          title="Issues"
+          description="The issues a pull request closes, or says it's part of, in its own repository. The reviewer reports what one it closes asks for and the change misses. Needs the App's Issues permission."
+          control={<Switch checked={rules.issues} disabled={disabled} onCheckedChange={(issues) => set({ issues })} aria-label="Let the reviewer read the issues a pull request names" />}
+        />
       </SettingsSection>
       <SettingsSection title="Comments">
         <SettingsRow

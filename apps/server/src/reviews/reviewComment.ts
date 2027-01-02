@@ -30,7 +30,9 @@ export const BLANK = /[\u115f\u1160\u2800\u3164\uffa0]/g;
 // One line, with nothing invisible of the reviewer's own left in it: line breaks and tabs become
 // spaces, and control and formatting characters go, among them the ones that reverse the reading
 // order or hide text, and any gap the reviewer placed to line up with ours.
-const clean = (text: string) => text.replace(/\s+/gu, " ").replace(/[\p{Cc}\p{Cf}\p{Cs}]/gu, "").replace(BLANK, "").trim();
+// Default-ignorable code points go too, variation selectors and the ones Unicode keeps for later
+// among them: a font draws nothing for them.
+const clean = (text: string) => text.replace(/\s+/gu, " ").replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}]/gu, "").replace(BLANK, "").trim();
 
 // The text with a gap wherever GitHub could otherwise recognise something, each character written
 // by `write`, which escapes it for where the text is going.
@@ -131,6 +133,24 @@ const label = (finding: ReviewFinding) => (finding.rule === null ? finding.prior
 const ruleLine = (finding: ReviewFinding) =>
   finding.rule === null ? [] : [`Rule it breaks${finding.ruleFile === undefined ? "" : `, from ${asText(finding.ruleFile)}`}: ${asText(finding.rule)}`, ""];
 
+// What an issue asks that a finding says the change misses or contradicts, in the issue's own words.
+// The issue is the pull request's repository's, so its number links to what readers can already see.
+// A whole paragraph may be quoted, so what's posted is cut.
+const MAX_QUOTE_CHARS = 400;
+const ISSUE_LINE = "Asked in #";
+const issueLine = (finding: ReviewFinding) => {
+  if (finding.issue === undefined) return [];
+  const { number, quote } = finding.issue;
+  return [`${ISSUE_LINE}${number}: ${asText(quote.length > MAX_QUOTE_CHARS ? `${quote.slice(0, MAX_QUOTE_CHARS).toWellFormed()}…` : quote)}`, ""];
+};
+// A finding's comment as told to the turn that answers a reply to it, which reads no issue.
+export const withoutIssueLine = (body: string) => body.replace(new RegExp(`^${ISSUE_LINE}\\d+: .*(?:\\n\\n?|$)`, "gm"), "");
+// The issues the review checked the change against, by number. Why none could be read is the app's alone.
+const issuesNote = (review: Review) => {
+  const read = review.issues?.read ?? [];
+  return read.length === 0 ? [] : [`Checked against ${read.map(({ number }) => `#${number}`).join(", ")}.`, ""];
+};
+
 // The first few of what was cut or left out of the rule files, in the server's own words, so a
 // reader of the pull request knows which rules weren't all checked. Nothing when nothing was:
 // a repository without rule files has nothing to say. Bounded, since a path in it can be any length.
@@ -178,6 +198,7 @@ const detail = (site: string, review: Review, finding: ReviewFinding, withCode: 
     "",
     ...finding.body.split(/\n{2,}/).flatMap((paragraph) => (clean(paragraph) === "" ? [] : [asText(paragraph), ""])),
     ...ruleLine(finding),
+    ...issueLine(finding),
     ...(!withCode || finding.code.length === 0 ? [] : [fenced(finding.code.map((line) => line.text)), ""]),
     "</details>",
   ].join("\n");
@@ -191,6 +212,7 @@ export function findingComment(finding: ReviewFinding, suggestion: string | null
     "",
     ...finding.body.split(/\n{2,}/).flatMap((paragraph) => (clean(paragraph) === "" ? [] : [asText(paragraph), ""])),
     ...ruleLine(finding),
+    ...issueLine(finding),
     ...(suggestion === null ? [] : [suggestion, ""]),
     `<sub>${FOOTER}.</sub>`,
   ].join("\n");
@@ -216,6 +238,7 @@ export function reviewComment(review: Review, site = "https://github.com") {
     ...uncheckedLine(review),
     ...droppedLine(review),
     ...rulesNote(review),
+    ...issuesNote(review),
   ];
   // The model's name is the account's, so it's text; the rest is the server's own words.
   const by = review.local === undefined ? "" : ` Reviewed by ${asText(review.local.model)} on the owner's machine.`;
