@@ -31,12 +31,36 @@ const shown = (lines: ReadonlyArray<string>) =>
     .replace(/\s+/g, " ")
     .trim();
 
-// A rule file's rules: each list item and each paragraph, with its wrapped lines joined. Headings,
-// fenced and indented code, HTML comments and blocks, tables and link definitions aren't rules, and
-// a link's target isn't part of one.
-export function rulesIn(text: string) {
-  const rules: Array<{ readonly item: boolean; readonly lines: string[] }> = [];
-  let current: { readonly item: boolean; readonly lines: string[] } | null = null;
+// A block as the parse goes: a paragraph, a list item, a table row, or a heading or break that ends
+// whatever came before. `lead` is the paragraph or item a list item sits under when that one ends in a
+// colon, such as "The app must never:".
+type Block = { readonly kind: "paragraph" | "item" | "row" | "break"; readonly indent: number; readonly lines: string[]; readonly lead: Block | null };
+const endsInColon = (block: Block) => shown(block.lines).endsWith(":");
+const leadOf = (blocks: ReadonlyArray<Block>, indent: number) => {
+  for (const block of blocks.toReversed()) {
+    if (block.kind === "break" || block.kind === "row") return null;
+    if (block.kind === "paragraph") return endsInColon(block) ? block : null;
+    if (block.indent === indent) return block.lead;
+    if (block.indent < indent) return endsInColon(block) ? block : null;
+  }
+  return null;
+};
+// A table row's cells, as a reader takes them in. The row under the header holds no words.
+const cellsOf = (line: string) =>
+  line
+    .trim()
+    .replace(/^\||\|$/g, "")
+    .split("|")
+    .map((cell) => cell.trim())
+    .filter((cell) => cell !== "")
+    .join(" | ");
+
+// A file's parts: each list item and each paragraph, with its wrapped lines joined and the lead-in it
+// sits under, and each table row. Headings, fenced and indented code, HTML comments and blocks and
+// link definitions aren't parts, and a link's target isn't part of one.
+export function partsIn(text: string) {
+  const blocks: Block[] = [];
+  let current: Block | null = null;
   let fence: string | null = null;
   let html = false;
   // An indented block after a list item, even past a blank line, is part of the item, not code.
@@ -56,9 +80,11 @@ export function rulesIn(text: string) {
     if (current === null && !inList && INDENTED.test(line)) continue;
     const opens = FENCE.exec(line)?.[1];
     if (opens !== undefined) fence = opens;
-    // A paragraph underlined is a heading, not a rule.
-    if (UNDERLINE.test(line) && current !== null && !current.item) rules.pop();
+    // A paragraph underlined is a heading, not a part.
+    if (UNDERLINE.test(line) && current !== null && current.kind === "paragraph") blocks.pop();
     if (HEADING.test(line) || BREAK.test(line)) inList = false;
+    if (HEADING.test(line) || BREAK.test(line) || UNDERLINE.test(line)) blocks.push({ kind: "break", indent: 0, lines: [], lead: null });
+    if (TABLE_ROW.test(line)) blocks.push({ kind: "row", indent: 0, lines: [cellsOf(line)], lead: null });
     if (opens !== undefined || line.trim() === "" || HEADING.test(line) || UNDERLINE.test(line) || BREAK.test(line) || TABLE_ROW.test(line) || LINK_DEFINITION.test(line)) {
       current = null;
       continue;
@@ -66,13 +92,17 @@ export function rulesIn(text: string) {
     const item = LIST_ITEM.test(line);
     if (current === null) inList = item || (inList && /^\s/.test(line));
     if (current === null || item) {
-      current = { item, lines: [] };
-      rules.push(current);
+      const indent = line.length - line.trimStart().length;
+      current = { kind: item ? "item" : "paragraph", indent, lines: [], lead: item ? leadOf(blocks, indent) : null };
+      blocks.push(current);
     }
     current.lines.push(line);
   }
-  return rules.map(({ lines }) => shown(lines)).filter((rule) => rule !== "");
+  return blocks.flatMap(({ kind, lines, lead }) => (kind === "break" || shown(lines) === "" ? [] : [{ text: shown(lines), row: kind === "row", lead: lead === null ? null : shown(lead.lines) }]));
 }
+
+// A rule file's rules: each list item and each paragraph (partsIn). A table row isn't a rule.
+export const rulesIn = (text: string) => partsIn(text).flatMap((part) => (part.row ? [] : [part.text]));
 
 // A rule's sentences, each ended by a full stop, question or exclamation mark and a space, before a
 // capital or a digit. Never after an abbreviation, whose split would leave a part that says the

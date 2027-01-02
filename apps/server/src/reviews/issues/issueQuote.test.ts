@@ -4,7 +4,7 @@ import { quotedRule } from "../ruleQuotes.ts";
 import { issueQuoted } from "./issueQuote.ts";
 import type { PullIssue } from "./pullIssues.ts";
 
-const issue = (title: string, text: string, cut: PullIssue["cut"] = null): ReadonlyArray<PullIssue> => [{ number: 3, relation: "closes", state: "open", title, text, cut }];
+const issue = (title: string, text: string, cut: PullIssue["cut"] = null, titleCut = false): ReadonlyArray<PullIssue> => [{ number: 3, relation: "closes", state: "open", title, titleCut, text, cut }];
 const quoted = (issues: ReadonlyArray<PullIssue>, quote: string) => issueQuoted(issues, 3, quote)?.quote ?? null;
 
 test("an issue's words are quotable as issues write them: a short whole item, a ticked one, text in <details>, a sentence with no spaces, and a title apart from the text", () => {
@@ -30,6 +30,29 @@ test("a quote that isn't a whole part of the issue as read is refused: made up, 
   assert.equal(quoted(cut, "The queue page shows the label of every job. The runner page shows the label of"), null);
 });
 
-test("rule files keep their own bar: a short whole item isn't a rule", () => {
+test("a table row is one whole item, its cells read in order", () => {
+  const table = issue("Buttons", "| Button | What it does |\n|---|:--:|\n| Save | Keeps the **draft** |");
+  assert.equal(quoted(table, "Save | Keeps the draft"), "Save | Keeps the draft");
+  assert.equal(quoted(table, "Save Keeps the draft"), "Save | Keeps the draft");
+});
+
+test("no fragment passes for a whole request: not a part cut out by a tag in a sentence, a quote inside 「」, a short item without its lead-in, or a cut title", () => {
+  assert.equal(quoted(issue("T", "Never use <details> to delete stored data."), "to delete stored data."), null);
+  assert.equal(quoted(issue("T", "用户在设置页面说「不要删除任何数据。」但是可以归档旧的记录。"), "用户在设置页面说「不要删除任何数据。"), null);
+  assert.equal(quoted(issue("T", "用户在设置页面说「不要删除任何数据。」但是可以归档旧的记录。"), "用户在设置页面说「不要删除任何数据。」但是可以归档旧的记录。"), "用户在设置页面说「不要删除任何数据。」但是可以归档旧的记录。");
+  const never = issue("T", "The app must never:\n\n- delete stored data\n- send mail to every user at once, without asking first\n  - Also never:\n    - wipe the cache\n- log a token");
+  assert.equal(quoted(never, "delete stored data"), null);
+  assert.equal(quoted(never, "The app must never: delete stored data"), "The app must never: delete stored data");
+  assert.equal(quoted(never, "wipe the cache"), null);
+  assert.equal(quoted(never, "Also never: wipe the cache"), "Also never: wipe the cache");
+  assert.equal(quoted(never, "The app must never: log a token"), "The app must never: log a token");
+  assert.equal(quoted(never, "send mail to every user at once, without asking first"), "send mail to every user at once, without asking first");
+  const title = "Keep the label of a waiting job. Show it on the queue page when its runner goes away and co…";
+  assert.equal(quoted(issue(title, "", null, true), title), null);
+  assert.equal(quoted(issue(title, "", null, true), "Keep the label of a waiting job."), "Keep the label of a waiting job.");
+});
+
+test("rule files keep their own bar: a short whole item or a table row isn't a rule", () => {
   assert.equal(quotedRule([{ path: "AGENTS.md", text: "- Add a dark mode" }], "AGENTS.md", "Add a dark mode"), null);
+  assert.equal(quotedRule([{ path: "AGENTS.md", text: "| Rule |\n|---|\n| Every handler checks the caller's scope first |" }], "AGENTS.md", "Every handler checks the caller's scope first"), null);
 });

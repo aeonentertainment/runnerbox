@@ -30,8 +30,9 @@ export const BLANK = /[\u115f\u1160\u2800\u3164\uffa0]/g;
 // One line, with nothing invisible of the reviewer's own left in it: line breaks and tabs become
 // spaces, and control and formatting characters go, among them the ones that reverse the reading
 // order or hide text, and any gap the reviewer placed to line up with ours.
-// Unassigned code points and variation selectors go too: a font may draw nothing for them.
-const clean = (text: string) => text.replace(/\s+/gu, " ").replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Cn}\u180b-\u180d\u180f\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/gu, "").replace(BLANK, "").trim();
+// Default-ignorable code points go too, variation selectors and the ones Unicode keeps for later
+// among them: a font draws nothing for them.
+const clean = (text: string) => text.replace(/\s+/gu, " ").replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}]/gu, "").replace(BLANK, "").trim();
 
 // The text with a gap wherever GitHub could otherwise recognise something, each character written
 // by `write`, which escapes it for where the text is going.

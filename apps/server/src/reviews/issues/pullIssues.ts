@@ -24,8 +24,8 @@ const FIELDS = "number title state body repository { databaseId }";
 // requests don't use up the places.
 const ALIASES = ["i0", "i1", "i2", "i3", "i4", "i5"] as const;
 
-// `cut` says how much of a longer text was kept, of how much.
-export type PullIssue = { readonly number: number; readonly relation: ReviewIssueRelation; readonly state: "open" | "closed"; readonly title: string; readonly text: string; readonly cut: { readonly kept: number; readonly of: number } | null };
+// `cut` says how much of a longer text was kept, of how much, and `titleCut` whether the title was cut.
+export type PullIssue = { readonly number: number; readonly relation: ReviewIssueRelation; readonly state: "open" | "closed"; readonly title: string; readonly titleCut: boolean; readonly text: string; readonly cut: { readonly kept: number; readonly of: number } | null };
 export type PullIssues = { readonly issues: ReadonlyArray<PullIssue>; readonly problem: string | null };
 
 export const ISSUES_FORBIDDEN = "Couldn't read this pull request's issues: the GitHub App isn't allowed to read issues here. The review ran without them.";
@@ -73,6 +73,7 @@ const told = (issue: Issue, relation: ReviewIssueRelation): PullIssue => ({
   relation,
   state: issue.state === "OPEN" ? "open" : "closed",
   title: oneLine(issue.title, TITLE_CHARS),
+  titleCut: oneLine(issue.title, Number.POSITIVE_INFINITY).length > TITLE_CHARS,
   text: issue.body.slice(0, TEXT_CHARS).toWellFormed(),
   cut: issue.body.length > TEXT_CHARS ? { kept: TEXT_CHARS, of: issue.body.length } : null,
 });

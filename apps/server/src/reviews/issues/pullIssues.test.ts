@@ -31,8 +31,8 @@ const issue = (number: number, body = "Asked.", repoId = 1) => ({ number, title:
 const answered = (nodes: ReadonlyArray<unknown>, extra: Record<string, unknown> = {}, errors?: ReadonlyArray<unknown>): Answer => ({ status: 200, body: { data: { repository: { databaseId: 1, pullRequest: { closingIssuesReferences: { nodes } }, ...extra } }, ...(errors === undefined ? {} : { errors }) } });
 
 test("at most three issues are read, and a long one is cut to its first 6,000 characters on a whole character, saying so", async () => {
-  const long = await read(() => answered([issue(1, `${"x".repeat(5_999)}😀 and more`), issue(2), issue(3), issue(4)]));
-  assert.deepEqual(long.issues.map(({ number }) => number), [1, 2, 3]);
+  const long = await read(() => answered([issue(1, `${"x".repeat(5_999)}😀 and more`), { ...issue(2), title: "t".repeat(201) }, issue(3), issue(4)]));
+  assert.deepEqual(long.issues.map(({ number, titleCut }) => [number, titleCut]), [[1, false], [2, true], [3, false]]);
   assert.deepEqual([long.issues[0]?.text.length, long.issues[0]?.text.isWellFormed(), long.issues[0]?.cut, long.issues[1]?.cut], [6_000, true, { kept: 6_000, of: 6_010 }, null]);
 });
 

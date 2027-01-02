@@ -14,5 +14,5 @@ test("a finding's comment quotes the issue it names, cut to 400 characters, and 
 });
 
 test("characters a font may draw as nothing never reach a posted comment", () => {
-  assert.equal(asText("a\u2065b\ufff0c\u{e0080}d\ufe0fe\u{e0100}f\u180bg"), "abcdefg");
+  assert.equal(asText("a\u2065b\ufff0c\u{e0080}d\ufe0fe\u{e0100}f\u180bg\u034fh\u3164i"), "abcdefghi");
 });
